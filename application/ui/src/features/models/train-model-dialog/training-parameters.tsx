@@ -96,6 +96,9 @@ interface TrainingParametersProps {
     isAutoScaleBatchDisabled: boolean;
     deviceType: string | undefined;
     recommendedPrecision?: string | null;
+    isJepaSupported: boolean;
+    enableWorldModel: boolean;
+    onEnableWorldModelChange: (value: boolean) => void;
     /** False for policies without a LoRA/DoRA mixin; hides the LoRA controls entirely. */
     isLoraSupported: boolean;
     loraEnabled: boolean;
@@ -136,6 +139,9 @@ export const TrainingParameters = ({
     isAutoScaleBatchDisabled,
     deviceType,
     recommendedPrecision,
+    isJepaSupported,
+    enableWorldModel,
+    onEnableWorldModelChange,
     isLoraSupported,
     loraEnabled,
     onLoraEnabledChange,
@@ -366,6 +372,22 @@ export const TrainingParameters = ({
                         </Content>
                     </ContextualHelp>
                 </Flex>
+                {isJepaSupported && (
+                    <Flex direction='row' gap='size-100' alignItems='center'>
+                        <Checkbox isEmphasized isSelected={enableWorldModel} onChange={onEnableWorldModelChange}>
+                            JEPA-assisted fine-tuning
+                        </Checkbox>
+                        <ContextualHelp variant='info'>
+                            <Heading>JEPA-assisted fine-tuning</Heading>
+                            <Content>
+                                <Text>
+                                    {help['enable_world_model'] ??
+                                        'Train the policy and world predictor with action and future-video feature losses. The V-JEPA2 target encoder stays frozen. Disable for action-only fine-tuning, which uses less training memory.'}
+                                </Text>
+                            </Content>
+                        </ContextualHelp>
+                    </Flex>
+                )}
                 {isLoraSupported && (
                     <Flex direction='column' gap='size-150' width='100%'>
                         <Flex direction='row' gap='size-100' alignItems='center'>
