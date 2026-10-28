@@ -43,6 +43,28 @@ const renderGate = () => {
 };
 
 describe('RecordingEnvironmentGate', () => {
+    it('refetches and reuses an association created by another tab after a conflict', async () => {
+        mockEnvironments([firstEnvironment]);
+        let created = false;
+        const create = rs.fn();
+        server.use(
+            http.get('/api/dataset/{dataset_id}/recording-environments', () =>
+                HttpResponse.json(created ? [association] : [])
+            ),
+            http.post('/api/dataset/{dataset_id}/recording-environments', () => {
+                create();
+                created = true;
+                return HttpResponse.json({ detail: [] }, { status: 409 });
+            })
+        );
+
+        renderGate();
+
+        expect(await screen.findByText(`Ready: ${association.id}`)).toBeInTheDocument();
+        expect(create).toHaveBeenCalledOnce();
+        expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument();
+    });
+
     it('reuses an existing association without prompting or creating another', async () => {
         const create = mockEnvironments([firstEnvironment, secondEnvironment], [association]);
         renderGate();
@@ -76,6 +98,21 @@ describe('RecordingEnvironmentGate', () => {
 
         expect(await screen.findByText(`Ready: ${association.id}`)).toBeInTheDocument();
         expect(create).toHaveBeenCalledTimes(1);
+    });
+
+    it('offers only environments with cameras, even if a camera-less environment is already associated', async () => {
+        const user = userEvent.setup();
+        const create = mockEnvironments(
+            [firstEnvironment, { ...secondEnvironment, cameras: [] }],
+            [{ ...association, environment_id: secondEnvironment.id }]
+        );
+        renderGate();
+
+        await user.click(await screen.findByRole('button', { name: /Select.* Environment/ }));
+
+        expect(await screen.findByRole('option', { name: firstEnvironment.name })).toBeInTheDocument();
+        expect(screen.queryByRole('option', { name: secondEnvironment.name })).not.toBeInTheDocument();
+        expect(create).not.toHaveBeenCalled();
     });
 
     it('allows cancelling without creating an association', async () => {
