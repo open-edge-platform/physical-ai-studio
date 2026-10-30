@@ -136,6 +136,17 @@ def test_openvino_runtime_parity(
         np.testing.assert_allclose(actual, expected[:, : config.n_action_steps].numpy(), rtol=1e-4, atol=1e-4)
 
 
+def test_openvino_export_with_compile_model(tiny_config: VLAJEPAConfig, tmp_path: Path) -> None:
+    """Export succeeds and restores the live model's compiled methods."""
+    policy = VLAJEPA.from_config(tiny_config, compile_model=True)
+    forward, predict = policy.model.forward, policy.model.predict_action_chunk
+    policy.export(tmp_path, backend="openvino")
+    assert Manifest.load(tmp_path).model.artifacts == {"openvino": "vlajepa.xml"}
+    assert (tmp_path / "vlajepa.xml").is_file()
+    assert policy.model.forward is forward
+    assert policy.model.predict_action_chunk is predict
+
+
 def test_openvino_keeps_language_model_out_of_f16(tiny_config: VLAJEPAConfig, tmp_path: Path) -> None:
     """Qwen3 activations overflow f16, so only the language model is pinned against f16 conversion."""
     VLAJEPA.from_config(tiny_config).export(tmp_path, backend="openvino")

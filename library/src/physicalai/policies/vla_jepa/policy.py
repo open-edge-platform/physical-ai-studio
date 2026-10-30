@@ -281,12 +281,13 @@ class VLAJEPA(PeftPolicyMixin, VLAJEPAExportMixin, Policy):
                 model.enable_gradient_checkpointing()
             if self.train_action_head_only:
                 model.freeze_backbone()
-            if self.compile_model:
-                model.predict_action_chunk = torch.compile(model.predict_action_chunk)
             self.model = model
             try:
                 if config.use_lora:
                     self._inject_lora()
+                if self.compile_model:
+                    model.predict_action_chunk = torch.compile(model.predict_action_chunk)
+                    model.forward = torch.compile(model.forward)  # type: ignore[method-assign]
             except RuntimeError:
                 self.model = None
                 raise
