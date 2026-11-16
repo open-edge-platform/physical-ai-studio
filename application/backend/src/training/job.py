@@ -474,7 +474,7 @@ def run_training_job(
             logger=CSVLogger(cache_dir.parent, name=cache_dir.stem),
             callbacks=callbacks,
             accelerator=accelerator,
-            strategy=resolve_strategy(accelerator, spec.device_index),
+            strategy=resolve_strategy(accelerator, spec.device_index, all_devices=spec.all_devices),
             devices=resolve_devices(spec.device_index, all_devices=spec.all_devices),
             max_epochs=spec.max_epochs,
             auto_scale_batch_size=spec.auto_scale_batch_size,
