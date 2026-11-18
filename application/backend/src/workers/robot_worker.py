@@ -121,7 +121,8 @@ class RobotWorker(ProcessWorker["Robot"]):
         component: str | None = None,
     ) -> None:
         """Pass ``session_id`` and ``component`` to report a failure on that session's bus."""
-        super().__init__(name=f"RobotWorker-{recipe.robot_id}")
+        # Not a daemon: a driver may run processes of its own (the Franka FR3's control loop).
+        super().__init__(name=f"RobotWorker-{recipe.robot_id}", daemon=False)
         self.recipe = recipe
         self.store_name = store_name
         self.spec = spec

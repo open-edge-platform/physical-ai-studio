@@ -28,8 +28,9 @@ def log(tmp_path: Path) -> Path:
     return tmp_path / "actions.jsonl"
 
 
-def _recipe(log: Path, *, fail_connect: bool = False) -> RobotRecipe:
-    return RobotRecipe.from_driver(uuid.uuid4(), FakeRobot(str(log), JOINTS, [1.0, 2.0], fail_connect=fail_connect))
+def _recipe(log: Path, *, fail_connect: bool = False, child_process: bool = False) -> RobotRecipe:
+    robot = FakeRobot(str(log), JOINTS, [1.0, 2.0], fail_connect=fail_connect, child_process=child_process)
+    return RobotRecipe.from_driver(uuid.uuid4(), robot)
 
 
 @pytest.fixture
@@ -101,6 +102,13 @@ async def test_a_connect_failure_fails_startup(log: Path, store: Store) -> None:
     with pytest.raises(WorkerStartupError, match="Failed to open serial port"):
         async with RobotWorker(recipe, store.name, store.spec, hz=HZ):
             pass
+
+
+async def test_a_driver_that_starts_its_own_processes_connects(log: Path, store: Store) -> None:
+    recipe = _recipe(log, child_process=True)
+    async with RobotWorker(recipe, store.name, store.spec, hz=HZ, observe_only=True) as worker:
+        await _until(lambda: store.read(STATE) is not None)
+    assert worker.failure is None
 
 
 def test_a_claimed_robot_cannot_be_claimed_again(log: Path) -> None:
