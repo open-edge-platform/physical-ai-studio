@@ -8,6 +8,7 @@ import click
 from cli.database import _run_migrations
 from core.security import get_ssh_feature_availability
 from settings import get_settings
+from utils.cpu_affinity import leave_isolated_cpus
 
 
 def _package_root() -> Path:
@@ -29,6 +30,7 @@ def _configure_packaged_runtime() -> None:
 
 def start_server(host: str, port: int) -> None:
     """Configure the packaged runtime, run migrations, and launch the API server."""
+    leave_isolated_cpus()  # before anything is started: threads and worker processes inherit the affinity
     _configure_packaged_runtime()
     # `--host`/`--port` can override the settings-derived default below; keep
     # `Settings.host` in agreement with the address actually handed to uvicorn,
