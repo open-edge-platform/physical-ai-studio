@@ -32,8 +32,10 @@ describe('BackendCard', () => {
         async (backend) => {
             renderCard(backend);
             const user = userEvent.setup();
+            expect(screen.getByText('FP16')).toBeInTheDocument();
+            expect(screen.queryByText('Original')).not.toBeInTheDocument();
             expect(screen.queryByRole('menuitem')).not.toBeInTheDocument();
-            expect(screen.queryByRole('button', { name: 'Remove model' })).not.toBeInTheDocument();
+            expect(screen.queryByRole('button', { name: 'Remove model format' })).not.toBeInTheDocument();
             await user.click(screen.getByRole('button', { name: /Actions for/ }));
 
             const download = screen.getByRole('menuitem', { name: 'Download' });
@@ -43,7 +45,7 @@ describe('BackendCard', () => {
             );
             expect(download).toHaveAttribute('target', '_blank');
             expect(download).toHaveAttribute('rel', 'noopener noreferrer');
-            expect(screen.getByRole('menuitem', { name: 'Remove model' })).toBeInTheDocument();
+            expect(screen.getByRole('menuitem', { name: 'Remove model format' })).toBeInTheDocument();
             expect(screen.queryByRole('menuitem', { name: 'Runtime export' }) !== null).toBe(backend === 'openvino');
             expect(screen.queryByRole('menuitem', { name: /Optimize/ })).not.toBeInTheDocument();
         }
@@ -58,7 +60,7 @@ describe('BackendCard', () => {
         await user.keyboard('{Enter}');
         await waitFor(() => expect(screen.getByRole('menuitem', { name: 'Download' })).toHaveFocus());
         await user.keyboard('{ArrowDown}');
-        expect(screen.getByRole('menuitem', { name: 'Remove model' })).toHaveFocus();
+        expect(screen.getByRole('menuitem', { name: 'Remove model format' })).toHaveFocus();
         await user.keyboard('{Escape}');
         await waitFor(() => expect(screen.queryByRole('menu')).not.toBeInTheDocument());
         await waitFor(() => expect(actions).toHaveFocus());
@@ -76,7 +78,7 @@ describe('BackendCard', () => {
         const user = userEvent.setup();
         const actions = screen.getByRole('button', { name: 'Actions for PyTorch Original' });
         await user.click(actions);
-        await user.click(screen.getByRole('menuitem', { name: 'Remove model' }));
+        await user.click(screen.getByRole('menuitem', { name: 'Remove model format' }));
         expect(await screen.findByRole('dialog', { name: 'Remove model format' })).toBeInTheDocument();
         expect(removed).not.toHaveBeenCalled();
         await user.click(screen.getByRole('button', { name: 'Cancel' }));
@@ -84,8 +86,8 @@ describe('BackendCard', () => {
         await waitFor(() => expect(actions).toHaveFocus());
 
         await user.click(actions);
-        await user.click(screen.getByRole('menuitem', { name: 'Remove model' }));
-        await user.click(await screen.findByRole('button', { name: 'Remove model' }));
+        await user.click(screen.getByRole('menuitem', { name: 'Remove model format' }));
+        await user.click(await screen.findByRole('button', { name: 'Remove model format' }));
         await waitFor(() =>
             expect(removed).toHaveBeenCalledWith({ model_id: 'model-1', backend: 'torch', variant: 'original' })
         );
@@ -122,7 +124,7 @@ const Location = () => {
     return <output aria-label='Current location'>{pathname + search}</output>;
 };
 
-it('downloads and runs the fixed package without a variant picker', async () => {
+it('downloads and runs the fixed package without a model format picker', async () => {
     server.use(
         http.get('/api/system/devices/inference', () =>
             HttpResponse.json([{ type: 'cpu', name: 'CPU', backend: 'openvino', device: 'CPU' }])
@@ -142,7 +144,9 @@ it('downloads and runs the fixed package without a variant picker', async () => 
         { path: '*', route: '/projects/project-1/models' }
     );
     expect(screen.getByRole('region', { name: 'OpenVINO · INT8' })).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /Variant/ })).not.toBeInTheDocument();
+    expect(screen.getByText('INT8 symmetric')).toBeInTheDocument();
+    expect(screen.queryByText('FP16')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Model format/ })).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Actions for OpenVINO INT8' }));
     expect(await screen.findByRole('menuitem', { name: 'Download' })).toHaveAttribute(
         'href',

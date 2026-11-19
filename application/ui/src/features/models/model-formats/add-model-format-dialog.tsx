@@ -8,7 +8,6 @@ import { BackendOption } from '../backend-selection/backend-option';
 
 interface AddModelFormatDialogProps {
     actions: SchemaModelExportAction[];
-    initialAction?: SchemaModelExportAction;
     isSubmitting: boolean;
     isExportDisabled: boolean;
     error: unknown;
@@ -18,14 +17,13 @@ interface AddModelFormatDialogProps {
 
 export const AddModelFormatDialog = ({
     actions,
-    initialAction,
     isSubmitting,
     isExportDisabled,
     error,
     onExport,
     close,
 }: AddModelFormatDialogProps) => {
-    const [selection, setSelection] = useState(initialAction ?? actions[0]);
+    const [selection, setSelection] = useState(actions[0]);
     const [hasSubmitted, setHasSubmitted] = useState(false);
     const isCompression = selection?.operation === 'int8_sym';
 
@@ -77,7 +75,6 @@ export const AddModelFormatDialog = ({
                     >
                         Exporting can take several minutes and additional memory.
                     </Text>
-                    {isCompression && <Text>INT8 compresses weights, not activations.</Text>}
                     {isSubmitting && <div role='status'>Requesting export…</div>}
                     {hasSubmitted && Boolean(error) && (
                         <div role='alert'>{getApiErrorMessage(error) ?? 'Export failed. Please try again.'}</div>

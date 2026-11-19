@@ -9,6 +9,7 @@ import { createQueryClient } from '../../../query-client/query-client';
 import { getMockedModel } from '../../../test-utils/mocks/mock-model';
 import { getMockedBackendExportDetail, getMockedModelDetail } from '../../../test-utils/mocks/mock-model-detail';
 import { getMockedModelExportJob } from '../../../test-utils/mocks/mock-model-export-job';
+import { getMockedOptimizeModelJob } from '../../../test-utils/mocks/mock-optimize-model-job';
 import { render } from '../../../test-utils/render';
 import { JOBS_QUERY_KEY } from '../../jobs/use-job-cache';
 import { ModelFormats } from './model-formats';
@@ -95,6 +96,54 @@ describe('ModelFormats', () => {
         expect(screen.getByRole('radio', { name: /OpenVINO/ })).toBeChecked();
         expect(screen.getByRole('radio', { name: /ONNX/ })).toBeInTheDocument();
     });
+
+    it.each(['Optimize', 'Add model format'])(
+        'offers the right formats from %s and submits INT8 optimization',
+        async (entryPoint) => {
+            const optimized = rs.fn();
+            const exported = rs.fn();
+            server.use(
+                http.get('/api/models/{model_id}', () =>
+                    HttpResponse.json(
+                        getMockedModelDetail({
+                            exports: [getMockedBackendExportDetail({ type: 'openvino' })],
+                            available_actions: [
+                                { backend: 'openvino', operation: 'int8_sym' },
+                                { backend: 'onnx', operation: 'export' },
+                                { backend: 'executorch', operation: 'export' },
+                            ],
+                        })
+                    )
+                ),
+                http.post('/api/models/{model_id}/optimize', ({ params }) => {
+                    optimized(params.model_id);
+                    return HttpResponse.json(getMockedOptimizeModelJob(), { status: 202 });
+                }),
+                http.post('/api/models/{model_id}/exports/{backend}', () => {
+                    exported();
+                    return HttpResponse.json(getMockedModelExportJob(), { status: 202 });
+                })
+            );
+            render(<ModelFormats model={model} />);
+            const user = userEvent.setup();
+            const trigger = await screen.findByRole('button', { name: entryPoint });
+            await waitFor(() => expect(trigger).toBeEnabled());
+            await user.click(trigger);
+            const dialog = screen.getByRole('dialog', { name: 'Add model format' });
+            expect(within(dialog).getByRole('radio', { name: /OpenVINO · INT8/ })).toBeChecked();
+            expect(
+                within(dialog)
+                    .getAllByRole('radio')
+                    .map((item) => item.getAttribute('value'))
+            ).toEqual(entryPoint === 'Optimize' ? ['openvino'] : ['openvino', 'onnx', 'executorch']);
+            expect(within(dialog).queryByText('INT8 compresses weights, not activations.')).not.toBeInTheDocument();
+            expect(optimized).not.toHaveBeenCalled();
+            await user.click(within(dialog).getByRole('button', { name: 'Optimize to INT8' }));
+            await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+            expect(optimized).toHaveBeenCalledExactlyOnceWith(model.id);
+            expect(exported).not.toHaveBeenCalled();
+        }
+    );
 
     it('sorts model format cards by backend rather than API response order', async () => {
         server.use(

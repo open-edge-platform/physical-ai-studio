@@ -26,22 +26,21 @@ interface ModelExportsProps {
 const cardGridColumns = 'repeat(auto-fill, minmax(min(100%, var(--spectrum-global-dimension-size-4600)), 1fr))';
 const backendOrder = ['torch', 'openvino', 'onnx', 'executorch'];
 
-interface VariantTarget {
+interface ModelFormatTarget {
     backend: SchemaModelExportAction['backend'];
     variant: SchemaExportVariantDetail['id'];
 }
 
-const actionTarget = (action: SchemaModelExportAction): VariantTarget => ({
+const actionTarget = (action: SchemaModelExportAction): ModelFormatTarget => ({
     backend: action.backend,
     variant: action.operation === 'int8_sym' ? 'int8' : 'original',
 });
 
-const targetKey = ({ backend, variant }: VariantTarget) => `${backend}/${variant}`;
+const targetKey = ({ backend, variant }: ModelFormatTarget) => `${backend}/${variant}`;
 
 const ModelFormatsContents = ({ model }: { model: SchemaModel }) => {
     const [creation, setCreation] = useState<{
         actions: SchemaModelExportAction[];
-        initialAction?: SchemaModelExportAction;
     } | null>(null);
     const [requestedAction, setRequestedAction] = useState<SchemaModelExportAction | null>(null);
     const { data: modelDetail } = $api.useSuspenseQuery('get', '/api/models/{model_id}', {
@@ -72,10 +71,10 @@ const ModelFormatsContents = ({ model }: { model: SchemaModel }) => {
                 ({ payload }) => targetKey(actionTarget(payload)) === targetKey(actionTarget(job.payload))
             ) === index
     );
-    const candidates: VariantTarget[] = [
+    const candidates: ModelFormatTarget[] = [
         ...modelDetail.exports.flatMap(({ type, variants = [], file_count }) => {
             if (!isExportBackend(type)) return [];
-            const targets: VariantTarget[] = variants.map(({ id }) => ({ backend: type, variant: id }));
+            const targets: ModelFormatTarget[] = variants.map(({ id }) => ({ backend: type, variant: id }));
             // Incomplete originals remain visible without making variant-only backends look incomplete.
             if (variants.length === 0 || (file_count > 0 && !variants.some(({ id }) => id === 'original'))) {
                 targets.push({ backend: type, variant: 'original' });
@@ -169,7 +168,7 @@ const ModelFormatsContents = ({ model }: { model: SchemaModel }) => {
                             isExporting={isExportInProgress}
                             action={optimizeAction}
                             isCreateDisabled={isExportDisabled}
-                            onCreate={(initialAction) => setCreation({ actions, initialAction })}
+                            onCreate={(action) => setCreation({ actions: [action] })}
                         >
                             {!variant && (
                                 <ExportJobControls
@@ -209,7 +208,6 @@ const ModelFormatsContents = ({ model }: { model: SchemaModel }) => {
                 {creation !== null && (
                     <AddModelFormatDialog
                         actions={creation.actions}
-                        initialAction={creation.initialAction}
                         isSubmitting={submission.isPending}
                         isExportDisabled={isExportDisabled}
                         error={submission.error}

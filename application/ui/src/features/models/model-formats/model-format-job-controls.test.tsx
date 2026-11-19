@@ -43,7 +43,7 @@ it('queues an INT8 job without replacing the original and hides its card after c
     await user.click(optimize);
     const dialog = screen.getByRole('dialog', { name: 'Add model format' });
     expect(within(dialog).getByRole('radio', { name: 'OpenVINO · INT8' })).toBeChecked();
-    expect(within(dialog).getByText('INT8 compresses weights, not activations.')).toBeInTheDocument();
+    expect(within(dialog).queryByText('INT8 compresses weights, not activations.')).not.toBeInTheDocument();
     await user.click(within(dialog).getByRole('button', { name: 'Optimize to INT8' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     const card = await screen.findByRole('region', { name: 'OpenVINO · INT8' });
@@ -91,7 +91,7 @@ it('blocks optimization while job status is unavailable and supports retry', asy
     await waitFor(() => expect(screen.getByRole('button', { name: 'Optimize' })).toBeEnabled());
 });
 
-it('keeps failure history separate for original and INT8 packages on the same backend', async () => {
+it('keeps failure history separate for original and INT8 model formats on the same backend', async () => {
     server.use(
         http.get('/api/jobs', () =>
             HttpResponse.json([
