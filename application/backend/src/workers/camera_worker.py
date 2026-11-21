@@ -7,6 +7,7 @@ import cv2
 from loguru import logger
 from physicalai.capture import SharedCamera
 
+from cameras.registry import camera_payload
 from runtime_session.bus import Bus, publish_status
 from runtime_session.store import ImageSpec, Store
 from schemas.project_camera import Camera, streamed_camera
@@ -19,8 +20,8 @@ from workers.rate import Rate
 def camera_image_spec(config: Camera) -> ImageSpec:
     """The frame shape a camera's store slot has."""
     # TODO explicitly add width, height to ip camera
-    payload = streamed_camera(config).payload
-    return ImageSpec(height=payload.height or 480, width=payload.width or 640)
+    payload = camera_payload(streamed_camera(config))
+    return ImageSpec(height=payload.get("height") or 480, width=payload.get("width") or 640)
 
 
 class CameraWorker(ThreadWorker[SharedCamera]):
@@ -94,7 +95,7 @@ class CameraWorker(ThreadWorker[SharedCamera]):
             raise
 
     async def _capture(self, context: SharedCamera) -> None:
-        rate = Rate(self.config.payload.fps, name=self.name)
+        rate = Rate(camera_payload(self.config).get("fps") or 30, name=self.name)
         size = (self._image.width, self._image.height)
         camera: SharedCamera | None = context
         previous = None

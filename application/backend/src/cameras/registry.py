@@ -58,7 +58,7 @@ class CameraCatalogRegistry:
         descriptor = CatalogCamera(
             type=camera.driver,
             fingerprint=camera.fingerprint,
-            payload=definition.camera_payload.model_validate(camera.payload.model_dump()),
+            payload=definition.camera_payload.model_validate(camera_payload(camera)),
         )
         return definition.camera_builder(descriptor)
 
@@ -71,3 +71,8 @@ class CameraCatalogRegistry:
 def get_camera_catalog_registry() -> CameraCatalogRegistry:
     """Return the process-wide built-in camera registry."""
     return CameraCatalogRegistry()
+
+
+def camera_payload(camera: Camera) -> dict[str, Any]:
+    """Read payload values from concrete and catalog-defined cameras."""
+    return camera.payload if isinstance(camera.payload, dict) else camera.payload.model_dump()

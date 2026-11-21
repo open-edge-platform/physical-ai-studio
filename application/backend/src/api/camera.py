@@ -10,6 +10,7 @@ from fastapi.responses import Response
 from fastapi.websockets import WebSocketDisconnect
 
 from api.dependencies import CameraClaimRegistryDep
+from cameras.registry import camera_payload
 from exceptions import DeviceInUseError
 from schemas.camera import SupportedCameraFormat
 from schemas.project_camera import Camera as ProjectCamera
@@ -141,7 +142,7 @@ async def camera_websocket(
         shared_camera = build_shared_camera(config=camera, validate_on_connect=False, overwrite_settings=True)
         await asyncio.to_thread(shared_camera.connect)
         try:
-            rate = Rate(camera.payload.fps, name=f"camera-preview-{camera.name}")
+            rate = Rate(camera_payload(camera).get("fps") or 30, name=f"camera-preview-{camera.name}")
             while True:
                 frame = await asyncio.to_thread(shared_camera.read)
                 await websocket.send_bytes(await asyncio.to_thread(encode_jpeg_rgb, frame.data))

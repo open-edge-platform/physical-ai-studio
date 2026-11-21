@@ -2,7 +2,7 @@ from abc import ABC
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, TypeAdapter
 
 from cameras.basler.studio_catalog import BaslerCameraPayload
 from cameras.genicam.studio_catalog import GenicamCameraPayload
@@ -22,7 +22,7 @@ SupportedCameraDriver = Literal[
 
 
 class BaseCamera(BaseIDModel, ABC):
-    driver: SupportedCameraDriver
+    driver: str
 
     created_at: UTCDatetime | None = Field(None)
     updated_at: UTCDatetime | None = Field(None)
@@ -187,15 +187,39 @@ class GenicamCamera(BaseCamera):
     )
 
 
-# Discriminated union of all camera types
+class DynamicCamera(BaseCamera):
+    """A registered camera type whose payload schema is supplied by the catalog."""
+
+    driver: str
+    payload: dict[str, Any]
+
+
+def _validate_known_camera(value: Any) -> Any:
+    # A generic fallback must not accept an invalid payload for a known type.
+    if isinstance(value, dict):
+        models = {
+            "usb_camera": USBCamera,
+            "ipcam": IPCamera,
+            "basler": BaslerCamera,
+            "realsense": RealsenseCamera,
+            "genicam": GenicamCamera,
+            "simulation": SimulationCamera,
+        }
+        driver = value.get("driver")
+        model = models.get(driver) if isinstance(driver, str) else None
+        if model is not None:
+            return model.model_validate(value)
+    return value
+
+
 Camera = Annotated[
-    USBCamera | IPCamera | BaslerCamera | RealsenseCamera | GenicamCamera | SimulationCamera,
-    Field(discriminator="driver"),
+    USBCamera | IPCamera | BaslerCamera | RealsenseCamera | GenicamCamera | SimulationCamera | DynamicCamera,
+    BeforeValidator(_validate_known_camera),
 ]
 
 CameraAdapter: TypeAdapter[Camera] = TypeAdapter(Camera)
 
-StreamedCamera = USBCamera | IPCamera | BaslerCamera | RealsenseCamera | GenicamCamera
+StreamedCamera = USBCamera | IPCamera | BaslerCamera | RealsenseCamera | GenicamCamera | DynamicCamera
 """A camera Studio streams from itself; a simulation camera streams from its simulation."""
 
 
