@@ -40,6 +40,12 @@ class CatalogCamera[PayloadT: BaseModel]:
     payload: PayloadT
 
 
+class CatalogRegistry(Protocol):
+    """Registration interface independent of the concrete Studio registry."""
+
+    def register_camera(self, definition: CameraCatalogDefinition[Any]) -> None: ...
+
+
 class CameraProbe[PayloadT: BaseModel](Protocol):
     """Hardware queries; implementations keep blocking SDK work off the event loop."""
 

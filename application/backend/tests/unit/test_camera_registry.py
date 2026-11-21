@@ -49,6 +49,7 @@ def test_registration_rejects_duplicates_and_does_not_open_hardware():
         "realsense",
         "basler",
         "ipcam",
+        "genicam",
     ]
     with pytest.raises(ValueError, match="Duplicate"):
         registry.register_camera(registry.get_definition("usb_camera"))
@@ -94,6 +95,38 @@ def test_builder_errors_propagate():
         registry.build_camera_config(camera("basler", fingerprint={"id": "not-a-serial"}))
     with pytest.raises(ValueError, match="Unsupported"):
         registry.build_camera_config(camera().model_copy(update={"driver": "unknown"}))
+
+
+async def test_catalog_probe_keeps_usb_discovery_off_loop(monkeypatch):
+    import threading
+
+    from physicalai.capture import DeviceInfo
+
+    loop_thread = threading.get_ident()
+    threads = []
+    runtime = Mock()
+    runtime.discover.side_effect = lambda **_kwargs: (
+        threads.append(threading.get_ident())
+        or [DeviceInfo(device_id="0", index=0, name="USB", driver="uvc", hardware_payload={"id": "usb"})]
+    )
+    monkeypatch.setattr("cameras._capture_probe.import_module", lambda _module: SimpleNamespace(UVCCamera=runtime))
+    repair = Mock(side_effect=lambda: threads.append(threading.get_ident()))
+    monkeypatch.setattr("utils.v4l2_frame_interval.fix_zero_frame_intervals", repair)
+    devices = await CameraCatalogRegistry().get_definition("usb_camera").probe.discover(only_usable=False)
+    assert devices[0].fingerprint == {"id": "usb"}
+    runtime.discover.assert_called_once_with(only_usable=False)
+    assert len(threads) == 2 and loop_thread not in threads
+
+
+async def test_basler_probe_preserves_existing_profile_choices():
+    from cameras.catalog import CameraFormat
+
+    probe = CameraCatalogRegistry().get_definition("basler").probe
+    assert await probe.query_formats({"serial": "test"}) == [
+        CameraFormat(640, 480, 30),
+        CameraFormat(768, 480, 30),
+        CameraFormat(1920, 1200, 30),
+    ]
 
 
 def test_unsupported_driver_lists_only_registered_builders():

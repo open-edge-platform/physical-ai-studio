@@ -1,0 +1,51 @@
+"""Studio catalog for Runtime's Basler camera."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+from pydantic import BaseModel, Field
+
+from cameras._capture_probe import CaptureProbe, serial_from_fingerprint
+from cameras.catalog import CameraCatalogDefinition, CatalogCamera, CatalogRegistry
+
+if TYPE_CHECKING:
+    from physicalai.capture import Camera
+
+
+class BaslerCameraPayload(BaseModel):
+    """Configuration for BaslerCapture."""
+
+    serial_number: str | None = Field(None, description="Camera serial number")
+    exposure: float | None = Field(None, ge=1, le=1000000, description="Exposure time in microseconds")
+    gain: float | None = Field(None, ge=0, le=40, description="Camera gain in decibels")
+    width: int | None = Field(None, ge=1, le=10000, description="Frame width in pixels")
+    height: int | None = Field(None, ge=1, le=10000, description="Frame height in pixels")
+    fps: int = Field(30, ge=1, le=1000, description="Frames per second")
+    is_mono: bool = Field(False, description="Camera outputs monochrome (grayscale) images")
+
+
+def build_camera(camera: CatalogCamera[BaslerCameraPayload]) -> Camera:
+    """Build an unconnected Basler camera using its discovered serial."""
+    from physicalai.capture import BaslerCamera
+
+    payload = camera.payload
+    return BaslerCamera(
+        serial_number=serial_from_fingerprint(camera.fingerprint),
+        width=payload.width,
+        height=payload.height,
+        fps=payload.fps,
+    )
+
+
+def register_physicalai_studio_plugin(registry: CatalogRegistry) -> None:
+    """Register Basler, preserving the legacy profile choices until Runtime can query them."""
+    registry.register_camera(
+        CameraCatalogDefinition(
+            type="basler",
+            display_name="Basler Camera",
+            camera_payload=BaslerCameraPayload,
+            camera_builder=build_camera,
+            probe=CaptureProbe("BaslerCamera", formats=((640, 480, 30), (768, 480, 30), (1920, 1200, 30))),
+        )
+    )

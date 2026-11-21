@@ -1,0 +1,44 @@
+"""Studio catalog for Runtime's UVC camera; registration does not load its SDK."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+from pydantic import BaseModel, Field
+
+from cameras._capture_probe import CaptureProbe
+from cameras.catalog import CameraCatalogDefinition, CatalogCamera, CatalogRegistry
+
+if TYPE_CHECKING:
+    from physicalai.capture import Camera
+
+
+class USBCameraPayload(BaseModel):
+    """Configuration for WebcamCaptureNokhwa."""
+
+    width: int = Field(..., ge=160, le=4096, description="Frame width in pixels")
+    height: int = Field(..., ge=120, le=2160, description="Frame height in pixels")
+    fps: int = Field(..., ge=1, le=120, description="Frames per second")
+    exposure: int | None = Field(None, ge=-13, le=-1, description="Manual exposure value (-13 to -1)")
+    gain: int | None = Field(None, ge=0, le=255, description="Camera gain (0-255)")
+
+
+def build_camera(camera: CatalogCamera[USBCameraPayload]) -> Camera:
+    """Build an unconnected UVC camera with the existing capture settings."""
+    from physicalai.capture import UVCCamera
+
+    payload = camera.payload
+    return UVCCamera(device=camera.fingerprint, width=payload.width, height=payload.height, fps=payload.fps)
+
+
+def register_physicalai_studio_plugin(registry: CatalogRegistry) -> None:
+    """Register the persisted USB camera type."""
+    registry.register_camera(
+        CameraCatalogDefinition(
+            type="usb_camera",
+            display_name="USB Camera",
+            camera_payload=USBCameraPayload,
+            camera_builder=build_camera,
+            probe=CaptureProbe("UVCCamera"),
+        )
+    )
