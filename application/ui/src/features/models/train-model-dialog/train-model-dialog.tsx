@@ -19,7 +19,7 @@ import { formatBytes } from './policies';
 import { DEFAULT_MODAL_GPU, SetupStep } from './setup-step';
 import { TrainingDeviceInfo } from './training-device-info';
 import { MIN_EPOCHS_FOR_SNAPFLOW, TrainingParameters } from './training-parameters';
-import { getEstimatedTrainingSteps, TRAINING_VAL_SPLIT } from './training-steps';
+import { getEstimatedTrainingSteps } from './training-steps';
 import { TrainingSummaryNote } from './training-summary-note';
 import { useExportBackends } from './use-export-backends';
 import { useFeatureMapping } from './use-feature-mapping';
@@ -64,7 +64,7 @@ const formatSummaryDevice = (target: string, device: SchemaDeviceInfo | null, mo
     return `${target} — ${device.type.toUpperCase()} ${device.index} — ${device.name}${memory}`;
 };
 
-export const TrainModelDialog = ({ close, defaultMaxEpochs = 5 }: TrainModelDialogProps) => {
+export const TrainModelDialog = ({ close, defaultMaxEpochs }: TrainModelDialogProps) => {
     const { devices: localDevices } = useTrainingDevices();
     const bestDevice = pickBestDevice(localDevices);
     const { data: remoteTrainers = [] } = $api.useQuery('get', '/api/remote-trainers');
@@ -153,12 +153,15 @@ export const TrainModelDialog = ({ close, defaultMaxEpochs = 5 }: TrainModelDial
         { params: { path: { dataset_id: selectedDataset?.toString() ?? '' } } },
         { enabled: selectedDataset !== null }
     );
-    const [maxEpochs, setMaxEpochs] = useState<number>(defaultMaxEpochs);
+    const [maxEpochs, setMaxEpochs] = useState<number>(defaultMaxEpochs ?? 5);
     const [batchSize, setBatchSize] = useState<number>(8);
     const [numWorkers, setNumWorkers] = useState<Key | null>('auto');
     const [autoScaleBatchSize, setAutoScaleBatchSize] = useState<boolean>(false);
     const [precision, setPrecision] = useState<Key | null>(bestDevice?.type === 'cuda' ? 'bf16-mixed' : '32-true');
+    // Once the user picks a precision, changing the training device must not reset it.
+    const [precisionTouched, setPrecisionTouched] = useState(false);
     const [compileModel, setCompileModel] = useState<boolean>(false);
+    const [valSplit, setValSplit] = useState(0.1);
     const [loraEnabled, setLoraEnabled] = useState<boolean>(false);
     const [loraRank, setLoraRank] = useState<number>(32);
     const [loraAlpha, setLoraAlpha] = useState<number | null>(null);
@@ -167,6 +170,7 @@ export const TrainModelDialog = ({ close, defaultMaxEpochs = 5 }: TrainModelDial
     const [snapflowEnabled, setSnapflowEnabled] = useState<boolean>(false);
     const [snapflowDistillEpochs, setSnapflowDistillEpochs] = useState<number>(DEFAULT_SNAPFLOW_DISTILL_EPOCHS);
     const [augmentImages, setAugmentImages] = useState<boolean>(false);
+    const [appliedPolicy, setAppliedPolicy] = useState<string | null>(null);
     const [selectedGpuKey, setSelectedGpuKey] = useState<Key | null>(null);
     // A Modal health check does not allocate or report GPUs; select one for the job.
     const [selectedModalGpu, setSelectedModalGpu] = useState<Key | null>(null);
@@ -187,9 +191,10 @@ export const TrainModelDialog = ({ close, defaultMaxEpochs = 5 }: TrainModelDial
                 : getEstimatedTrainingSteps(
                       selectedDatasetEpisodes.map(({ length }) => length),
                       batchSize,
-                      maxEpochs + (isSnapflowRequested ? snapflowDistillEpochs : 0)
+                      maxEpochs + (isSnapflowRequested ? snapflowDistillEpochs : 0),
+                      valSplit
                   ),
-        [selectedDatasetEpisodes, batchSize, maxEpochs, isSnapflowRequested, snapflowDistillEpochs]
+        [selectedDatasetEpisodes, batchSize, maxEpochs, isSnapflowRequested, snapflowDistillEpochs, valSplit]
     );
     const {
         health: remoteTrainerHealth,
@@ -239,9 +244,46 @@ export const TrainModelDialog = ({ close, defaultMaxEpochs = 5 }: TrainModelDial
 
     const deviceType = isModalTarget ? 'cuda' : activeDevice?.type;
 
+    const {
+        data: policyConfiguration,
+        isError: configurationFailed,
+        refetch: refetchConfiguration,
+    } = $api.useQuery('get', '/api/policies/{policy}/default-training-config', {
+        params: { path: { policy: selectedPolicy } },
+    });
+    const configurationReady = policyConfiguration !== undefined && appliedPolicy === selectedPolicy;
+
     useEffect(() => {
+        // A cached refetch must not reset edits. Each policy selection starts a new draft.
+        if (policyConfiguration === undefined || appliedPolicy === selectedPolicy) {
+            return;
+        }
+        const defaults = policyConfiguration.defaults;
+        setMaxEpochs(defaultMaxEpochs ?? defaults.max_epochs);
+        setBatchSize(defaults.batch_size);
+        setNumWorkers(String(defaults.num_workers));
+        setAutoScaleBatchSize(defaults.auto_scale_batch_size);
+        setPrecision(defaults.precision ?? (deviceType === 'cuda' ? 'bf16-mixed' : '32-true'));
+        setPrecisionTouched(defaults.precision !== null);
+        setCompileModel(defaults.compile_model);
+        setAugmentImages(defaults.augment_images);
+        setValSplit(defaults.validation.split);
+        setLoraEnabled(defaults.lora !== null);
+        setLoraRank(defaults.lora?.rank ?? 32);
+        setLoraAlpha(defaults.lora?.alpha ?? null);
+        setLoraDropout(defaults.lora?.dropout ?? 0.05);
+        setLoraUseDora(defaults.lora?.use_dora ?? false);
+        setSnapflowEnabled(defaults.snapflow !== null);
+        setSnapflowDistillEpochs(defaults.snapflow?.distill_epochs ?? DEFAULT_SNAPFLOW_DISTILL_EPOCHS);
+        setAppliedPolicy(selectedPolicy);
+    }, [policyConfiguration, appliedPolicy, selectedPolicy, defaultMaxEpochs, deviceType]);
+
+    useEffect(() => {
+        if (precisionTouched) {
+            return;
+        }
         setPrecision(deviceType === 'cuda' ? 'bf16-mixed' : '32-true');
-    }, [deviceType]);
+    }, [deviceType, precisionTouched]);
 
     // Cameras are mapped onto the policy's fixed camera slots; the mapping lives
     // here so the step can be left and re-entered without losing it.
@@ -273,6 +315,7 @@ export const TrainModelDialog = ({ close, defaultMaxEpochs = 5 }: TrainModelDial
     const isSetupIncomplete =
         !selectedDataset ||
         !selectedPolicy ||
+        !configurationReady ||
         policiesUnavailable ||
         isLoadingPolicies ||
         !availablePolicies.some((policy) => policy.id === selectedPolicy) ||
@@ -319,7 +362,7 @@ export const TrainModelDialog = ({ close, defaultMaxEpochs = 5 }: TrainModelDial
 
         const dataset_id = selectedDataset?.toString();
 
-        if (!name.trim() || !dataset_id || !selectedPolicy || selectedTarget === null) {
+        if (!name.trim() || !dataset_id || !selectedPolicy || selectedTarget === null || !configurationReady) {
             return;
         }
 
@@ -398,7 +441,7 @@ export const TrainModelDialog = ({ close, defaultMaxEpochs = 5 }: TrainModelDial
                 snapflow_enabled: isSnapflowRequested,
                 snapflow_distill_epochs: snapflowDistillEpochs,
                 augment_images: augmentImages,
-                val_split: TRAINING_VAL_SPLIT,
+                val_split: valSplit,
                 ...(submissionDevice ? { device: { type: submissionDevice.type, index: submissionDevice.index } } : {}),
             } as const;
 
@@ -468,6 +511,20 @@ export const TrainModelDialog = ({ close, defaultMaxEpochs = 5 }: TrainModelDial
                     )}
 
                     {submitError !== null && <InlineAlert variant='error'>{submitError}</InlineAlert>}
+                    {!configurationReady && (
+                        <InlineAlert variant={configurationFailed ? 'error' : 'info'}>
+                            {configurationFailed ? (
+                                <>
+                                    Could not load this policy&apos;s training defaults.{' '}
+                                    <Button variant='secondary' onPress={() => void refetchConfiguration()}>
+                                        Retry
+                                    </Button>
+                                </>
+                            ) : (
+                                'Loading policy training defaults…'
+                            )}
+                        </InlineAlert>
+                    )}
 
                     <View minHeight='size-3600'>
                         {activeStep === 'setup' && (
@@ -492,7 +549,12 @@ export const TrainModelDialog = ({ close, defaultMaxEpochs = 5 }: TrainModelDial
                                 availablePolicies={availablePolicies}
                                 policiesUnavailable={policiesUnavailable}
                                 isLoadingPolicies={isLoadingPolicies}
-                                onSelectedPolicyChange={setSelectedPolicy}
+                                onSelectedPolicyChange={(policy) => {
+                                    if (policy !== selectedPolicy) {
+                                        setAppliedPolicy(null);
+                                        setSelectedPolicy(policy);
+                                    }
+                                }}
                                 isModalTarget={isModalTarget}
                                 policyAccessBackend={targetConnectionMode ?? 'local'}
                                 modalGpu={modalGpu}
@@ -507,6 +569,7 @@ export const TrainModelDialog = ({ close, defaultMaxEpochs = 5 }: TrainModelDial
 
                         {activeStep === 'training-parameters' && (
                             <TrainingParameters
+                                help={policyConfiguration?.help}
                                 maxEpochs={maxEpochs}
                                 onMaxEpochsChange={setMaxEpochs}
                                 batchSize={batchSize}
@@ -517,13 +580,17 @@ export const TrainModelDialog = ({ close, defaultMaxEpochs = 5 }: TrainModelDial
                                 autoScaleBatchSize={autoScaleBatchSize}
                                 onAutoScaleBatchSizeChange={setAutoScaleBatchSize}
                                 precision={precision}
-                                onPrecisionChange={setPrecision}
+                                onPrecisionChange={(value) => {
+                                    setPrecisionTouched(true);
+                                    setPrecision(value);
+                                }}
                                 compileModel={compileModel}
                                 onCompileModelChange={setCompileModel}
                                 augmentImages={augmentImages}
                                 onAugmentImagesChange={setAugmentImages}
                                 isAutoScaleBatchDisabled={deviceType !== 'cuda'}
                                 deviceType={deviceType}
+                                recommendedPrecision={policyConfiguration?.defaults.precision}
                                 isLoraSupported={isLoraSupported}
                                 loraEnabled={loraEnabled}
                                 onLoraEnabledChange={setLoraEnabled}
