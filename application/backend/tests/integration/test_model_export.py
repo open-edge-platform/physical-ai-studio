@@ -320,6 +320,10 @@ async def test_incomplete_training_exports_can_be_retried(exports, contents):
     elif contents == "missing_artifact":
         (exports.target / "manifest.json").write_text(json.dumps({"model": {"artifacts": {"torch": "model.pt"}}}))
     assert ModelExportAction(backend="torch") in ModelService.get_export_actions(exports.source)
+    detail = (await exports.client.get(f"/api/models/{exports.source.id}")).json()
+    assert "torch" not in detail["model"]["available_backends"]
+    assert "torch" in {item["type"] for item in detail["exports"]}
+    assert "torch" in {item["backend"] for item in detail["available_actions"]}
     job = await submit(exports)
     await worker(job).run_loop()
     assert ExportPackage(exports.target, "torch").info.job_id == job.id
@@ -467,6 +471,9 @@ async def test_failed_publication_recovery_cleans_staging_and_allows_retry(expor
     assert not staging.exists()
     assert not (staging.parent / "quarantine").exists()
     assert outside.read_bytes() == b"outside weights"
+    detail = (await exports.client.get(f"/api/models/{exports.source.id}")).json()
+    assert "torch" in {item["type"] for item in detail["exports"]}
+    assert "torch" not in detail["model"]["available_backends"]
     (exports.target / "partial.pt").unlink()
     retry = await submit(exports)
     start = MagicMock()
