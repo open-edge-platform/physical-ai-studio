@@ -419,6 +419,22 @@ async def test_model_deletion_and_export_submission_are_serialized(exports, monk
     assert exports.root.exists() == (winner == "export")
 
 
+async def test_model_deletion_waits_for_committed_export_publication(exports, monkeypatch):
+    job = await submit(exports)
+    with monkeypatch.context() as patcher:
+        patcher.setattr(ModelExportService, "publish", MagicMock(side_effect=RuntimeError("exited")))
+        await worker(job).run_loop()
+    assert (await exports.client.delete(f"/api/models/{exports.source.id}")).status_code == 409
+    assert exports.root.exists()
+    async with exports.sessions() as session:
+        service = JobService(session)
+        completed = await service.get_job_by_id(job.id)
+        assert completed.status == JobStatus.COMPLETED
+        await get_job_handler(job.type).recover(completed, service)
+    assert (await exports.client.delete(f"/api/models/{exports.source.id}")).status_code == 200
+    assert not exports.root.exists()
+
+
 @pytest.mark.parametrize("phase", ["startup", "reap"])
 async def test_failed_publication_recovery_cleans_staging_and_allows_retry(exports, monkeypatch, tmp_path, phase):
     job = await submit(exports)
