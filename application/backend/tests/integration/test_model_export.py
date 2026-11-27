@@ -15,6 +15,7 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.sql.dml import Update
 
+from core.scheduler import Scheduler
 from db.engine import get_async_db_session
 from db.schema import Base, ProjectDB
 from exceptions import DuplicateJobException
@@ -416,3 +417,46 @@ async def test_model_deletion_and_export_submission_are_serialized(exports, monk
         results = await asyncio.wait_for(asyncio.gather(first, *([second] if second else [])), 5)
     assert [result.status_code for result in results] == ([200, 404] if winner == "delete" else [202, 409])
     assert exports.root.exists() == (winner == "export")
+
+
+@pytest.mark.parametrize("phase", ["startup", "reap"])
+async def test_failed_publication_recovery_cleans_staging_and_allows_retry(exports, monkeypatch, tmp_path, phase):
+    job = await submit(exports)
+    with monkeypatch.context() as patcher:
+        patcher.setattr(ModelExportService, "publish", MagicMock(side_effect=RuntimeError("exited")))
+        await worker(job).run_loop()
+    exports.target.mkdir()
+    outside = tmp_path / "outside.pt"
+    outside.write_bytes(b"outside weights")
+    (exports.target / "partial.pt").symlink_to(outside)
+    monkeypatch.setattr("core.scheduler.get_async_db_session_ctx", exports.sessions)
+    monkeypatch.setattr("core.scheduler.mp.Queue", MagicMock())
+    scheduler = Scheduler()
+    if phase == "reap":
+        process = MagicMock()
+        process.pid = None
+        process.is_alive.return_value = False
+        scheduler.processes["local"] = (process, job)
+        await scheduler._reap_processes()
+    else:
+        await scheduler._recover_jobs()
+    assert not scheduler.processes
+    async with exports.sessions() as session:
+        service = JobService(session)
+        failed = await service.get_job_by_id(job.id)
+        assert failed.status == JobStatus.FAILED
+        assert "publication failed" in failed.message
+        assert not get_job_handler(job.type).needs_exit_recovery(job, failed)
+    staging = ModelExportService.staging(job.id)
+    assert not staging.exists()
+    assert not (staging.parent / "quarantine").exists()
+    assert outside.read_bytes() == b"outside weights"
+    (exports.target / "partial.pt").unlink()
+    retry = await submit(exports)
+    start = MagicMock()
+    monkeypatch.setattr(scheduler, "_start_job", start)
+    await scheduler._schedule_jobs()
+    assert start.call_args.args[0] == "local"
+    assert start.call_args.args[1].id == retry.id
+    await worker(retry).run_loop()
+    assert ExportPackage(exports.target, "torch").info.job_id == retry.id

@@ -464,6 +464,49 @@ async def test_reap_notifies_clients_if_optimization_exits_after_publication(sch
 
 
 @pytest.mark.anyio
+async def test_recovery_failure_does_not_block_other_recovery_or_scheduling(scheduler, services):
+    broken, healthy = _optimization_job(), _import_job()
+    broken.status = JobStatus.COMPLETED
+    services[0].get_job_list.side_effect = [[healthy], [broken]]
+    services[0].get_pending_jobs.return_value = [_training_job()]
+    handler = get_job_handler(broken.type)
+    with (
+        patch.object(handler, "needs_exit_recovery", return_value=True),
+        patch.object(handler, "recover", AsyncMock(side_effect=ValueError("unsafe package"))),
+        patch.object(scheduler, "_start_job") as start,
+    ):
+        await scheduler._recover_jobs()
+        await scheduler._schedule_jobs()
+    services[0].update_job_status.assert_awaited_once_with(
+        healthy.id, JobStatus.FAILED, message="Dataset import worker stopped before completing the job"
+    )
+    start.assert_called_once()
+
+
+@pytest.mark.anyio
+async def test_reap_failure_does_not_block_other_processes_or_scheduling(scheduler, services):
+    broken, healthy = _optimization_job(), _training_job(trainer_id=uuid4())
+    broken.status = healthy.status = JobStatus.COMPLETED
+    first, second = MagicMock(), MagicMock()
+    first.is_alive.return_value = second.is_alive.return_value = False
+    scheduler.processes = {"local": (first, broken), "remote:test": (second, healthy)}
+    services[0].get_jobs_by_ids.side_effect = [[broken], [healthy]]
+    services[0].get_pending_jobs.return_value = [_import_job()]
+    services[0].get_pending_jobs.return_value[0].status = JobStatus.PENDING
+    handler = get_job_handler(broken.type)
+    with (
+        patch.object(handler, "needs_exit_recovery", return_value=True),
+        patch.object(handler, "recover", AsyncMock(side_effect=ValueError("unsafe package"))),
+        patch.object(scheduler, "_start_job") as start,
+    ):
+        await scheduler._reap_processes()
+        await scheduler._schedule_jobs()
+    assert set(scheduler.processes) == {"local"}
+    second.close.assert_called_once()
+    start.assert_called_once()
+
+
+@pytest.mark.anyio
 async def test_startup_recovers_committed_optimization_publications(scheduler, services):
     job = _optimization_job()
     job.status = JobStatus.COMPLETED

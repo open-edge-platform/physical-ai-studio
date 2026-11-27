@@ -8,6 +8,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING
 
+from loguru import logger
 from sqlalchemy import func, or_
 
 from core.security import require_aws_feature_active
@@ -271,7 +272,14 @@ class ModelExportJobHandler(JobHandler):
             except ResourceNotFoundError:
                 await ModelExportService(service.session).cleanup(job)
             else:
-                ModelExportService.publish(model, job.id, job.payload.backend)
+                try:
+                    ModelExportService.publish(model, job.id, job.payload.backend)
+                except (OSError, ValueError, KeyError, TypeError) as exc:
+                    logger.exception("Publication failed for export job {}", job.id)
+                    await ModelExportService(service.session).cleanup(job)
+                    return await service.update_job_status(
+                        job.id, JobStatus.FAILED, message=f"Model export publication failed: {exc}"
+                    )
             return job
         await ModelExportService(service.session).cleanup(job)
         return await super().recover(job, service)
