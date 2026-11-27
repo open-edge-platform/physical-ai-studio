@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, computed_field
 
 from schemas.base import BaseIDModel, Field, UTCDatetime
 from schemas.job import ExportBackend
+from schemas.model_export import ExportPackage
 
 LORA_PROPERTY = "lora_enabled"
 DORA_PROPERTY = "lora_use_dora"
@@ -39,8 +40,7 @@ class Model(BaseIDModel):
             if not backend_dir.is_dir():
                 continue
 
-            # Backend exports folder may be empty if export failed
-            if not any(backend_dir.iterdir()):
+            if not ExportPackage(backend_dir, backend_dir.name).is_complete:
                 continue
 
             backends.append(backend_dir.name)
@@ -184,13 +184,14 @@ class BackendExportDetail(BaseModel):
 
     @classmethod
     def from_backend_dir(cls, backend_dir: Path) -> "BackendExportDetail | None":
-        if not backend_dir.is_dir():
+        if not backend_dir.is_dir() or backend_dir.is_symlink():
             return None
 
-        files = [f for f in backend_dir.rglob("*") if f.is_file()]
-
-        if len(files) == 0:
-            return None
+        # Keep incomplete directories visible, without following unsafe output paths.
+        try:
+            files = ExportPackage(backend_dir, backend_dir.name).files
+        except (OSError, ValueError):
+            files = ()
 
         total_size = sum(f.stat().st_size for f in files)
         exported_at = datetime.fromtimestamp(backend_dir.stat().st_mtime, tz=UTC)
@@ -200,7 +201,7 @@ class BackendExportDetail(BaseModel):
             size_bytes=total_size,
             file_count=len(files),
             exported_at=exported_at,
-            io_spec=BackendIOSpec.from_backend_dir(backend_dir),
+            io_spec=BackendIOSpec.from_backend_dir(backend_dir) if files else None,
         )
 
 

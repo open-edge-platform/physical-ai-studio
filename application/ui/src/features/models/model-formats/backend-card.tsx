@@ -100,7 +100,7 @@ interface BackendCardProps {
 
 export const BackendCard = ({ modelDetail, backendType, model, children, isExporting = false }: BackendCardProps) => {
     const exportDetail = modelDetail.exports.find(({ type }) => type === backendType);
-    const isAvailable = exportDetail !== undefined;
+    const isAvailable = modelDetail.model.available_backends.includes(backendType);
     const backend = INFERENCE_BACKENDS[backendType];
     const downloadUrl = fetchClient.PATH('/api/models/{model_id}/exports/{backend}/download', {
         params: { path: { model_id: model.id!, backend: backendType } },
@@ -142,7 +142,7 @@ export const BackendCard = ({ modelDetail, backendType, model, children, isExpor
                         <Flex gap='size-200' wrap='wrap' alignItems='end' marginTop='size-100' width='100%'>
                             <Flex gap='size-400' flexShrink={0}>
                                 <ModelFormatSize exportDetail={exportDetail} />
-                                <ModelPrecision exportDetail={exportDetail} />
+                                <ModelPrecision exportDetail={isAvailable ? exportDetail : undefined} />
                             </Flex>
                             {isAvailable && (
                                 <View marginStart='auto' maxWidth='100%' flexShrink={0}>

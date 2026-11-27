@@ -87,7 +87,7 @@ const ModelFormatsContents = ({ model }: { model: SchemaModel }) => {
                 }}
             >
                 {backends.map((backendType) => {
-                    const isAvailable = modelDetail.exports.some(({ type }) => type === backendType);
+                    const isAvailable = modelDetail.model.available_backends.includes(backendType);
                     const job =
                         modelJobs.find(
                             ({ payload, status }) =>

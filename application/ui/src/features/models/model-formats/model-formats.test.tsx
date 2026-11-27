@@ -310,6 +310,48 @@ describe('ModelFormats', () => {
         expect(card).toHaveAttribute('aria-busy', 'false');
     });
 
+    it.each(['torch', 'openvino'] as const)('keeps a partial %s export visible and retryable', async (backend) => {
+        const label = backend === 'torch' ? 'PyTorch' : 'OpenVINO';
+        const submitted = rs.fn();
+        let jobs: SchemaModelExportJob[] = [];
+        server.use(
+            http.get('/api/jobs', () => HttpResponse.json(jobs)),
+            http.get('/api/models/{model_id}', () =>
+                HttpResponse.json(
+                    getMockedModelDetail({
+                        model: getMockedModel({ available_backends: ['onnx'] }),
+                        exports: [
+                            getMockedBackendExportDetail({ type: backend, size_bytes: 0, file_count: 0 }),
+                            getMockedBackendExportDetail({ type: 'onnx' }),
+                        ],
+                        available_actions: [{ backend, operation: 'export' }],
+                    })
+                )
+            ),
+            http.post('/api/models/{model_id}/exports/{backend}', ({ params }) => {
+                submitted(params.backend);
+                jobs = [
+                    getMockedModelExportJob({
+                        payload: { model_id: 'model-1', backend, operation: 'export', cancellation_requested: false },
+                    }),
+                ];
+                return HttpResponse.json(jobs[0], { status: 202 });
+            })
+        );
+        render(<ModelFormats model={model} />);
+        const card = await screen.findByRole('region', { name: `${label} model format` });
+        expect(within(card).getByRole('status')).toHaveTextContent('Export failed');
+        expect(within(card).getByText('Size')).toBeInTheDocument();
+        expect(within(card).queryByRole('button', { name: /Download/ })).not.toBeInTheDocument();
+        expect(within(card).queryByRole('button', { name: /runtime export/ })).not.toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Download ONNX export' })).toBeEnabled();
+        await waitFor(() => expect(within(card).getByRole('button', { name: 'Retry export' })).toBeEnabled());
+        await userEvent.setup().click(within(card).getByRole('button', { name: 'Retry export' }));
+        expect(await within(card).findByText('Export queued')).toBeInTheDocument();
+        expect(card).toHaveAttribute('aria-busy', 'true');
+        expect(submitted).toHaveBeenCalledWith(backend);
+    });
+
     it('keeps existing model formats usable while another backend exports', async () => {
         server.use(
             http.get('/api/models/{model_id}', () =>

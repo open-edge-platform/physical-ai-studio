@@ -11,7 +11,7 @@ export const getMockedBackendExportDetail = (
 export const getMockedModelDetail = (
     overrides: Partial<SchemaModelDetailResponse> = {}
 ): SchemaModelDetailResponse => ({
-    model: getMockedModel(),
+    model: getMockedModel({ available_backends: overrides.exports?.map(({ type }) => type) ?? [] }),
     exports: [],
     available_actions: [
         { backend: 'torch', operation: 'export' },
