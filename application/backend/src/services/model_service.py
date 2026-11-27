@@ -38,18 +38,18 @@ class ModelService:
         return await self.repo.update(model, update)
 
     async def delete_model(self, model: Model) -> None:
+        from services.model_export_service import ModelExportService
+
         # Reserve the same database write lock as export submission until the model row is deleted.
         await self.session.execute(update(ModelDB).where(ModelDB.id == str(model.id)).values(id=ModelDB.id))
-        active = await self.session.scalar(
-            select(JobDB.id)
-            .where(
+        jobs = await self.session.execute(
+            select(JobDB.id, JobDB.status).where(
                 JobDB.type == "model_export",
-                JobDB.status.in_(("pending", "running")),
+                JobDB.status.in_(("pending", "running", "completed")),
                 func.json_extract(JobDB.payload, "$.model_id") == str(model.id),
             )
-            .limit(1)
         )
-        if active is not None:
+        if any(status != "completed" or ModelExportService.staging(UUID(job_id)).exists() for job_id, status in jobs):
             await self.session.rollback()
             raise ResourceInUseError(ResourceType.MODEL, str(model.id))
         snapshot_repo = SnapshotRepository(self.session)
