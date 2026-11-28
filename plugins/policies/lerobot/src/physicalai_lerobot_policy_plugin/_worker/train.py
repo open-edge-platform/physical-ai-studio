@@ -9,6 +9,7 @@ import importlib.metadata
 import json
 import math
 import os
+import re
 import select
 import sys
 import threading
@@ -26,10 +27,8 @@ if TYPE_CHECKING:
 _PROTOCOL_VERSION = 1
 _PROTOCOL_PREFIX = bytes([30]) + b"physicalai-worker "
 _NON_METRIC_FIELDS = frozenset({"steps", "samples", "episodes", "epochs"})
-# Mirrors policy_support.SUPPORTED_POLICY_TYPES; kept inline because workers run without the plugin installed.
-_SUPPORTED_POLICY_TYPES = frozenset({"act", "diffusion", "pi05", "smolvla"})
-# LeRobot trains `reward_model` instead of `policy` when one is set. None is supported yet:
-# reward_classifier, robometer and topreward load remote code without a pinned revision.
+_POLICY_NAME_RE = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
+# LeRobot trains `reward_model` instead of `policy` when one is set; this engine trains policies only.
 _SUPPORTED_REWARD_MODEL_TYPES: frozenset[str] = frozenset()
 # Set by LeRobotEngine.cli(): run lerobot-train with inherited streams instead of the host protocol.
 _NATIVE_CLI_VARIABLE = "PHYSICALAI_LEROBOT_NATIVE_CLI"
@@ -125,9 +124,8 @@ def _require_supported_training(config: TrainPipelineConfig) -> None:
             raise ValueError(msg)
         return
     policy_type = getattr(getattr(config, "policy", None), "type", None)
-    if not isinstance(policy_type, str) or policy_type not in _SUPPORTED_POLICY_TYPES:
-        supported = ", ".join(sorted(_SUPPORTED_POLICY_TYPES))
-        msg = f"LeRobot policy {policy_type!r} is not supported; supported policies: {supported}."
+    if not isinstance(policy_type, str) or _POLICY_NAME_RE.fullmatch(policy_type.strip()) is None:
+        msg = f"LeRobot policy type must match [a-zA-Z0-9_-]{{1,64}}, got {policy_type!r}."
         raise ValueError(msg)
 
 

@@ -14,7 +14,8 @@ from packaging.version import Version
 
 pytest.importorskip("physicalai_lerobot_policy_plugin", reason="needs the lerobot extra: uv sync --extra lerobot")
 
-from physicalai.engine import Engine, Run, TrainHooks, WorkerEnv
+from physicalai import isolate
+from physicalai.engine import Engine, Run, TrainHooks, WorkerEnv, prune_prepared
 from physicalai_lerobot_policy_plugin import engine as lerobot_engine_module
 from physicalai_lerobot_policy_plugin.engine import LeRobotEngine, settings_to_flags
 
@@ -34,7 +35,8 @@ def test_lerobot_schema_and_policy_catalog_come_from_native_config_types() -> No
 
     assert "act" in policies
     assert "diffusion" in policies
-    assert "groot" not in policies
+    assert "groot" in policies
+    assert "xvla" in policies
     assert schema["title"] == "TrainPipelineConfig"
     assert schema["properties"]["policy"]["title"] == "ACTConfig"
 
@@ -404,19 +406,15 @@ def _capture_cli_environment(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return selected
 
 
-@pytest.mark.parametrize(
-    ("policy_type", "environment"),
-    [("smolvla", "smolvla"), ("pi05", "pi"), ("act", "default")],
-)
-def test_lerobot_cli_trains_each_policy_family_in_its_own_environment(
+@pytest.mark.parametrize("policy_type", ["smolvla", "pi05", "act", "groot", "xvla", "molmoact2"])
+def test_lerobot_cli_trains_all_policies_in_the_unified_environment(
     monkeypatch: pytest.MonkeyPatch,
     policy_type: str,
-    environment: str,
 ) -> None:
     selected = _capture_cli_environment(monkeypatch)
 
     assert LeRobotEngine.cli([f"--policy.type={policy_type}", "--policy.device=cpu"]) == 0
-    assert selected == [environment]
+    assert selected == ["default"]
 
 
 def test_lerobot_cli_reads_the_policy_type_of_a_local_checkpoint_and_train_config(
@@ -433,7 +431,7 @@ def test_lerobot_cli_reads_the_policy_type_of_a_local_checkpoint_and_train_confi
     assert LeRobotEngine.cli(["--policy.path", str(checkpoint)]) == 0
     assert LeRobotEngine.cli([f"--config_path={train_config}"]) == 0
     assert LeRobotEngine.cli([f"--policy.path={checkpoint}", "--policy.type=act"]) == 0
-    assert selected == ["pi", "smolvla", "pi"]
+    assert selected == ["default", "default", "default"]
 
 
 def test_lerobot_cli_reads_the_policy_type_of_a_hub_checkpoint(
@@ -455,7 +453,7 @@ def test_lerobot_cli_reads_the_policy_type_of_a_hub_checkpoint(
 
     assert LeRobotEngine.cli(["--policy.path=lerobot/smolvla_base", "--policy.device=cpu"]) == 0
     assert downloads == [("lerobot/smolvla_base", "config.json")]
-    assert selected == ["smolvla"]
+    assert selected == ["default"]
 
 
 def test_lerobot_cli_rejects_a_hub_checkpoint_whose_type_it_cannot_read(
@@ -512,12 +510,12 @@ def test_lerobot_train_and_run_select_the_policys_environment(
     LeRobotEngine.run({"policy": {"type": "smolvla"}}, dataset=tmp_path, output_dir=tmp_path, device="cpu")
     LeRobotEngine.run({"policy": {"type": "act"}}, dataset=tmp_path, output_dir=tmp_path, device="cpu")
 
-    assert versions == ["pi"]
-    assert selected == ["pi", "smolvla", "default"]
+    assert versions == ["default"]
+    assert selected == ["default", "default", "default"]
 
 
-def test_lerobot_engine_lists_each_family_environment_once() -> None:
-    assert [env.name for env in LeRobotEngine.environments()] == ["default", "smolvla", "pi", "molmoact2", "export"]
+def test_lerobot_engine_lists_unified_default_and_export_environments() -> None:
+    assert [env.name for env in LeRobotEngine.environments()] == ["default", "export"]
 
 
 def test_lerobot_cli_with_an_interpreter_skips_managed_environment_checks(
@@ -567,21 +565,24 @@ def test_lerobot_run_reads_policy_and_device_from_nested_or_dotted_settings(
 
     LeRobotEngine.run(settings, dataset=tmp_path, output_dir=tmp_path, device="auto")
 
-    assert selected == [("smolvla", "cpu")]
+    assert selected == [("default", "cpu")]
 
 
-@pytest.mark.parametrize("policy_type", ["pi0", "pi0_fast", "molmoact2", "groot", "wall_x"])
-def test_lerobot_rejects_unsupported_policies_before_starting_a_worker(
+@pytest.mark.parametrize("policy_type", ["pi0", "pi0_fast", "molmoact2", "groot", "wall_x", "xvla"])
+def test_lerobot_unlocks_all_registered_policies(
     monkeypatch: pytest.MonkeyPatch,
     policy_type: str,
     tmp_path: Path,
 ) -> None:
     selected = _capture_cli_environment(monkeypatch)
+    worker_envs: list[str] = []
 
-    def unexpected(*_args: object, **_kwargs: object) -> Run:
-        pytest.fail("An unsupported policy must not start a worker.")
+    def fake_run_worker(env: WorkerEnv, *_args: object, **_kwargs: object) -> Run:
+        worker_envs.append(env.name)
+        return Run(framework="lerobot", output_dir=tmp_path, checkpoint=None)
 
-    monkeypatch.setattr(lerobot_engine_module, "run_worker", unexpected)
+    monkeypatch.setattr(lerobot_engine_module, "run_worker", fake_run_worker)
+    monkeypatch.setattr(lerobot_engine_module, "_host_lerobot_version", lambda _env: Version("0.7.0"))
 
     class _Policy:
         type = policy_type
@@ -591,17 +592,14 @@ def test_lerobot_rejects_unsupported_policies_before_starting_a_worker(
         policy = _Policy()
 
         def save_pretrained(self, directory: Path) -> None:
-            pytest.fail("An unsupported policy must not be serialized.")
+            (directory / "train_config.json").write_text("{}", encoding="utf-8")
 
-    match = f"LeRobot policy '{policy_type}' is not supported"
-    with pytest.raises(ValueError, match=match):
-        LeRobotEngine.cli([f"--policy.type={policy_type}", "--policy.device=cpu"])
-    with pytest.raises(ValueError, match=match):
-        LeRobotEngine().train(_Config())  # type: ignore[arg-type]
-    with pytest.raises(ValueError, match=match):
-        LeRobotEngine.run({"policy": {"type": policy_type}}, dataset=tmp_path, output_dir=tmp_path, device="cpu")
-    assert selected == []
-    assert policy_type not in LeRobotEngine.policies()
+    assert LeRobotEngine.cli([f"--policy.type={policy_type}", "--policy.device=cpu"]) == 0
+    LeRobotEngine().train(_Config())  # type: ignore[arg-type]
+    LeRobotEngine.run({"policy": {"type": policy_type}}, dataset=tmp_path, output_dir=tmp_path, device="cpu")
+    assert selected == ["default"]
+    assert worker_envs == ["default", "default"]
+    assert policy_type in LeRobotEngine.policies()
 
 
 def test_lerobot_help_needs_no_policy_type(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -611,26 +609,26 @@ def test_lerobot_help_needs_no_policy_type(monkeypatch: pytest.MonkeyPatch) -> N
     assert selected == ["default"]
 
 
-def test_lerobot_rejects_policy_path_and_help_allowlist_bypasses(
+def test_lerobot_rejects_invalid_policy_identifiers_before_starting_a_worker(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
     selected = _capture_cli_environment(monkeypatch)
-    groot = tmp_path / "groot"
-    groot.mkdir()
-    (groot / "config.json").write_text('{"type": "groot"}', encoding="utf-8")
+    invalid = tmp_path / "bad_policy"
+    invalid.mkdir()
+    (invalid / "config.json").write_text('{"type": "../escape"}', encoding="utf-8")
 
-    with pytest.raises(ValueError, match="LeRobot policy 'groot' is not supported"):
-        LeRobotEngine.cli(["--policy.type=act", f"--policy.path={groot}", "--policy.device=cpu"])
-    with pytest.raises(ValueError, match="LeRobot policy 'groot' is not supported"):
+    with pytest.raises(ValueError, match="must match"):
+        LeRobotEngine.cli(["--policy.type=act", f"--policy.path={invalid}", "--policy.device=cpu"])
+    with pytest.raises(ValueError, match="must match"):
         LeRobotEngine.run(
-            {"policy": {"type": "act", "path": str(groot)}},
+            {"policy": {"type": "act", "path": str(invalid)}},
             dataset=tmp_path,
             output_dir=tmp_path,
             device="cpu",
         )
-    with pytest.raises(ValueError, match="LeRobot policy 'groot' is not supported"):
-        LeRobotEngine.cli(["--job_name", "--help", "--policy.type=groot"])
+    with pytest.raises(ValueError, match="must match"):
+        LeRobotEngine.cli(["--job_name", "--help", "--policy.type=../escape"])
     assert selected == []
 
 
@@ -684,7 +682,55 @@ def test_lerobot_rejects_reward_model_training_before_starting_a_worker(
     assert worker_environments == ["default"]
 
 
-def test_unsupported_families_keep_their_declared_environments() -> None:
-    """Environments stay declared for families that are not supported yet."""
-    assert LeRobotEngine.environment_for_policy("pi0").name == "pi"
-    assert LeRobotEngine.environment_for_policy("molmoact2").name == "molmoact2"
+def test_all_policies_resolve_to_unified_default_environment() -> None:
+    """All LeRobot 0.7 policies share the single unified default training environment."""
+    assert LeRobotEngine.environment_for_policy("pi0").name == "default"
+    assert LeRobotEngine.environment_for_policy("molmoact2").name == "default"
+    assert LeRobotEngine.environment_for_policy("groot").name == "default"
+
+
+def test_prune_removes_retired_per_family_environments_and_keeps_unified_default_and_export(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Pruning via isolate labels cleans up retired smolvla/pi/molmoact2 caches and keeps current envs."""
+    default_env = LeRobotEngine.environment()
+    export_env = LeRobotEngine.environment("openvino")
+
+    def entry(index: int, labels: dict[str, str]) -> isolate.PreparedEnvironment:
+        return isolate.PreparedEnvironment(
+            path=tmp_path / (str(index) * 64),
+            key=str(index) * 64,
+            profile=isolate.SyncProfile(),
+            labels=labels,
+        )
+
+    def labels_for(name: str, key: str, accelerator: str = "cpu") -> dict[str, str]:
+        return {
+            "engine.framework": "lerobot",
+            "engine.name": name,
+            "engine.accelerator": accelerator,
+            "engine.key": key,
+            "engine.distribution": default_env.distribution,
+        }
+
+    current_default = entry(1, labels_for("default", default_env.key(), accelerator="cuda"))
+    current_export = entry(2, labels_for("export", export_env.key(), accelerator="cpu"))
+    retired_smolvla = entry(3, labels_for("smolvla", "a" * 64, accelerator="cuda"))
+    retired_pi = entry(4, labels_for("pi", "b" * 64, accelerator="cuda"))
+    stale_default = entry(5, labels_for("default", "c" * 64, accelerator="cuda"))
+    runtime_only = entry(6, {})
+
+    removed: list[isolate.PreparedEnvironment] = []
+    monkeypatch.setattr(
+        isolate,
+        "list_prepared",
+        lambda: [current_default, current_export, retired_smolvla, retired_pi, stale_default, runtime_only],
+    )
+    monkeypatch.setattr(isolate, "remove_prepared", removed.append)
+
+    pruned = prune_prepared(LeRobotEngine.environments())
+
+    expected = sorted([retired_smolvla.path, retired_pi.path, stale_default.path])
+    assert pruned == expected
+    assert sorted(item.path for item in removed) == expected

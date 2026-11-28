@@ -41,7 +41,6 @@ from .environments import (
     training_worker_env,
 )
 from .policy_support import (
-    SUPPORTED_POLICY_TYPES,
     require_exportable_policy,
     require_supported_policy,
     validate_export_processor_configs,
@@ -94,32 +93,20 @@ class LeRobotExportOptions:
 
 
 _DEFAULT_ENV = training_worker_env()
-_SMOLVLA_ENV = training_worker_env("smolvla")
-_PI_ENV = training_worker_env("pi")
-_MOLMOACT2_ENV = training_worker_env("molmoact2")
-
 _EXPORT_ENV = export_worker_env()
 
 
 class LeRobotEngine(TrainingEngine):
     """Run LeRobot's own trainer and exporter in version-locked worker environments.
 
-    Policy families with their own training dependencies (``smolvla``, the ``pi`` family
-    and ``molmoact2``) train in their own environment built from ``envs/default/``; all
-    policies share one unified ``envs/export/`` environment for export.
+    LeRobot 0.7 unifies all compatible policy extras under one dependency pin set, so
+    every policy shares one locked ``envs/default/`` environment for training and one
+    unified ``envs/export/`` environment for export.
     """
 
     framework: ClassVar[str] = "lerobot"
     env: ClassVar[WorkerEnv] = _DEFAULT_ENV
-    policy_envs: ClassVar[Mapping[str, WorkerEnv]] = MappingProxyType(
-        {
-            "smolvla": _SMOLVLA_ENV,
-            "pi0": _PI_ENV,
-            "pi05": _PI_ENV,
-            "pi0_fast": _PI_ENV,
-            "molmoact2": _MOLMOACT2_ENV,
-        },
-    )
+    policy_envs: ClassVar[Mapping[str, WorkerEnv]] = MappingProxyType({})
     stock_export_formats: ClassVar[tuple[str, ...]] = ("native",)
     enablements: ClassVar[tuple[Enablement, ...]] = (
         Enablement(
@@ -431,7 +418,7 @@ class LeRobotEngine(TrainingEngine):
 
         choices = PreTrainedConfig.get_known_choices()
         names = choices.keys() if isinstance(choices, Mapping) else choices
-        return sorted(policy for policy in names if isinstance(policy, str) and policy in SUPPORTED_POLICY_TYPES)
+        return sorted(policy for policy in names if isinstance(policy, str))
 
     @classmethod
     def config_schema(cls, policy: str) -> dict[str, Any]:
