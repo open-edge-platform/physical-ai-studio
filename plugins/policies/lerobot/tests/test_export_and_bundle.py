@@ -23,12 +23,13 @@ from physicalai_lerobot_policy_plugin.bundle_runtime import (
     LeRobotBundleAdapter,
     OpenVINOBundleExecutor,
     _BundleManifest,
+    _read_package_metadata,
     _to_bundle_frame,
 )
 from physicalai_lerobot_policy_plugin.engine import LeRobotEngine, LeRobotExportOptions
 from physicalai_lerobot_policy_plugin.package import package_lerobot_bundle
 from physicalai_lerobot_policy_plugin.policy_support import (
-    VERIFIED_EXPORT_POLICIES,
+    SUPPORTED_POLICY_TYPES,
     require_exportable_policy,
 )
 
@@ -83,7 +84,7 @@ def _write_minimal_ov_bundle(bundle_dir: Path, *, with_history: bool = False) ->
 
 def test_enablements_advertise_dual_intel_backends() -> None:
     assert {enablement.name for enablement in LeRobotEngine.enablements} == {"openvino", "executorch-openvino"}
-    for policy in VERIFIED_EXPORT_POLICIES:
+    for policy in SUPPORTED_POLICY_TYPES:
         caps = LeRobotEngine.capabilities(policy)
         assert set(caps.export_formats) == {"native", "openvino", "executorch_openvino"}
         assert set(caps.enablements) == {"openvino", "executorch-openvino"}
@@ -91,13 +92,17 @@ def test_enablements_advertise_dual_intel_backends() -> None:
     assert LeRobotEngine.environment("executorch-openvino").name == "export"
 
 
-def test_require_exportable_policy_enforces_allowlist_with_opt_in() -> None:
+def test_require_exportable_policy_unlocks_all_valid_policy_names(caplog: pytest.LogCaptureFixture) -> None:
     assert require_exportable_policy("act") == "act"
-    with pytest.raises(ValueError, match="trust_remote_code=True"):
-        require_exportable_policy("groot")
-    assert require_exportable_policy("groot", trust_remote_code=True) == "groot"
+    assert require_exportable_policy("xvla") == "xvla"
+    assert require_exportable_policy("future_vla_v3") == "future_vla_v3"
+    with caplog.at_level("WARNING"):
+        assert require_exportable_policy("groot") == "groot"
+    assert "unpinned remote code" in caplog.text
     with pytest.raises(ValueError, match="must match"):
-        require_exportable_policy("../escape", trust_remote_code=True)
+        require_exportable_policy("../escape")
+    with pytest.raises(ValueError, match="Cannot determine"):
+        require_exportable_policy("")
 
 
 def test_export_routes_openvino_and_builds_cli_flags(
@@ -146,7 +151,10 @@ def test_export_routes_openvino_and_builds_cli_flags(
     assert "--tolerance=0.2" in args
     assert "--seed=42" in args
     assert (package / "manifest.json").is_file()
-    assert (package / "package.json").is_file()
+    manifest = json.loads((package / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["lerobot_bundle"]["export_backend"] == "openvino"
+    assert manifest["lerobot_bundle"]["policy"] == "act"
+    assert not (package / "package.json").exists()
     assert (package / "act.lerobot-bundle" / "export.json").is_file()
 
 
@@ -184,6 +192,20 @@ def test_export_accepts_direct_kwargs_via_engine_create(
     assert "--quantize=int8" in captured
     assert "--tolerance=0.2" in captured
     assert (package / "manifest.json").is_file()
+
+    # Non-legacy policies export cleanly through the single unified export env without opt-in flags.
+    xvla_ckpt = tmp_path / "xvla_ckpt" / "pretrained_model"
+    xvla_ckpt.mkdir(parents=True)
+    (xvla_ckpt / "config.json").write_text(json.dumps({"type": "xvla"}), encoding="utf-8")
+    xvla_pkg = engine.export(
+        xvla_ckpt,
+        tmp_path / "exported_xvla",
+        backend="executorch_openvino",
+    )
+    meta = _read_package_metadata(xvla_pkg / "xvla.lerobot-bundle")
+    assert meta["policy"] == "xvla"
+    assert meta["export_backend"] == "executorch_openvino"
+    assert isinstance(meta.get("worker_env_key"), str)
 
     with pytest.raises(ValueError, match="not both"):
         engine.export(

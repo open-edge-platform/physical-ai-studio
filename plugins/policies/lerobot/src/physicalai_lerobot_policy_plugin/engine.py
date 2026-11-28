@@ -35,14 +35,12 @@ from physicalai.engine import (
 
 from .environments import (
     LEROBOT_EXPORT_UPSTREAM_REF,
-    export_family_for_policy,
     export_worker_env,
     openvino_enablement_resource,
     training_worker_env,
 )
 from .policy_support import (
     SUPPORTED_POLICY_TYPES,
-    VERIFIED_EXPORT_POLICIES,
     require_exportable_policy,
     require_supported_policy,
 )
@@ -78,7 +76,6 @@ class LeRobotExportOptions:
         max_task_tokens: Maximum token budget for policies supporting dynamic task prompts.
         n_action_steps: Optional Runtime ``ActionChunkTrimmer`` postprocessor step limit.
         seed: Random seed for generating the parity test case.
-        trust_remote_code: Explicitly allow exporting policies outside :data:`VERIFIED_EXPORT_POLICIES`.
     """
 
     task: str = ""
@@ -90,7 +87,6 @@ class LeRobotExportOptions:
     max_task_tokens: int | None = None
     n_action_steps: int | None = None
     seed: int = 1000
-    trust_remote_code: bool = False
 
 
 _DEFAULT_ENV = training_worker_env()
@@ -99,30 +95,14 @@ _PI_ENV = training_worker_env("pi")
 _MOLMOACT2_ENV = training_worker_env("molmoact2")
 
 _EXPORT_ENV = export_worker_env()
-_EXPORT_FAMILY_ENVS: Mapping[str, WorkerEnv] = MappingProxyType(
-    {
-        "smolvla": export_worker_env("smolvla"),
-        "pi": export_worker_env("pi"),
-        "molmoact2": export_worker_env("molmoact2"),
-        "vla": export_worker_env("vla"),
-    },
-)
-
-
-def _export_env_for_policy(policy_type: str | None) -> WorkerEnv:
-    family = export_family_for_policy(policy_type)
-    if family is not None and family in _EXPORT_FAMILY_ENVS:
-        return _EXPORT_FAMILY_ENVS[family]
-    return _EXPORT_ENV
 
 
 class LeRobotEngine(TrainingEngine):
     """Run LeRobot's own trainer and exporter in version-locked worker environments.
 
-    Policy families with their own dependencies (``smolvla``, the ``pi`` family and
-    ``molmoact2``) run in their own environment, built from ``envs/default/`` (training)
-    or ``envs/export/`` (export) with that family's extra; every other policy uses the
-    corresponding project without a family extra.
+    Policy families with their own training dependencies (``smolvla``, the ``pi`` family
+    and ``molmoact2``) train in their own environment built from ``envs/default/``; all
+    policies share one unified ``envs/export/`` environment for export.
     """
 
     framework: ClassVar[str] = "lerobot"
@@ -140,13 +120,13 @@ class LeRobotEngine(TrainingEngine):
     enablements: ClassVar[tuple[Enablement, ...]] = (
         Enablement(
             name="executorch-openvino",
-            provides={policy: {"export": ("executorch_openvino",)} for policy in sorted(VERIFIED_EXPORT_POLICIES)},
+            provides={"*": {"export": ("executorch_openvino",)}},
             upstream=LEROBOT_EXPORT_UPSTREAM_REF,
             env=_EXPORT_ENV,
         ),
         Enablement(
             name="openvino",
-            provides={policy: {"export": ("openvino",)} for policy in sorted(VERIFIED_EXPORT_POLICIES)},
+            provides={"*": {"export": ("openvino",)}},
             upstream="https://github.com/huggingface/lerobot (pending upstream PR)",
             env=_EXPORT_ENV,
         ),
@@ -338,9 +318,9 @@ class LeRobotEngine(TrainingEngine):
             options: Optional :class:`LeRobotExportOptions` for ``openvino`` / ``executorch_openvino``.
             interpreter: Optional user-managed Python interpreter bypassing ``envs/export/``.
             **export_options: Keyword arguments forwarded to :class:`LeRobotExportOptions`
-                (e.g. ``task``, ``quantize``, ``dtype``, ``tolerance``, ``n_action_steps``,
-                ``trust_remote_code``) so callers using ``Engine.create("lerobot")`` do not need
-                to import plugin-specific option classes.
+                (e.g. ``task``, ``quantize``, ``dtype``, ``tolerance``, ``n_action_steps``) so
+                callers using ``Engine.create("lerobot")`` do not need to import plugin-specific
+                option classes.
 
         Returns:
             The completed Runtime package directory.
@@ -389,7 +369,7 @@ class LeRobotEngine(TrainingEngine):
         from .package import package_lerobot_bundle  # ruff: ignore[import-outside-top-level]
 
         policy_source, policy_type = _resolve_export_source(source)
-        validated_policy = require_exportable_policy(policy_type, trust_remote_code=options.trust_remote_code)
+        validated_policy = require_exportable_policy(policy_type)
 
         output_candidate = output_path.expanduser()
         if output_candidate.exists() or output_candidate.is_symlink():
@@ -398,7 +378,6 @@ class LeRobotEngine(TrainingEngine):
         package_root = output_candidate.resolve()
         package_root.parent.mkdir(parents=True, exist_ok=True)
 
-        export_env = _export_env_for_policy(validated_policy)
         with tempfile.TemporaryDirectory(prefix=f".{package_root.name}-export-", dir=package_root.parent) as staging:
             staged_bundle_dir = Path(staging) / f"{validated_policy}.lerobot-bundle"
             export_args = _build_export_cli_args(
@@ -410,7 +389,7 @@ class LeRobotEngine(TrainingEngine):
             if backend == "openvino":
                 with resources.as_file(openvino_enablement_resource()) as ov_dir:
                     run_worker(
-                        export_env,
+                        _EXPORT_ENV,
                         export_args,
                         device="cpu",
                         accelerator="cpu",
@@ -419,7 +398,7 @@ class LeRobotEngine(TrainingEngine):
                     )
             else:
                 run_worker(
-                    export_env,
+                    _EXPORT_ENV,
                     export_args,
                     device="cpu",
                     accelerator="cpu",
@@ -434,7 +413,6 @@ class LeRobotEngine(TrainingEngine):
                 export_backend=backend,
                 worker_env_key=worker_env_key,
                 n_action_steps=options.n_action_steps,
-                trust_remote_code=options.trust_remote_code,
             )
 
     @classmethod

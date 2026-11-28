@@ -179,12 +179,16 @@ class Engine(ABC):
         export_formats = set(cls.stock_export_formats)
         active_enablements: list[str] = []
         for enablement in cls.enablements:
-            provides = enablement.provides.get(policy)
-            if provides is None:
+            wildcard = enablement.provides.get("*")
+            specific = None if policy == "*" else enablement.provides.get(policy)
+            if wildcard is None and specific is None:
                 continue
-            if trains:
-                accelerators.update(provides.get("train", ()))
-            export_formats.update(provides.get("export", ()))
+            for provides in (wildcard, specific):
+                if provides is None:
+                    continue
+                if trains:
+                    accelerators.update(provides.get("train", ()))
+                export_formats.update(provides.get("export", ()))
             active_enablements.append(enablement.name)
         return Capabilities(
             training_accelerators=tuple(sorted(accelerators)),

@@ -11,15 +11,13 @@ lazily via :func:`training_worker_env` and :func:`export_worker_env`.
 
 from __future__ import annotations
 
-from importlib import resources
-from types import MappingProxyType
+from importlib import resources  # nosemgrep  # Python 3.10+ only.
 from typing import TYPE_CHECKING
 
 from physicalai import isolate
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
-    from importlib.resources.abc import Traversable
+    from importlib.resources.abc import Traversable  # nosemgrep  # Python 3.10+ only.
 
     from physicalai.engine import WorkerEnv
 
@@ -30,34 +28,6 @@ LEROBOT_EXPORT_UPSTREAM_REF = f"https://github.com/shoumikhin/lerobot@{LEROBOT_E
 
 _TRAINING_ACCELERATOR_EXTRAS = {"cpu": "cpu", "cuda": "cu132", "xpu": "xpu"}
 
-# Policy types that require a policy-family uv extra in envs/default/ and envs/export/.
-POLICY_FAMILY_EXTRAS: Mapping[str, str] = MappingProxyType(
-    {
-        "smolvla": "smolvla",
-        "pi0": "pi",
-        "pi05": "pi",
-        "pi0_fast": "pi",
-        "fineart_vla": "pi",
-        "molmoact2": "molmoact2",
-        "groot": "vla",
-        "xvla": "vla",
-        "g05": "vla",
-        "cosmos3_edge": "vla",
-        "lingbot_va": "vla",
-        "multi_task_dit": "vla",
-        "evo1": "vla",
-        "eo1": "vla",
-        "vla_jepa": "vla",
-        "fastwam": "vla",
-        "wall_oss_05": "vla",
-        "dm05": "vla",
-        "lawam": "vla",
-        "flux3": "vla",
-        "wall_x": "vla",
-        "lingbot_vla_v2": "vla",
-    },
-)
-
 
 def default_project_resource() -> Traversable:
     """Return the bundled stock LeRobot training project resource."""
@@ -65,7 +35,7 @@ def default_project_resource() -> Traversable:
 
 
 def export_project_resource() -> Traversable:
-    """Return the bundled LeRobot export project resource."""
+    """Return the bundled unified LeRobot export project resource."""
     return PLUGIN_ROOT / "envs" / "export"
 
 
@@ -89,15 +59,14 @@ def infer_worker_resource() -> Traversable:
     return PLUGIN_ROOT / "_worker" / "infer.py"
 
 
-def export_isolate_environment(family: str | None = None) -> isolate.Environment:
-    """Build the Runtime-owned ``isolate.Environment`` for the export/ExecuTorch env.
+def export_isolate_environment() -> isolate.Environment:
+    """Build the Runtime-owned ``isolate.Environment`` for the unified export/ExecuTorch env.
 
     Works in Runtime-only installations without ``physicalai-train``.
     """
-    extras = ("cpu", family) if family else ("cpu",)
     return isolate.Environment(
         source=isolate.BundledProject(export_project_resource()),
-        profile=isolate.SyncProfile(extras=extras),
+        profile=isolate.SyncProfile(extras=("cpu",)),
     )
 
 
@@ -117,12 +86,10 @@ def training_worker_env(name: str = "default") -> WorkerEnv:
     )
 
 
-def export_worker_env(family: str | None = None) -> WorkerEnv:
-    """Declare a LeRobot export ``WorkerEnv`` from ``envs/export/``."""
+def export_worker_env() -> WorkerEnv:
+    """Declare the unified LeRobot export ``WorkerEnv`` from ``envs/export/``."""
     from physicalai.engine import WorkerEnv
 
-    name = "export" if family is None else f"export-{family}"
-    extras = ("cpu",) if family is None else ("cpu", family)
     return WorkerEnv(
         framework="lerobot",
         project=isolate.BundledProject(export_project_resource()),
@@ -130,13 +97,6 @@ def export_worker_env(family: str | None = None) -> WorkerEnv:
         distribution=PLUGIN_DISTRIBUTION,
         package="lerobot",
         accelerators=("cpu",),
-        name=name,
-        extras={"cpu": extras},
+        name="export",
+        extras={"cpu": ("cpu",)},
     )
-
-
-def export_family_for_policy(policy_type: str | None) -> str | None:
-    """Return the uv extra family required to export *policy_type*, or ``None`` for base."""
-    if policy_type is None:
-        return None
-    return POLICY_FAMILY_EXTRAS.get(policy_type)

@@ -23,7 +23,7 @@ import sys
 from collections import deque
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from importlib import resources
+from importlib import resources  # nosemgrep  # Python 3.10+ only.
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, BinaryIO, Protocol
 
@@ -252,9 +252,7 @@ class _BundleManifest:
         )
         noise_shape = None if raw.get("noise_shape") is None else tuple(int(d) for d in raw["noise_shape"])
         history = {str(k): int(v) for k, v in (raw.get("history") or {}).items()}
-        carry = {
-            str(k): None if v is None else tuple(int(d) for d in v) for k, v in (raw.get("carry") or {}).items()
-        }
+        carry = {str(k): None if v is None else tuple(int(d) for d in v) for k, v in (raw.get("carry") or {}).items()}
         action_scale = tuple(float(v) for v in raw["action_scale"])
         tolerance = float(raw["tolerance"])
         if not math.isfinite(tolerance) or tolerance < 0:
@@ -491,18 +489,14 @@ class OpenVINOBundleExecutor:
         self._bundle_dir = bundle_dir
         self._manifest = manifest
         self._fixed_task = manifest.task
-        self._task_encoder = (
-            None if manifest.task_tokens is None else _TaskEncoder(bundle_dir, manifest.task_tokens)
-        )
+        self._task_encoder = None if manifest.task_tokens is None else _TaskEncoder(bundle_dir, manifest.task_tokens)
         self._action_decoder = (
             None if manifest.action_tokens is None else _ActionDecoder(bundle_dir, manifest.action_tokens)
         )
         self._task = task or self._fixed_task or ""
         self._task_values = self._encode_task(self._task)
         self._constants: dict[str, np.ndarray] = (
-            {}
-            if manifest.constants is None
-            else dict(load_safetensors(str(bundle_dir / manifest.constants)))
+            {} if manifest.constants is None else dict(load_safetensors(str(bundle_dir / manifest.constants)))
         )
         self._scale = np.asarray(manifest.action_scale, dtype=np.float32)
         self.action_dim = len(self._scale)
@@ -545,8 +539,7 @@ class OpenVINOBundleExecutor:
             core.set_property({"CACHE_DIR": str(resolved_cache)})
 
         self._programs = {
-            name: _CompiledOVProgram(core, bundle_dir / files.file, device)
-            for name, files in manifest.programs.items()
+            name: _CompiledOVProgram(core, bundle_dir / files.file, device) for name, files in manifest.programs.items()
         }
 
         if verify:
@@ -564,9 +557,7 @@ class OpenVINOBundleExecutor:
 
     def _reset_carry(self) -> dict[str, np.ndarray]:
         return {
-            name: np.zeros(shape, dtype=np.float32)
-            for name, shape in self._manifest.carry.items()
-            if shape is not None
+            name: np.zeros(shape, dtype=np.float32) for name, shape in self._manifest.carry.items() if shape is not None
         }
 
     def _observe(self, frame: Mapping[str, np.ndarray]) -> None:
@@ -584,8 +575,7 @@ class OpenVINOBundleExecutor:
         noise: np.ndarray | None = None,
     ) -> np.ndarray:
         values: dict[str, np.ndarray] = {
-            name: np.stack(self._history[name]) if name in self._history else frame[name]
-            for name in self.frame_shapes
+            name: np.stack(self._history[name]) if name in self._history else frame[name] for name in self.frame_shapes
         }
         values.update(self._constants)
         values.update(task_values)
@@ -660,7 +650,9 @@ class OpenVINOBundleExecutor:
             msg = f"OpenVINO bundle returned actions shaped {actual.shape}, expected {expected.shape}."
             raise RuntimeError(msg)
         error = float((np.abs(actual - expected) / self._scale).max())
-        logger.info("OpenVINO bundle test case: max normalized diff %.2e (tolerance %g)", error, self._manifest.tolerance)
+        logger.info(
+            "OpenVINO bundle test case: max normalized diff %.2e (tolerance %g)", error, self._manifest.tolerance
+        )
         if not np.isfinite(error) or error > self._manifest.tolerance:
             msg = f"OpenVINO bundle failed parity check ({error:.2e} > {self._manifest.tolerance})."
             raise RuntimeError(msg)
@@ -725,13 +717,16 @@ def _prepare_export_isolate_env(expected_key: str | None) -> isolate.PreparedEnv
 
 
 def _read_package_metadata(bundle_dir: Path) -> dict[str, Any]:
-    package_meta = bundle_dir.parent / "package.json"
-    if package_meta.is_file() and not package_meta.is_symlink():
+    manifest_path = bundle_dir.parent / "manifest.json"
+    if manifest_path.is_file() and not manifest_path.is_symlink():
         try:
-            data = json.loads(package_meta.read_text(encoding="utf-8"))
+            data = json.loads(manifest_path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             return {}
-        return data if isinstance(data, dict) else {}
+        if isinstance(data, dict):
+            bundle_meta = data.get("lerobot_bundle")
+            if isinstance(bundle_meta, dict):
+                return bundle_meta
     return {}
 
 

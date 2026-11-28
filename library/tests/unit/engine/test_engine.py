@@ -210,6 +210,29 @@ def test_engines_without_training_need_no_training_methods_and_report_none() -> 
     assert capabilities.enablements == ("openvino",)
 
 
+def test_wildcard_enablement_provides_applies_to_all_engine_policies() -> None:
+    class _WildcardEngine(_ExportOnlyEngine):
+        enablements: ClassVar[tuple[Enablement, ...]] = (
+            Enablement(name="openvino", provides={"*": {"export": ("openvino",)}}),
+            Enablement(
+                name="hybrid",
+                provides={"*": {"export": ("executorch_openvino",)}, "other": {"export": ("onnx",)}},
+            ),
+        )
+
+        @classmethod
+        def policies(cls) -> list[str]:
+            return ["tiny", "other"]
+
+    tiny_caps = _WildcardEngine.capabilities("tiny")
+    assert tiny_caps.export_formats == ("executorch_openvino", "native", "openvino")
+    assert tiny_caps.enablements == ("hybrid", "openvino")
+
+    other_caps = _WildcardEngine.capabilities("other")
+    assert other_caps.export_formats == ("executorch_openvino", "native", "onnx", "openvino")
+    assert other_caps.enablements == ("hybrid", "openvino")
+
+
 def test_enablements_can_declare_their_own_environments(tmp_path: Path) -> None:
     def make_env(name: str) -> WorkerEnv:
         return WorkerEnv(

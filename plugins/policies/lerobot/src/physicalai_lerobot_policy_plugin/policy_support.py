@@ -3,23 +3,26 @@
 
 """LeRobot policy types and saved processors the plugin accepts.
 
-Only policy types whose training, packaging and Runtime inference have been checked are
-allowed by default; add a type here after checking it. Several LeRobot 0.7 policies
-(``fineart_vla``, ``gaussian_actor``, ``groot``, ``pi0_fast``, ``wall_x``) load remote code
-without a pinned revision and require explicit ``trust_remote_code=True`` opt-in for export.
+Bundle export accepts any valid LeRobot policy identifier so the plugin unlocks the
+full LeRobot policy zoo; structural safety checks (policy-name validation, symlink and
+path-traversal rejection, and strict ``export.json`` ``runtime_imports`` allowlisting)
+apply uniformly.
 """
 
 from __future__ import annotations
 
 import json
+import logging
 import re
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from pathlib import Path
 
+logger = logging.getLogger(__name__)
+
 SUPPORTED_POLICY_TYPES = frozenset({"act", "diffusion", "pi05", "smolvla"})
-VERIFIED_EXPORT_POLICIES = frozenset({"act", "diffusion", "pi05", "smolvla"})
+REMOTE_CODE_POLICIES = frozenset({"fineart_vla", "gaussian_actor", "groot", "pi0_fast", "wall_x"})
 PROCESSOR_CONFIGS = ("policy_preprocessor.json", "policy_postprocessor.json")
 ALLOWED_PROCESSOR_STEPS = frozenset(
     {
@@ -73,18 +76,14 @@ def require_supported_policy(policy_type: object) -> str:
     return policy_type
 
 
-def require_exportable_policy(policy_type: object, *, trust_remote_code: bool = False) -> str:
-    """Return *policy_type* if it is allowed for bundle export.
-
-    Policies in :data:`VERIFIED_EXPORT_POLICIES` are allowed by default. Other valid LeRobot
-    policy identifiers require ``trust_remote_code=True`` because some upstream policies load
-    unpinned remote Hugging Face code.
+def require_exportable_policy(policy_type: object) -> str:
+    """Validate *policy_type* syntax for bundle export without restricting policy families.
 
     Returns:
         The validated policy type.
 
     Raises:
-        ValueError: If *policy_type* is invalid or outside the verified allowlist without opt-in.
+        ValueError: If *policy_type* is missing or not a valid policy identifier.
     """
     if not isinstance(policy_type, str) or not policy_type.strip():
         msg = "Cannot determine the LeRobot policy type from the checkpoint or repository."
@@ -93,14 +92,12 @@ def require_exportable_policy(policy_type: object, *, trust_remote_code: bool = 
     if _POLICY_NAME_RE.fullmatch(normalized) is None:
         msg = f"LeRobot policy type must match [a-zA-Z0-9_-]{{1,64}}, got {policy_type!r}."
         raise ValueError(msg)
-    if normalized in VERIFIED_EXPORT_POLICIES or trust_remote_code:
-        return normalized
-    verified = ", ".join(sorted(VERIFIED_EXPORT_POLICIES))
-    msg = (
-        f"LeRobot policy {normalized!r} is outside the audited export allowlist ({verified}) and may load "
-        "unpinned remote code. Pass `trust_remote_code=True` to opt in."
-    )
-    raise ValueError(msg)
+    if normalized in REMOTE_CODE_POLICIES:
+        logger.warning(
+            "LeRobot policy %r may execute unpinned remote code inside the isolated export environment.",
+            normalized,
+        )
+    return normalized
 
 
 def validate_processor_configs(model_dir: Path) -> None:

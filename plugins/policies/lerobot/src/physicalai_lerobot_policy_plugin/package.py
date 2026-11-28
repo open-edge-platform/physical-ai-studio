@@ -21,7 +21,6 @@ _POLICY_NAME_RE = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
 _NATIVE_RESET_CALLBACK = "physicalai_lerobot_policy_plugin.runtime.LeRobotResetCallback"
 _BUNDLE_RESET_CALLBACK = "physicalai_lerobot_policy_plugin.bundle_runtime.LeRobotBundleResetCallback"
 _ACTION_CHUNK_TRIMMER = "physicalai.inference.postprocessors.ActionChunkTrimmer"
-_PACKAGE_METADATA_FILE = "package.json"
 
 
 def package_lerobot_checkpoint(source: Run | str | Path, output_dir: Path) -> Path:
@@ -78,7 +77,6 @@ def package_lerobot_bundle(
     export_backend: str,
     worker_env_key: str | None = None,
     n_action_steps: int | None = None,
-    trust_remote_code: bool = False,
 ) -> Path:
     """Wrap an unmodified ``lerobot-export`` bundle folder in a Physical AI Runtime package.
 
@@ -93,7 +91,6 @@ def package_lerobot_bundle(
         export_backend: Export backend name (``"openvino"`` or ``"executorch_openvino"``).
         worker_env_key: Content key of the isolated environment for Tier 2 provenance checks.
         n_action_steps: Optional ``ActionChunkTrimmer`` postprocessor limit.
-        trust_remote_code: Whether *policy_name* was explicitly opted in outside the allowlist.
 
     Returns:
         The completed Runtime package directory.
@@ -103,7 +100,7 @@ def package_lerobot_bundle(
         FileNotFoundError: If *bundle_dir* does not contain ``export.json``.
         ValueError: If *bundle_dir* contains symlinks or overlaps with *output_dir*.
     """
-    validated_policy = require_exportable_policy(policy_name, trust_remote_code=trust_remote_code)
+    validated_policy = require_exportable_policy(policy_name)
     resolved_bundle = Path(bundle_dir).expanduser().resolve(strict=True)
     if not resolved_bundle.is_dir() or not (resolved_bundle / "export.json").is_file():
         msg = f"LeRobot bundle is missing export.json: {resolved_bundle}"
@@ -145,10 +142,6 @@ def package_lerobot_bundle(
             artifact_name,
             n_action_steps=n_action_steps,
             extra=package_metadata,
-        )
-        (staged_package / _PACKAGE_METADATA_FILE).write_text(
-            json.dumps(package_metadata, indent=2, sort_keys=True) + "\n",
-            encoding="utf-8",
         )
         staged_package.rename(package_root)
 
