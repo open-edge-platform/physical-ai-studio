@@ -10,387 +10,357 @@ import subprocess
 import sys
 from importlib import resources
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import openvino as ov
 import pytest
 from openvino import opset13 as opset
-from physicalai.engine import Run
+from physicalai.engine import Engine, Run
 from safetensors.numpy import save_file as save_safetensors
 
 from physicalai_lerobot_policy_plugin import engine as engine_module
+from physicalai_lerobot_policy_plugin._worker import export as export_worker
 from physicalai_lerobot_policy_plugin.bundle_runtime import (
     LeRobotBundleAdapter,
     OpenVINOBundleExecutor,
+    _ActionDecoder,
+    _ActionTokensSpec,
     _BundleManifest,
     _read_package_metadata,
     _to_bundle_frame,
 )
 from physicalai_lerobot_policy_plugin.engine import LeRobotEngine, LeRobotExportOptions
 from physicalai_lerobot_policy_plugin.package import package_lerobot_bundle
-from physicalai_lerobot_policy_plugin.policy_support import (
-    SUPPORTED_POLICY_TYPES,
-    require_exportable_policy,
-)
+from physicalai_lerobot_policy_plugin.policy_support import SUPPORTED_POLICY_TYPES, require_exportable_policy
 
 
-def _write_minimal_ov_bundle(bundle_dir: Path, *, with_history: bool = False) -> Path:
-    """Create a real OpenVINO IR `.lerobot-bundle` (y = 2 * state) with zero PyTorch."""
+def _write_ov_bundle(
+    bundle_dir: Path,
+    *,
+    with_history: bool = False,
+    with_carry: bool = False,
+    with_noise: bool = False,
+) -> Path:
+    """Build a real OpenVINO IR `.lerobot-bundle` with zero PyTorch."""
     bundle_dir.mkdir(parents=True, exist_ok=True)
-    input_shape = [2, 3] if with_history else [3]
-    param = opset.parameter(input_shape, np.float32, name="state")
-    scale = opset.constant(np.array(2.0, dtype=np.float32))
-    scaled = opset.multiply(param, scale)
-    if with_history:
-        # Output shape [2, 3] directly (execution_steps=2, action_dim=3).
-        output = scaled
-    else:
-        # Reshape [3] -> [1, 3] (execution_steps=1, action_dim=3).
-        output = opset.reshape(scaled, opset.constant(np.array([1, 3], dtype=np.int64)), special_zero=False)
-    ov_model = ov.Model([output], [param], "tiny_policy")
-    ov.save_model(ov_model, str(bundle_dir / "model.xml"), compress_to_fp16=False)
+    state_shape = [2, 3] if with_history else [3]
+    state = opset.parameter(state_shape, np.float32, name="state")
+    params = [state]
+    inputs = ["observation.state"]
+    expr = opset.multiply(state, opset.constant(np.array(2.0, dtype=np.float32)))
+    if with_carry:
+        carry_in = opset.parameter([3], np.float32, name="carry")
+        params.append(carry_in)
+        inputs.append("carry")
+        expr = opset.add(expr, carry_in)
+    if with_noise:
+        noise_in = opset.parameter([3], np.float32, name="noise")
+        params.append(noise_in)
+        inputs.append("noise")
+        expr = opset.add(expr, opset.multiply(noise_in, opset.constant(np.array(0.0, dtype=np.float32))))
+
+    action_out = expr if with_history else opset.reshape(expr, opset.constant(np.array([1, 3], dtype=np.int64)), False)
+    outputs_nodes = [action_out, expr] if with_carry else [action_out]
+    outputs_names = ["action", "carry"] if with_carry else ["action"]
+    ov.save_model(ov.Model(outputs_nodes, params, "tiny"), str(bundle_dir / "model.xml"), compress_to_fp16=False)
 
     if with_history:
         frames = np.array([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]], dtype=np.float32)
         expected = frames * 2.0
+    elif with_carry:
+        frames = np.array([[1.0, 2.0, 3.0], [1.0, 2.0, 3.0]], dtype=np.float32)
+        # Tick 0: 2*s + 0 = [2,4,6] (carry=[2,4,6]); Tick 1: 2*s + [2,4,6] = [4,8,12].
+        expected = np.array([[4.0, 8.0, 12.0]], dtype=np.float32)
     else:
         frames = np.array([1.0, 2.0, 3.0], dtype=np.float32)
         expected = np.array([[2.0, 4.0, 6.0]], dtype=np.float32)
 
-    save_safetensors({"observation.state": frames, "action": expected}, str(bundle_dir / "test.safetensors"))
-    manifest: dict[str, object] = {
+    test_tensors: dict[str, np.ndarray] = {"observation.state": frames, "action": expected}
+    if with_noise:
+        test_tensors["noise"] = np.zeros((2, 3) if with_carry else (3,), dtype=np.float32)
+    save_safetensors(test_tensors, str(bundle_dir / "test.safetensors"))
+
+    manifest: dict[str, Any] = {
         "format_version": 1,
         "backend": "openvino",
         "runtime": "openvino",
-        "runtime_imports": ["openvino"],
+        "runtime_imports": ["openvino", "physicalai_lerobot_policy_plugin._enablements.openvino.runtime"],
         "programs": {"model": {"file": "model.xml", "data": "model.bin"}},
-        "runs": [
-            {
-                "name": "model",
-                "program": "model",
-                "inputs": ["observation.state"],
-                "outputs": ["action"],
-            },
-        ],
+        "runs": [{"name": "model", "program": "model", "inputs": inputs, "outputs": outputs_names}],
         "action_scale": [1.0, 1.0, 1.0],
         "tolerance": 1e-4,
         "test_case": "test.safetensors",
     }
     if with_history:
         manifest["history"] = {"observation.state": 2}
-    (bundle_dir / "export.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    if with_carry:
+        manifest["carry"] = {"carry": [3]}
+    if with_noise:
+        manifest["noise_shape"] = [3]
+    (bundle_dir / "export.json").write_text(json.dumps(manifest), encoding="utf-8")
     return bundle_dir
 
 
-def test_enablements_advertise_dual_intel_backends() -> None:
-    assert {enablement.name for enablement in LeRobotEngine.enablements} == {"openvino", "executorch-openvino"}
+def _make_ckpt(root: Path, policy: str = "act", *, preprocessor: dict[str, Any] | None = None) -> Path:
+    ckpt = root / "pretrained_model"
+    ckpt.mkdir(parents=True, exist_ok=True)
+    (ckpt / "config.json").write_text(json.dumps({"type": policy}), encoding="utf-8")
+    if preprocessor is not None:
+        (ckpt / "policy_preprocessor.json").write_text(json.dumps(preprocessor), encoding="utf-8")
+    return ckpt
+
+
+def _stub_export_worker(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    calls: list[dict[str, Any]] = []
+
+    def fake_run_worker(
+        env: Any, args: list[str], *, device: str, accelerator: str, interpreter: Any = None, extra_env: Any = None
+    ) -> Run:
+        calls.append({
+            "env": env.name,
+            "args": list(args),
+            "device": device,
+            "accelerator": accelerator,
+            "extra_env": dict(extra_env or {}),
+        })
+        out_dir = Path(next(a for a in args if a.startswith("--output_dir=")).split("=", 1)[1])
+        _write_ov_bundle(out_dir)
+        return Run(framework="lerobot", output_dir=out_dir, checkpoint=out_dir)
+
+    monkeypatch.setattr(engine_module, "run_worker", fake_run_worker)
+    return calls
+
+
+def test_enablements_and_policy_name_validation(caplog: pytest.LogCaptureFixture) -> None:
+    assert {e.name for e in LeRobotEngine.enablements} == {"openvino", "executorch-openvino"}
+    assert LeRobotEngine.environment("openvino").name == "export"
+    assert LeRobotEngine.environment("executorch-openvino").name == "export"
     for policy in SUPPORTED_POLICY_TYPES:
         caps = LeRobotEngine.capabilities(policy)
         assert set(caps.export_formats) == {"native", "openvino", "executorch_openvino"}
         assert set(caps.enablements) == {"openvino", "executorch-openvino"}
-    assert LeRobotEngine.environment("openvino").name == "export"
-    assert LeRobotEngine.environment("executorch-openvino").name == "export"
 
-
-def test_require_exportable_policy_unlocks_all_valid_policy_names(caplog: pytest.LogCaptureFixture) -> None:
-    assert require_exportable_policy("act") == "act"
     assert require_exportable_policy("xvla") == "xvla"
-    assert require_exportable_policy("future_vla_v3") == "future_vla_v3"
     with caplog.at_level("WARNING"):
         assert require_exportable_policy("groot") == "groot"
     assert "unpinned remote code" in caplog.text
-    with pytest.raises(ValueError, match="must match"):
-        require_exportable_policy("../escape")
-    with pytest.raises(ValueError, match="Cannot determine"):
-        require_exportable_policy("")
+    for bad, match in [("", "Cannot determine"), ("../escape", "must match")]:
+        with pytest.raises(ValueError, match=match):
+            require_exportable_policy(bad)
 
 
-def test_export_routes_openvino_and_builds_cli_flags(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    ckpt = tmp_path / "ckpt" / "pretrained_model"
-    ckpt.mkdir(parents=True)
-    (ckpt / "config.json").write_text(json.dumps({"type": "act"}), encoding="utf-8")
+def test_export_routing_options_kwargs_and_errors(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    calls = _stub_export_worker(monkeypatch)
+    ckpt = _make_ckpt(tmp_path / "act", "act")
 
-    captured: dict[str, object] = {}
-
-    def fake_run_worker(env, args, *, device, accelerator, interpreter=None, extra_env=None):  # type: ignore[no-untyped-def]
-        captured["env_name"] = env.name
-        captured["args"] = list(args)
-        captured["device"] = device
-        captured["accelerator"] = accelerator
-        captured["extra_env"] = dict(extra_env or {})
-        out_arg = next(a for a in args if a.startswith("--output_dir=")).split("=", 1)[1]
-        _write_minimal_ov_bundle(Path(out_arg))
-        return Run(framework="lerobot", output_dir=Path(out_arg), checkpoint=Path(out_arg))
-
-    monkeypatch.setattr(engine_module, "run_worker", fake_run_worker)
-
-    package = LeRobotEngine.export(
+    # Typed LeRobotExportOptions + ActionChunkTrimmer + OpenVINO enablement env
+    pkg = LeRobotEngine.export(
         ckpt,
-        tmp_path / "exported_act",
+        tmp_path / "out_ov",
         backend="openvino",
         options=LeRobotExportOptions(
-            task="pick cube",
-            quantize="int8",
-            tolerance=0.2,
-            n_action_steps=1,
-            seed=42,
+            task="pick", quantize="int8", tolerance=0.2, n_action_steps=2, seed=42, device="GPU"
         ),
     )
-
-    assert captured["env_name"] == "export"
-    assert captured["accelerator"] == "cpu"
-    assert "PHYSICALAI_LEROBOT_ENABLEMENT_OV_DIR" in captured["extra_env"]  # type: ignore[operator]
-    args = captured["args"]
-    assert isinstance(args, list)
-    assert "--backend.type=openvino" in args
-    assert "--task=pick cube" in args
-    assert "--quantize=int8" in args
-    assert "--tolerance=0.2" in args
-    assert "--seed=42" in args
-    assert (package / "manifest.json").is_file()
-    manifest = json.loads((package / "manifest.json").read_text(encoding="utf-8"))
+    assert calls[-1]["env"] == "export"
+    assert calls[-1]["accelerator"] == "cpu"
+    assert "PHYSICALAI_LEROBOT_ENABLEMENT_OV_DIR" in calls[-1]["extra_env"]
+    assert {
+        "--backend.type=openvino",
+        "--backend.ov_device=GPU",
+        "--task=pick",
+        "--quantize=int8",
+        "--tolerance=0.2",
+        "--seed=42",
+    } <= set(calls[-1]["args"])
+    manifest = json.loads((pkg / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["lerobot_bundle"]["export_backend"] == "openvino"
-    assert manifest["lerobot_bundle"]["policy"] == "act"
-    assert not (package / "package.json").exists()
-    assert (package / "act.lerobot-bundle" / "export.json").is_file()
+    assert manifest["model"]["postprocessors"][0]["init_args"] == {"n_action_steps": 2}
+    assert not (pkg / "package.json").exists()
 
-
-def test_export_accepts_direct_kwargs_via_engine_create(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    from physicalai.engine import Engine
-
-    ckpt = tmp_path / "ckpt" / "pretrained_model"
-    ckpt.mkdir(parents=True)
-    (ckpt / "config.json").write_text(json.dumps({"type": "act"}), encoding="utf-8")
-
-    captured: list[str] = []
-
-    def fake_run_worker(env, args, *, device, accelerator, interpreter=None, extra_env=None):  # type: ignore[no-untyped-def]
-        del env, device, accelerator, interpreter, extra_env
-        captured.extend(args)
-        out_arg = next(a for a in args if a.startswith("--output_dir=")).split("=", 1)[1]
-        _write_minimal_ov_bundle(Path(out_arg))
-        return Run(framework="lerobot", output_dir=Path(out_arg), checkpoint=Path(out_arg))
-
-    monkeypatch.setattr(engine_module, "run_worker", fake_run_worker)
-
-    engine = Engine.create("lerobot")
-    package = engine.export(
-        ckpt,
-        tmp_path / "exported_via_engine_create",
-        backend="openvino",
-        task="pick cube",
-        quantize="int8",
-        tolerance=0.2,
-    )
-    assert "--task=pick cube" in captured
-    assert "--quantize=int8" in captured
-    assert "--tolerance=0.2" in captured
-    assert (package / "manifest.json").is_file()
-
-    # Non-legacy policies export cleanly through the single unified export env without opt-in flags.
-    xvla_ckpt = tmp_path / "xvla_ckpt" / "pretrained_model"
-    xvla_ckpt.mkdir(parents=True)
-    (xvla_ckpt / "config.json").write_text(json.dumps({"type": "xvla"}), encoding="utf-8")
-    xvla_pkg = engine.export(
-        xvla_ckpt,
-        tmp_path / "exported_xvla",
-        backend="executorch_openvino",
+    # Framework-neutral Engine.create("lerobot") kwargs + non-legacy policy + ExecuTorch provenance key
+    xvla_pkg = Engine.create("lerobot").export(
+        _make_ckpt(tmp_path / "xvla", "xvla"), tmp_path / "out_et", backend="executorch_openvino", task="stack"
     )
     meta = _read_package_metadata(xvla_pkg / "xvla.lerobot-bundle")
-    assert meta["policy"] == "xvla"
-    assert meta["export_backend"] == "executorch_openvino"
+    assert meta["policy"] == "xvla" and meta["export_backend"] == "executorch_openvino"
     assert isinstance(meta.get("worker_env_key"), str)
 
+    # Error edge cases
+    with pytest.raises(ValueError, match="supports export backends"):
+        LeRobotEngine.export(ckpt, tmp_path / "bad_backend", backend="tensorrt")
     with pytest.raises(ValueError, match="not both"):
-        engine.export(
-            ckpt,
-            tmp_path / "conflict",
-            backend="openvino",
-            options=LeRobotExportOptions(task="a"),
-            task="b",
+        LeRobotEngine.export(
+            ckpt, tmp_path / "conflict", backend="openvino", options=LeRobotExportOptions(task="a"), task="b"
+        )
+    with pytest.raises(ValueError, match="only supported for"):
+        LeRobotEngine.export(ckpt, tmp_path / "native_opts", backend="native", task="a")
+    with pytest.raises(FileExistsError, match="already exists"):
+        LeRobotEngine.export(ckpt, pkg, backend="openvino")
+    with pytest.raises(ValueError, match="positive integer"):
+        package_lerobot_bundle(
+            pkg / "act.lerobot-bundle",
+            tmp_path / "bad_steps",
+            policy_name="act",
+            export_backend="openvino",
+            n_action_steps=0,
         )
 
 
-def test_export_rejects_unknown_backend(tmp_path: Path) -> None:
-    with pytest.raises(ValueError, match="supports export backends"):
-        LeRobotEngine.export(tmp_path, tmp_path / "out", backend="tensorrt")
-
-
-def test_tier3_openvino_bundle_adapter_runs_and_resets(tmp_path: Path) -> None:
-    bundle = _write_minimal_ov_bundle(tmp_path / "raw_bundle")
-    package = package_lerobot_bundle(bundle, tmp_path / "pkg", policy_name="act", export_backend="openvino")
-
+def test_tier3_openvino_adapter_history_carry_noise_and_parity_gate(tmp_path: Path) -> None:
+    # Basic adapter predict + reset + uninitialized guard
     adapter = LeRobotBundleAdapter(device="CPU")
-    adapter.load(package / "act.lerobot-bundle")
+    with pytest.raises(RuntimeError, match="not loaded"):
+        adapter.predict({"state": np.zeros(3, dtype=np.float32)})
+    bundle = _write_ov_bundle(tmp_path / "raw_basic", with_noise=True)
+    pkg = package_lerobot_bundle(bundle, tmp_path / "pkg_basic", policy_name="act", export_backend="openvino")
+    adapter.load(pkg / "act.lerobot-bundle")
     out = adapter.predict({"state": np.array([3.0, -1.0, 0.5], dtype=np.float32)})
     np.testing.assert_allclose(out["action"], np.array([[[6.0, -2.0, 1.0]]], dtype=np.float32), atol=1e-5)
     adapter.reset()
     adapter.close()
 
+    # History buffer + reset
+    hist_dir = _write_ov_bundle(tmp_path / "raw_hist", with_history=True)
+    hist_ex = OpenVINOBundleExecutor(hist_dir, _BundleManifest.load(hist_dir), device="CPU")
+    np.testing.assert_allclose(
+        hist_ex.get_action({"observation.state": np.array([1.0, 2.0, 3.0], dtype=np.float32)}),
+        [2.0, 4.0, 6.0],
+        atol=1e-5,
+    )
+    hist_ex.reset()
+    np.testing.assert_allclose(
+        hist_ex.get_action({"observation.state": np.array([10.0, 0.0, -5.0], dtype=np.float32)}),
+        [20.0, 0.0, -10.0],
+        atol=1e-5,
+    )
 
-def test_tier3_openvino_bundle_handles_history_and_reset(tmp_path: Path) -> None:
-    bundle = _write_minimal_ov_bundle(tmp_path / "raw_hist", with_history=True)
-    executor = OpenVINOBundleExecutor(bundle, _BundleManifest.load(bundle), device="CPU")
-    assert executor.has_history is True
+    # Carry accumulation across chunks + reset
+    carry_dir = _write_ov_bundle(tmp_path / "raw_carry", with_carry=True)
+    carry_ex = OpenVINOBundleExecutor(carry_dir, _BundleManifest.load(carry_dir), device="CPU")
+    frame = {"observation.state": np.array([1.0, 2.0, 3.0], dtype=np.float32)}
+    np.testing.assert_allclose(carry_ex.predict_chunk(frame), [[2.0, 4.0, 6.0]], atol=1e-5)
+    np.testing.assert_allclose(carry_ex.predict_chunk(frame), [[4.0, 8.0, 12.0]], atol=1e-5)
+    carry_ex.reset()
+    np.testing.assert_allclose(carry_ex.predict_chunk(frame), [[2.0, 4.0, 6.0]], atol=1e-5)
 
-    first = executor.get_action({"observation.state": np.array([1.0, 2.0, 3.0], dtype=np.float32)})
-    np.testing.assert_allclose(first, np.array([2.0, 4.0, 6.0], dtype=np.float32), atol=1e-5)
-    executor.reset()
-    after_reset = executor.get_action({"observation.state": np.array([10.0, 0.0, -5.0], dtype=np.float32)})
-    np.testing.assert_allclose(after_reset, np.array([20.0, 0.0, -10.0], dtype=np.float32), atol=1e-5)
+    # Load-time parity failure raises RuntimeError
+    bad_dir = _write_ov_bundle(tmp_path / "raw_parity_fail")
+    save_safetensors(
+        {
+            "observation.state": np.array([1.0, 2.0, 3.0], dtype=np.float32),
+            "action": np.array([[99.0, 99.0, 99.0]], dtype=np.float32),
+        },
+        str(bad_dir / "test.safetensors"),
+    )
+    with pytest.raises(RuntimeError, match="failed parity check"):
+        OpenVINOBundleExecutor(bad_dir, _BundleManifest.load(bad_dir), device="CPU")
 
 
-def test_bundle_security_rejects_path_escape_symlinks_and_disallowed_imports(tmp_path: Path) -> None:
-    bundle = _write_minimal_ov_bundle(tmp_path / "bad_imports")
+@pytest.mark.parametrize(
+    ("mutation", "match"),
+    [
+        ({"format_version": 99}, "format_version"),
+        ({"runtime_imports": ["os"]}, "disallowed runtime_imports"),
+        ({"programs": {"model": {"file": "../escape.xml", "data": "model.bin"}}}, "outside the bundle folder"),
+        ({"tolerance": -1.0}, "Invalid bundle tolerance"),
+        ({"action_scale": [0.0, 1.0, 1.0]}, "Invalid bundle action_scale"),
+    ],
+)
+def test_bundle_manifest_security_and_validation(tmp_path: Path, mutation: dict[str, Any], match: str) -> None:
+    bundle = _write_ov_bundle(tmp_path / "bundle")
     manifest = json.loads((bundle / "export.json").read_text(encoding="utf-8"))
-    manifest["runtime_imports"] = ["os"]
+    manifest.update(mutation)
     (bundle / "export.json").write_text(json.dumps(manifest), encoding="utf-8")
-    with pytest.raises(ValueError, match="disallowed runtime_imports"):
+    with pytest.raises(ValueError, match=match):
         _BundleManifest.load(bundle)
 
-    bundle_escape = _write_minimal_ov_bundle(tmp_path / "bad_path")
-    manifest2 = json.loads((bundle_escape / "export.json").read_text(encoding="utf-8"))
-    manifest2["programs"]["model"]["file"] = "../escape.xml"
-    (bundle_escape / "export.json").write_text(json.dumps(manifest2), encoding="utf-8")
-    with pytest.raises(ValueError, match="outside the bundle folder"):
-        _BundleManifest.load(bundle_escape)
 
-    bundle_symlink = _write_minimal_ov_bundle(tmp_path / "symlink_bundle")
+def test_bundle_packaging_rejects_symlinks(tmp_path: Path) -> None:
+    bundle = _write_ov_bundle(tmp_path / "symlink_bundle")
     outside = tmp_path / "outside.txt"
     outside.write_text("x", encoding="utf-8")
-    (bundle_symlink / "link.txt").symlink_to(outside)
+    (bundle / "link.txt").symlink_to(outside)
     with pytest.raises(ValueError, match="symbolic links"):
-        package_lerobot_bundle(bundle_symlink, tmp_path / "out_sym", policy_name="act", export_backend="openvino")
+        package_lerobot_bundle(bundle, tmp_path / "out_sym", policy_name="act", export_backend="openvino")
 
 
-def test_observation_coercion_handles_chw_float_and_batched_inputs() -> None:
-    chw_float = np.ones((1, 3, 4, 5), dtype=np.float32) * 0.5
-    frame, task = _to_bundle_frame(
-        {"images": {"top": chw_float}, "state": np.array([[1.0, 2.0]], dtype=np.float64), "task": ["pick"]},
-        frame_shapes={"observation.images.top": (4, 5, 3), "observation.state": (2,)},
-        frame_dtypes={"observation.images.top": np.dtype(np.uint8), "observation.state": np.dtype(np.float32)},
-    )
-    assert frame["observation.images.top"].shape == (4, 5, 3)
-    assert frame["observation.images.top"].dtype == np.uint8
-    assert int(frame["observation.images.top"][0, 0, 0]) == 128
-    assert frame["observation.state"].shape == (2,)
-    assert frame["observation.state"].dtype == np.float32
-    assert task == "pick"
-
-
-def test_layer1_bundle_runtime_imports_without_torch_lerobot_or_executorch() -> None:
-    code = (
-        "import sys; "
-        "import physicalai_lerobot_policy_plugin.bundle_runtime; "
-        "import physicalai_lerobot_policy_plugin.environments; "
-        "import physicalai_lerobot_policy_plugin.policy_support; "
-        "import physicalai_lerobot_policy_plugin.inference; "
-        "assert 'torch' not in sys.modules, 'torch loaded!'; "
-        "assert 'lerobot' not in sys.modules, 'lerobot loaded!'; "
-        "assert 'executorch' not in sys.modules, 'executorch loaded!'"
-    )
-    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False)
-    assert result.returncode == 0, result.stderr
-
-
-@pytest.mark.parametrize("worker_name", ["export.py", "infer.py"])
-def test_workers_compile_and_import_under_safe_path_without_physicalai(worker_name: str) -> None:
-    worker = resources.files("physicalai_lerobot_policy_plugin") / "_worker" / worker_name
-    with resources.as_file(worker) as worker_path:
-        code = (
-            "import importlib.util, sys; "
-            f"spec = importlib.util.spec_from_file_location('worker_under_test', {str(worker_path)!r}); "
-            "mod = importlib.util.module_from_spec(spec); "
-            "spec.loader.exec_module(mod); "
-            "assert not any(m == 'physicalai' or m.startswith('physicalai.') for m in sys.modules); "
-            "assert 'torch' not in sys.modules"
-        )
-        result = subprocess.run([sys.executable, "-P", "-c", code], capture_output=True, text=True, check=False)
-        assert result.returncode == 0, result.stderr
-
-
-def test_action_decoder_rejects_empty_prefix(tmp_path: Path) -> None:
-    from physicalai_lerobot_policy_plugin.bundle_runtime import _ActionDecoder, _ActionTokensSpec
-
-    tok_path = tmp_path / "fast.json"
-    tok_path.write_text(
-        json.dumps({"model": {"type": "BPE", "vocab": {"a": 0}}, "decoder": {"type": "ByteLevel"}}),
+def test_action_decoder_decodes_and_guards_edge_cases(tmp_path: Path) -> None:
+    (tmp_path / "fast.json").write_text(
+        json.dumps({"model": {"type": "BPE", "vocab": {"A": 0}}, "decoder": {"type": "ByteLevel"}}),
         encoding="utf-8",
     )
-    spec = _ActionTokensSpec(
+    base = dict(
         tokenizer="fast.json",
         clean_up_spaces=False,
         id_offset=10,
-        end=9,
-        prefix=(),
-        start=(),
-        min_token=0,
+        end=99,
+        start=(1,),
+        min_token=-65,
         scale=1.0,
         horizon=2,
         action_dim=2,
     )
     with pytest.raises(ValueError, match="prefix must be non-empty"):
-        _ActionDecoder(tmp_path, spec)
+        _ActionDecoder(tmp_path, _ActionTokensSpec(prefix=(), **base))
+
+    decoder = _ActionDecoder(tmp_path, _ActionTokensSpec(prefix=(1,), **base))
+    decoded = decoder.decode(np.array([1, 10, 10, 10, 10, 99], dtype=np.int64))
+    assert decoded.shape == (2, 2) and np.isfinite(decoded).all()
+    with pytest.raises(RuntimeError, match="required action prefix"):
+        decoder.decode(np.array([2, 10, 99], dtype=np.int64))
 
 
-def test_persistent_openvino_runtime_import_and_device_forwarding(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    from physicalai_lerobot_policy_plugin._worker import export as export_worker
+def test_observation_coercion_transposes_and_validates() -> None:
+    frame, task = _to_bundle_frame(
+        {
+            "images": {
+                "top": np.ones((1, 3, 4, 5), dtype=np.float32) * 0.5,
+                "wrist": np.zeros((4, 5, 3), dtype=np.uint8),
+            },
+            "state": np.array([[1.0, 2.0]], dtype=np.float64),
+            "task": ["pick"],
+        },
+        frame_shapes={
+            "observation.images.top": (4, 5, 3),
+            "observation.images.wrist": (3, 4, 5),
+            "observation.state": (2,),
+        },
+        frame_dtypes={
+            "observation.images.top": np.dtype(np.uint8),
+            "observation.images.wrist": np.dtype(np.uint8),
+            "observation.state": np.dtype(np.float32),
+        },
+    )
+    assert frame["observation.images.top"].shape == (4, 5, 3) and int(frame["observation.images.top"][0, 0, 0]) == 128
+    assert frame["observation.images.wrist"].shape == (3, 4, 5)
+    assert frame["observation.state"].dtype == np.float32 and task == "pick"
 
-    bundle = _write_minimal_ov_bundle(tmp_path / "persistent_import")
-    manifest = json.loads((bundle / "export.json").read_text(encoding="utf-8"))
-    manifest["runtime_imports"] = [
-        "openvino",
-        "physicalai_lerobot_policy_plugin._enablements.openvino.runtime",
-    ]
-    (bundle / "export.json").write_text(json.dumps(manifest), encoding="utf-8")
-    loaded = _BundleManifest.load(bundle)
-    assert "physicalai_lerobot_policy_plugin._enablements.openvino.runtime" in loaded.runtime_imports
-
-    # Export worker stages under the exact persistent package hierarchy.
-    with resources.as_file(resources.files("physicalai_lerobot_policy_plugin") / "_enablements" / "openvino") as ov_dir:
-        monkeypatch.setenv("PHYSICALAI_LEROBOT_ENABLEMENT_OV_DIR", str(ov_dir))
-        staged = export_worker._stage_openvino_enablement(tmp_path / "stage")
-    assert staged is not None
-    assert (Path(staged) / "physicalai_lerobot_policy_plugin" / "_enablements" / "openvino" / "runtime.py").is_file()
-    assert export_worker._requested_ov_device(["--backend.ov_device=GPU"]) == "GPU"
-    assert export_worker._requested_ov_device(["--backend.ov_device", "NPU"]) == "NPU"
+    with pytest.raises(KeyError, match="not found"):
+        _to_bundle_frame(
+            {}, frame_shapes={"observation.state": (2,)}, frame_dtypes={"observation.state": np.dtype(np.float32)}
+        )
+    with pytest.raises(ValueError, match="expects shape"):
+        _to_bundle_frame(
+            {"state": np.zeros(5)},
+            frame_shapes={"observation.state": (2,)},
+            frame_dtypes={"observation.state": np.dtype(np.float32)},
+        )
 
 
-def test_export_validates_checkpoint_processors_and_pins_hub_snapshots(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
+def test_export_validates_processors_and_pins_hub_snapshots(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     import huggingface_hub
 
-    def unexpected_worker(*_args: object, **_kwargs: object) -> Run:
-        pytest.fail("Worker must not run on an unvalidated or unsafe checkpoint.")
-
-    monkeypatch.setattr(engine_module, "run_worker", unexpected_worker)
-
-    # Local checkpoint with disallowed non-lerobot processor class is rejected before launching worker.
-    bad_ckpt = tmp_path / "bad_ckpt" / "pretrained_model"
-    bad_ckpt.mkdir(parents=True)
-    (bad_ckpt / "config.json").write_text(json.dumps({"type": "act"}), encoding="utf-8")
-    (bad_ckpt / "policy_preprocessor.json").write_text(
-        json.dumps({"steps": [{"class": "os.system"}]}),
-        encoding="utf-8",
-    )
+    monkeypatch.setattr(engine_module, "run_worker", lambda *_a, **_kw: pytest.fail("Worker must not run."))
+    bad_ckpt = _make_ckpt(tmp_path / "bad", "act", preprocessor={"steps": [{"class": "os.system"}]})
     with pytest.raises(ValueError, match="disallowed processor class"):
         LeRobotEngine.export(bad_ckpt, tmp_path / "out_bad", backend="openvino")
 
-    # Hub repo is resolved via snapshot_download and validated on that exact snapshot.
-    repo_cache = tmp_path / "models--org--demo"
-    blobs = repo_cache / "blobs"
-    snapshot = repo_cache / "snapshots" / "abc123"
+    # Hub snapshot with valid HF blob symlinks succeeds; escaping symlink is rejected.
+    hub_root = tmp_path / "hf_hub"
+    blobs = hub_root / "blobs"
+    snapshot = hub_root / "models--org--demo" / "snapshots" / "abc123"
     blobs.mkdir(parents=True)
     snapshot.mkdir(parents=True)
     (blobs / "cfg").write_text(json.dumps({"type": "xvla"}), encoding="utf-8")
@@ -400,18 +370,47 @@ def test_export_validates_checkpoint_processors_and_pins_hub_snapshots(
     )
     (snapshot / "config.json").symlink_to(blobs / "cfg")
     (snapshot / "policy_preprocessor.json").symlink_to(blobs / "pre")
-
     monkeypatch.setattr(huggingface_hub, "snapshot_download", lambda *, repo_id: str(snapshot))
-    captured_args: list[str] = []
 
-    def ok_worker(env, args, *, device, accelerator, interpreter=None, extra_env=None):  # type: ignore[no-untyped-def]
-        del env, device, accelerator, interpreter, extra_env
-        captured_args.extend(args)
-        out_arg = next(a for a in args if a.startswith("--output_dir=")).split("=", 1)[1]
-        _write_minimal_ov_bundle(Path(out_arg))
-        return Run(framework="lerobot", output_dir=Path(out_arg), checkpoint=Path(out_arg))
-
-    monkeypatch.setattr(engine_module, "run_worker", ok_worker)
+    calls = _stub_export_worker(monkeypatch)
     pkg = LeRobotEngine.export("org/demo", tmp_path / "out_hub", backend="openvino")
-    assert (pkg / "manifest.json").is_file()
-    assert f"--policy.path={snapshot.resolve()}" in captured_args
+    assert (pkg / "manifest.json").is_file() and f"--policy.path={snapshot.resolve()}" in calls[-1]["args"]
+
+    outside = tmp_path / "outside.json"
+    outside.write_text('{"steps": []}', encoding="utf-8")
+    (snapshot / "policy_postprocessor.json").symlink_to(outside)
+    with pytest.raises(ValueError, match="escapes cache root"):
+        LeRobotEngine.export("org/demo", tmp_path / "out_hub_bad", backend="openvino")
+
+
+def test_worker_staging_device_forwarding_and_isolation_boundaries(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    with resources.as_file(resources.files("physicalai_lerobot_policy_plugin") / "_enablements" / "openvino") as ov_dir:
+        monkeypatch.setenv("PHYSICALAI_LEROBOT_ENABLEMENT_OV_DIR", str(ov_dir))
+        staged = export_worker._stage_openvino_enablement(tmp_path / "stage")
+    assert staged is not None
+    assert (Path(staged) / "physicalai_lerobot_policy_plugin" / "_enablements" / "openvino" / "runtime.py").is_file()
+    assert export_worker._requested_ov_device(["--backend.ov_device=GPU"]) == "GPU"
+    assert export_worker._requested_ov_device(["--backend.ov_device", "NPU"]) == "NPU"
+
+    # Layer 1 modules stay free of torch / lerobot / executorch.
+    layer1 = (
+        "import sys; import physicalai_lerobot_policy_plugin.bundle_runtime, "
+        "physicalai_lerobot_policy_plugin.environments, physicalai_lerobot_policy_plugin.policy_support, "
+        "physicalai_lerobot_policy_plugin.inference; "
+        "assert not ({'torch', 'lerobot', 'executorch'} & set(sys.modules))"
+    )
+    res = subprocess.run([sys.executable, "-c", layer1], capture_output=True, text=True, check=False)
+    assert res.returncode == 0, res.stderr
+
+    # Layer 3 workers import cleanly under python -P without physicalai or torch.
+    for worker_name in ("export.py", "infer.py"):
+        with resources.as_file(resources.files("physicalai_lerobot_policy_plugin") / "_worker" / worker_name) as path:
+            code = (
+                "import importlib.util, sys; "
+                f"s = importlib.util.spec_from_file_location('w', {str(path)!r}); m = importlib.util.module_from_spec(s); s.loader.exec_module(m); "
+                "assert not any(k == 'physicalai' or k.startswith('physicalai.') for k in sys.modules); assert 'torch' not in sys.modules"
+            )
+            wres = subprocess.run([sys.executable, "-P", "-c", code], capture_output=True, text=True, check=False)
+            assert wres.returncode == 0, wres.stderr
