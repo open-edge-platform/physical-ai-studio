@@ -313,3 +313,105 @@ def test_workers_compile_and_import_under_safe_path_without_physicalai(worker_na
         )
         result = subprocess.run([sys.executable, "-P", "-c", code], capture_output=True, text=True, check=False)
         assert result.returncode == 0, result.stderr
+
+
+def test_action_decoder_rejects_empty_prefix(tmp_path: Path) -> None:
+    from physicalai_lerobot_policy_plugin.bundle_runtime import _ActionDecoder, _ActionTokensSpec
+
+    tok_path = tmp_path / "fast.json"
+    tok_path.write_text(
+        json.dumps({"model": {"type": "BPE", "vocab": {"a": 0}}, "decoder": {"type": "ByteLevel"}}),
+        encoding="utf-8",
+    )
+    spec = _ActionTokensSpec(
+        tokenizer="fast.json",
+        clean_up_spaces=False,
+        id_offset=10,
+        end=9,
+        prefix=(),
+        start=(),
+        min_token=0,
+        scale=1.0,
+        horizon=2,
+        action_dim=2,
+    )
+    with pytest.raises(ValueError, match="prefix must be non-empty"):
+        _ActionDecoder(tmp_path, spec)
+
+
+def test_persistent_openvino_runtime_import_and_device_forwarding(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from physicalai_lerobot_policy_plugin._worker import export as export_worker
+
+    bundle = _write_minimal_ov_bundle(tmp_path / "persistent_import")
+    manifest = json.loads((bundle / "export.json").read_text(encoding="utf-8"))
+    manifest["runtime_imports"] = [
+        "openvino",
+        "physicalai_lerobot_policy_plugin._enablements.openvino.runtime",
+    ]
+    (bundle / "export.json").write_text(json.dumps(manifest), encoding="utf-8")
+    loaded = _BundleManifest.load(bundle)
+    assert "physicalai_lerobot_policy_plugin._enablements.openvino.runtime" in loaded.runtime_imports
+
+    # Export worker stages under the exact persistent package hierarchy.
+    with resources.as_file(resources.files("physicalai_lerobot_policy_plugin") / "_enablements" / "openvino") as ov_dir:
+        monkeypatch.setenv("PHYSICALAI_LEROBOT_ENABLEMENT_OV_DIR", str(ov_dir))
+        staged = export_worker._stage_openvino_enablement(tmp_path / "stage")
+    assert staged is not None
+    assert (Path(staged) / "physicalai_lerobot_policy_plugin" / "_enablements" / "openvino" / "runtime.py").is_file()
+    assert export_worker._requested_ov_device(["--backend.ov_device=GPU"]) == "GPU"
+    assert export_worker._requested_ov_device(["--backend.ov_device", "NPU"]) == "NPU"
+
+
+def test_export_validates_checkpoint_processors_and_pins_hub_snapshots(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    import huggingface_hub
+
+    def unexpected_worker(*_args: object, **_kwargs: object) -> Run:
+        pytest.fail("Worker must not run on an unvalidated or unsafe checkpoint.")
+
+    monkeypatch.setattr(engine_module, "run_worker", unexpected_worker)
+
+    # Local checkpoint with disallowed non-lerobot processor class is rejected before launching worker.
+    bad_ckpt = tmp_path / "bad_ckpt" / "pretrained_model"
+    bad_ckpt.mkdir(parents=True)
+    (bad_ckpt / "config.json").write_text(json.dumps({"type": "act"}), encoding="utf-8")
+    (bad_ckpt / "policy_preprocessor.json").write_text(
+        json.dumps({"steps": [{"class": "os.system"}]}),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="disallowed processor class"):
+        LeRobotEngine.export(bad_ckpt, tmp_path / "out_bad", backend="openvino")
+
+    # Hub repo is resolved via snapshot_download and validated on that exact snapshot.
+    repo_cache = tmp_path / "models--org--demo"
+    blobs = repo_cache / "blobs"
+    snapshot = repo_cache / "snapshots" / "abc123"
+    blobs.mkdir(parents=True)
+    snapshot.mkdir(parents=True)
+    (blobs / "cfg").write_text(json.dumps({"type": "xvla"}), encoding="utf-8")
+    (blobs / "pre").write_text(
+        json.dumps({"steps": [{"class": "lerobot.processor.normalize_processor.NormalizerProcessorStep"}]}),
+        encoding="utf-8",
+    )
+    (snapshot / "config.json").symlink_to(blobs / "cfg")
+    (snapshot / "policy_preprocessor.json").symlink_to(blobs / "pre")
+
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", lambda *, repo_id: str(snapshot))
+    captured_args: list[str] = []
+
+    def ok_worker(env, args, *, device, accelerator, interpreter=None, extra_env=None):  # type: ignore[no-untyped-def]
+        del env, device, accelerator, interpreter, extra_env
+        captured_args.extend(args)
+        out_arg = next(a for a in args if a.startswith("--output_dir=")).split("=", 1)[1]
+        _write_minimal_ov_bundle(Path(out_arg))
+        return Run(framework="lerobot", output_dir=Path(out_arg), checkpoint=Path(out_arg))
+
+    monkeypatch.setattr(engine_module, "run_worker", ok_worker)
+    pkg = LeRobotEngine.export("org/demo", tmp_path / "out_hub", backend="openvino")
+    assert (pkg / "manifest.json").is_file()
+    assert f"--policy.path={snapshot.resolve()}" in captured_args

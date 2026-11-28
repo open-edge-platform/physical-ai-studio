@@ -51,7 +51,7 @@ _GENERATED_TOKENS_KEY = "generated_tokens"
 _DECODED_ACTIONS_KEY = "decoded_actions"
 
 _ALLOWED_RUNTIME_IMPORTS: dict[str, frozenset[str]] = {
-    "openvino": frozenset({"openvino", "lerobot_openvino_enablement.runtime"}),
+    "openvino": frozenset({"openvino", "physicalai_lerobot_policy_plugin._enablements.openvino.runtime"}),
     "executorch": frozenset({"openvino", "executorch"}),
 }
 
@@ -392,6 +392,9 @@ class _ActionDecoder:
         model, decoder = tokenizer.get("model") or {}, tokenizer.get("decoder") or {}
         if model.get("type") != "BPE" or decoder.get("type") != "ByteLevel" or tokenizer.get("added_tokens"):
             msg = "Bundle FAST tokenizer must be a byte-level BPE without added tokens."
+            raise ValueError(msg)
+        if not spec.prefix:
+            msg = "Bundle action_tokens.prefix must be non-empty."
             raise ValueError(msg)
         self._spec = spec
         self._text = {token_id: token for token, token_id in model["vocab"].items()}

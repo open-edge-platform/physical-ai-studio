@@ -43,6 +43,7 @@ from .policy_support import (
     SUPPORTED_POLICY_TYPES,
     require_exportable_policy,
     require_supported_policy,
+    validate_export_processor_configs,
 )
 
 if TYPE_CHECKING:
@@ -453,13 +454,28 @@ class LeRobotEngine(TrainingEngine):
 
 
 def _resolve_export_source(source: Run | str | Path) -> tuple[str, str | None]:
-    """Resolve an export source (Run, local path, or HF Hub repo_id) to ``(policy_path, policy_type)``."""
+    """Resolve and validate an export source (Run, local path, or HF Hub repo_id).
+
+    Hub sources are pinned to a concrete local snapshot via ``huggingface_hub.snapshot_download``
+    so processor configs are validated on the exact files the export worker will load.
+
+    Returns:
+        ``(validated_local_directory, policy_type)``.
+    """
     from .package import _native_model_directory, _policy_name  # ruff: ignore[import-outside-top-level]
 
     if isinstance(source, str) and not Path(source).expanduser().exists() and _HUB_REPO_RE.fullmatch(source):
-        return source, _hub_policy_type(source)
+        from huggingface_hub import snapshot_download  # ruff: ignore[import-outside-top-level]
+
+        snapshot_dir = Path(snapshot_download(repo_id=source)).resolve(strict=True)
+        # Hub snapshots link files into <repo_cache>/blobs/<hash> (which may itself link into
+        # the shared <hub_cache>/blobs/ store); allow links only inside that HF Hub cache root.
+        cache_root = snapshot_dir.parent.parent.parent if snapshot_dir.parent.name == "snapshots" else None
+        validate_export_processor_configs(snapshot_dir, allowed_symlink_root=cache_root)
+        return str(snapshot_dir), _policy_name(snapshot_dir)
 
     native_dir = _native_model_directory(source)
+    validate_export_processor_configs(native_dir)
     return str(native_dir), _policy_name(native_dir)
 
 

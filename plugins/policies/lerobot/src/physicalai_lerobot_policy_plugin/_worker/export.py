@@ -20,7 +20,8 @@ _PROTOCOL_VERSION = 1
 _PROTOCOL_PREFIX = bytes([30]) + b"physicalai-worker "
 _ACK_TIMEOUT_SECONDS = 60.0
 _ENABLEMENT_OV_DIR_ENV = "PHYSICALAI_LEROBOT_ENABLEMENT_OV_DIR"
-_ENABLEMENT_OV_PACKAGE = "lerobot_openvino_enablement"
+_CHECK_DEVICE_ENV = "PHYSICALAI_LEROBOT_OV_CHECK_DEVICE"
+_ENABLEMENT_OV_PACKAGE = "physicalai_lerobot_policy_plugin._enablements.openvino"
 
 
 def _send(message: dict[str, object]) -> None:
@@ -53,7 +54,7 @@ def _wait_for_host_acknowledgement() -> str:
 
 
 def _stage_openvino_enablement(staging_root: Path) -> str | None:
-    """Copy the bundled OpenVINO enablement into an importable package directory."""
+    """Copy the bundled OpenVINO enablement into its persistent importable package path."""
     source_raw = os.environ.get(_ENABLEMENT_OV_DIR_ENV)
     if not source_raw:
         return None
@@ -65,9 +66,26 @@ def _stage_openvino_enablement(staging_root: Path) -> str | None:
         if item.is_symlink():
             msg = f"OpenVINO enablement contains symbolic link: {item}"
             raise ValueError(msg)
-    destination = staging_root / _ENABLEMENT_OV_PACKAGE
+    package_parts = _ENABLEMENT_OV_PACKAGE.split(".")
+    parent = staging_root
+    for part in package_parts[:-1]:
+        parent = parent / part
+        parent.mkdir(parents=True, exist_ok=True)
+        (parent / "__init__.py").write_text("", encoding="utf-8")
+    destination = parent / package_parts[-1]
     shutil.copytree(source, destination)
     return str(staging_root)
+
+
+def _requested_ov_device(arguments: list[str]) -> str | None:
+    for index, arg in enumerate(arguments):
+        if arg.startswith("--backend.ov_device="):
+            value = arg.split("=", 1)[1].strip()
+            return value or None
+        if arg == "--backend.ov_device" and index + 1 < len(arguments):
+            value = arguments[index + 1].strip()
+            return value or None
+    return None
 
 
 def _needs_openvino_plugin(arguments: list[str]) -> bool:
@@ -93,6 +111,7 @@ def _run_export(arguments: list[str]) -> Path:
     init_logging()
     export_args = list(arguments)
     previous_pythonpath = os.environ.get("PYTHONPATH")
+    previous_check_device = os.environ.get(_CHECK_DEVICE_ENV)
     added_sys_path: str | None = None
     with tempfile.TemporaryDirectory(prefix="physicalai-lerobot-enablement-") as staging:
         staged_parent = _stage_openvino_enablement(Path(staging))
@@ -105,9 +124,16 @@ def _run_export(arguments: list[str]) -> Path:
             added_sys_path = staged_parent
             if _needs_openvino_plugin(export_args) and not _has_backend_plugin_arg(export_args):
                 export_args.append(f"--backend.discover_packages_path={_ENABLEMENT_OV_PACKAGE}")
+        ov_device = _requested_ov_device(export_args)
+        if ov_device is not None:
+            os.environ[_CHECK_DEVICE_ENV] = ov_device
         try:
             return lerobot_export.export(export_args)
         finally:
+            if previous_check_device is None:
+                os.environ.pop(_CHECK_DEVICE_ENV, None)
+            else:
+                os.environ[_CHECK_DEVICE_ENV] = previous_check_device
             if previous_pythonpath is None:
                 os.environ.pop("PYTHONPATH", None)
             else:

@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import os
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -13,7 +14,8 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
     from pathlib import Path
 
-_DEVICE = "CPU"
+_CHECK_DEVICE_ENV = "PHYSICALAI_LEROBOT_OV_CHECK_DEVICE"
+_DEVICE = os.environ.get(_CHECK_DEVICE_ENV, "CPU").strip() or "CPU"
 _CACHE_DIR: str | None = None
 _CORE: Any = None
 

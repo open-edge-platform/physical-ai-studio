@@ -31,7 +31,10 @@ class OpenVINOConfig(ExportBackendConfig):
     runtime: ClassVar[str] = "openvino"
     file_suffix: ClassVar[str] = ".xml"
     device: ClassVar[str] = "cpu"
-    runtime_imports: ClassVar[tuple[str, ...]] = ("openvino", "lerobot_openvino_enablement.runtime")
+    runtime_imports: ClassVar[tuple[str, ...]] = (
+        "openvino",
+        "physicalai_lerobot_policy_plugin._enablements.openvino.runtime",
+    )
     runtime_modules: ClassVar[tuple[str, ...]] = ("openvino",)
     packages: ClassVar[tuple[str, ...]] = ("openvino", "nncf")
     quantizations: ClassVar[tuple[str, ...]] = ("fp16", "int8", "int4")
