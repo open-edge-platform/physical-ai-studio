@@ -65,7 +65,7 @@ class OpenVINOConfig(ExportBackendConfig):
         # Decompose high-level ATen ops and normalize PyTorch-only idioms before OpenVINO conversion.
         program = program.run_decompositions()
         _normalize_for_openvino(program)
-        ov_model = ov.convert_model(program)
+        ov_model = ov.convert_model(program, extension=_openvino_extensions())
 
         if self.compression in {"int8", "int4"}:
             import nncf
@@ -108,6 +108,40 @@ class OpenVINOConfig(ExportBackendConfig):
 
         results = compiled(np_inputs)
         return tuple(torch.from_numpy(np.array(results[output], copy=True)) for output in compiled.outputs)
+
+
+def _openvino_extensions() -> list[object]:
+    """Return PyTorch frontend ConversionExtensions for ops missing in OpenVINO 2026.4.
+
+    - ``aten._upsample_bilinear2d_aa.default`` -> OpenVINO ``Interpolate(mode="bilinear_pillow")``
+    - ``aten._upsample_bicubic2d_aa.default`` -> OpenVINO ``Interpolate(mode="bicubic_pillow")``
+    """
+    import numpy as np
+    import openvino as ov
+    import openvino.opset11 as ops
+    from openvino.frontend.pytorch import ConversionExtension
+
+    def _make_aa_upsample(op_name: str, mode: str) -> ConversionExtension:
+        def _convert(context: object) -> object:
+            x = context.get_input(0)  # type: ignore[attr-defined]
+            sizes = ops.convert(context.get_input(1), ov.Type.i64)  # type: ignore[attr-defined]
+            axes = ops.constant(np.array([2, 3], dtype=np.int64))
+            return ops.interpolate(
+                x,
+                sizes,
+                axes=axes,
+                mode=mode,
+                shape_calculation_mode="sizes",
+                coordinate_transformation_mode="half_pixel",
+                antialias=False,
+            ).outputs()
+
+        return ConversionExtension(op_name, _convert)
+
+    return [
+        _make_aa_upsample("aten._upsample_bilinear2d_aa.default", "bilinear_pillow"),
+        _make_aa_upsample("aten._upsample_bicubic2d_aa.default", "bicubic_pillow"),
+    ]
 
 
 def _normalize_for_openvino(program: ExportedProgram) -> None:
