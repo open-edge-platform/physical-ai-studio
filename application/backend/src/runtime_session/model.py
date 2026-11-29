@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Any, Self
 import numpy as np
 
 from runtime_session.bus import Bus, publish_status, until_serving
-from schemas.model_export import VariantId
+from schemas.model_export import ExportPackage, VariantId
 from schemas.runtime_session import CommandDone, SessionModel
 from services.model_service import ModelService
 from workers import model_worker as model_rpc
@@ -102,6 +102,13 @@ class ProcessModel:
         export_dir = ModelService.resolve_export(model, backend, variant)
         self.export_dir = export_dir
         self.variant = variant
+        package = ExportPackage(export_dir, backend, variant)
+        self.rtc_enabled = package.info.rtc_enabled
+        self.chunk_size = package.chunk_size
+        self.rtc_inputs: tuple[str, ...] | None = None
+        from physicalai.inference.callbacks import RTCLatencyTracker
+
+        self.latency_tracker = RTCLatencyTracker()
         self.model = model
         self.backend = backend
         self.device = device
@@ -128,6 +135,8 @@ class ProcessModel:
             device=self.device,
             tasks=list(self.inputs.tasks),
             variant=self.variant,
+            rtc_enabled=self.rtc_enabled,
+            chunk_size=self.chunk_size,
         )
 
     async def __aenter__(self) -> Self:
@@ -142,7 +151,10 @@ class ProcessModel:
             stack.callback(self._report_stopped, bus)
             try:
                 await stack.enter_async_context(self._worker)
-                await until_serving(bus, model_rpc.READY, model_rpc.Empty(), CommandDone, within=_READY_S)
+                ready = await until_serving(
+                    bus, model_rpc.READY, model_rpc.Empty(), model_rpc.ModelReady, within=_READY_S
+                )
+                self.rtc_inputs = tuple(ready.rtc_inputs) if ready.rtc_inputs is not None else None
             except Exception as error:
                 publish_status(bus, COMPONENT, "failed", str(error))
                 raise
@@ -170,13 +182,30 @@ class ProcessModel:
         """
         task = observation.get(model_rpc.TASK)
         request = InferRequest(
-            state=np.asarray(observation[model_rpc.STATE])[0].tolist(), task=task[0] if task else None
+            state=np.asarray(observation[model_rpc.STATE])[0].tolist(),
+            task=task[0] if task else None,
+            prev_chunk_left_over=np.asarray(observation["prev_chunk_left_over"]).tolist()
+            if "prev_chunk_left_over" in observation
+            else None,
+            inference_delay=int(observation["inference_delay"]) if "inference_delay" in observation else None,
+            execution_horizon=int(observation["execution_horizon"]) if "execution_horizon" in observation else None,
+            max_guidance_weight=float(observation["max_guidance_weight"])
+            if "max_guidance_weight" in observation
+            else None,
         )
         chunk = self._loaded_bus().request_sync(model_rpc.INFER, request, ActionChunk, timeout=_INFER_S)
         return np.asarray(chunk.actions, dtype=np.float32)
 
     def reset(self) -> None:
         self._loaded_bus().request_sync(model_rpc.RESET, model_rpc.Empty(), CommandDone, timeout=_INFER_S)
+        self.latency_tracker.on_reset()
+
+    def __call__(self, observation: dict[str, Any]) -> dict[str, np.ndarray]:
+        """Give RTCExecution its callable model contract and measure the full RPC latency."""
+        self.latency_tracker.on_predict_start(observation)
+        output = {"action": self.predict_action_chunk(observation)}
+        self.latency_tracker.on_predict_end(output)
+        return output
 
     def _loaded_bus(self) -> Bus:
         if self._bus is None:

@@ -45,11 +45,13 @@ class TeleopControlConfig(BaseModel):
 class ExecutionConfig(BaseModel):
     """How a model's action chunks are requested, as ``physicalai.runtime`` runs them."""
 
-    mode: Literal["sync", "async"] = "sync"
+    mode: Literal["sync", "async", "rtc"] = "sync"
     """``sync`` infers in the control's tick and waits; ``async`` infers alongside, while the queue plays."""
     request_threshold: float = Field(
         default=0.5, ge=0, le=1, description="Request the next chunk once this fraction of the current one is left"
     )
+    execution_horizon: int = Field(default=1, ge=1)
+    max_guidance_weight: float = Field(default=5.0, ge=0, allow_inf_nan=False)
 
 
 class ModelControlConfig(BaseModel):
@@ -303,6 +305,8 @@ class SessionModel(BaseModel):
     tasks: list[str] = []
     """The tasks the model takes, when it only knows a fixed set; empty if it takes any text."""
     variant: VariantId = "original"
+    rtc_enabled: bool = False
+    chunk_size: int | None = None
 
 
 AutopilotRecordingPhase = Literal[

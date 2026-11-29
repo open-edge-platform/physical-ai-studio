@@ -4,7 +4,15 @@ import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, cast
 
-from physicalai.runtime import AsyncExecution, ChunkedActionQueue, LerpSmoother, PolicySource, SyncExecution
+from physicalai.runtime import (
+    AsyncExecution,
+    ChunkedActionQueue,
+    LerpSmoother,
+    PolicySource,
+    RTCActionQueue,
+    RTCExecution,
+    SyncExecution,
+)
 from physicalai.runtime.events import TickEvent
 
 from runtime_session.controls.base import Control
@@ -60,9 +68,23 @@ class ModelControl(Control):
             if config.execution.mode == "async"
             else SyncExecution(request_threshold=config.execution.request_threshold)
         )
-        self.source = PolicySource(
-            cast("Any", model), execution, ChunkedActionQueue(smoother=LerpSmoother()), task=config.task or None
-        )
+        queue = ChunkedActionQueue(smoother=LerpSmoother())
+        if config.execution.mode == "rtc":
+            if not getattr(model, "rtc_enabled", False):
+                raise ValueError("RTC execution requires an RTC-capable export")
+            if model.chunk_size is None:
+                raise ValueError("RTC export must declare its action chunk size")
+            if config.execution.execution_horizon > model.chunk_size // 2:
+                raise ValueError("RTC execution horizon must be at most half the action chunk size")
+            execution = RTCExecution(
+                chunk_size=model.chunk_size,
+                execution_horizon=config.execution.execution_horizon,
+                max_guidance_weight=config.execution.max_guidance_weight,
+                fps=config.hz,
+                latency_tracker=model.latency_tracker,
+            )
+            queue = RTCActionQueue()
+        self.source = PolicySource(cast("Any", model), execution, queue, task=config.task or None)
         self.step = 0
         self.grace_s = config.grace_s
         self.started_at = 0.0
@@ -87,6 +109,8 @@ class ModelControl(Control):
         if self._events is not None:
             self._events.step = self.step
         action = self.source.update(observation, {}, self.step)
+        if self.should_stop():
+            return  # A prediction finishing after takeover must not publish another target.
         due = max(time.monotonic() + 1 / self.hz, self.started_at + self.grace_s)
         self.store.write(ACTION, action, timestamp=due)
         if self._events is not None:

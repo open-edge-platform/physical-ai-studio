@@ -36,3 +36,20 @@ class FakeModelWorker(ModelWorker):
         if (self.export_dir / "broken").exists():
             raise RuntimeError("the export does not load")
         return Oracle(list(self.images))
+
+
+class RTCOracle(Oracle):
+    rtc_inputs = ("prev_chunk_left_over", "inference_delay", "max_guidance_weight", "execution_horizon")
+
+    def predict_action_chunk(self, observation: dict[str, Any]) -> np.ndarray:
+        if "prev_chunk_left_over" in observation:
+            if observation["prev_chunk_left_over"].shape != (1, CHUNK, 2):
+                raise ValueError("RTC previous chunk has the wrong shape")
+            if observation["inference_delay"].dtype != np.int64:
+                raise ValueError("RTC delay has the wrong dtype")
+        return super().predict_action_chunk(observation)
+
+
+class FakeRTCModelWorker(FakeModelWorker):
+    def open_model(self) -> RTCOracle:
+        return RTCOracle(list(self.images))

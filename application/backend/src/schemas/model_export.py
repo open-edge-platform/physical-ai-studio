@@ -155,3 +155,15 @@ class ExportPackage:
             rtc_enabled=rtc or self.variant in {"rtc", "rtc-int8"},
             weight_compression="int8_sym" if self.variant in {"int8", "rtc-int8"} else None,
         )
+
+    @property
+    def chunk_size(self) -> int | None:
+        """Read the declared action chunk size rather than guessing a policy default."""
+        for feature in self.manifest["model"].get("output_features", []):
+            if not isinstance(feature, dict):
+                continue
+            args = feature.get("init_args", feature)
+            shape = args.get("shape", [])
+            if args.get("name") == "action" and shape and isinstance(shape[0], int) and shape[0] > 0:
+                return shape[0]
+        return None
