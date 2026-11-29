@@ -370,11 +370,19 @@ def test_export_validates_processors_and_pins_hub_snapshots(monkeypatch: pytest.
     )
     (snapshot / "config.json").symlink_to(blobs / "cfg")
     (snapshot / "policy_preprocessor.json").symlink_to(blobs / "pre")
-    monkeypatch.setattr(huggingface_hub, "snapshot_download", lambda *, repo_id: str(snapshot))
+    seen_revisions: list[str | None] = []
+
+    def fake_snapshot(*, repo_id: str, revision: str | None = None) -> str:
+        del repo_id
+        seen_revisions.append(revision)
+        return str(snapshot)
+
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", fake_snapshot)
 
     calls = _stub_export_worker(monkeypatch)
-    pkg = LeRobotEngine.export("org/demo", tmp_path / "out_hub", backend="openvino")
+    pkg = LeRobotEngine.export("org/demo", tmp_path / "out_hub", backend="openvino", revision="abc123")
     assert (pkg / "manifest.json").is_file() and f"--policy.path={snapshot.resolve()}" in calls[-1]["args"]
+    assert seen_revisions == ["abc123"]
 
     outside = tmp_path / "outside.json"
     outside.write_text('{"steps": []}', encoding="utf-8")

@@ -77,6 +77,7 @@ class LeRobotExportOptions:
         max_task_tokens: Maximum token budget for policies supporting dynamic task prompts.
         n_action_steps: Optional Runtime ``ActionChunkTrimmer`` postprocessor step limit.
         seed: Random seed for generating the parity test case.
+        revision: Optional Hugging Face Hub commit SHA or tag when exporting a Hub ``repo_id``.
     """
 
     task: str = ""
@@ -88,6 +89,7 @@ class LeRobotExportOptions:
     max_task_tokens: int | None = None
     n_action_steps: int | None = None
     seed: int = 1000
+    revision: str | None = None
 
 
 _DEFAULT_ENV = training_worker_env()
@@ -369,7 +371,7 @@ class LeRobotEngine(TrainingEngine):
     ) -> Path:
         from .package import package_lerobot_bundle  # ruff: ignore[import-outside-top-level]
 
-        policy_source, policy_type = _resolve_export_source(source)
+        policy_source, policy_type = _resolve_export_source(source, revision=options.revision)
         validated_policy = require_exportable_policy(policy_type)
 
         output_candidate = output_path.expanduser()
@@ -453,7 +455,7 @@ class LeRobotEngine(TrainingEngine):
         return schema
 
 
-def _resolve_export_source(source: Run | str | Path) -> tuple[str, str | None]:
+def _resolve_export_source(source: Run | str | Path, *, revision: str | None = None) -> tuple[str, str | None]:
     """Resolve and validate an export source (Run, local path, or HF Hub repo_id).
 
     Hub sources are pinned to a concrete local snapshot via ``huggingface_hub.snapshot_download``
@@ -467,7 +469,7 @@ def _resolve_export_source(source: Run | str | Path) -> tuple[str, str | None]:
     if isinstance(source, str) and not Path(source).expanduser().exists() and _HUB_REPO_RE.fullmatch(source):
         from huggingface_hub import snapshot_download  # ruff: ignore[import-outside-top-level]
 
-        snapshot_dir = Path(snapshot_download(repo_id=source)).resolve(strict=True)
+        snapshot_dir = Path(snapshot_download(repo_id=source, revision=revision)).resolve(strict=True)
         # Hub snapshots link files into <repo_cache>/blobs/<hash> (which may itself link into
         # the shared <hub_cache>/blobs/ store); allow links only inside that HF Hub cache root.
         cache_root = snapshot_dir.parent.parent.parent if snapshot_dir.parent.name == "snapshots" else None
