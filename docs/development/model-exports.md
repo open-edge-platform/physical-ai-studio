@@ -8,7 +8,8 @@ Model exports are delivered in three sequential changes:
 
 4. Create RTC-capable OpenVINO formats, including RTC + INT8, from a stored checkpoint.
 
-Guided RTC execution and additional SnapFlow formats remain separate follow-ups.
+Guided RTC execution is implemented on a separate branch from export creation.
+Additional SnapFlow formats remain a follow-up.
 
 ## Identity and storage
 
@@ -90,8 +91,27 @@ Running RTC-capable exports with sync/async execution requires Runtime PR
 Its current head (`dd4c62b3627205089d68058ee72e24691915ca8d`) predates isolation APIs
 Studio uses. Keep the existing dependency pin until that PR is rebased/merged; do not
 replace it with the older head. Validate against a temporary integration of #497 on
-the current pin. This export PR does not add guided execution, latency tracking, RTC
-control fields, or a new execution mode.
+the current pin. The export-only change is kept separate from guided execution,
+latency tracking, RTC control fields, and the new execution mode.
+
+### Guided RTC execution
+
+The runtime-session worker forwards the four RTC inputs over its existing inference
+RPC. Its readiness response reports the loaded graph's RTC input names; this is not
+a model preparation protocol. `ProcessModel` provides Runtime's callable interface
+and measures RPC latency with one tracker shared with `RTCExecution`.
+
+RTC-capable exports can use sync, async, or guided RTC execution. Ordinary exports
+cannot select guided RTC. The selected package declares the action chunk size;
+`execution_horizon` must be positive and at most half that size. Guidance is finite
+and nonnegative. Runtime owns the executor and action queue; Studio does not duplicate
+the RTC algorithm.
+
+Guided runtime downloads include `run_rtc.py`, which reads `runtime.yaml` and shares
+one latency tracker between `InferenceModel` and `RTCExecution`. YAML alone constructs
+separate objects, so the plain CLI recipe uses a zero-delay estimate. Hardware
+settings and tuning remain in the Runtime-owned config format. The dependency on #497
+still needs an upstream rebase/merge before these branches are ready to ship.
 
 ### Additional follow-ups
 

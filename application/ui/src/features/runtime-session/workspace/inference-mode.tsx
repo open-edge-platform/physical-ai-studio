@@ -36,11 +36,20 @@ export const InferenceMode = () => {
     const [task, setTask] = useState(defaultTask);
     const [mode, setMode] = useState<SchemaExecutionConfig['mode']>('sync');
     const [threshold, setThreshold] = useState(0.5);
+    const [horizon, setHorizon] = useState(1);
+    const [guidance, setGuidance] = useState(5);
     // shortcut: set by hand, upgrade to the model's training fps once exports record it.
     const [hz, setHz] = useState(30);
     const [isPending, setIsPending] = useState(false);
 
     useEffect(() => setTask(defaultTask), [defaultTask]);
+    const chunkSize = state?.model?.chunk_size ?? 0;
+    const rtcAvailable = state?.model?.rtc_enabled === true && chunkSize >= 2;
+    const executionModes = rtcAvailable
+        ? [...EXECUTION_MODES, { key: 'rtc' as const, label: 'Real-time chunking' }]
+        : EXECUTION_MODES;
+    const selectedMode = mode === 'rtc' && !rtcAvailable ? 'sync' : mode;
+    const selectedHorizon = Math.min(horizon, Math.max(1, Math.floor(chunkSize / 2)));
 
     // A model trained on a fixed set of tasks only takes one of them.
     const tasks = state?.model?.tasks ?? [];
@@ -70,7 +79,12 @@ export const InferenceMode = () => {
             type: 'model',
             task: selectedTask,
             hz,
-            execution: { mode, request_threshold: threshold },
+            execution: {
+                mode: selectedMode,
+                request_threshold: threshold,
+                execution_horizon: selectedHorizon,
+                max_guidance_weight: guidance,
+            },
             // The follower eases onto the model's actions, which may start far from where it is.
             grace_s: 3,
         });
@@ -94,8 +108,8 @@ export const InferenceMode = () => {
             <Picker
                 label='Execution'
                 width='100%'
-                items={EXECUTION_MODES}
-                selectedKey={mode}
+                items={executionModes}
+                selectedKey={selectedMode}
                 onSelectionChange={(key) => key !== null && setMode(key as SchemaExecutionConfig['mode'])}
                 isDisabled={isRunning}
             >
@@ -112,17 +126,40 @@ export const InferenceMode = () => {
                 getValueLabel={(value) => `${value} Hz`}
                 isDisabled={isRunning}
             />
-            <Slider
-                label='Request the next chunk at'
-                width='100%'
-                minValue={0}
-                maxValue={1}
-                step={0.05}
-                value={threshold}
-                onChange={setThreshold}
-                formatOptions={{ style: 'percent' }}
-                isDisabled={isRunning}
-            />
+            {selectedMode === 'rtc' ? (
+                <>
+                    <Slider
+                        label='RTC execution horizon'
+                        minValue={1}
+                        maxValue={Math.floor(chunkSize / 2)}
+                        step={1}
+                        value={selectedHorizon}
+                        onChange={setHorizon}
+                        isDisabled={isRunning}
+                    />
+                    <Slider
+                        label='RTC guidance weight'
+                        minValue={0}
+                        maxValue={20}
+                        step={0.5}
+                        value={guidance}
+                        onChange={setGuidance}
+                        isDisabled={isRunning}
+                    />
+                </>
+            ) : (
+                <Slider
+                    label='Request the next chunk at'
+                    width='100%'
+                    minValue={0}
+                    maxValue={1}
+                    step={0.05}
+                    value={threshold}
+                    onChange={setThreshold}
+                    formatOptions={{ style: 'percent' }}
+                    isDisabled={isRunning}
+                />
+            )}
             {isRunning ? (
                 <Button variant='secondary' isPending={isPending} onPress={() => void setControl(null)}>
                     Stop

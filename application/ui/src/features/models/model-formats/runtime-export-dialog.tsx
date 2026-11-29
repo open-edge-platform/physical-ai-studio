@@ -1,9 +1,9 @@
 import { useState } from 'react';
 
-import { Button, ButtonGroup, Content, Dialog, Divider, Heading, Item, Picker } from '@geti-ui/ui';
+import { Button, ButtonGroup, Content, Dialog, Divider, Heading, Item, Picker, Slider } from '@geti-ui/ui';
 
 import { $api } from '../../../api/client';
-import { SchemaModel } from '../../../api/openapi-spec';
+import { SchemaExecutionConfig, SchemaModel } from '../../../api/openapi-spec';
 import { getDefaultInferenceDevice, getSupportedInferenceDevices } from '../backend-selection/backend-selection';
 import { runtimeExportUrl } from '../runtime-export';
 import { ModelFormatId } from './model-format-selection';
@@ -32,6 +32,24 @@ export const RuntimeExportDialog = ({ close, model, backend, variant = 'original
         { enabled: model.dataset_id != null }
     );
     const { data: inferenceDevices = [] } = $api.useQuery('get', '/api/system/devices/inference');
+    const { data: detail } = $api.useQuery('get', '/api/models/{model_id}', {
+        params: { path: { model_id: model.id! } },
+    });
+    const selectedFormat = detail?.exports
+        .find(({ type }) => type === backend)
+        ?.variants.find(({ id }) => id === variant);
+    const chunkSize = selectedFormat?.io_spec?.output_features.find(({ name }) => name === 'action')?.shape?.[0] ?? 0;
+    const rtcAvailable = selectedFormat?.rtc_enabled === true && chunkSize >= 2;
+    const [mode, setMode] = useState<SchemaExecutionConfig['mode']>('sync');
+    const selectedMode = mode === 'rtc' && !rtcAvailable ? 'sync' : mode;
+    const [horizon, setHorizon] = useState(1);
+    const [guidance, setGuidance] = useState(5);
+    const selectedHorizon = Math.min(horizon, Math.max(1, Math.floor(chunkSize / 2)));
+    const executionModes = [
+        { id: 'sync', label: 'Synchronous' },
+        { id: 'async', label: 'Asynchronous' },
+        ...(rtcAvailable ? [{ id: 'rtc', label: 'Real-time chunking' }] : []),
+    ];
 
     const defaultEnvironmentId = dataset?.environment_id ?? environments[0]?.id;
     const [environmentId, setEnvironmentId] = useState<string | undefined>(defaultEnvironmentId);
@@ -54,6 +72,9 @@ export const RuntimeExportDialog = ({ close, model, backend, variant = 'original
                   device: selectedDevice,
                   task: selectedTask,
                   variant,
+                  executionMode: selectedMode,
+                  executionHorizon: selectedMode === 'rtc' ? selectedHorizon : undefined,
+                  maxGuidanceWeight: selectedMode === 'rtc' ? guidance : undefined,
               })
             : undefined;
 
@@ -62,6 +83,34 @@ export const RuntimeExportDialog = ({ close, model, backend, variant = 'original
             <Heading>Download runtime export</Heading>
             <Divider />
             <Content>
+                <Picker
+                    label='Execution'
+                    items={executionModes}
+                    selectedKey={selectedMode}
+                    onSelectionChange={(key) => key !== null && setMode(key as SchemaExecutionConfig['mode'])}
+                >
+                    {(item) => <Item key={item.id}>{item.label}</Item>}
+                </Picker>
+                {selectedMode === 'rtc' && (
+                    <>
+                        <Slider
+                            label='RTC execution horizon'
+                            minValue={1}
+                            maxValue={Math.floor(chunkSize / 2)}
+                            step={1}
+                            value={selectedHorizon}
+                            onChange={setHorizon}
+                        />
+                        <Slider
+                            label='RTC guidance weight'
+                            minValue={0}
+                            maxValue={20}
+                            step={0.5}
+                            value={guidance}
+                            onChange={setGuidance}
+                        />
+                    </>
+                )}
                 <Picker
                     isRequired
                     label='Environment'
