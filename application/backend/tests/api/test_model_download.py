@@ -6,7 +6,7 @@ import json
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
@@ -22,6 +22,7 @@ from exceptions import ResourceNotFoundError, ResourceType
 from main import app
 from schemas import Model
 from schemas.environment import EnvironmentWithRelations
+from schemas.runtime_session import ExecutionConfig
 from services.runtime_export import policy_source_fragment
 
 
@@ -299,3 +300,89 @@ def test_incomplete_export_download_returns_404(tmp_path: Path) -> None:
     finally:
         app.dependency_overrides.clear()
     assert response.status_code == 404
+
+
+def test_plain_export_cannot_download_an_rtc_runtime_recipe(tmp_path: Path) -> None:
+    model_dir = tmp_path / "model"
+    _make_openvino_export(model_dir)
+    model = _make_model(model_dir)
+    _override_export_download(
+        model,
+        environment_service=SimpleNamespace(
+            get_environment_by_id=AsyncMock(return_value=_environment()),
+            session=None,
+        ),
+    )
+    try:
+        response = TestClient(app).get(
+            f"/api/models/{model.id}/exports/openvino/download",
+            params={"environment_id": str(uuid4()), "device": "CPU", "execution_mode": "rtc"},
+        )
+    finally:
+        app.dependency_overrides.clear()
+    assert response.status_code == 400
+
+
+def test_selected_rtc_download_includes_latency_aware_launcher(tmp_path, mocker) -> None:
+    model_dir = tmp_path / "model"
+    root = _make_openvino_export(model_dir)
+    variant = root / "variants/rtc"
+    variant.mkdir(parents=True)
+    (variant / "model.xml").write_text("RTC graph")
+    (variant / "model.bin").write_bytes(b"RTC weights")
+    (variant / "manifest.json").write_text(
+        json.dumps(
+            {
+                "model": {
+                    "artifacts": {"openvino": "model.xml"},
+                    "output_features": [
+                        {"name": "action", "shape": [4, 2]},
+                    ],
+                },
+                "studio": {"variant": {"id": "rtc", "rtc_enabled": True}},
+            }
+        )
+    )
+    model = _make_model(model_dir)
+    environment = _environment()
+    source = policy_source_fragment(
+        export_dir="./exports/openvino",
+        backend="openvino",
+        device="CPU",
+        execution=ExecutionConfig(mode="rtc", execution_horizon=2),
+        chunk_size=4,
+    )
+    document = {
+        "class_path": "physicalai.runtime.RobotRuntime",
+        "init_args": {
+            "robot": {"class_path": "physicalai.robot.SharedRobot", "init_args": {"name": "test"}},
+            "action_source": source,
+        },
+    }
+    build = mocker.patch("api.models.build_runtime_config", return_value=document)
+    _override_export_download(
+        model,
+        environment_service=SimpleNamespace(
+            get_environment_by_id=AsyncMock(return_value=environment),
+            session=None,
+        ),
+    )
+    try:
+        response = TestClient(app).get(
+            f"/api/models/{model.id}/exports/openvino/download",
+            params={
+                "environment_id": str(environment.id),
+                "device": "CPU",
+                "variant": "rtc",
+                "execution_mode": "rtc",
+                "execution_horizon": 2,
+            },
+        )
+    finally:
+        app.dependency_overrides.clear()
+    assert response.status_code == 200
+    assert build.call_args.kwargs["action_source"]["init_args"]["execution"]["class_path"].endswith("RTCExecution")
+    with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+        assert archive.read("exports/openvino/model.bin") == b"RTC weights"
+        assert "run_rtc.py" in archive.namelist()
+        assert "RTCExecution" in archive.read("runtime.yaml").decode()

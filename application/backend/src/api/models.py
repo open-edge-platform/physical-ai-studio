@@ -1,10 +1,10 @@
 import asyncio
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi.exceptions import HTTPException
 from fastapi.responses import FileResponse
 from physicalai.config import Config
@@ -37,7 +37,8 @@ from schemas import Model, ModelDetailResponse
 from schemas.job import ModelExportJob, TrainJob
 from schemas.job_response import JobResponse
 from schemas.model import ModelExportAction
-from schemas.model_export import VariantId, VariantRequest
+from schemas.model_export import ExportPackage, VariantId, VariantRequest
+from schemas.runtime_session import ExecutionConfig
 from services import DatasetService, JobService, ModelDownloadService, ModelMetricsService, ModelService
 from services.environment_service import EnvironmentService
 from services.model_export_service import ModelExportService
@@ -45,6 +46,7 @@ from services.runtime_export import (
     RUNTIME_FPS,
     build_runtime_config,
     policy_source_fragment,
+    rtc_launcher_source,
     runtime_config_change_me,
     runtime_export_readme,
 )
@@ -62,6 +64,8 @@ async def _runtime_recipe_texts(  # noqa: PLR0913 - the download endpoint's depe
     environment_service: EnvironmentService,
     robot_client_factory: RobotClientFactory,
     request: Request,
+    variant: VariantId = "original",
+    execution: ExecutionConfig | None = None,
 ) -> tuple[str, str]:
     """Build runtime.yaml and README for a model download that includes a recipe."""
     if backend.value not in model.available_backends:
@@ -77,13 +81,18 @@ async def _runtime_recipe_texts(  # noqa: PLR0913 - the download endpoint's depe
             detail="Runtime export requires exactly one follower robot",
         )
 
-    fragment = policy_source_fragment(
-        export_dir=f"./exports/{backend.value}",
-        backend=backend.value,
-        device=device,
-        task=(task.strip() or None) if task else None,
-    )
     try:
+        package = ExportPackage(ModelService.resolve_export(model, backend.value, variant), backend.value, variant)
+        if execution is not None and execution.mode == "rtc" and not package.info.rtc_enabled:
+            raise ValueError("RTC execution requires an RTC-capable export")
+        fragment = policy_source_fragment(
+            export_dir=f"./exports/{backend.value}",
+            backend=backend.value,
+            device=device,
+            task=(task.strip() or None) if task else None,
+            execution=execution,
+            chunk_size=package.chunk_size,
+        )
         document = await build_runtime_config(
             follower=environment.robots[0].robot,
             leader=None,
@@ -256,6 +265,9 @@ async def download_model_backend(  # noqa: PLR0913
     device: str | None = None,
     task: str | None = None,
     variant: VariantId = "original",
+    execution_mode: Literal["sync", "async", "rtc"] = "sync",
+    execution_horizon: Annotated[int, Query(ge=1)] = 1,
+    max_guidance_weight: Annotated[float, Query(ge=0, allow_inf_nan=False)] = 5.0,
 ) -> FileResponse:
     """Download a single backend export as a zip archive.
 
@@ -305,6 +317,10 @@ async def download_model_backend(  # noqa: PLR0913
             environment_service=environment_service,
             robot_client_factory=robot_client_factory,
             request=request,
+            variant=variant,
+            execution=ExecutionConfig(
+                mode=execution_mode, execution_horizon=execution_horizon, max_guidance_weight=max_guidance_weight
+            ),
         )
         archive_path = await asyncio.to_thread(
             model_download_service.create_runtime_export,
@@ -312,6 +328,7 @@ async def download_model_backend(  # noqa: PLR0913
             backend.value,
             runtime_yaml=runtime_yaml,
             readme=readme,
+            rtc_launcher=rtc_launcher_source() if execution_mode == "rtc" else None,
         )
         stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
         filename = f"studio-runtime-{safe_archive_name(model.name, fallback='model')}-{stamp}.zip"

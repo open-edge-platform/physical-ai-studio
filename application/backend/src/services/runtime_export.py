@@ -7,6 +7,7 @@ the one place that names ``physicalai.runtime`` classes.
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 from loguru import logger
@@ -76,6 +77,7 @@ def policy_source_fragment(
     device: str,
     task: str | None = None,
     execution: ExecutionConfig | None = None,
+    chunk_size: int | None = None,
 ) -> dict[str, Any]:
     """Return the PolicySource recipe the inference export instantiates.
 
@@ -101,6 +103,19 @@ def policy_source_fragment(
     }
     if task:
         init_args["task"] = task
+    if execution.mode == "rtc":
+        if chunk_size is None or execution.execution_horizon > chunk_size // 2:
+            raise ValueError("RTC execution horizon must be at most half the declared action chunk size")
+        init_args["execution"] = Config(
+            "physicalai.runtime.RTCExecution",
+            {
+                "chunk_size": chunk_size,
+                "execution_horizon": execution.execution_horizon,
+                "max_guidance_weight": execution.max_guidance_weight,
+                "fps": RUNTIME_FPS,
+            },
+        ).to_dict()
+        init_args["action_queue"] = Config("physicalai.runtime.RTCActionQueue", {}).to_dict()
     return Config("physicalai.runtime.PolicySource", init_args).to_dict()
 
 
@@ -117,6 +132,19 @@ def runtime_export_readme(document: dict[str, Any], *, unresolved: list[str]) ->
         "```",
         "",
     ]
+    source = document.get("init_args", {}).get("action_source", {}).get("init_args", {})
+    if source.get("execution", {}).get("class_path") == "physicalai.runtime.RTCExecution":
+        lines.extend(
+            [
+                "## Guided RTC execution",
+                "",
+                "Run `python run_rtc.py --duration-s=60` for latency-aware RTC. The launcher reads runtime.yaml",
+                "and shares one latency tracker between the inference model and executor. The plain CLI recipe",
+                "uses a zero-delay estimate because it does not share that callback instance.",
+                "Tune execution_horizon and max_guidance_weight in runtime.yaml and validate motion before deployment.",
+                "",
+            ]
+        )
     if unresolved:
         lines.extend(
             [
@@ -140,6 +168,11 @@ def runtime_export_readme(document: dict[str, Any], *, unresolved: list[str]) ->
         ]
     )
     return "\n".join(lines)
+
+
+def rtc_launcher_source() -> str:
+    """Read the standalone Runtime-only launcher included in guided RTC downloads."""
+    return Path(__file__).with_name("rtc_runtime_launcher.py").read_text(encoding="utf-8")
 
 
 async def build_runtime_config(

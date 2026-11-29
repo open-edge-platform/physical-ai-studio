@@ -68,6 +68,7 @@ class ModelDownloadService:
         *,
         runtime_yaml: str,
         readme: str,
+        rtc_launcher: str | None = None,
     ) -> Path:
         """Zip runtime.yaml, README.md, and ``exports/<backend>/`` artifacts.
 
@@ -86,6 +87,8 @@ class ModelDownloadService:
         with zipfile.ZipFile(archive_path, mode="w", compression=zipfile.ZIP_STORED) as archive:
             archive.writestr("runtime.yaml", runtime_yaml)
             archive.writestr("README.md", readme)
+            if rtc_launcher is not None:
+                archive.writestr("run_rtc.py", rtc_launcher)
             for path in ExportPackage(export_dir, backend).files:
                 archive.write(path, arcname=(prefix / path.relative_to(export_dir)).as_posix())
 
