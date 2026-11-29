@@ -18,6 +18,7 @@ import { MoreMenu } from '@geti-ui/ui/icons';
 import { fetchClient } from '../../../api/client';
 import { SchemaExportVariantDetail, SchemaModel, SchemaModelExportAction } from '../../../api/openapi-spec';
 import { INFERENCE_BACKENDS, InferenceBackendConfig } from '../inference-backends';
+import { MODEL_FORMAT_LABELS } from './model-format-utils';
 import { RemoveModelFormatDialog } from './remove-model-format-dialog';
 import { RunModelFormat } from './run-model-format';
 import { RuntimeExportDialog } from './runtime-export-dialog';
@@ -60,6 +61,7 @@ export const BackendCard = ({
     isExporting = false,
     children,
     action,
+    rtcAction,
     isCreateDisabled = false,
     onCreate,
 }: {
@@ -70,12 +72,13 @@ export const BackendCard = ({
     isExporting?: boolean;
     children?: ReactNode;
     action?: SchemaModelExportAction;
+    rtcAction?: SchemaModelExportAction;
     isCreateDisabled?: boolean;
     onCreate: (action: SchemaModelExportAction) => void;
 }) => {
     const [dialog, setDialog] = useState<'runtime' | 'remove' | null>(null);
     const backend = INFERENCE_BACKENDS[backendType];
-    const label = variantId === 'int8' ? 'INT8' : 'Original';
+    const label = MODEL_FORMAT_LABELS[variantId];
     const megabytes = (variant?.size_bytes ?? 0) / 1024 ** 2;
     const size = megabytes >= 1024 ? `${(megabytes / 1024).toFixed(1)} GB` : `${megabytes.toFixed(1)} MB`;
     const weights = variant?.weight_compression === 'int8_sym' ? 'INT8 symmetric' : 'Original';
@@ -108,7 +111,7 @@ export const BackendCard = ({
                                 backend={backend}
                                 isAvailable={variant !== undefined || isExporting}
                                 compact
-                                formatLabel={variantId === 'int8' ? label : undefined}
+                                formatLabel={variantId !== 'original' ? label : undefined}
                             />
                         </View>
                         {variant && (
@@ -151,6 +154,15 @@ export const BackendCard = ({
                                             onPress={() => onCreate(action)}
                                         >
                                             Optimize
+                                        </Button>
+                                    )}
+                                    {rtcAction && (
+                                        <Button
+                                            variant='secondary'
+                                            isDisabled={isCreateDisabled}
+                                            onPress={() => onCreate(rtcAction)}
+                                        >
+                                            Export RTC
                                         </Button>
                                     )}
                                     {variant && (

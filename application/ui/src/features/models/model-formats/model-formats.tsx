@@ -16,6 +16,7 @@ import { INFERENCE_BACKENDS, isExportBackend } from '../inference-backends';
 import { AddModelFormatDialog } from './add-model-format-dialog';
 import { BackendCard } from './backend-card';
 import { ExportJobControls } from './export-job-controls';
+import { getTargetFormat, MODEL_FORMAT_LABELS } from './model-format-utils';
 
 import classes from './model-formats.module.css';
 
@@ -33,7 +34,7 @@ interface ModelFormatTarget {
 
 const actionTarget = (action: SchemaModelExportAction): ModelFormatTarget => ({
     backend: action.backend,
-    variant: action.operation === 'int8_sym' ? 'int8' : 'original',
+    variant: getTargetFormat(action),
 });
 
 const targetKey = ({ backend, variant }: ModelFormatTarget) => `${backend}/${variant}`;
@@ -57,7 +58,16 @@ const ModelFormatsContents = ({ model }: { model: SchemaModel }) => {
         meta: { invalidates: [[...JOBS_QUERY_KEY]] },
         onSuccess: addJob,
     });
-    const submission = requestedAction?.operation === 'int8_sym' ? optimizeModel : exportModel;
+    const createVariant = $api.useMutation('post', '/api/models/{model_id}/exports/{backend}/variants', {
+        meta: { invalidates: [[...JOBS_QUERY_KEY]] },
+        onSuccess: addJob,
+    });
+    const submission =
+        requestedAction?.operation === 'rtc' || requestedAction?.source_variant === 'rtc'
+            ? createVariant
+            : requestedAction?.operation === 'int8_sym'
+              ? optimizeModel
+              : exportModel;
     const modelJobs = (jobs.data ?? [])
         .filter((job): job is SchemaModelExportJob => job.type === 'model_export' && job.payload.model_id === model.id)
         .toSorted((a, b) => (b.created_at ?? '').localeCompare(a.created_at ?? ''));
@@ -100,7 +110,18 @@ const ModelFormatsContents = ({ model }: { model: SchemaModel }) => {
     const isExportDisabled = jobs.isPending || jobs.isError || isExporting;
     const startExport = (action: SchemaModelExportAction, onSuccess?: () => void) => {
         setRequestedAction(action);
-        if (action.operation === 'int8_sym') {
+        if (action.operation === 'rtc' || action.source_variant === 'rtc') {
+            createVariant.mutate(
+                {
+                    params: { path: { model_id: model.id!, backend: action.backend } },
+                    body: {
+                        operation: action.operation === 'rtc' ? 'rtc' : 'int8_sym',
+                        source_variant: action.source_variant ?? 'original',
+                    },
+                },
+                { onSuccess }
+            );
+        } else if (action.operation === 'int8_sym') {
             optimizeModel.mutate({ params: { path: { model_id: model.id! } } }, { onSuccess });
         } else {
             exportModel.mutate({ params: { path: { model_id: model.id!, backend: action.backend } } }, { onSuccess });
@@ -151,14 +172,21 @@ const ModelFormatsContents = ({ model }: { model: SchemaModel }) => {
                     const retryAction = modelDetail.available_actions?.find(
                         (action) => targetKey(actionTarget(action)) === targetKey(target)
                     );
-                    const optimizeAction =
-                        target.variant === 'original'
-                            ? actions.find(
-                                  (action) => action.backend === backendType && action.operation === 'int8_sym'
-                              )
-                            : undefined;
+                    const optimizeAction = actions.find(
+                        (action) =>
+                            action.backend === backendType &&
+                            action.operation === 'int8_sym' &&
+                            (action.source_variant ?? 'original') === target.variant
+                    );
+                    const rtcAction = actions.find(
+                        (action) =>
+                            action.backend === backendType &&
+                            action.operation === 'rtc' &&
+                            (action.source_variant ?? 'original') === target.variant
+                    );
                     const statusLabel =
-                        INFERENCE_BACKENDS[backendType].label + (target.variant === 'int8' ? ' INT8' : '');
+                        INFERENCE_BACKENDS[backendType].label +
+                        (target.variant !== 'original' ? ` ${MODEL_FORMAT_LABELS[target.variant]}` : '');
                     return (
                         <BackendCard
                             key={targetKey(target)}
@@ -168,6 +196,7 @@ const ModelFormatsContents = ({ model }: { model: SchemaModel }) => {
                             variantId={target.variant}
                             isExporting={isExportInProgress}
                             action={optimizeAction}
+                            rtcAction={rtcAction}
                             isCreateDisabled={isExportDisabled}
                             onCreate={(initialAction) => setCreation({ actions, initialAction })}
                         >

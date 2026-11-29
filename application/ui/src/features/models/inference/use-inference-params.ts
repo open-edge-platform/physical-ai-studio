@@ -6,7 +6,8 @@ export const useInferenceParams = () => {
     const { project_id, model_id, backend } = useParams();
     const [searchParams] = useSearchParams();
     const variant = searchParams.get('variant') ?? 'original';
-    if (variant !== 'original' && variant !== 'int8') throw new Error('Unknown model format');
+    if (variant !== 'original' && variant !== 'int8' && variant !== 'rtc' && variant !== 'rtc-int8')
+        throw new Error('Unknown model format');
 
     if (project_id === undefined) {
         throw new Error('Unknown project_id parameter');

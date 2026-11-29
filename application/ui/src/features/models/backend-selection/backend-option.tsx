@@ -5,6 +5,7 @@ import { INFERENCE_BACKENDS } from '../inference-backends';
 
 interface BackendOptionProps {
     id: string;
+    value?: string;
     isSelected?: boolean;
     isDisabled?: boolean;
     label?: string;
@@ -13,6 +14,7 @@ interface BackendOptionProps {
 
 export const BackendOption = ({
     id,
+    value = id,
     isSelected = false,
     isDisabled = false,
     label,
@@ -21,7 +23,7 @@ export const BackendOption = ({
     const backend = INFERENCE_BACKENDS[id];
 
     return (
-        <Label htmlFor={id}>
+        <Label htmlFor={value}>
             <View
                 borderColor={isSelected ? 'blue-400' : 'gray-50'}
                 borderWidth='thick'
@@ -33,8 +35,8 @@ export const BackendOption = ({
                 <Flex direction='row' gap='size-100' alignItems='center'>
                     <View padding='size-200'>
                         <Radio
-                            id={id}
-                            value={id}
+                            id={value}
+                            value={value}
                             marginEnd={0}
                             isDisabled={isDisabled}
                             aria-label={label ?? backend.label}

@@ -15,9 +15,9 @@ export const getMockedModelDetail = (
     model: getMockedModel({ available_backends: overrides.exports?.map(({ type }) => type) ?? [] }),
     exports: [],
     available_actions: [
-        { backend: 'torch', operation: 'export' },
-        { backend: 'onnx', operation: 'export' },
-        { backend: 'openvino', operation: 'export' },
+        { backend: 'torch', operation: 'export', source_variant: 'original' },
+        { backend: 'onnx', operation: 'export', source_variant: 'original' },
+        { backend: 'openvino', operation: 'export', source_variant: 'original' },
     ],
     ...overrides,
 });

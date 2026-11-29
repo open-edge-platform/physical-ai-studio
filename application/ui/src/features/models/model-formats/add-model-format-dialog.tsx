@@ -5,6 +5,12 @@ import { Button, ButtonGroup, Content, Dialog, Divider, Flex, Heading, RadioGrou
 import { getApiErrorMessage } from '../../../api/errors';
 import type { SchemaModelExportAction } from '../../../api/openapi-spec';
 import { BackendOption } from '../backend-selection/backend-option';
+import {
+    getExportActionDescription,
+    getExportActionKey,
+    getTargetFormat,
+    MODEL_FORMAT_LABELS,
+} from './model-format-utils';
 
 interface AddModelFormatDialogProps {
     actions: SchemaModelExportAction[];
@@ -41,9 +47,9 @@ export const AddModelFormatDialog = ({
                     </Text>
                     <RadioGroup
                         label='Model format'
-                        value={selection?.backend}
+                        value={selection ? getExportActionKey(selection) : undefined}
                         onChange={(value) => {
-                            const action = actions.find((option) => option.backend === value);
+                            const action = actions.find((option) => getExportActionKey(option) === value);
                             if (action) {
                                 setSelection(action);
                                 setHasSubmitted(false);
@@ -56,15 +62,19 @@ export const AddModelFormatDialog = ({
                         <Flex direction='column' gap='size-200'>
                             {actions.map((action) => (
                                 <BackendOption
-                                    key={`${action.backend}/${action.operation}`}
+                                    key={getExportActionKey(action)}
                                     id={action.backend}
-                                    isSelected={action.backend === selection?.backend}
-                                    label={action.operation === 'int8_sym' ? 'OpenVINO · INT8' : undefined}
-                                    description={
-                                        action.operation === 'int8_sym'
-                                            ? 'Compress weights to INT8. The original export stays unchanged.'
+                                    value={getExportActionKey(action)}
+                                    isSelected={
+                                        selection !== undefined &&
+                                        getExportActionKey(action) === getExportActionKey(selection)
+                                    }
+                                    label={
+                                        action.operation !== 'export'
+                                            ? `OpenVINO · ${MODEL_FORMAT_LABELS[getTargetFormat(action)]}`
                                             : undefined
                                     }
+                                    description={getExportActionDescription(action)}
                                 />
                             ))}
                         </Flex>
@@ -78,6 +88,12 @@ export const AddModelFormatDialog = ({
                         Exporting can take several minutes and additional memory.
                     </Text>
                     {isCompression && <Text>INT8 compresses weights, not activations.</Text>}
+                    {selection?.operation === 'rtc' && (
+                        <Text>
+                            RTC-capable exports can run synchronously or asynchronously. Guided RTC execution is a
+                            separate feature.
+                        </Text>
+                    )}
                     {isSubmitting && <div role='status'>Requesting export…</div>}
                     {hasSubmitted && Boolean(error) && (
                         <div role='alert'>{getApiErrorMessage(error) ?? 'Export failed. Please try again.'}</div>
@@ -99,7 +115,11 @@ export const AddModelFormatDialog = ({
                         }
                     }}
                 >
-                    {isCompression ? 'Optimize to INT8' : 'Export model'}
+                    {isCompression
+                        ? 'Optimize to INT8'
+                        : selection?.operation === 'rtc'
+                          ? 'Export RTC'
+                          : 'Export model'}
                 </Button>
             </ButtonGroup>
         </Dialog>

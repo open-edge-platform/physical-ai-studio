@@ -26,7 +26,10 @@ for (const variant of ['int8', 'original'] as const) {
                 expect(params.variant).toBe(variant);
                 removed = true;
                 detail.exports[0].variants = [getMockedExportVariant({ id: variant === 'int8' ? 'original' : 'int8' })];
-                detail.available_actions = variant === 'int8' ? [{ backend: 'openvino', operation: 'int8_sym' }] : [];
+                detail.available_actions =
+                    variant === 'int8'
+                        ? [{ backend: 'openvino', operation: 'int8_sym', source_variant: 'original' }]
+                        : [];
                 return new HttpResponse(null, { status: 204 });
             })
         );
@@ -111,7 +114,7 @@ test('adds a missing backend from a checkpoint without placeholder cards', async
     const detail = getMockedModelDetailResponse({
         model,
         exports: [],
-        available_actions: [{ backend: 'torch', operation: 'export' }],
+        available_actions: [{ backend: 'torch', operation: 'export', source_variant: 'original' }],
     });
     const payload = {
         model_id: model.id!,

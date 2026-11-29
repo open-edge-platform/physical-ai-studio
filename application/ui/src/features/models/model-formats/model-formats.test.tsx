@@ -324,7 +324,7 @@ describe('ModelFormats', () => {
                             getMockedBackendExportDetail({ type: backend, size_bytes: 0, file_count: 0, variants: [] }),
                             getMockedBackendExportDetail({ type: 'onnx' }),
                         ],
-                        available_actions: [{ backend, operation: 'export' }],
+                        available_actions: [{ backend, operation: 'export', source_variant: 'original' }],
                     })
                 )
             ),

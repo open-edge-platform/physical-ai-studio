@@ -4,6 +4,7 @@ import { Item, Picker } from '@geti-ui/ui';
 
 import { $api } from '../../../api/client';
 import { SchemaExportVariantDetail, SchemaModelDetailResponse } from '../../../api/openapi-spec';
+import { MODEL_FORMAT_LABELS } from './model-format-utils';
 
 export type ModelFormatId = SchemaExportVariantDetail['id'];
 
@@ -48,9 +49,10 @@ export const ModelFormatSelection = ({
         items={formats}
         selectedKey={formatId}
         onSelectionChange={(key) => {
-            if (key === 'original' || key === 'int8') onChange(key);
+            const format = formats.find(({ id }) => id === key);
+            if (format) onChange(format.id);
         }}
     >
-        {(item) => <Item key={item.id}>{item.id === 'int8' ? 'INT8' : 'Original'}</Item>}
+        {(item) => <Item key={item.id}>{MODEL_FORMAT_LABELS[item.id]}</Item>}
     </Picker>
 );

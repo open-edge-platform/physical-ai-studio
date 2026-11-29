@@ -4,6 +4,7 @@ import { $api } from '../../../api/client';
 import { getApiErrorMessage } from '../../../api/errors';
 import { SchemaExportVariantDetail, SchemaModel, SchemaModelExportAction } from '../../../api/openapi-spec';
 import { INFERENCE_BACKENDS } from '../inference-backends';
+import { MODEL_FORMAT_LABELS } from './model-format-utils';
 
 export const RemoveModelFormatDialog = ({
     model,
@@ -35,8 +36,8 @@ export const RemoveModelFormatDialog = ({
             <Content>
                 <Flex direction='column' gap='size-200'>
                     <Text>
-                        Permanently remove {label} · {variant.id === 'int8' ? 'INT8' : 'Original'}? Other model formats
-                        stay available.
+                        Permanently remove {label} · {MODEL_FORMAT_LABELS[variant.id]}? Other model formats stay
+                        available.
                     </Text>
                     <Text>
                         Approximately {size} will be freed. The training checkpoint, training history, and other

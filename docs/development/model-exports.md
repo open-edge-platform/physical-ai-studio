@@ -6,7 +6,9 @@ Model exports are delivered in three sequential changes:
 2. Remove a backend export without deleting its checkpoint or training history.
 3. Create OpenVINO INT8 model formats, select them for inference/download, and remove individual model formats.
 
-RTC and additional SnapFlow model formats are follow-up work, not part of this implementation.
+4. Create RTC-capable OpenVINO formats, including RTC + INT8, from a stored checkpoint.
+
+Guided RTC execution and additional SnapFlow formats remain separate follow-ups.
 
 ## Identity and storage
 
@@ -70,6 +72,28 @@ export; remove the backend first to retry it. A backend with retained model form
 offered for original re-export until that backend is removed.
 
 ## RTC and SnapFlow follow-ups
+
+### RTC-capable exports
+
+`POST /api/models/{model_id}/exports/openvino/variants` takes `source_variant` and
+`operation` (`rtc` or `int8_sym`). RTC re-exports a SmolVLA or Pi0.5 checkpoint with
+`RTCPolicyMixin.rtc_enabled = True`; it does not add RTC to an existing graph in place.
+The policy must use its full action chunk (`n_action_steps == chunk_size`). Existing
+packages and checkpoints remain unchanged. Metadata records the source format, RTC
+capability, compression, and checkpoint kind so subsequent operations select the same weights.
+
+Original → RTC → RTC + INT8 and Original → INT8 → RTC + INT8 use the same canonical
+`rtc-int8` target. Compression of an existing RTC export does not require a checkpoint.
+
+Running RTC-capable exports with sync/async execution requires Runtime PR
+[openvinotoolkit/physicalai#497](https://github.com/openvinotoolkit/physicalai/pull/497).
+Its current head (`dd4c62b3627205089d68058ee72e24691915ca8d`) predates isolation APIs
+Studio uses. Keep the existing dependency pin until that PR is rebased/merged; do not
+replace it with the older head. Validate against a temporary integration of #497 on
+the current pin. This export PR does not add guided execution, latency tracking, RTC
+control fields, or a new execution mode.
+
+### Additional follow-ups
 
 Keep the export backend as the serialization/execution format (`openvino`, `onnx`, `torch`, or
 `executorch`). RTC and SnapFlow must not become fake backend formats or replace the training

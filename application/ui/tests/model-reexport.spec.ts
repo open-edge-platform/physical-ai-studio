@@ -65,7 +65,7 @@ test('selects a model format in a dialog and hands export progress over to its c
         updateJob = (status) => {
             if (status === 'completed') {
                 detail.exports.push(getMockedBackendExportDetail({ type: 'onnx' }));
-                detail.available_actions = [{ backend: 'openvino', operation: 'export' }];
+                detail.available_actions = [{ backend: 'openvino', operation: 'export', source_variant: 'original' }];
                 detail.model = { ...model, available_backends: ['torch', 'onnx'] };
             }
             jobs = [
