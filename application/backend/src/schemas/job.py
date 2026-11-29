@@ -10,7 +10,7 @@ from schemas.aws_auth import AwsAuthenticationIssue
 from schemas.base_job import BaseJob, JobType
 from schemas.dataset_import_job import DatasetImportJobPayload
 from schemas.hardware import DeviceType
-from schemas.model_export import VariantId, VariantOperation
+from schemas.model_export import VariantId, VariantOperation, target_variant
 from training.job import PEFT_POLICIES, SNAPFLOW_POLICIES
 
 
@@ -400,6 +400,7 @@ class ModelExportJobPayload(BaseModel):
 
     model_id: UUID
     operation: VariantOperation = "export"
+    source_variant: VariantId = "original"
     backend: ExportBackend
     cancellation_requested: bool = Field(
         default=False, description="Persisted interruption request, checked atomically during model publication"
@@ -407,12 +408,18 @@ class ModelExportJobPayload(BaseModel):
 
     @property
     def target_variant(self) -> VariantId:
-        return "int8" if self.operation == "int8_sym" else "original"
+        return target_variant(self.source_variant, self.operation)
 
     @model_validator(mode="after")
     def validate_backend(self) -> "ModelExportJobPayload":
-        if self.operation == "int8_sym" and self.backend != ExportBackend.OPENVINO:
-            raise ValueError("INT8 compression requires the OpenVINO backend")
+        if self.operation != "export" and self.backend != ExportBackend.OPENVINO:
+            raise ValueError("RTC and INT8 formats require the OpenVINO backend")
+        if self.operation == "rtc" and self.source_variant not in {"original", "int8"}:
+            raise ValueError("The source format already supports RTC")
+        if self.operation == "int8_sym" and self.source_variant not in {"original", "rtc"}:
+            raise ValueError("The source format is already compressed")
+        if self.operation == "export" and self.source_variant != "original":
+            raise ValueError("Checkpoint exports do not take a source variant")
         return self
 
 

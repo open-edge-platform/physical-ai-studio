@@ -20,7 +20,7 @@ from schemas.model import (
     ModelExportAction,
     TrainingSummary,
 )
-from schemas.model_export import ExportPackage, VariantId
+from schemas.model_export import ExportPackage, VariantId, target_variant
 from utils.filesystem import FileTree
 
 
@@ -155,13 +155,16 @@ class ModelService:
     def get_export_actions(model: Model) -> list[ModelExportAction]:
         packages = model.export_packages()
         actions = []
-        original = packages.get(("openvino", "original"))
-        if (
-            original is not None
-            and ("openvino", "int8") not in packages
-            and ExportPackage(original, "openvino").info.weight_compression is None
-        ):
-            actions.append(ModelExportAction(backend=ExportBackend.OPENVINO, operation="int8_sym"))
+        for source in ("original", "rtc"):
+            directory = packages.get(("openvino", source))
+            if (
+                directory is not None
+                and ("openvino", target_variant(source, "int8_sym")) not in packages
+                and ExportPackage(directory, "openvino", source).info.weight_compression is None
+            ):
+                actions.append(
+                    ModelExportAction(backend=ExportBackend.OPENVINO, operation="int8_sym", source_variant=source)
+                )
         try:
             from training.job import resolve_checkpoint
 
@@ -186,6 +189,25 @@ class ModelService:
             destination = ExportPackage.for_model(Path(model.path), backend)
             if backend in supported and not destination.is_complete and find_spec(backend.value) is not None:
                 actions.append(ModelExportAction(backend=backend, operation="export"))
+        from physicalai.policies.mixins import RTCPolicyMixin
+
+        if (
+            model.policy in {"smolvla", "pi05"}
+            and issubclass(policy, RTCPolicyMixin)
+            and policy.supports_rtc
+            and "openvino" in supported
+            and find_spec("openvino") is not None
+        ):
+            for source in ("original", "int8"):
+                directory = packages.get(("openvino", source))
+                if (
+                    directory is not None
+                    and ("openvino", target_variant(source, "rtc")) not in packages
+                    and not ExportPackage(directory, "openvino", source).info.rtc_enabled
+                ):
+                    actions.append(
+                        ModelExportAction(backend=ExportBackend.OPENVINO, operation="rtc", source_variant=source)
+                    )
         return actions
 
     @staticmethod

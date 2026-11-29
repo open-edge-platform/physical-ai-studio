@@ -37,7 +37,7 @@ from schemas import Model, ModelDetailResponse
 from schemas.job import ModelExportJob, TrainJob
 from schemas.job_response import JobResponse
 from schemas.model import ModelExportAction
-from schemas.model_export import VariantId
+from schemas.model_export import VariantId, VariantRequest
 from services import DatasetService, JobService, ModelDownloadService, ModelMetricsService, ModelService
 from services.environment_service import EnvironmentService
 from services.model_export_service import ModelExportService
@@ -143,6 +143,18 @@ async def export_model_backend(model_id: UUID, backend: ExportBackend, session: 
     """Export the stored checkpoint to a missing supported backend."""
     return await ModelExportService(session).submit(
         model_id, ModelExportAction.model_validate({"backend": backend.value, "operation": "export"})
+    )
+
+
+@router.post("/{model_id}/exports/{backend}/variants", status_code=status.HTTP_202_ACCEPTED, response_model=JobResponse)
+async def create_model_variant(
+    model_id: UUID, backend: ExportBackend, payload: VariantRequest, session: AsyncSessionDep
+) -> ModelExportJob:
+    """Create an RTC-capable or INT8 format without changing its source export."""
+    if backend != ExportBackend.OPENVINO:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="RTC and INT8 formats require OpenVINO")
+    return await ModelExportService(session).submit(
+        model_id, ModelExportAction(backend=backend, **payload.model_dump())
     )
 
 

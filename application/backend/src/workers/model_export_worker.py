@@ -85,10 +85,10 @@ class ModelExportWorker(ProcessWorker[None]):
                 await ModelExportService(session).cleanup(job)
             await self._finish(job, JobStatus.CANCELED, "Model export canceled")
             return None
-        if job.payload.operation == "export":
+        if job.payload.operation in {"export", "rtc"}:
             ModelExportService.export_checkpoint(source, staging, job)
         else:
-            ModelExportService.compress(source, staging, job.id)
+            ModelExportService.compress(source, staging, job.id, job.payload.source_variant)
         # Conversion cannot be interrupted mid-call; never publish after cancellation.
         if self.should_stop() or self.cancel_event.is_set():
             async with get_async_db_session_ctx() as session:

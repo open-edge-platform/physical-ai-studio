@@ -239,6 +239,7 @@ class TrainingSummary(BaseModel):
 class ModelExportAction(BaseModel):
     backend: ExportBackend
     operation: VariantOperation = "export"
+    source_variant: VariantId = "original"
 
 
 class ModelDetailResponse(BaseModel):

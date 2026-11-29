@@ -673,3 +673,172 @@ async def test_publication_that_wins_rejects_late_cancellation(optimization, mon
             response = await asyncio.wait_for(cancellation, 5) if cancellation is not None else None
     assert response.status_code == 409
     assert (optimization.root / "variants/int8/act.bin").read_bytes() == b"INT8"
+
+
+@pytest.fixture
+async def rtc_policy(optimization, monkeypatch):
+    from physicalai.export import ExportablePolicyMixin
+    from physicalai.policies.mixins import RTCPolicyMixin
+
+    (Path(optimization.source.path) / "model.ckpt").write_bytes(b"checkpoint")
+    loaded = []
+
+    class FakeRTCPolicy(RTCPolicyMixin, ExportablePolicyMixin):
+        config = SimpleNamespace(chunk_size=4, n_action_steps=4, snapflow_enabled=True)
+
+        @staticmethod
+        def get_supported_export_backends():
+            return ["openvino"]
+
+        @classmethod
+        def load_from_checkpoint(cls, path, **kwargs):
+            loaded.append(path)
+            return cls()
+
+        def eval(self):
+            return self
+
+        def export(self, directory, backend):
+            (directory / "act.xml").write_text("rtc graph")
+            (directory / "act.bin").write_bytes(b"rtc weights")
+            (directory / "manifest.json").write_text(
+                json.dumps(
+                    {
+                        "format": "policy_package",
+                        "policy": {"name": "smolvla"},
+                        "model": {
+                            "artifacts": {"openvino": "act.xml"},
+                            "input_features": [
+                                {"name": "prev_chunk_left_over", "shape": [4, 2], "dtype": "float32"},
+                                {"name": "inference_delay", "shape": [], "dtype": "int64"},
+                                {"name": "execution_horizon", "shape": [], "dtype": "int64"},
+                                {"name": "max_guidance_weight", "shape": [], "dtype": "float32"},
+                            ]
+                            if self.rtc_enabled
+                            else [],
+                        },
+                    }
+                )
+            )
+
+    monkeypatch.setattr("physicalai.policies.get_physicalai_policy_class", lambda _: FakeRTCPolicy)
+    async with optimization.sessions() as session:
+        service = ModelService(session)
+        model = await service.get_model_by_id(optimization.source.id)
+        optimization.source = await service.update_model(model, {"policy": "smolvla"})
+    optimization.loaded = loaded
+    return FakeRTCPolicy
+
+
+@pytest.mark.parametrize("source_variant", ["original", "int8"])
+async def test_rtc_export_preserves_sources_and_can_be_removed(optimization, rtc_policy, source_variant):
+    if source_variant == "int8":
+        await worker(await submit(optimization)).run_loop()
+    before = {p.relative_to(optimization.root): p.read_bytes() for p in optimization.root.rglob("*") if p.is_file()}
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post(
+            f"/api/models/{optimization.source.id}/exports/openvino/variants",
+            json={"source_variant": source_variant, "operation": "rtc"},
+        )
+        assert response.status_code == 202
+        async with optimization.sessions() as session:
+            job = await JobService(session).get_job_by_id(response.json()["id"])
+        await worker(job).run_loop()
+        target = "rtc" if source_variant == "original" else "rtc-int8"
+        package = ExportPackage.for_model(Path(optimization.source.path), "openvino", target)
+        assert package.info.rtc_enabled
+        assert package.info.source_variant == source_variant
+        assert package.info.checkpoint_kind == "ordinary"
+        assert package.info.weight_compression == ("int8_sym" if source_variant == "int8" else None)
+        assert {path: (optimization.root / path).read_bytes() for path in before} == before
+        assert (
+            await client.post(
+                f"/api/models/{optimization.source.id}/exports/openvino/variants",
+                json={"source_variant": source_variant, "operation": "rtc"},
+            )
+        ).status_code == 409
+        assert (
+            await client.get(f"/api/models/{optimization.source.id}/exports/openvino/download?variant={target}")
+        ).status_code == 200
+        assert (
+            await client.delete(f"/api/models/{optimization.source.id}/exports/openvino/variants/{target}")
+        ).status_code == 204
+
+
+async def test_rtc_then_compression_has_the_same_target(optimization, rtc_policy):
+    async with optimization.sessions() as session:
+        job = await ModelExportService(session).submit(
+            optimization.source.id, ModelExportAction(backend="openvino", operation="rtc")
+        )
+    await worker(job).run_loop()
+    async with optimization.sessions() as session:
+        job = await ModelExportService(session).submit(
+            optimization.source.id, ModelExportAction(backend="openvino", operation="int8_sym", source_variant="rtc")
+        )
+    await worker(job).run_loop()
+    package = ExportPackage.for_model(Path(optimization.source.path), "openvino", "rtc-int8")
+    assert package.info.rtc_enabled
+    assert package.info.weight_compression == "int8_sym"
+    assert package.info.checkpoint_kind == "ordinary"
+    assert package.artifact.with_suffix(".bin").read_bytes() == b"INT8"
+
+
+@pytest.mark.parametrize("failure", ["chunk", "canceled", "checkpoint"])
+async def test_invalid_or_canceled_rtc_export_never_publishes(optimization, rtc_policy, failure):
+    async with optimization.sessions() as session:
+        job = await ModelExportService(session).submit(
+            optimization.source.id, ModelExportAction(backend="openvino", operation="rtc")
+        )
+    process = worker(job)
+    if failure == "chunk":
+        rtc_policy.config.n_action_steps = 2
+    elif failure == "checkpoint":
+        (Path(optimization.source.path) / "model.ckpt").unlink()
+        # The fake loader otherwise ignores missing files.
+        rtc_policy.load_from_checkpoint = MagicMock(side_effect=FileNotFoundError("checkpoint missing"))
+    else:
+        process.cancel_event.set()
+    await process.run_loop()
+    assert not (optimization.root / "variants/rtc").exists()
+    assert not ModelExportService.staging(job.id).exists()
+    assert (optimization.root / "act.bin").read_bytes() == b"original weights"
+    async with optimization.sessions() as session:
+        current = await JobService(session).get_job_by_id(job.id)
+        assert current.status == (JobStatus.CANCELED if failure == "canceled" else JobStatus.FAILED)
+
+
+@pytest.mark.parametrize("kind", ["ordinary", "snapflow"])
+async def test_rtc_export_respects_source_checkpoint_provenance(optimization, rtc_policy, kind):
+    (Path(optimization.source.path) / "snapflow-model.ckpt").write_bytes(b"distilled")
+    manifest_path = optimization.root / "manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    manifest["studio"]["variant"] = {"id": "original", "checkpoint_kind": kind}
+    manifest_path.write_text(json.dumps(manifest))
+    async with optimization.sessions() as session:
+        job = await ModelExportService(session).submit(
+            optimization.source.id, ModelExportAction(backend="openvino", operation="rtc")
+        )
+    await worker(job).run_loop()
+    expected = "model.ckpt" if kind == "ordinary" else "snapflow-model.ckpt"
+    assert optimization.loaded == [str(Path(optimization.source.path) / expected)]
+    assert ExportPackage.for_model(Path(optimization.source.path), "openvino", "rtc").info.checkpoint_kind == kind
+
+
+async def test_rtc_requires_checkpoint_and_supported_policy(optimization, rtc_policy):
+    (Path(optimization.source.path) / "model.ckpt").unlink()
+    assert not any(action.operation == "rtc" for action in ModelService.get_export_actions(optimization.source))
+    assert any(action.operation == "int8_sym" for action in ModelService.get_export_actions(optimization.source))
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post(
+            f"/api/models/{optimization.source.id}/exports/openvino/variants", json={"operation": "rtc"}
+        )
+        assert response.status_code == 409
+        response = await client.post(
+            f"/api/models/{optimization.source.id}/exports/onnx/variants", json={"operation": "rtc"}
+        )
+        assert response.status_code == 400
+        response = await client.post(
+            f"/api/models/{optimization.source.id}/exports/openvino/variants",
+            json={"operation": "rtc", "source_variant": "rtc"},
+        )
+        assert response.status_code == 400

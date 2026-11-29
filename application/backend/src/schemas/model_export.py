@@ -11,19 +11,47 @@ from pathlib import Path
 from typing import Literal, Self
 from uuid import UUID
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, model_validator
 
 from utils.filesystem import FileTree
 
-VariantId = Literal["original", "int8"]
-VariantOperation = Literal["int8_sym", "export"]
-VARIANT_IDS: frozenset[VariantId] = frozenset({"original", "int8"})
+VariantId = Literal["original", "int8", "rtc", "rtc-int8"]
+VariantOperation = Literal["int8_sym", "export", "rtc"]
+VARIANT_IDS: frozenset[VariantId] = frozenset({"original", "int8", "rtc", "rtc-int8"})
 BACKENDS = frozenset({"openvino", "onnx", "torch", "executorch"})
+
+
+def target_variant(source: VariantId, operation: VariantOperation) -> VariantId:
+    """Name the resulting feature combination independently of operation order."""
+    if operation == "export":
+        return "original"
+    rtc = source in {"rtc", "rtc-int8"} or operation == "rtc"
+    compressed = source in {"int8", "rtc-int8"} or operation == "int8_sym"
+    return "rtc-int8" if rtc and compressed else "rtc" if rtc else "int8"
+
+
+class VariantRequest(BaseModel):
+    """Create a format from an existing OpenVINO export."""
+
+    model_config = ConfigDict(extra="forbid")
+    source_variant: VariantId = "original"
+    operation: Literal["int8_sym", "rtc"] = "int8_sym"
+
+    @model_validator(mode="after")
+    def validate_source(self) -> "VariantRequest":
+        if self.operation == "rtc" and self.source_variant not in {"original", "int8"}:
+            raise ValueError("The source format already supports RTC")
+        if self.operation == "int8_sym" and self.source_variant not in {"original", "rtc"}:
+            raise ValueError("The source format is already compressed")
+        return self
 
 
 class VariantInfo(BaseModel):
     schema_version: Literal[1] = 1
     id: VariantId
+    source_variant: VariantId = "original"
+    rtc_enabled: bool = False
+    checkpoint_kind: Literal["ordinary", "snapflow"] | None = None
     weight_compression: Literal["int8_sym"] | None = None
     created_at: datetime | None = None
     job_id: UUID | None = None
@@ -112,13 +140,18 @@ class ExportPackage:
         if not isinstance(studio, dict):
             raise ValueError("Manifest studio metadata must be an object")
         metadata = studio.get("variant")
+        rtc = any(
+            isinstance(feature, dict) and feature.get("init_args", feature).get("name") == "prev_chunk_left_over"
+            for feature in self.manifest["model"].get("input_features", [])
+        )
         if metadata is None and self.variant == "original":
             # Checkpoint exports created before variant support use this metadata key.
             metadata = {"id": "original", **studio["export"]} if "export" in studio else None
         if metadata is not None:
             info = VariantInfo.model_validate(metadata)
-            return info.model_copy(update={"id": self.variant})
+            return info.model_copy(update={"id": self.variant, "rtc_enabled": info.rtc_enabled or rtc})
         return VariantInfo(
             id=self.variant,
-            weight_compression="int8_sym" if self.variant == "int8" else None,
+            rtc_enabled=rtc or self.variant in {"rtc", "rtc-int8"},
+            weight_compression="int8_sym" if self.variant in {"int8", "rtc-int8"} else None,
         )
