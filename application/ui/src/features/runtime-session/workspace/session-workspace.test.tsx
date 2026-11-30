@@ -80,16 +80,24 @@ let nextDataset: 'fail' | Promise<void> | null = null;
 
 /** How the next request for a model fails, or waits for a release; served otherwise. */
 let nextModel: 'fail' | Promise<void> | null = null;
+/** How each request for a model went, in order: failed, still in flight, or served. */
+let modelRequests: Array<{ model_id: string; outcome: 'failed' | 'in flight' | 'served' }> = [];
 
 const mockModels = () =>
     server.use(
         http.get('/api/models/{model_id}', async ({ params }) => {
+            const request = { model_id: String(params.model_id), outcome: 'in flight' as const };
+            const record = (outcome: (typeof modelRequests)[number]['outcome']) =>
+                (modelRequests = [...modelRequests.filter((entry) => entry !== request), { ...request, outcome }]);
             const next = nextModel;
             nextModel = null;
             if (next === 'fail') {
+                record('failed');
                 return HttpResponse.json({ message: 'unavailable' }, { status: 503 }) as never;
             }
+            modelRequests.push(request);
             await next;
+            record('served');
             return HttpResponse.json({
                 model: { id: params.model_id, dataset_id: `dataset-of-${params.model_id}` },
             }) as never;
@@ -178,6 +186,7 @@ beforeEach(() => {
     failed = [];
     nextDataset = null;
     nextModel = null;
+    modelRequests = [];
     mockModels();
 });
 
@@ -414,21 +423,33 @@ describe('SessionWorkspace inference settings', () => {
     });
 
     it.each([
-        { name: 'fails', next: () => 'fail' as const },
-        { name: 'is still loading', next: () => new Promise<void>(() => {}) },
-    ])("fills a cleared task again when its model comes back while another model's details $name", async ({ next }) => {
-        renderWorkspace();
-        await waitFor(async () => expect(await taskBox()).toHaveValue('Pick the cube'));
-        fireEvent.change(await taskBox(), { target: { value: '' } });
+        { name: 'fails', next: (): typeof nextModel => 'fail', outcome: 'failed' as const },
+        {
+            name: 'is still loading',
+            next: (): typeof nextModel => new Promise(() => {}),
+            outcome: 'in flight' as const,
+        },
+    ])(
+        "fills a cleared task again when its model comes back while another model's details $name",
+        async ({ next, outcome }) => {
+            renderWorkspace();
+            await waitFor(async () => expect(await taskBox()).toHaveValue('Pick the cube'));
+            fireEvent.change(await taskBox(), { target: { value: '' } });
 
-        nextModel = next();
-        act(() => swapModel('model-b'));
-        await act(async () => {});
-        expect(await taskBox()).toHaveValue('');
-        await loadModel('model-a');
+            nextModel = next();
+            act(() => swapModel('model-b'));
+            // model-b's details have failed, or are still being fetched, before model-a comes back.
+            await waitFor(() => expect(modelRequests).toContainEqual({ model_id: 'model-b', outcome }));
+            await act(async () => {
+                await new Promise((resolve) => setTimeout(resolve, 0));
+            });
+            expect(modelRequests).toContainEqual({ model_id: 'model-b', outcome });
+            expect(await taskBox()).toHaveValue('');
+            await loadModel('model-a');
 
-        expect(await taskBox()).toHaveValue('Pick the cube');
-    });
+            expect(await taskBox()).toHaveValue('Pick the cube');
+        }
+    );
 
     it('starts from the other project’s settings when another project opens in place', async () => {
         renderWorkspace('project-1');

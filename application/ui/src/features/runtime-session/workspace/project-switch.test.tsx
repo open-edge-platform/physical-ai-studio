@@ -1,6 +1,8 @@
 // Copyright (C) 2026 Intel Corporation
 // SPDX-License-Identifier: Apache-2.0
 
+import { useCallback, useRef } from 'react';
+
 import { beforeEach, describe, expect, it, rs } from '@rstest/core';
 import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import { HttpResponse } from 'msw';
@@ -31,20 +33,23 @@ const sent: Array<Sent & { project: string }> = [];
 const projectOf = (url: string) => (url.includes('project-2') ? 'project-2' : 'project-1');
 
 rs.mock('react-use-websocket', () => ({
-    default: (url: string, options: Options) => {
+    default: function useWebSocket(url: string, options: Options) {
         const project = projectOf(url);
         sockets.set(project, options);
-        return {
-            sendJsonMessage: (message: Sent) => {
-                sent.push({ ...message, project });
-                // Every command succeeds, after the provider waits for it.
-                queueMicrotask(() =>
-                    options.onMessage({
-                        data: JSON.stringify({ type: 'ack', request_id: message.request_id, ok: true }),
-                    } as MessageEvent)
-                );
-            },
-        };
+        // Like the real hook: one send for as long as the hook is mounted, on its current socket.
+        const latest = useRef({ project, options });
+        latest.current = { project, options };
+        const sendJsonMessage = useCallback((message: Sent) => {
+            const current = latest.current;
+            sent.push({ ...message, project: current.project });
+            // Every command succeeds, after the provider waits for it.
+            queueMicrotask(() =>
+                current.options.onMessage({
+                    data: JSON.stringify({ type: 'ack', request_id: message.request_id, ok: true }),
+                } as MessageEvent)
+            );
+        }, []);
+        return { sendJsonMessage };
     },
 }));
 
