@@ -7,7 +7,6 @@ import os
 import signal
 import time
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 from uuid import uuid4
@@ -425,22 +424,48 @@ async def test_sync_and_async_refuse_an_rtc_export_rather_than_fill_its_rtc_inpu
     assert _received(export) == []  # the model never ran
 
 
+@pytest.mark.parametrize(
+    ("rtc_chunk", "plain_graph", "expected"),
+    [(CHUNK, False, RTC_INPUTS), (None, False, ()), (CHUNK, True, ())],
+    ids=["rtc-export", "plain-export", "plain-graph-under-stale-rtc-manifest"],
+)
+async def test_the_loaded_model_reports_the_graph_s_rtc_inputs(
+    new_session, fake_cameras, fake_model_worker, tmp_path, rtc_chunk, plain_graph, expected
+) -> None:
+    """``ProcessModel.rtc_inputs`` is what the runtime's executions check in ``start()``: the graph's, after load."""
+    session: RuntimeSession = await new_session()
+    await session.load_environment(make_environment())
+    model = _model(tmp_path, rtc_chunk=rtc_chunk)
+    if plain_graph:
+        (Path(model.path) / "exports" / "torch" / "plain_graph").touch()
+    await session.load_model(model, "torch", "cpu")
+
+    assert session._model.value.rtc_inputs == expected
+    await session.unload_model()
+
+
 @pytest.mark.parametrize(("rtc_export", "mode"), [(True, "sync"), (True, "async"), (False, "rtc")])
-def test_the_refusal_reads_as_the_runtimes_own(rtc_export: bool, mode: str) -> None:
-    """Studio refuses first, in the runtime's words; once the runtime refuses too (#497), both must say the same."""
+async def test_the_refusal_reads_as_the_runtimes_own(
+    new_session, fake_cameras, fake_model_worker, tmp_path, rtc_export: bool, mode: str
+) -> None:
+    """Studio refuses first, in the runtime's words; once the runtime refuses too (#497), it must say the same about
+    the loaded model, which it sees through ``ProcessModel.rtc_inputs``."""
     runtime = pytest.importorskip("physicalai.runtime")
     if not hasattr(runtime, "ExecutionModeError"):
         pytest.skip("the pinned physicalai predates openvinotoolkit/physicalai#497's rework: no ExecutionModeError")
-    model = SimpleNamespace(rtc_inputs=RTC_INPUTS if rtc_export else ())
+    session: RuntimeSession = await new_session()
+    await session.load_environment(make_environment())
+    await session.load_model(_model(tmp_path, rtc_chunk=CHUNK if rtc_export else None), "torch", "cpu")
     if mode == "rtc":
         execution, queue = runtime.RTCExecution(chunk_size=CHUNK, execution_horizon=2), runtime.RTCActionQueue()
     else:
         execution = runtime.SyncExecution() if mode == "sync" else runtime.AsyncExecution()
         queue = runtime.ChunkedActionQueue()
     with pytest.raises(ValueError) as refused:
-        execution.start(model, queue)
+        execution.start(session._model.value, queue)
     assert type(refused.value).__name__ == "ExecutionModeError"
     assert str(refused.value) == mode_mismatch(rtc_export, mode)
+    await session.unload_model()
 
 
 async def _recording(session: RuntimeSession, dataset: Dataset) -> None:

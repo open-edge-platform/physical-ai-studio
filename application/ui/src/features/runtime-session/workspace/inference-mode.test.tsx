@@ -1,5 +1,7 @@
+import { useSyncExternalStore } from 'react';
+
 import { rs } from '@rstest/core';
-import { fireEvent, screen } from '@testing-library/react';
+import { act, fireEvent, screen, within } from '@testing-library/react';
 
 import { render } from '../../../test-utils/render';
 import { InferenceMode } from './inference-mode';
@@ -7,12 +9,23 @@ import { InferenceMode } from './inference-mode';
 const send = rs.fn(async () => ({ ok: true }));
 const ACT = { model_id: 'm', name: 'ACT', backend: 'torch', device: 'cpu', tasks: ['pick', 'place'] };
 let model: Record<string, unknown> | null = ACT;
+// The session state as a store, so a test can load another model into a mounted panel, as the session does.
+const listeners = new Set<() => void>();
+const subscribe = (listener: () => void) => {
+    listeners.add(listener);
+    return () => listeners.delete(listener);
+};
+const loadModel = (next: Record<string, unknown> | null) =>
+    act(() => {
+        model = next;
+        listeners.forEach((listener) => listener());
+    });
 
 rs.mock('../runtime-session-provider', () => ({
     ERROR_TOAST: {},
     failureOf: () => null,
     useRuntimeSession: () => ({
-        state: { environment: { name: 'Bench', cameras: [] }, model },
+        state: { environment: { name: 'Bench', cameras: [] }, model: useSyncExternalStore(subscribe, () => model) },
         statuses: {},
         send,
     }),
@@ -181,8 +194,7 @@ describe('InferenceMode', () => {
         render(<InferenceMode />);
         await screen.findByRole('button', { name: /Execution/ });
 
-        model = { model_id: 'p', name: 'pi05', backend: 'openvino', device: 'CPU', tasks: [], rtc: true };
-        fireEvent.change(screen.getByRole('textbox', { name: 'Task' }), { target: { value: 'pick' } });
+        loadModel({ model_id: 'p', name: 'pi05', backend: 'openvino', device: 'CPU', tasks: [], rtc: true });
         fireEvent.click(screen.getByRole('button', { name: /Execution/ }));
 
         const sync = await screen.findByRole('option', { name: /^Synchronous/ });
@@ -190,16 +202,50 @@ describe('InferenceMode', () => {
         expect(sync).toHaveTextContent('Needs a model exported without RTC');
     });
 
-    it('goes back to a mode the newly loaded export can run', async () => {
-        model = { model_id: 'p', name: 'pi05', backend: 'openvino', device: 'CPU', tasks: [], rtc: true };
+    it('follows the loaded export when the same model switches between a plain and an RTC export', async () => {
+        const plain = { model_id: 'p', name: 'pi05', backend: 'torch', device: 'CPU', tasks: [], rtc: false };
+        const rtc = { ...plain, backend: 'openvino', rtc: true };
+        const options = async () => {
+            fireEvent.click(screen.getByRole('button', { name: /Execution/ }));
+            const listbox = await screen.findByRole('listbox');
+            const found = Object.fromEntries(
+                ['Synchronous', 'Asynchronous', 'Real-time chunking'].map((name) => [
+                    name,
+                    within(listbox).getByRole('option', { name: new RegExp(`^${name}`) }),
+                ])
+            );
+            fireEvent.keyDown(listbox, { key: 'Escape' });
+            return found;
+        };
+        const playedMode = () => {
+            fireEvent.click(screen.getByRole('button', { name: 'Play' }));
+            const sent = send.mock.calls.at(-1) as unknown as [{ control: { execution: { mode: string } } }];
+            return sent[0].control.execution.mode;
+        };
+        model = plain;
         render(<InferenceMode />);
-        expect(await screen.findByRole('button', { name: /Execution/ })).toHaveTextContent('Real-time chunking');
+        await screen.findByRole('button', { name: /Execution/ });
 
-        // Another export is loaded; the panel reads it on its next render.
-        model = { model_id: 'q', name: 'pi05 plain', backend: 'openvino', device: 'CPU', tasks: [], rtc: false };
-        fireEvent.change(screen.getByRole('textbox', { name: 'Task' }), { target: { value: 'pick' } });
-
-        expect(screen.getByRole('button', { name: /Execution/ })).toHaveTextContent('Synchronous');
+        for (const [loaded, mode] of [
+            [plain, 'sync'],
+            [rtc, 'rtc'],
+            [plain, 'sync'],
+        ] as const) {
+            loadModel(loaded);
+            const found = await options();
+            const off = loaded.rtc ? ['Synchronous', 'Asynchronous'] : ['Real-time chunking'];
+            for (const [name, option] of Object.entries(found)) {
+                const disabled = off.includes(name);
+                expect(option.getAttribute('aria-disabled') === 'true').toBe(disabled);
+                if (disabled) {
+                    const reason = loaded.rtc
+                        ? 'Needs a model exported without RTC'
+                        : 'Needs a model exported with RTC';
+                    expect(option).toHaveTextContent(reason);
+                }
+            }
+            expect(playedMode()).toBe(mode);
+        }
     });
 
     it('runs a multi-task model on one of its tasks, without free text', async () => {
