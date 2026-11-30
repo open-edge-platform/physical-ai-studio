@@ -91,6 +91,14 @@ PEFT_POLICIES = frozenset({"pi05", "molmoact2"})
 """Policies whose ``Config`` mixes in ``physicalai.policies.mixins.peft.PeftConfigMixin`` and
 support LoRA/DoRA fine-tuning."""
 
+MULTI_DEVICE_POLICIES = frozenset({"act", "smolvla"})
+"""Policies verified to train on every GPU of a remote trainer (``all_devices``).
+
+Kept to what has run end to end under DDP. SnapFlow, LoRA, and
+``compile_model`` are not verified under DDP either, so an all-device run
+rejects them for every policy (see
+``RemoteTrainingTargetHandler._require_all_devices_options``)."""
+
 
 class RunOptions(BaseModel):
     """Runtime-only controls which are not part of the training payload."""
