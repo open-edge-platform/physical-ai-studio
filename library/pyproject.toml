@@ -252,8 +252,10 @@ explicit = false
 
 # PyTorch sources configuration
 [tool.uv.sources]
-# TESTING ONLY: the RTC timing fixes of openvinotoolkit/physicalai#482 (fork branch fix/rtc-execution-timing-sps2026-r2).
-# Studio's RTC mode needs them. Replace with the merged openvinotoolkit rev.
+# TESTING ONLY: the RTC timing fixes of openvinotoolkit/physicalai#500 (fork branch fix/rtc-execution-timing-sps2026-r2).
+# Studio's RTC mode needs them. The fork commit sits on Runtime main c2535de3, so it also has `physicalai.isolate`
+# with its cache API and external interpreters (openvinotoolkit/physicalai#479, openvinotoolkit/physicalai#490) and
+# the task_index preprocessor (openvinotoolkit/physicalai#477). Replace with the merged openvinotoolkit rev.
 physicalai = { git = "https://github.com/maxxgx/physicalai.git", rev = "5554316891660b6e857aeb80e89489e7d3f1acd8" }
 physicalai-lerobot-policy-plugin = { path = "../plugins/policies/lerobot", editable = true }
 torchcodec = [
