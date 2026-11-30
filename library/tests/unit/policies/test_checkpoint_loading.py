@@ -18,6 +18,8 @@ import torch
 from lightning.pytorch import LightningModule
 from lightning.pytorch import __version__ as lightning_version
 from physicalai.inference import InferenceModel
+from physicalai.policies.act import ACT
+from physicalai.policies.molmoact2 import MolmoAct2
 from physicalai.policies.pi05 import Pi05, Pi05Config
 from physicalai.policies.smolvla import SmolVLA, SmolVLAConfig
 from physicalai.policies.xr0 import XR0
@@ -62,6 +64,7 @@ def _minimal_export_stats() -> dict[str, dict[str, Any]]:
         (Pi05, "lerobot/pi05_base"),
         (SmolVLA, "lerobot/smolvla_base"),
         (XR0, "XiaomiRobotics/Xiaomi-Robotics-0-Pretrain"),
+        (MolmoAct2, "allenai/MolmoAct2"),
     ],
 )
 def test_pretrained_base_is_default_but_skipped_on_checkpoint_load(policy_cls: Any, base_repo: str) -> None:
@@ -72,6 +75,14 @@ def test_pretrained_base_is_default_but_skipped_on_checkpoint_load(policy_cls: A
         policy_cls.load_from_checkpoint("policy.ckpt", pretrained_name_or_path=base_repo)
 
     assert lightning_load.call_args.kwargs["pretrained_name_or_path"] is None
+
+
+def test_checkpoint_loading_keeps_pretrained_path_without_opt_in() -> None:
+    """Leave the pretrained constructor argument alone for other policies."""
+    with patch.object(LightningModule, "load_from_checkpoint") as lightning_load:
+        ACT.load_from_checkpoint("policy.ckpt", pretrained_name_or_path="explicit/repo")
+
+    assert lightning_load.call_args.kwargs["pretrained_name_or_path"] == "explicit/repo"
 
 
 @pytest.mark.parametrize(("policy_cls", "config_cls"), [(Pi05, Pi05Config), (SmolVLA, SmolVLAConfig)])

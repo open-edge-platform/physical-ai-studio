@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import logging
 from pathlib import Path
-from typing import IO, TYPE_CHECKING, Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 import torch
 from huggingface_hub import hf_hub_download
@@ -44,8 +44,6 @@ from .pretrained_utils import extract_dataset_stats as _extract_dataset_stats
 from .pretrained_utils import fix_state_dict_keys as _fix_state_dict_keys
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
-
     from physicalai.data import Observation
 
     from .preprocessor import Pi05Postprocessor, Pi05Preprocessor
@@ -115,6 +113,8 @@ class Pi05(PeftPolicyMixin, SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolic
         >>> policy = Pi05.load_from_checkpoint("checkpoint.ckpt")
         >>> action = policy.select_action(obs)
     """
+
+    _skip_pretrained_on_checkpoint_load = True
 
     def __init__(  # noqa: PLR0913
         self,
@@ -568,31 +568,6 @@ class Pi05(PeftPolicyMixin, SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolic
         dataset_stats = _extract_dataset_stats(hf_config, preprocessor_file, preprocessor_dir)
 
         return config, dataset_stats, weights_file
-
-    @classmethod
-    def load_from_checkpoint(
-        cls,
-        checkpoint_path: str | Path | IO[bytes],
-        map_location: torch.device | str | int | Callable | dict | None = None,
-        hparams_file: str | Path | None = None,
-        strict: bool | None = None,  # noqa: FBT001
-        weights_only: bool | None = None,  # noqa: FBT001
-        **kwargs: Any,  # noqa: ANN401
-    ) -> Pi05:
-        """Restore a checkpoint without first loading the pretrained base weights it replaces.
-
-        Returns:
-            The restored policy.
-        """
-        kwargs["pretrained_name_or_path"] = None
-        return super().load_from_checkpoint(
-            checkpoint_path,
-            map_location=map_location,
-            hparams_file=hparams_file,
-            strict=strict,
-            weights_only=weights_only,
-            **kwargs,
-        )
 
     def on_load_checkpoint(self, checkpoint: dict[str, Any]) -> None:
         """Migrate vision-tower keys from checkpoints saved before Transformers 5.15."""

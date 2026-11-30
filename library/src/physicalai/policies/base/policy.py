@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections import deque
-from typing import TYPE_CHECKING, Any
+from typing import IO, TYPE_CHECKING, Any, ClassVar, Self
 
 import lightning as L  # noqa: N812
 import torch
@@ -16,6 +16,9 @@ from physicalai.data import Observation
 from physicalai.eval import Rollout
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+    from pathlib import Path
+
     from physicalai.gyms import Gym
 
     from .model import Model
@@ -29,6 +32,9 @@ class Policy(L.LightningModule, ABC):
     - Gym evaluation with torchmetrics
     - Device transfer hooks
     """
+
+    # Opt in only when the checkpoint can rebuild the policy without its pretrained base.
+    _skip_pretrained_on_checkpoint_load: ClassVar[bool] = False
 
     def __init__(self, n_action_steps: int = 1) -> None:
         """Initialize the Base Lightning Module for Policies.
@@ -50,6 +56,41 @@ class Policy(L.LightningModule, ABC):
         # Initialize torchmetrics-based rollout metrics for validation and testing
         self.val_rollout = Rollout()
         self.test_rollout = Rollout()
+
+    @classmethod
+    def load_from_checkpoint(
+        cls,
+        checkpoint_path: str | Path | IO[bytes],
+        map_location: torch.device | str | int | Callable | dict | None = None,
+        hparams_file: str | Path | None = None,
+        strict: bool | None = None,  # noqa: FBT001
+        weights_only: bool | None = None,  # noqa: FBT001
+        **kwargs: Any,  # noqa: ANN401
+    ) -> Self:
+        """Restore a policy from a Lightning checkpoint.
+
+        Args:
+            checkpoint_path: Checkpoint path, URL, or open binary file.
+            map_location: Device mapping for checkpoint tensors.
+            hparams_file: Optional YAML or CSV file with replacement hyperparameters.
+            strict: Whether checkpoint keys must match the policy state dict exactly.
+            weights_only: Whether to restrict deserialization to tensors and safe types.
+            **kwargs: Constructor overrides. Policies that can rebuild from a full checkpoint
+                always clear ``pretrained_name_or_path`` to skip the base weight load.
+
+        Returns:
+            The restored policy.
+        """
+        if cls._skip_pretrained_on_checkpoint_load:
+            kwargs["pretrained_name_or_path"] = None
+        return super().load_from_checkpoint(
+            checkpoint_path,
+            map_location=map_location,
+            hparams_file=hparams_file,
+            strict=strict,
+            weights_only=weights_only,
+            **kwargs,
+        )
 
     def transfer_batch_to_device(
         self,

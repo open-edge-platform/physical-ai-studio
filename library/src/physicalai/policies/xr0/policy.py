@@ -8,7 +8,7 @@
 from __future__ import annotations
 
 import logging
-from typing import IO, TYPE_CHECKING, Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 import torch
 from physicalai.inference.data import InferenceFeature, InferenceFeatureDtype, InferenceFeatureType
@@ -34,7 +34,7 @@ from .pretrained_utils import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Sequence
     from os import PathLike
     from pathlib import Path
 
@@ -307,6 +307,8 @@ class XR0(XR0ExportablePolicyMixin, Policy):
         >>> policy = XR0(pretrained_name_or_path="XiaomiRobotics/Xiaomi-Robotics-0-LIBERO")
         >>> trainer.fit(policy, datamodule)
     """
+
+    _skip_pretrained_on_checkpoint_load = True
 
     def __init__(  # noqa: PLR0913
         self,
@@ -638,31 +640,6 @@ class XR0(XR0ExportablePolicyMixin, Policy):
         # runs before Lightning's eval-mode check, so this also clears the warning.
         if stage == "fit" and self.model is not None:
             self.model.train()
-
-    @classmethod
-    def load_from_checkpoint(
-        cls,
-        checkpoint_path: str | Path | IO[bytes],
-        map_location: torch.device | str | int | Callable | dict | None = None,
-        hparams_file: str | Path | None = None,
-        strict: bool | None = None,  # noqa: FBT001
-        weights_only: bool | None = None,  # noqa: FBT001
-        **kwargs: Any,  # noqa: ANN401
-    ) -> XR0:
-        """Restore a checkpoint without first loading the pretrained base weights it replaces.
-
-        Returns:
-            The restored policy.
-        """
-        kwargs["pretrained_name_or_path"] = None
-        return super().load_from_checkpoint(
-            checkpoint_path,
-            map_location=map_location,
-            hparams_file=hparams_file,
-            strict=strict,
-            weights_only=weights_only,
-            **kwargs,
-        )
 
     def on_load_checkpoint(self, checkpoint: dict[str, Any]) -> None:
         """Restore the action stats the checkpointed weights were trained with.
