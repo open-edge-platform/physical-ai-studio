@@ -58,7 +58,7 @@ from physicalai_gr00t_policy_plugin.config import Gr00tTrainConfig
 engine = Engine.create("gr00t")
 run = engine.train(
     Gr00tTrainConfig(
-        dataset_path="/data/libero_demo",  # LeRobot v2.1 with meta/modality.json
+        dataset_path="/data/libero_demo",  # LeRobot v2.1 or v3.0, with meta/modality.json
         embodiment_tag="LIBERO_PANDA",
         output_dir="runs/gr00t-libero",
         max_steps=2000,
@@ -111,6 +111,16 @@ Gr00tEngine.export_native("GR00T-N1.7-LIBERO/libero_spatial", "exports/libero_sp
                           dataset_path="/data/libero_demo", embodiment_tag="LIBERO_PANDA",
                           n_action_steps=8, gripper=LIBERO_GRIPPER)
 ```
+
+## Datasets
+
+GR00T trains on LeRobot datasets that carry GR00T's `meta/modality.json`, which names the state and action slices, the cameras, and the task annotation (see upstream's [data preparation guide](https://github.com/NVIDIA/Isaac-GR00T/blob/main/getting_started/data_preparation.md)). Upstream reads only LeRobot v2.1. The training and export workers also read LeRobot v3.0, the format Studio records, in place:
+
+- The episode and task tables come from `meta/episodes/` and `meta/tasks.parquet`.
+- Each episode's rows come from the parquet file it shares with other episodes.
+- Each frame is decoded from the shared video file by position, as upstream decodes v2.1: the episode's start time times the frame rate counts the frames before it. Training stops if an episode starts between two frames.
+
+GR00T normalizes with each feature's mean, std, min, max, q01, and q99. Current LeRobot records all of them, so GR00T leaves `meta/stats.json` as it is and only adds `meta/relative_stats.json` for actions that the modality config makes relative. A v3.0 dataset recorded before LeRobot added quantiles lacks q01 and q99. Upstream would then replace the whole file with its own statistics, dropping LeRobot's image statistics and counts; the worker instead adds only the missing statistics, computed by upstream, and keeps every existing entry.
 
 ## Runtime packages
 
@@ -169,9 +179,11 @@ Provisioning from an empty uv cache takes about 4 minutes for `native` (15 GB, i
 cd plugins/policies/gr00t && uv run --project ../../../library pytest tests
 ```
 
+With `PHYSICALAI_RUN_GR00T_ENV_TESTS=1`, `tests/test_lerobot_v3.py` also reads LeRobot v3.0 datasets through upstream's own loader in the prepared `robotics-ai-suite-openvino` environment (CPU, about 2 GB, needs the `ffmpeg` command).
+
 ## Limitations
 
 - Training requires CUDA (upstream flash-attn and DeepSpeed build). XPU training is not enabled.
-- Datasets must be LeRobot v2.1 with `meta/modality.json`; Studio's LeRobot v3.0 datasets need conversion.
+- Datasets need GR00T's `meta/modality.json`, which Studio does not write yet.
 - Observations must have a single frame per modality (`delta_indices == [0]`).
 - Deployment needs the backbone repository in the Hugging Face cache: GR00T constructs the backbone before loading checkpoint weights.

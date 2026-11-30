@@ -7,6 +7,7 @@ The worker executes Isaac-GR00T's own ``launch_finetune.py`` with the native
 command-line flags. It adds only Physical AI policy around the native run:
 
 - remote model code is refused (upstream defaults to ``trust_remote_code``);
+- LeRobot v3.0 datasets are read as recorded (upstream reads only v2.1);
 - training progress and cancellation flow over the host protocol descriptor;
 - an explicit backbone-source override can replace the gated default
   backbone repository for development (``PHYSICALAI_GR00T_BACKBONE_SOURCE``).
@@ -29,6 +30,7 @@ from typing import Any
 # Isolated workers run without their folder on sys.path; the sibling modules live there.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import gr00t_lerobot_v3 as lerobot_v3
 import gr00t_worker_common as common
 
 RUN_INFO_NAME = "physicalai_run.json"
@@ -78,6 +80,7 @@ def main(argv: list[str]) -> int:
 
 def _train(argv: list[str], channel: common.EventChannel, cancel: Any) -> dict[str, str]:  # ruff: ignore[any-type]
     common.disable_remote_code()
+    lerobot_v3.install()
     script = common.source_dir() / "gr00t" / "experiment" / "launch_finetune.py"
     backbone = os.environ.get(_BACKBONE_ENV) or None
     state: dict[str, Any] = {}

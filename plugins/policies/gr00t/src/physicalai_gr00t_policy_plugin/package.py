@@ -82,7 +82,7 @@ class IoSpec:
 
     @classmethod
     def from_modality(cls, path: Path) -> IoSpec:
-        """Derive the mapping from a LeRobot v2.1 ``meta/modality.json``.
+        """Derive the mapping from a dataset's ``meta/modality.json`` (LeRobot v2.1 or v3.0).
 
         Returns:
             The I/O mapping recorded in the dataset.

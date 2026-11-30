@@ -29,7 +29,7 @@ class Gr00tTrainConfig:
     exact flags that ``gr00t/experiment/launch_finetune.py`` accepts.
 
     Attributes:
-        dataset_path: LeRobot v2.1 dataset with ``meta/modality.json``.
+        dataset_path: LeRobot v2.1 or v3.0 dataset with GR00T's ``meta/modality.json``.
         output_dir: Native output directory; the final checkpoint is written here.
         embodiment_tag: Upstream embodiment tag name or value, such as ``LIBERO_PANDA``.
         base_model_path: Hugging Face repository or local base checkpoint.

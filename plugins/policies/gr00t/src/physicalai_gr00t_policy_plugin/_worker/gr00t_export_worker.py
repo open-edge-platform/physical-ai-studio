@@ -20,6 +20,7 @@ from typing import Any
 # Isolated workers run without their folder on sys.path; the sibling modules live there.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import gr00t_lerobot_v3 as lerobot_v3
 import gr00t_worker_common as common
 
 RESULT_NAME = "physicalai_export.json"
@@ -52,6 +53,7 @@ def main(argv: list[str]) -> int:
 
 def _export(request: dict[str, Any]) -> dict[str, Any]:
     common.disable_remote_code()
+    lerobot_v3.install()  # The exporter reads dataset samples to capture and verify the model.
     deployment = common.source_dir() / "scripts" / "deployment"
     sys.path.insert(0, str(deployment))
     import export_ov_n1d7_single_ov as exporter
