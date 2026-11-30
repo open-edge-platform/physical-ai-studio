@@ -143,8 +143,6 @@ async def camera_websocket(
         try:
             rate = Rate(camera.payload.fps, name=f"camera-preview-{camera.name}")
             while True:
-                # read() waits for a new frame and raises once frames stop (e.g. the publisher died on a
-                # USB replug); read_latest() would repeat the last frame and never notice a closed socket.
                 frame = await asyncio.to_thread(shared_camera.read)
                 await websocket.send_bytes(await asyncio.to_thread(encode_jpeg_rgb, frame.data))
                 await rate.sleep()
