@@ -12,6 +12,8 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 
 from loguru import logger
 
+from core.security import get_ssh_feature_availability
+from exceptions import InvalidResourceError
 from schemas.remote_trainer import ModalConnection, RemoteTrainerHealth
 from training.policy_catalog import PolicyCatalog, declared_policy_catalog
 
@@ -52,10 +54,17 @@ def modal_policy_catalog() -> PolicyCatalog:
     )
 
 
+def require_modal_loopback() -> None:
+    """Block unauthenticated access to Modal credentials on network-exposed Studio instances."""
+    if get_ssh_feature_availability().network_exposed:
+        raise InvalidResourceError("Modal training", "Modal requires Studio to bind to a loopback address.")
+
+
 def modal_resources(connection: ModalConnection) -> tuple[modal.Function, modal.Volume]:
     """Look up resources without creating missing deployments or storing credentials."""
     import modal
 
+    require_modal_loopback()
     return (
         modal.Function.from_name(
             connection.app_name, connection.function_name, environment_name=connection.environment_name
@@ -65,7 +74,7 @@ def modal_resources(connection: ModalConnection) -> tuple[modal.Function, modal.
 
 
 def read_volume_file(volume: modal.Volume, path: str, *, max_bytes: int = 16 * 1024 * 1024) -> bytes | None:
-    """Read a bounded status/metrics snapshot; an unpublished file is not an error."""
+    """Read a bounded status snapshot; an unpublished file is not an error."""
     import modal
 
     contents = bytearray()

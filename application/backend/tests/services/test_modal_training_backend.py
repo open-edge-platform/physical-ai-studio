@@ -5,6 +5,7 @@
 
 from datetime import UTC, datetime
 from io import BytesIO
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, PropertyMock
 from uuid import uuid4
 from zipfile import ZipFile
@@ -137,6 +138,22 @@ async def test_catalog_preparation_and_factory(connection, monkeypatch):
     restored = TrainJobPayloadAdapter.validate_json(prepared.model_dump_json())
     assert isinstance(await get_training_backend(restored), ModalTrainingBackend)
     http.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_network_exposed_backend_blocks_modal_submission(context, connection, monkeypatch):
+    monkeypatch.setattr(
+        "services.modal.training.get_ssh_feature_availability", lambda: SimpleNamespace(network_exposed=True)
+    )
+    lookup = MagicMock()
+    monkeypatch.setattr("modal.Function.from_name", lookup)
+    trainer = RemoteTrainer(id=context.payload.remote_trainer_id, name="Modal", connection=connection)
+    service = MagicMock(get_remote_trainer=AsyncMock(return_value=trainer))
+    with pytest.raises(InvalidResourceError, match="loopback"):
+        await RemoteTrainingTargetHandler(service).prepare(context.payload)
+    with pytest.raises(InvalidResourceError, match="loopback"):
+        await ModalTrainingBackend(connection).train(context)
+    lookup.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -373,6 +390,33 @@ async def test_reattach_does_not_upload_or_spawn(context, resources, connection,
     function.info.assert_not_called()
     resolver.assert_not_called()
     volume.batch_upload.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error_type", [modal.exception.ConnectionError, modal.exception.AuthError])
+async def test_artifact_download_retries_without_resubmitting(context, resources, connection, monkeypatch, error_type):
+    function, volume, call, _ = resources
+    read_file = volume.read_file.side_effect
+    attempts = 0
+
+    def interrupted_read(path):
+        nonlocal attempts
+        if path.endswith("artifact.zip"):
+            attempts += 1
+            if attempts == 1:
+                yield b"partial download"
+                raise error_type("temporarily unavailable")
+        yield from read_file(path)
+
+    volume.read_file.side_effect = interrupted_read
+    monkeypatch.setattr(f"{MODULE}.asyncio.sleep", AsyncMock())
+    await ModalTrainingBackend(connection).train(context)
+
+    assert attempts == 2
+    function.spawn.assert_called_once()
+    context.on_remote_job_id.assert_awaited_once_with(CALL_ID)
+    call.cancel.assert_not_called()
+    assert (context.output_dir / "model.ckpt").read_text() == "trained"
 
 
 @pytest.mark.asyncio
@@ -642,6 +686,36 @@ async def test_metrics_deduplicate_and_wait_for_complete_rows(connection, monkey
         assert json.loads((await anext(stream)).data) == {"epoch": 0, "train_loss": 1.5}
         assert json.loads((await anext(stream)).data) == {"epoch": 1, "train_loss": 0.5}
         assert volume.read_file.call_count == 2
+    finally:
+        await stream.aclose()
+
+
+@pytest.mark.asyncio
+async def test_modal_metrics_streams_files_larger_than_snapshot_limit(connection, monkeypatch):
+    import json
+
+    from services.model_metrics_service import ModelMetricsService
+
+    volume = MagicMock()
+    metric = b"x" * (64 * 1024)
+    consumed = 0
+
+    def chunks(_path):
+        nonlocal consumed
+        yield b"epoch,train/label\n"
+        for epoch in range(260):
+            consumed += 1
+            yield str(epoch).encode() + b"," + metric + b"\n"
+
+    volume.read_file.side_effect = chunks
+    monkeypatch.setattr("services.modal.training.modal_resources", lambda _: (None, volume))
+    stream = ModelMetricsService.tail_modal_csv_file(modal_trainer_url(connection), str(uuid4()))
+    try:
+        assert (await anext(stream)).event == "issues"
+        assert json.loads((await anext(stream)).data)["epoch"] == 0
+        assert consumed == 1
+        for epoch in range(1, 260):
+            assert json.loads((await anext(stream)).data)["epoch"] == epoch
     finally:
         await stream.aclose()
 

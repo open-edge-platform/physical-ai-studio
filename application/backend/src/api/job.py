@@ -16,6 +16,7 @@ from schemas.operational_issue import OperationalIssue
 from services import JobService, ModelMetricsService
 from services.aws_auth_service import AwsAuthenticationRequiredError, operational_authentication_issue
 from services.event_processor import EventProcessor, EventType
+from services.modal.training import require_modal_loopback
 
 router = APIRouter(prefix="/api/jobs", tags=["Jobs"])
 
@@ -97,6 +98,7 @@ async def get_model_job_metrics(
         and job.payload.remote_trainer_url is not None
         and job.payload.remote_trainer_url.startswith("modal://")
     ):
+        require_modal_loopback()
         return EventSourceResponse(
             model_metrics_service.tail_modal_csv_file(job.payload.remote_trainer_url, str(job.id))
         )

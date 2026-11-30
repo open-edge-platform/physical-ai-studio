@@ -87,11 +87,7 @@ class ModalTrainingBackend:
         context.progress(95, message="Downloading trained model from Modal")
         with tempfile.TemporaryDirectory(prefix="modal-model-") as directory:
             archive = Path(directory) / "artifact.zip"
-            try:
-                await asyncio.to_thread(self._download, context, volume, f"{prefix}/artifact.zip", archive)
-            except _TransferStopped:
-                await self._check_stop(context, call)
-                raise
+            await self._download_with_retry(context, call, volume, f"{prefix}/artifact.zip", archive)
             await self._check_stop(context, call)
             settings = get_settings()
             await asyncio.to_thread(
@@ -103,6 +99,23 @@ class ModalTrainingBackend:
             )
         await self._check_stop(context, call)
         context.progress(99, message="Model downloaded")
+
+    async def _download_with_retry(
+        self, context: TrainingContext, call: modal.FunctionCall, volume: modal.Volume, path: str, archive: Path
+    ) -> None:
+        while True:
+            await self._check_stop(context, call)
+            try:
+                await asyncio.to_thread(self._download, context, volume, path, archive)
+                return
+            except _TransferStopped:
+                await self._check_stop(context, call)
+                raise
+            except _CONNECTION_ERRORS as error:
+                logger.warning("Modal download interrupted for {}: {}", context.remote_job_id, type(error).__name__)
+                context.progress(95, message="Modal artifact download interrupted — reconnecting")
+                await self._check_stop(context, call)
+                await asyncio.sleep(5)
 
     def _with_hf_token(self, function: modal.Function) -> modal.Function:
         import modal
@@ -227,7 +240,7 @@ class ModalTrainingBackend:
         heartbeat = TransferProgressLogger("Model download", total, logger_=logger)
         with archive.open("wb") as destination:
             for chunk in volume.read_file(remote_path):
-                if context.should_stop():
+                if context.should_stop() or context.should_cancel_job() or context.should_suspend():
                     raise _TransferStopped
                 destination.write(chunk)
                 received += len(chunk)

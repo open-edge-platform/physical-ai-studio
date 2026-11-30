@@ -14,7 +14,7 @@ from schemas.job import RemoteTrainJobPayload, TrainingTarget, TrainJobPayload
 from schemas.remote_trainer import AwsBatchConnection, ModalConnection
 from services.aws_auth_service import AwsAuthenticationRequiredError, get_credential_provider
 from services.aws_batch import _make_session, aws_batch_trainer_url
-from services.modal.training import modal_trainer_url
+from services.modal.training import modal_trainer_url, require_modal_loopback
 from services.remote_trainer_service import RemoteTrainerService
 
 
@@ -39,6 +39,8 @@ class RemoteTrainingTargetHandler:
         if payload.base_model_id is not None:
             raise RemoteResumeUnsupportedError
         remote_trainer = await self.remote_trainer_service.get_remote_trainer(payload.remote_trainer_id)
+        if isinstance(remote_trainer.connection, ModalConnection):
+            require_modal_loopback()
         if payload.modal_gpu is not None and not isinstance(remote_trainer.connection, ModalConnection):
             raise InvalidResourceError("modal_gpu", "GPU overrides are only supported on Modal training targets")
         is_batch = isinstance(remote_trainer.connection, AwsBatchConnection | ModalConnection)

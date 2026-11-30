@@ -47,7 +47,7 @@ from services import remote_trainer_tunnel_manager
 from services.aws_batch import batch_policy_catalog, probe_aws_batch
 from services.modal.cleanup import cleanup_modal_target
 from services.modal.deployment import forget_modal_deployment, modal_deployment_health
-from services.modal.training import modal_policy_catalog, probe_modal
+from services.modal.training import modal_policy_catalog, probe_modal, require_modal_loopback
 from services.ssh import host_installer, persistent_trainer
 from services.ssh.transport import SshTransport
 from training.policy_catalog import PolicyCatalog
@@ -396,6 +396,8 @@ class RemoteTrainerService:
         """Persist a trainer endpoint, optionally installing prerequisites before launching it."""
         if install_prerequisites and not isinstance(config.connection, SshConnection):
             raise InvalidResourceError("remote_trainer", "Prerequisite installation requires an SSH trainer")
+        if isinstance(config.connection, ModalConnection):
+            require_modal_loopback()
         self._require_ssh_feature_if_tunneled(config.connection.connection_mode)
         auto_port = isinstance(config.connection, SshConnection) and config.connection.ssh_local_port is None
         async with _port_allocation_lock:
@@ -567,6 +569,8 @@ class RemoteTrainerService:
         remote_trainer = await self.repo.get_by_id(remote_trainer_id)
         if remote_trainer is None:
             raise ResourceNotFoundError(ResourceType.REMOTE_TRAINER, str(remote_trainer_id))
+        if isinstance(remote_trainer.connection, ModalConnection) or isinstance(update.connection, ModalConnection):
+            require_modal_loopback()
         deployment = modal_deployment_health(remote_trainer_id)
         if remote_trainer_id in _background_installs or (deployment and deployment.status == "starting"):
             raise ResourceInUseError(ResourceType.REMOTE_TRAINER, remote_trainer_id)
@@ -689,6 +693,7 @@ class RemoteTrainerService:
         if remote_trainer is None:
             raise ResourceNotFoundError(ResourceType.REMOTE_TRAINER, str(remote_trainer_id))
         if isinstance(remote_trainer.connection, ModalConnection):
+            require_modal_loopback()
             await self._delete_modal_trainer(remote_trainer, remote_trainer.connection, signal_cancel)
             return
         deployment = modal_deployment_health(remote_trainer_id)

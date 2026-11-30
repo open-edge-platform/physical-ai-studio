@@ -14,9 +14,15 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from api.dependencies import get_remote_trainer_service
-from api.remote_trainers import router
-from exceptions import ResourceInUseError
-from schemas.remote_trainer import ModalDeploymentRequest, RemoteTrainer, RemoteTrainerUpdate
+from api.remote_trainers import deploy_modal_trainer, router
+from exceptions import InvalidResourceError, ResourceInUseError
+from schemas.remote_trainer import (
+    ModalConnection,
+    ModalDeploymentRequest,
+    RemoteTrainer,
+    RemoteTrainerCreate,
+    RemoteTrainerUpdate,
+)
 from services.modal import deployment
 from services.remote_trainer_service import RemoteTrainerService
 
@@ -200,6 +206,30 @@ def test_api_rejects_unconfirmed_or_unsafe_deployment(monkeypatch, changes):
     )
     assert response.status_code == 422
     service.create_remote_trainer.assert_not_awaited()
+
+
+@pytest.mark.anyio
+async def test_network_exposed_backend_blocks_modal_mutations(monkeypatch):
+    monkeypatch.setattr(
+        "services.modal.training.get_ssh_feature_availability", lambda: SimpleNamespace(network_exposed=True)
+    )
+    trainer = RemoteTrainer(id=uuid4(), name="Modal", connection=ModalConnection())
+    service = RemoteTrainerService(AsyncMock())
+    service.repo = AsyncMock(get_by_id=AsyncMock(return_value=trainer))
+    launch = MagicMock()
+    monkeypatch.setattr("api.remote_trainers.start_modal_deployment", launch)
+
+    with pytest.raises(InvalidResourceError, match="loopback"):
+        await deploy_modal_trainer(ModalDeploymentRequest(name="Modal", confirm_deployment=True), service)
+    with pytest.raises(InvalidResourceError, match="loopback"):
+        await service.create_remote_trainer(RemoteTrainerCreate(name="Modal", connection=trainer.connection))
+    with pytest.raises(InvalidResourceError, match="loopback"):
+        await service.update_remote_trainer(trainer.id, RemoteTrainerUpdate(name="Renamed"))
+    with pytest.raises(InvalidResourceError, match="loopback"):
+        await service.delete_remote_trainer(trainer.id)
+    launch.assert_not_called()
+    service.repo.update.assert_not_awaited()
+    service.repo.delete_by_id.assert_not_awaited()
 
 
 def test_api_saves_unique_connection_then_starts_background_deployment(monkeypatch):

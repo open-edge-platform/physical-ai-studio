@@ -4,7 +4,9 @@ Studio deploys and connects a new NVIDIA trainer on Modal. Existing saved connec
 
 ## Deploy from Studio
 
-1. Configure Modal credentials for the **Studio backend process**, using `modal setup` as its OS user or `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET`. A login on your laptop does not authenticate a backend running in Docker or on another host. Use your secret manager or a Compose override; never bake credentials into an image.
+Run Studio on a single-user workstation with its backend bound to a loopback address (the default). Modal is disabled on network-exposed backends because the Studio API has no authorization for billable or destructive Modal operations. Do not expose the loopback backend through a proxy.
+
+1. Configure Modal credentials for the **Studio backend process**, using `modal setup` as its OS user or `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET`. A login in another environment does not authenticate the backend process. Never bake credentials into an image.
 2. In **Settings → Training Targets → Modal Provider**, enter a name. Choose the NVIDIA GPU later when starting each training job. Under **Advanced settings**, optionally choose an existing Modal environment and a named Hugging Face Secret as a fallback when Studio has no configured token. Credentials and secret contents are never entered into the form.
 3. Review the cloud-cost notice and select **Deploy and connect**. This action confirms creation of a new app and storage Volume; there is no separate setup mode or confirmation checkbox. The first image build can take several minutes. Studio saves the target first, then reports deployment progress and errors through its health status. You can close the dialog without stopping deployment.
 
