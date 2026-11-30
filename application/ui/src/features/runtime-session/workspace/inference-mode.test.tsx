@@ -6,7 +6,7 @@ import { InferenceMode } from './inference-mode';
 
 const send = rs.fn(async () => ({ ok: true }));
 const ACT = { model_id: 'm', name: 'ACT', backend: 'torch', device: 'cpu', tasks: ['pick', 'place'] };
-let model: Record<string, unknown> = ACT;
+let model: Record<string, unknown> | null = ACT;
 
 rs.mock('../runtime-session-provider', () => ({
     ERROR_TOAST: {},
@@ -130,13 +130,76 @@ describe('InferenceMode', () => {
         );
     });
 
-    it('will not run RTC on an export without RTC inputs, and says why', async () => {
+    it('runs an RTC export only with RTC, and says why the other modes are off', async () => {
+        model = { model_id: 'p', name: 'pi05', backend: 'openvino', device: 'CPU', tasks: [], rtc: true };
         render(<InferenceMode />);
 
-        await chooseRtc();
+        const picker = await screen.findByRole('button', { name: /Execution/ });
+        expect(picker).toHaveTextContent('Real-time chunking (RTC)');
+        expect(screen.getByText('This model was exported with RTC, so it runs only with RTC.')).toBeInTheDocument();
+        fireEvent.click(picker);
+        for (const name of ['Synchronous', 'Asynchronous']) {
+            const option = await screen.findByRole('option', { name: new RegExp(`^${name}`) });
+            expect(option).toHaveAttribute('aria-disabled', 'true');
+            expect(option).toHaveTextContent('Needs a model exported without RTC');
+        }
+        expect(screen.getByRole('option', { name: /^Real-time chunking/ })).not.toHaveAttribute(
+            'aria-disabled',
+            'true'
+        );
+        fireEvent.keyDown(screen.getByRole('listbox'), { key: 'Escape' });
+        fireEvent.click(screen.getByRole('button', { name: 'Play' }));
 
-        expect(screen.getByText(/exported without RTC inputs/)).toBeInTheDocument();
-        expect(screen.getByRole('button', { name: 'Play' })).toBeDisabled();
+        expect(send).toHaveBeenCalledWith(
+            expect.objectContaining({
+                control: expect.objectContaining({ execution: expect.objectContaining({ mode: 'rtc' }) }),
+            })
+        );
+    });
+
+    it('runs an export without RTC only synchronously or asynchronously, and says why RTC is off', async () => {
+        render(<InferenceMode />);
+
+        const picker = await screen.findByRole('button', { name: /Execution/ });
+        expect(picker).toHaveTextContent('Synchronous');
+        fireEvent.click(picker);
+        const rtc = await screen.findByRole('option', { name: /^Real-time chunking/ });
+        expect(rtc).toHaveAttribute('aria-disabled', 'true');
+        expect(rtc).toHaveTextContent('Needs a model exported with RTC');
+        fireEvent.click(screen.getByRole('option', { name: /^Asynchronous/ }));
+        fireEvent.click(screen.getByRole('button', { name: 'Play' }));
+
+        expect(send).toHaveBeenCalledWith(
+            expect.objectContaining({
+                control: expect.objectContaining({ execution: expect.objectContaining({ mode: 'async' }) }),
+            })
+        );
+    });
+
+    it('says why a mode is off for an export loaded after the panel opened', async () => {
+        model = null;
+        render(<InferenceMode />);
+        await screen.findByRole('button', { name: /Execution/ });
+
+        model = { model_id: 'p', name: 'pi05', backend: 'openvino', device: 'CPU', tasks: [], rtc: true };
+        fireEvent.change(screen.getByRole('textbox', { name: 'Task' }), { target: { value: 'pick' } });
+        fireEvent.click(screen.getByRole('button', { name: /Execution/ }));
+
+        const sync = await screen.findByRole('option', { name: /^Synchronous/ });
+        expect(sync).toHaveAttribute('aria-disabled', 'true');
+        expect(sync).toHaveTextContent('Needs a model exported without RTC');
+    });
+
+    it('goes back to a mode the newly loaded export can run', async () => {
+        model = { model_id: 'p', name: 'pi05', backend: 'openvino', device: 'CPU', tasks: [], rtc: true };
+        render(<InferenceMode />);
+        expect(await screen.findByRole('button', { name: /Execution/ })).toHaveTextContent('Real-time chunking');
+
+        // Another export is loaded; the panel reads it on its next render.
+        model = { model_id: 'q', name: 'pi05 plain', backend: 'openvino', device: 'CPU', tasks: [], rtc: false };
+        fireEvent.change(screen.getByRole('textbox', { name: 'Task' }), { target: { value: 'pick' } });
+
+        expect(screen.getByRole('button', { name: /Execution/ })).toHaveTextContent('Synchronous');
     });
 
     it('runs a multi-task model on one of its tasks, without free text', async () => {

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 
 import { Button, Flex, Item, Picker, Slider, Text, TextArea, toast } from '@geti-ui/ui';
 
@@ -6,11 +6,17 @@ import { $api } from '../../../api/client';
 import { SchemaExecutionConfig, SchemaModelControlConfig } from '../../../api/openapi-spec';
 import { ERROR_TOAST, failureOf, useRuntimeSession } from '../runtime-session-provider';
 
-const EXECUTION_MODES: { key: SchemaExecutionConfig['mode']; label: string }[] = [
-    { key: 'sync', label: 'Synchronous' },
-    { key: 'async', label: 'Asynchronous' },
-    { key: 'rtc', label: 'Real-time chunking (RTC)' },
+type ExecutionMode = SchemaExecutionConfig['mode'];
+
+const EXECUTION_MODES: { key: ExecutionMode; label: string; unavailable: string }[] = [
+    { key: 'sync', label: 'Synchronous', unavailable: 'Needs a model exported without RTC' },
+    { key: 'async', label: 'Asynchronous', unavailable: 'Needs a model exported without RTC' },
+    { key: 'rtc', label: 'Real-time chunking (RTC)', unavailable: 'Needs a model exported with RTC' },
 ];
+
+/** An RTC export runs only with RTC, and an export without RTC only synchronously or asynchronously. */
+const fitsModel = (mode: ExecutionMode, modelTakesRtc: boolean | undefined) =>
+    modelTakesRtc === undefined || (mode === 'rtc') === modelTakesRtc;
 
 // The settings the RTC trials on the reBot ran with: guide 25 of a 50-action chunk, weight 5.
 const RTC_HORIZON = 25;
@@ -41,7 +47,7 @@ export const InferenceMode = () => {
     const { state, statuses, send } = useRuntimeSession();
     const defaultTask = useDefaultTask(state?.model?.model_id);
     const [task, setTask] = useState(defaultTask);
-    const [mode, setMode] = useState<SchemaExecutionConfig['mode']>('sync');
+    const [chosenMode, setMode] = useState<ExecutionMode>('sync');
     const [threshold, setThreshold] = useState(0.5);
     // An export guides at most half its chunk; the default is the reBot trials' 25 when the chunk has room.
     const maxHorizon = Math.min(state?.model?.rtc_max_horizon ?? RTC_HORIZON, API_MAX_HORIZON);
@@ -49,7 +55,15 @@ export const InferenceMode = () => {
     const [guidance, setGuidance] = useState(RTC_GUIDANCE);
     // In ms; 0 lets RTC measure the delay on the first inferences instead.
     const [latencyMs, setLatencyMs] = useState(0);
-    const modelTakesRtc = state?.model?.rtc === true;
+    // Unknown until a model is loaded; then the export decides which modes it can run in.
+    const modelTakesRtc = state?.model == null ? undefined : state.model.rtc === true;
+    // New item objects whenever the export changes: the Picker caches what it rendered for an item object.
+    const modeItems = useMemo(
+        () => EXECUTION_MODES.map((item) => ({ ...item, isUnavailable: !fitsModel(item.key, modelTakesRtc) })),
+        [modelTakesRtc]
+    );
+    const unavailableModes = modeItems.filter((item) => item.isUnavailable).map((item) => item.key);
+    const mode = fitsModel(chosenMode, modelTakesRtc) ? chosenMode : modelTakesRtc ? 'rtc' : 'sync';
     // shortcut: set by hand, upgrade to the model's training fps once exports record it.
     const [hz, setHz] = useState(30);
     const [isPending, setIsPending] = useState(false);
@@ -116,16 +130,20 @@ export const InferenceMode = () => {
             <Picker
                 label='Execution'
                 width='100%'
-                items={EXECUTION_MODES}
+                items={modeItems}
                 selectedKey={mode}
-                onSelectionChange={(key) => key !== null && setMode(key as SchemaExecutionConfig['mode'])}
+                disabledKeys={unavailableModes}
+                onSelectionChange={(key) => key !== null && setMode(key as ExecutionMode)}
+                description={modelTakesRtc ? 'This model was exported with RTC, so it runs only with RTC.' : undefined}
                 isDisabled={isRunning}
             >
-                {(item) => <Item key={item.key}>{item.label}</Item>}
+                {(item) => (
+                    <Item key={item.key} textValue={item.label}>
+                        <Text>{item.label}</Text>
+                        {item.isUnavailable ? <Text slot='description'>{item.unavailable}</Text> : null}
+                    </Item>
+                )}
             </Picker>
-            {mode === 'rtc' && state?.model != null && !modelTakesRtc && (
-                <Text>This model was exported without RTC inputs. Load an RTC export, or choose another mode.</Text>
-            )}
             <Slider
                 label='Action rate'
                 width='100%'
@@ -194,7 +212,7 @@ export const InferenceMode = () => {
                     Stop
                 </Button>
             ) : (
-                <Button isPending={isPending} isDisabled={!canRun || (mode === 'rtc' && !modelTakesRtc)} onPress={play}>
+                <Button isPending={isPending} isDisabled={!canRun} onPress={play}>
                     Play
                 </Button>
             )}
