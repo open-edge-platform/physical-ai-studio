@@ -56,11 +56,13 @@ def resolve_accelerator(device_type: str | None = None) -> str:
 MULTI_DEVICE_STRATEGY = "ddp_find_unused_parameters_true"
 """Lightning strategy for a run on every device (``all_devices``).
 
-DDP with unused-parameter detection: policies such as SmolVLA and Pi0.5 freeze
-parts of the model, so not every parameter receives a gradient each step, and
-plain DDP fails on the first step. Named explicitly because the library only
-infers it from an explicit device count, and an all-device run asks for
-``devices=-1``.
+DDP with unused-parameter detection: some *trainable* parameters receive no
+gradient in a given step (e.g. SmolVLA's or Pi0.5's ``target_time_mlp_*`` outside
+the SnapFlow phase), and plain DDP fails on the first such step. Frozen
+parameters (``requires_grad=False``) are not the reason: DDP skips them
+already, so freezing more does not remove the need for detection. Named
+explicitly because the library only infers it from an explicit device count,
+and an all-device run asks for ``devices=-1``.
 """
 
 
