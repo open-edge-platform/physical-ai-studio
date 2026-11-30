@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from typing import TYPE_CHECKING, Any
 
@@ -152,20 +153,25 @@ def test_packages_declare_runtime_postprocessors_for_the_gripper_and_chunk(
 
 
 @pytest.mark.parametrize(
-    ("options", "message"),
+    ("options", "action", "message"),
     [
-        ({"n_action_steps": 0}, "must be positive"),
-        ({"gripper": package.BinaryGripper(0.5, -1.0, 1.0, key="hand")}, "'hand' is not a single action column"),
+        ({"n_action_steps": 0}, {}, "must be positive"),
+        ({"gripper": package.BinaryGripper(0.5, -1.0, 1.0, key="hand")}, {}, "'hand' is not a single action column"),
+        # One command per finger: binarizing only the first column would split the fingers apart.
+        ({"gripper": package.LIBERO_GRIPPER}, {"gripper": (6, 8)}, "'gripper' is not a single action column"),
     ],
+    ids=["no-steps", "unknown-key", "two-columns"],
 )
 def test_invalid_runtime_options_are_rejected_before_packaging(
     checkpoint: Path,
     dataset: Path,
     tmp_path: Path,
     options: dict[str, Any],
+    action: dict[str, tuple[int, int]],
     message: str,
 ) -> None:
     io = IoSpec.from_modality(dataset / "meta" / "modality.json")
+    io = dataclasses.replace(io, action={**io.action, **action})
     with pytest.raises(ValueError, match=message):
         package.write_native_package(
             checkpoint,

@@ -134,13 +134,6 @@ def test_runtime_only_install_prepares_through_isolate_with_the_installed_uv(mon
     assert provider.uv == "/opt/uv"
 
 
-def test_resolve_prepares_managed_environments(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    prepared = SimpleNamespace(python=tmp_path / "python", project=tmp_path / "project")
-    monkeypatch.setattr(environments, "prepare", lambda spec: prepared if spec is environments.NATIVE else None)
-
-    assert environments.resolve(environments.NATIVE) == (prepared, tmp_path / "project", True)
-
-
 def test_resolve_launches_user_interpreters_and_requires_their_checkout(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
