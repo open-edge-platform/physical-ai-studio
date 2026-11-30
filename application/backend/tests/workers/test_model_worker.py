@@ -64,6 +64,16 @@ def test_an_rtc_export_run_without_rtc_inputs_is_refused_not_filled_in() -> None
     assert model.observation == {}
 
 
+def test_an_unverified_rtc_manifest_feeds_rtc_inputs_only_when_sent() -> None:
+    """A graph that names no inputs (torch) under an RTC manifest: nothing is refused, nothing is filled in."""
+    model = _Recorder()
+    inference = Inference(model, cast("Any", None), {}, (4, 2), rtc_required=False)
+    inference.infer(_request())
+    assert not set(RTC_INPUTS) & set(model.observation)
+    inference.infer(_request(_first_chunk((4, 2))))
+    assert set(RTC_INPUTS) <= set(model.observation)
+
+
 def test_a_plain_export_refuses_rtc_inputs() -> None:
     inference, model = _inference(None)
     inference.infer(_request())

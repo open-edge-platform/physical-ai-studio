@@ -100,6 +100,9 @@ class Inference:
     """``prev_chunk_left_over``'s shape when the export takes RTC inputs."""
     rtc_dtypes: Mapping[str, str] = field(default_factory=lambda: dict(RTC_DTYPES))
     """Each RTC input's dtype, as the export declares it."""
+    rtc_required: bool = True
+    """The graph is known to take the RTC inputs. ``False`` when only the manifest says so (an adapter that names
+    no inputs, such as torch): the RTC inputs are fed when sent, and nothing is refused when they are not."""
 
     def infer(self, request: InferRequest) -> ActionChunk:
         observation: dict[str, Any] = {STATE: np.array([request.state], dtype=np.float32)}
@@ -127,6 +130,8 @@ class Inference:
                 )
             return {}
         if rtc is None:
+            if not self.rtc_required:
+                return {}
             raise ValueError(
                 "This model was exported with real-time chunking (RTC), so it runs only with RTC execution: run it "
                 "with RTC, or export it without RTC to use sync or async execution"
@@ -168,7 +173,10 @@ class ModelReady(CommandDone):
     """The worker's answer once its model is loaded."""
 
     rtc: bool = False
-    """The graph takes RTC's inputs. ``False`` for a plain graph, even under a manifest that lists them."""
+    """The worker feeds RTC's inputs when sent. ``False`` for a plain graph, even under a manifest that lists them."""
+    rtc_verified: bool = True
+    """``rtc`` comes from the graph. ``False`` when only the manifest says the export takes RTC inputs, because the
+    adapter names no inputs (torch): whether the policy uses them could not be checked."""
 
 
 class ModelWorker(ProcessWorker[Inference]):
@@ -212,10 +220,13 @@ class ModelWorker(ProcessWorker[Inference]):
             with Bus.join(self.session_id) as bus:
                 model = self.open_model()
                 rtc_chunk = self.rtc_chunk if check_graph(model, self.rtc_chunk) else None
-                inference = Inference(model, store, self.images, rtc_chunk, self.rtc_dtypes)
+                # Without graph input names, an RTC manifest sizes the RTC inputs but proves nothing.
+                verified = rtc_chunk is None or bool(getattr(getattr(model, "adapter", None), "input_names", None))
+                inference = Inference(model, store, self.images, rtc_chunk, self.rtc_dtypes, rtc_required=verified)
                 bus.serve(INFER, InferRequest, inference.infer)
                 bus.serve(RESET, Empty, inference.reset)
-                bus.serve(READY, Empty, lambda _request: ModelReady(rtc=rtc_chunk is not None))
+                ready = ModelReady(rtc=rtc_chunk is not None, rtc_verified=verified)
+                bus.serve(READY, Empty, lambda _request: ready)
                 yield inference
         finally:
             store.close()

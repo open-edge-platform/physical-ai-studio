@@ -425,23 +425,61 @@ async def test_sync_and_async_refuse_an_rtc_export_rather_than_fill_its_rtc_inpu
 
 
 @pytest.mark.parametrize(
-    ("rtc_chunk", "plain_graph", "expected"),
-    [(CHUNK, False, RTC_INPUTS), (None, False, ()), (CHUNK, True, ())],
-    ids=["rtc-export", "plain-export", "plain-graph-under-stale-rtc-manifest"],
+    ("rtc_chunk", "graph", "expected"),
+    [
+        (CHUNK, None, RTC_INPUTS),
+        (None, None, ()),
+        (CHUNK, "plain_graph", ()),
+        (CHUNK, "torch_graph", None),
+        (None, "torch_graph", ()),
+    ],
+    ids=[
+        "rtc-export",
+        "plain-export",
+        "plain-graph-under-stale-rtc-manifest",
+        "torch-graph-under-rtc-manifest",
+        "torch-graph-plain-manifest",
+    ],
 )
 async def test_the_loaded_model_reports_the_graph_s_rtc_inputs(
-    new_session, fake_cameras, fake_model_worker, tmp_path, rtc_chunk, plain_graph, expected
+    new_session, fake_cameras, fake_model_worker, tmp_path, rtc_chunk, graph, expected
 ) -> None:
-    """``ProcessModel.rtc_inputs`` is what the runtime's executions check in ``start()``: the graph's, after load."""
+    """``ProcessModel.rtc_inputs`` is what the runtime's executions check in ``start()``: the graph's, after load;
+    unknown when the graph names no inputs and only the manifest lists RTC inputs."""
     session: RuntimeSession = await new_session()
     await session.load_environment(make_environment())
     model = _model(tmp_path, rtc_chunk=rtc_chunk)
-    if plain_graph:
-        (Path(model.path) / "exports" / "torch" / "plain_graph").touch()
+    if graph is not None:
+        (Path(model.path) / "exports" / "torch" / graph).touch()
     await session.load_model(model, "torch", "cpu")
 
     assert session._model.value.rtc_inputs == expected
     await session.unload_model()
+
+
+async def test_a_torch_checkpoint_with_stale_rtc_metadata_is_unverified_and_runs_in_every_mode(
+    new_session, fake_cameras, fake_model_worker, tmp_path
+) -> None:
+    """A torch adapter names no inputs, so an RTC manifest proves nothing: no mode is refused, as on #1502's base."""
+    session: RuntimeSession = await new_session()
+    await session.load_environment(make_environment())
+    model = _model(tmp_path, rtc_chunk=CHUNK)
+    export = Path(model.path) / "exports" / "torch"
+    (export / "torch_graph").touch()
+    (export / "record").touch()
+    await session.load_model(model, "torch", "cpu")
+    assert session._model.value.rtc_inputs is None
+    assert session.state().model.rtc is True
+    assert session.state().model.rtc_verified is False
+
+    for mode in ("sync", "async", "rtc"):
+        start = session.store.read(STATE).value.copy()
+        execution = ExecutionConfig(mode=mode, execution_horizon=5)
+        await session.set_control(ModelControlConfig(task="pick", hz=50, execution=execution, grace_s=0))
+        await _until(lambda start=start: session.store.read(STATE).value[0] > start[0] + 3)
+    await session.set_control(None)
+    received = _received(export)
+    assert any(row["rtc"] is None for row in received)  # the oracle saw no RTC inputs under sync and async
 
 
 @pytest.mark.parametrize(("rtc_export", "mode"), [(True, "sync"), (True, "async"), (False, "rtc")])
@@ -657,6 +695,7 @@ class _FarModel:
     """Commands a pose far from the follower, as a model heading for its rest pose does."""
 
     inputs = ModelInputs(state_size=2, images={})
+    rtc_inputs: tuple[str, ...] = ()  # a plain export, as ProcessModel reports it
 
     def predict_action_chunk(self, observation: dict) -> np.ndarray:
         return np.full((10, 2), 50.0, dtype=np.float32)

@@ -190,7 +190,9 @@ def check_execution(model: ProcessModel, config: ModelControlConfig) -> None:
             the export's chunk has room for.
     """
     settings = config.execution
-    if (mismatch := mode_mismatch(model.inputs.rtc_chunk is not None, settings.mode)) is not None:
+    # Unknown (an RTC manifest on a graph that names no inputs, such as torch): no mode is refused.
+    rtc_inputs = model.rtc_inputs
+    if rtc_inputs is not None and (mismatch := mode_mismatch(bool(rtc_inputs), settings.mode)) is not None:
         raise ValueError(mismatch)
     if settings.mode != "rtc":
         return

@@ -55,8 +55,10 @@ export const InferenceMode = () => {
     const [guidance, setGuidance] = useState(RTC_GUIDANCE);
     // In ms; 0 lets RTC measure the delay on the first inferences instead.
     const [latencyMs, setLatencyMs] = useState(0);
-    // Unknown until a model is loaded; then the export decides which modes it can run in.
-    const modelTakesRtc = state?.model == null ? undefined : state.model.rtc === true;
+    // Unknown until a model is loaded, or when its RTC metadata could not be checked against the graph (torch);
+    // otherwise the export decides which modes it can run in.
+    const rtcUnverified = state?.model?.rtc_verified === false;
+    const modelTakesRtc = state?.model == null || rtcUnverified ? undefined : state.model.rtc === true;
     // New item objects whenever the export changes: the Picker caches what it rendered for an item object.
     const modeItems = useMemo(
         () => EXECUTION_MODES.map((item) => ({ ...item, isUnavailable: !fitsModel(item.key, modelTakesRtc) })),
@@ -134,7 +136,13 @@ export const InferenceMode = () => {
                 selectedKey={mode}
                 disabledKeys={unavailableModes}
                 onSelectionChange={(key) => key !== null && setMode(key as ExecutionMode)}
-                description={modelTakesRtc ? 'This model was exported with RTC, so it runs only with RTC.' : undefined}
+                description={
+                    rtcUnverified
+                        ? 'Could not check whether this model takes RTC inputs, so every mode is offered.'
+                        : modelTakesRtc
+                          ? 'This model was exported with RTC, so it runs only with RTC.'
+                          : undefined
+                }
                 isDisabled={isRunning}
             >
                 {(item) => (

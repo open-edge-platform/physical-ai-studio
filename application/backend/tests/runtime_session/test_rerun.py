@@ -26,6 +26,7 @@ from runtime_session.session import RuntimeSession
 from runtime_session.store import STATE, FeatureSpec, ImageSpec, Store
 from schemas.runtime_session import ExecutionConfig, ModelControlConfig, SessionState, StateMessage, TeleopControlConfig
 from settings import RerunSettings
+from workers.model_worker import RTC_INPUTS
 
 from .fixtures import make_environment
 from .test_model import _FarModel
@@ -312,6 +313,7 @@ class _SlowRtcModel:
     """An RTC export of 10-action chunks whose inference takes 3 ticks at 20 Hz, so each refill drops a few."""
 
     inputs = ModelInputs(state_size=2, images={}, rtc_chunk=(10, 2))
+    rtc_inputs = RTC_INPUTS  # an RTC export, as ProcessModel reports it
     model = MagicMock()
     backend = "fake"
     last_error = None

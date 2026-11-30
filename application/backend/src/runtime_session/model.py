@@ -187,6 +187,8 @@ class ProcessModel:
         self._bus: Bus | None = None
         self._stack: AsyncExitStack | None = None
         self._started = False
+        self.rtc_verified = True
+        """Whether the loaded graph confirmed the manifest's RTC inputs; ``False`` when the adapter names none."""
         self.last_error: Exception | None = None
         """Why the last inference failed, or ``None`` once one succeeds. ``RTCExecution`` reports a failed warmup
         or too many failed refills in its own words; ``ModelControl`` reports this instead, as Sync and Async do."""
@@ -199,16 +201,20 @@ class ProcessModel:
             device=self.device,
             tasks=list(self.inputs.tasks),
             rtc=self.inputs.rtc_chunk is not None,
+            rtc_verified=self.rtc_verified,
             rtc_max_horizon=self.inputs.rtc_chunk[0] // 2 if self.inputs.rtc_chunk is not None else None,
         )
 
     @property
-    def rtc_inputs(self) -> tuple[str, ...]:
-        """The RTC inputs the loaded graph takes: all four for an RTC export, none otherwise.
+    def rtc_inputs(self) -> tuple[str, ...] | None:
+        """The RTC inputs the loaded graph takes: all four for an RTC export, none otherwise, ``None`` if unknown.
 
         What ``InferenceModel.rtc_inputs`` reports in the worker, so ``physicalai.runtime``'s executions, which
-        check it in ``start()``, see the export through this proxy too.
+        check it in ``start()``, see the export through this proxy too. Unknown when only the manifest lists RTC
+        inputs and the adapter names no graph inputs (torch): then no mode is refused.
         """
+        if not self.rtc_verified:
+            return None
         return RTC_INPUTS if self.inputs.rtc_chunk is not None else ()
 
     @property
@@ -232,6 +238,7 @@ class ProcessModel:
             except Exception as error:
                 publish_status(bus, COMPONENT, "failed", str(error))
                 raise
+            self.rtc_verified = ready.rtc_verified
             if not ready.rtc and self.inputs.rtc_chunk is not None:
                 # A plain graph under a manifest that lists RTC inputs: offer it as the plain export it is.
                 logger.warning("Model {!r}: its manifest lists RTC inputs its graph does not take", self.model.name)

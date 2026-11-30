@@ -248,6 +248,39 @@ describe('InferenceMode', () => {
         }
     });
 
+    it('offers every mode, and says so, when the export could not be checked', async () => {
+        model = {
+            model_id: 't',
+            name: 'torch with RTC metadata',
+            backend: 'torch',
+            device: 'CPU',
+            tasks: [],
+            rtc: true,
+            rtc_verified: false,
+        };
+        render(<InferenceMode />);
+
+        const picker = await screen.findByRole('button', { name: /Execution/ });
+        expect(picker).toHaveTextContent('Synchronous');
+        expect(
+            screen.getByText('Could not check whether this model takes RTC inputs, so every mode is offered.')
+        ).toBeInTheDocument();
+        fireEvent.click(picker);
+        for (const name of ['Synchronous', 'Asynchronous', 'Real-time chunking']) {
+            const option = await screen.findByRole('option', { name: new RegExp(`^${name}`) });
+            expect(option).not.toHaveAttribute('aria-disabled', 'true');
+            expect(option).not.toHaveTextContent('Needs a model');
+        }
+        fireEvent.click(screen.getByRole('option', { name: /^Real-time chunking/ }));
+        fireEvent.click(screen.getByRole('button', { name: 'Play' }));
+
+        expect(send).toHaveBeenCalledWith(
+            expect.objectContaining({
+                control: expect.objectContaining({ execution: expect.objectContaining({ mode: 'rtc' }) }),
+            })
+        );
+    });
+
     it('runs a multi-task model on one of its tasks, without free text', async () => {
         render(<InferenceMode />);
 

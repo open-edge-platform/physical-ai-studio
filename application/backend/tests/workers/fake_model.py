@@ -2,7 +2,8 @@
 
 Module-level so the spawned child can import it.
 
-Files in the export steer the oracle from the test process: ``broken`` fails the load, ``slow`` makes each
+Files in the export steer the oracle from the test process: ``broken`` fails the load, ``plain_graph`` and
+``torch_graph`` load a plain graph that names its inputs or names none (torch), ``slow`` makes each
 inference take 0.5 s, ``fail`` makes each inference raise, ``record`` appends what each inference received and
 returned to ``received.jsonl``, and ``gate_<n>`` holds inference ``n`` (counted from 1) until ``release_<n>``
 exists, after writing ``entered_<n>``.
@@ -102,4 +103,12 @@ class FakeModelWorker(ModelWorker):
             oracle = Oracle(list(self.images), delay_s=delay_s, export_dir=self.export_dir)
             oracle.adapter = SimpleNamespace(input_names=["state", *self.images])  # type: ignore[attr-defined]
             return oracle
-        return Oracle(list(self.images), rtc=self.rtc_chunk is not None, delay_s=delay_s, export_dir=self.export_dir)
+        if (self.export_dir / "torch_graph").exists():
+            # A plain torch checkpoint whose adapter names no inputs, under a manifest that may list RTC inputs.
+            return Oracle(list(self.images), delay_s=delay_s, export_dir=self.export_dir)
+        rtc = self.rtc_chunk is not None
+        oracle = Oracle(list(self.images), rtc=rtc, delay_s=delay_s, export_dir=self.export_dir)
+        # As the OpenVINO and ONNX adapters do: the graph names its inputs.
+        names = ["state", *self.images, *(RTC_INPUTS if rtc else ())]
+        oracle.adapter = SimpleNamespace(input_names=names)  # type: ignore[attr-defined]
+        return oracle
