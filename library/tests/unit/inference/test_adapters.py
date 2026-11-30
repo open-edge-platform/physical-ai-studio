@@ -298,6 +298,44 @@ class TestExecuTorchAdapter:
             assert adapter.input_names == ["state", "action"]
             assert adapter.output_names == ["prediction"]
 
+    def test_load_prefers_embedded_names(self, tmp_path: Path) -> None:
+        """Names stored in the program override older manifest metadata."""
+        model_path = tmp_path / "model.pte"
+        model_path.touch()
+        (tmp_path / "manifest.json").write_text('{"input_names": ["old"], "output_names": ["old_out"]}')
+
+        mock_et_runtime, _, mock_program, mock_method = self._build_executorch_mocks()
+        names_by_method = {"input_names": ["state", "images"], "output_names": ["action"]}
+        mock_program.method_names = {"forward", *names_by_method}
+        mock_program.load_method.side_effect = lambda name: (
+            mock_method if name == "forward" else MagicMock(execute=MagicMock(return_value=names_by_method[name]))
+        )
+
+        with patch.dict("sys.modules", {"executorch": MagicMock(), "executorch.runtime": mock_et_runtime}):
+            adapter = ExecuTorchAdapter()
+            adapter.load(model_path)
+
+        assert adapter.input_names == ["state", "images"]
+        assert adapter.output_names == ["action"]
+
+    def test_load_rejects_invalid_embedded_names(self, tmp_path: Path) -> None:
+        """Invalid embedded names fail loading instead of using the manifest."""
+        model_path = tmp_path / "model.pte"
+        model_path.touch()
+        (tmp_path / "manifest.json").write_text('{"input_names": ["state"]}')
+
+        mock_et_runtime, _, mock_program, mock_method = self._build_executorch_mocks()
+        mock_program.method_names = {"forward", "input_names"}
+        mock_program.load_method.side_effect = lambda name: (
+            mock_method if name == "forward" else MagicMock(execute=MagicMock(return_value=[1]))
+        )
+
+        with (
+            patch.dict("sys.modules", {"executorch": MagicMock(), "executorch.runtime": mock_et_runtime}),
+            pytest.raises(ValueError, match="input_names"),
+        ):
+            ExecuTorchAdapter().load(model_path)
+
     def test_load_file_not_found(self) -> None:
         """Test FileNotFoundError for missing file."""
         adapter = ExecuTorchAdapter()

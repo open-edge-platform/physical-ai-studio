@@ -28,11 +28,11 @@ class ExecuTorchAdapter(RuntimeAdapter):
     """Runtime adapter for ExecuTorch .pte model inference.
 
     This adapter loads and runs models exported for ExecuTorch runtime using
-    the `.pte` format. Input and output names are read from `manifest.json`
-    colocated with the model when available. Inference expects NumPy array
+    the `.pte` format. Input and output names are read from constant methods
+    embedded in the program, falling back to colocated `manifest.json` for
+    artifacts exported before those methods existed. Inference expects NumPy array
     inputs, orders them, and normalizes their dtypes and memory layout for
-    ExecuTorch's `method.execute(...)` API. Requires ExecuTorch 1.6 or newer;
-    no PyTorch or ExecuTorch export helpers are used by this adapter.
+    ExecuTorch's `method.execute(...)` API.
 
     Examples:
         >>> adapter = ExecuTorchAdapter()
@@ -55,7 +55,7 @@ class ExecuTorchAdapter(RuntimeAdapter):
         self._input_dtypes: list[np.dtype[Any] | None] = []
 
     def load(self, model_path: Path) -> None:
-        """Load .pte model and optional manifest.
+        """Load .pte model and its input/output names.
 
         Args:
             model_path: Path to the ExecuTorch `.pte` model file.
@@ -86,20 +86,49 @@ class ExecuTorchAdapter(RuntimeAdapter):
         # set_inputs() requires an exact dtype match; cache expected dtypes.
         self._input_dtypes = self._read_input_dtypes()
 
+        input_names = self._read_embedded_names("input_names")
+        output_names = self._read_embedded_names("output_names")
+        if input_names is not None and output_names is not None:
+            self._input_names = input_names
+            self._output_names = output_names
+            return
+
         manifest_path = model_path.parent / "manifest.json"
+        manifest_input_names: list[str] = []
+        manifest_output_names: list[str] = []
         if manifest_path.exists():
             try:
                 with manifest_path.open("r", encoding="utf-8") as handle:
                     manifest = json.load(handle) or {}
 
-                input_names = manifest.get("input_names", [])
-                output_names = manifest.get("output_names", [])
-                self._input_names = [str(name) for name in input_names]
-                self._output_names = [str(name) for name in output_names]
+                manifest_input_names = [str(name) for name in manifest.get("input_names", [])]
+                manifest_output_names = [str(name) for name in manifest.get("output_names", [])]
             except (OSError, json.JSONDecodeError, TypeError, ValueError) as exc:
                 logger.warning("Failed to read manifest from %s: %s", manifest_path, exc)
-                self._input_names = []
-                self._output_names = []
+
+        self._input_names = input_names if input_names is not None else manifest_input_names
+        self._output_names = output_names if output_names is not None else manifest_output_names
+
+    def _read_embedded_names(self, method_name: str) -> list[str] | None:
+        """Read names stored as an ExecuTorch constant method.
+
+        Args:
+            method_name: Constant method name in the program.
+
+        Returns:
+            Stored names, or ``None`` if the program was exported without them.
+
+        Raises:
+            ValueError: If the method does not return a list of strings.
+        """
+        if method_name not in self._program.method_names:
+            return None
+
+        names = self._program.load_method(method_name).execute([])
+        if not isinstance(names, (list, tuple)) or not all(isinstance(name, str) for name in names):
+            msg = f"ExecuTorch method {method_name!r} must return a list of strings"
+            raise ValueError(msg)
+        return list(names)
 
     def _read_input_dtypes(self) -> list[np.dtype[Any] | None]:
         """Read expected dtype per ``forward`` input.

@@ -665,6 +665,11 @@ class TestToExecutorch:
 
             assert result == tmp_path / "model.pte"
 
+            assert mocks["mock_to_edge"].call_args.kwargs["constant_methods"] == {
+                "input_names": ["input_tensor"],
+                "output_names": ["action"],
+            }
+
     def test_to_executorch_manifest_records_processors_and_input_names(self, tmp_path):
         """Manifest stores pre/postprocessor specs and the tensor-only input_names."""
         import json
