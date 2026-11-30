@@ -480,9 +480,10 @@ def run_training_job(
             return
 
         # Every rank finalizes: the fallback `trainer.save_checkpoint` is a
-        # collective call (rank 0 writes, all ranks meet at a barrier). The
-        # barrier below then keeps rank 0 from moving the cache away while
-        # another rank is still checking it for checkpoints.
+        # collective call (rank 0 writes, all ranks meet at a barrier), so rank
+        # 0 decides whether it runs (see `_rank_zero_lacks`). The barrier below
+        # then keeps rank 0 from moving the cache away while another rank is
+        # still inside the finalization collectives.
         _finalize_checkpoints(trainer, cache_dir, snapflow_callback=snapflow_callback)
         trainer.strategy.barrier("finalize_checkpoints")
         if not trainer.is_global_zero:
@@ -554,9 +555,20 @@ def _ensure_checkpoint_exists(trainer: Any, cache_dir: Path) -> None:
     source of truth that could overwrite the callback's best checkpoint.
     """
     checkpoint = cache_dir / CHECKPOINT_NAME
-    if not checkpoint.is_file():
+    if _rank_zero_lacks(trainer, checkpoint):
         logger.warning("ModelCheckpoint callback did not write a checkpoint; saving final weights instead")
         trainer.save_checkpoint(checkpoint)
+
+
+def _rank_zero_lacks(trainer: Any, checkpoint: Path) -> bool:
+    """Return whether rank 0 found no ``checkpoint``, agreed on by every rank.
+
+    ``trainer.save_checkpoint`` is a collective call, so every rank must make
+    the same save/no-save decision. Checking the file on each rank races: rank
+    0 can write it before another rank looks, and that rank would then skip a
+    collective the others are waiting in. Rank 0 decides and broadcasts.
+    """
+    return bool(trainer.strategy.broadcast(not checkpoint.is_file(), src=0))
 
 
 def _finalize_checkpoints(trainer: Any, cache_dir: Path, *, snapflow_callback: Any) -> None:
@@ -581,7 +593,7 @@ def _finalize_checkpoints(trainer: Any, cache_dir: Path, *, snapflow_callback: A
         return
 
     snapflow_checkpoint = cache_dir / SNAPFLOW_CHECKPOINT_NAME
-    if not snapflow_checkpoint.is_file():
+    if _rank_zero_lacks(trainer, snapflow_checkpoint):
         logger.warning("SnapFlow phase saved no checkpoint; saving final distilled weights instead")
         trainer.save_checkpoint(snapflow_checkpoint)
 

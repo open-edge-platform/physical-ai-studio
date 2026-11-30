@@ -37,6 +37,7 @@ from training.job import (
     PEFT_POLICIES,
     PRETRAINED_BASE_CHECKPOINTS,
     SNAPFLOW_CHECKPOINT_NAME,
+    _finalize_checkpoints,
     _load_policy_from_checkpoint,
     build_policy,
     resolve_checkpoint,
@@ -387,6 +388,7 @@ def _run(
         trainer_class.return_value.save_checkpoint.side_effect = fake_save_checkpoint
         trainer_class.return_value.global_rank = global_rank
         trainer_class.return_value.is_global_zero = global_rank == 0
+        trainer_class.return_value.strategy.broadcast.side_effect = lambda obj, src=0: obj
         run_training_job(
             spec,
             dataset_root=tmp_path / "snapshot",
@@ -635,6 +637,29 @@ class TestRunTrainingJob:
         trainer_class = _run(TrainingJobSpec(policy="act"), tmp_path, write_checkpoint=False, global_rank=1)
 
         trainer_class.return_value.save_checkpoint.assert_called_once_with(tmp_path / "cache" / "job" / CHECKPOINT_NAME)
+
+    def test_every_rank_follows_rank_zeros_decision_to_save_a_fallback_checkpoint(self, tmp_path: Path) -> None:
+        """Rank 0 may write the fallback before another rank looks; that rank must still join the save."""
+        (tmp_path / CHECKPOINT_NAME).write_text("written by rank 0 a moment ago")
+        trainer = MagicMock()
+        trainer.strategy.broadcast.return_value = True  # rank 0 found no checkpoint
+
+        _finalize_checkpoints(trainer, tmp_path, snapflow_callback=None)
+
+        trainer.strategy.broadcast.assert_called_once_with(False, src=0)
+        trainer.save_checkpoint.assert_called_once_with(tmp_path / CHECKPOINT_NAME)
+
+    def test_the_snapflow_fallback_also_follows_rank_zeros_decision(self, tmp_path: Path) -> None:
+        (tmp_path / CHECKPOINT_NAME).write_text("x")
+        (tmp_path / SNAPFLOW_CHECKPOINT_NAME).write_text("written by rank 0 a moment ago")
+        trainer = MagicMock()
+        trainer.strategy.broadcast.side_effect = [False, True]
+        snapflow_callback = MagicMock()
+        snapflow_callback.state_dict.return_value = {"activated": True}
+
+        _finalize_checkpoints(trainer, tmp_path, snapflow_callback=snapflow_callback)
+
+        trainer.save_checkpoint.assert_called_once_with(tmp_path / SNAPFLOW_CHECKPOINT_NAME)
 
     def test_a_non_zero_rank_reports_nothing(self, tmp_path: Path) -> None:
         report = MagicMock()
