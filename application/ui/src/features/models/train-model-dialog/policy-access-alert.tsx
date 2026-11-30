@@ -5,9 +5,9 @@ import { $api } from '../../../api/client';
 import { paths } from '../../../paths';
 import { InlineAlert } from '../../robots/setup-wizard/shared/inline-alert';
 
-type PolicyAccessAlertProps = { policy: string };
+type PolicyAccessAlertProps = { policy: string; allowMissingToken?: boolean };
 
-export const PolicyAccessAlert = ({ policy }: PolicyAccessAlertProps) => {
+export const PolicyAccessAlert = ({ policy, allowMissingToken = false }: PolicyAccessAlertProps) => {
     const {
         data: policyAccess,
         isError: policyAccessCheckFailed,
@@ -17,7 +17,9 @@ export const PolicyAccessAlert = ({ policy }: PolicyAccessAlertProps) => {
     });
 
     const failedRequirements =
-        policyAccess?.requirements.filter(({ status }) => status === 'missing_token' || status === 'denied') ?? [];
+        policyAccess?.requirements.filter(
+            ({ status }) => status === 'denied' || (!allowMissingToken && status === 'missing_token')
+        ) ?? [];
     const blocksTraining = failedRequirements.some(({ required }) => required);
 
     if (failedRequirements.length > 0) {

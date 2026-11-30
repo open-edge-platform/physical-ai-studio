@@ -29,6 +29,18 @@ describe('remote-trainer-health-utils starting status', () => {
         expect(healthDescription(health)).toContain(detail);
     });
 
+    it('shows the Modal deployment failure instead of an invalid device report', () => {
+        const detail = 'Modal deployment failed. Check Studio backend logs.';
+        expect(
+            healthDescription({
+                ...startingHealth,
+                status: 'degraded',
+                reason_code: detail,
+                issues: [{ id: 'modal-deployment-failed', title: 'Modal deployment failed', detail }],
+            })
+        ).toBe(detail);
+    });
+
     it('shows the current startup phase instead of a generic status', () => {
         expect(healthLabel(startingHealth)).toBe('Starting: Pulling trainer image');
         expect(healthLabel({ ...startingHealth, reason_code: null })).toBe('Starting');
