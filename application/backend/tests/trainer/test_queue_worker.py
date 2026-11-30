@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import asyncio
 import os
+import signal
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -383,10 +385,23 @@ if mode == "complete":
 elif mode == "fail":
     emit({"type": "failed", "error": "CUDA out of memory"})
     sys.exit(1)
+elif mode == "rank-fail":
+    emit({"type": "failed", "error": "CUDA out of memory", "rank": 1})
+    emit({"type": "failed", "error": "NCCL communicator was aborted", "rank": 0})
+    sys.exit(1)
 elif mode == "crash":
     sys.exit(3)
 elif mode == "hang":
     child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"])
+    with open(os.path.join(os.path.dirname(os.path.dirname(events_path)), "child.pid"), "w") as f:
+        f.write(str(child.pid))
+    emit({"type": "progress", "progress": 5, "message": "started", "extra_info": None})
+    time.sleep(600)
+elif mode == "straggler":
+    # A worker that ignores SIGTERM and outlives the leader.
+    code = "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(600)"
+    child = subprocess.Popen([sys.executable, "-c", code])
+    time.sleep(0.5)  # let the child install its handler
     with open(os.path.join(os.path.dirname(os.path.dirname(events_path)), "child.pid"), "w") as f:
         f.write(str(child.pid))
     emit({"type": "progress", "progress": 5, "message": "started", "extra_info": None})
@@ -452,7 +467,7 @@ class TestRunDdp:
         (progress, token_seen, spec_on_disk) = reported[0]
         assert progress == 40
         assert token_seen == "hf-secret"  # via the environment
-        assert "run_options" not in spec_on_disk  # never on disk
+        assert "hf_token" not in spec_on_disk["run_options"]  # never on disk
         assert spec_on_disk["all_devices"] is True
         assert not (tmp_path / "ddp" / "job-1").exists()
         manager._runner.cleanup_uploaded_dataset.assert_called_once_with("job-1")
@@ -462,6 +477,14 @@ class TestRunDdp:
         mode["value"] = "fail"
 
         with pytest.raises(RuntimeError, match="CUDA out of memory"):
+            asyncio.run(manager._run_ddp("job-1", self._request(sample_request), MagicMock(), lambda: False))
+
+    def test_the_first_failing_rank_becomes_the_failure_message(self, ddp, sample_request: SubmitJobRequest) -> None:
+        """Rank 0 is torn down after another rank dies; its later error is a symptom, not the cause."""
+        manager, mode = ddp
+        mode["value"] = "rank-fail"
+
+        with pytest.raises(RuntimeError, match=r"^GPU rank 1: CUDA out of memory$"):
             asyncio.run(manager._run_ddp("job-1", self._request(sample_request), MagicMock(), lambda: False))
 
     def test_an_exit_without_an_event_reports_the_exit_code(self, ddp, sample_request: SubmitJobRequest) -> None:
@@ -491,6 +514,26 @@ class TestRunDdp:
         child_pid = int((tmp_path / "ddp" / "child.pid").read_text())
         assert not _process_running(child_pid)
 
+    def test_cancel_kills_group_members_that_outlive_the_leader(
+        self, ddp, sample_request: SubmitJobRequest, tmp_path: Path
+    ) -> None:
+        """A worker ignoring SIGTERM must not keep its GPU after the reservation is released."""
+        from trainer.runner import JobCanceledError
+
+        manager, mode = ddp
+        mode["value"] = "straggler"
+        reported = []
+
+        with pytest.raises(JobCanceledError):
+            asyncio.run(
+                manager._run_ddp(
+                    "job-1", self._request(sample_request), lambda *a: reported.append(a), lambda: bool(reported)
+                )
+            )
+
+        child_pid = int((tmp_path / "ddp" / "child.pid").read_text())
+        assert not _process_running(child_pid)
+
     def test_no_cuda_device_fails_before_launching(self, ddp, sample_request: SubmitJobRequest) -> None:
         manager, _mode = ddp
 
@@ -499,3 +542,65 @@ class TestRunDdp:
             pytest.raises(RuntimeError, match="needs CUDA devices"),
         ):
             asyncio.run(manager._run_ddp("job-1", self._request(sample_request), MagicMock(), lambda: False))
+
+        manager._runner.cleanup_uploaded_dataset.assert_called_once_with("job-1")
+
+    def test_a_failed_launch_still_cleans_up(self, ddp, sample_request: SubmitJobRequest, tmp_path: Path) -> None:
+        manager, _mode = ddp
+
+        with (
+            patch(f"{QUEUE}.asyncio.create_subprocess_exec", side_effect=OSError("no torchrun")),
+            pytest.raises(OSError, match="no torchrun"),
+        ):
+            asyncio.run(manager._run_ddp("job-1", self._request(sample_request), MagicMock(), lambda: False))
+
+        assert not (tmp_path / "ddp" / "job-1").exists()
+        manager._runner.cleanup_uploaded_dataset.assert_called_once_with("job-1")
+
+
+class TestReapOrphanedDdpJobs:
+    """A trainer restart must stop DDP jobs its previous process left running."""
+
+    @staticmethod
+    def _orphan(ddp_dir: Path, job_id: str, *argv: str) -> subprocess.Popen:
+        process = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(600)", *argv], start_new_session=True
+        )
+        (ddp_dir / job_id).mkdir(parents=True)
+        (ddp_dir / job_id / "pgid").write_text(str(process.pid))
+        return process
+
+    def test_kills_the_group_and_removes_its_files(self, manager, tmp_path: Path) -> None:
+        manager._ddp_dir = tmp_path / "ddp"
+        orphan = self._orphan(manager._ddp_dir, "job-9", "-m", "trainer.ddp_entry", "--job-id", "job-9")
+
+        manager._reap_orphaned_ddp_jobs()
+
+        assert orphan.wait(timeout=5) == -signal.SIGKILL
+        assert not (manager._ddp_dir / "job-9").exists()
+        manager._runner.cleanup_uploaded_dataset.assert_called_once_with("job-9")
+        manager._runner.cleanup_job_outputs.assert_called_once_with("job-9")
+
+    def test_leaves_a_reused_group_id_alone(self, manager, tmp_path: Path) -> None:
+        """After a container restart the recorded id may belong to an unrelated process."""
+        manager._ddp_dir = tmp_path / "ddp"
+        unrelated = self._orphan(manager._ddp_dir, "job-9", "-m", "some.other.service")
+        try:
+            manager._reap_orphaned_ddp_jobs()
+
+            assert unrelated.poll() is None
+            assert not (manager._ddp_dir / "job-9").exists()
+        finally:
+            unrelated.kill()
+            unrelated.wait()
+
+    def test_runs_on_start(self, manager) -> None:
+        manager._reap_orphaned_ddp_jobs = MagicMock()
+
+        async def start_and_stop() -> None:
+            await manager.start()
+            await manager.shutdown()
+
+        asyncio.run(start_and_stop())
+
+        manager._reap_orphaned_ddp_jobs.assert_called_once_with()

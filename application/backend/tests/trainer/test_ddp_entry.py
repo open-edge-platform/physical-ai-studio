@@ -74,7 +74,7 @@ class TestRankZero:
         with pytest.raises(RuntimeError, match="CUDA out of memory"):
             ddp_entry.run(_JOB_ID, _ddp_request(), EventLog(events_path), rank=0)
 
-        assert _events(events_path) == [{"type": "failed", "error": "CUDA out of memory"}]
+        assert _events(events_path) == [{"type": "failed", "error": "CUDA out of memory", "rank": 0}]
 
 
 class TestOtherRanks:
@@ -88,15 +88,15 @@ class TestOtherRanks:
         runner.run.assert_not_called()
         assert not events_path.exists()
 
-    def test_a_failure_propagates_without_an_event(self, tmp_path: Path, runner) -> None:
-        """Rank 0 owns the events file; torchrun tears the job down on any rank's exit code."""
-        runner.train_worker_rank.side_effect = RuntimeError("NCCL timeout")
+    def test_a_failure_is_recorded_with_its_rank(self, tmp_path: Path, runner) -> None:
+        """torchrun tears rank 0 down when another rank dies, so that rank's event may be the only reason."""
+        runner.train_worker_rank.side_effect = RuntimeError("CUDA out of memory")
         events_path = tmp_path / "events.jsonl"
 
-        with pytest.raises(RuntimeError):
+        with pytest.raises(RuntimeError, match="CUDA out of memory"):
             ddp_entry.run(_JOB_ID, _ddp_request(), EventLog(events_path), rank=1)
 
-        assert not events_path.exists()
+        assert _events(events_path) == [{"type": "failed", "error": "CUDA out of memory", "rank": 1}]
 
 
 class TestLoadRequest:

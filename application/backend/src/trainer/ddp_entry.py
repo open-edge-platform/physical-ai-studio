@@ -11,16 +11,21 @@ progress and cancel callbacks. Under ``torchrun`` every rank is already a
 process of its own, so Lightning launches nothing and each rank simply trains.
 
 Every rank loads the same :class:`~trainer.schemas.SubmitJobRequest` and trains.
-Global rank 0 owns the job's outputs (see :meth:`TrainerRunner.run`) and writes
-the job's events, one JSON object per line, to the events file:
+Global rank 0 owns the job's outputs (see :meth:`TrainerRunner.run`). The job's
+events go to the events file, one JSON object per line:
 
 - ``{"type": "progress", "progress": int, "message": str | None, "extra_info": dict | None}``
 - ``{"type": "completed", "archive": str}``: the model archive is ready.
-- ``{"type": "failed", "error": str}``: rank 0 hit an exception; the process exits non-zero.
+- ``{"type": "failed", "error": str, "rank": int}``: that rank hit an exception and exits non-zero.
 
-Other ranks write nothing. Cancellation is not cooperative here: the launching
-process stops the whole process group, because ranks that stop on different
-steps would hang in the next collective call.
+Any rank can record a failure: when another rank dies (e.g. out of memory),
+torchrun tears rank 0 down and it may never get to write one, so the failing
+rank's own event is the only reason the launching process sees. Progress and
+completion come from rank 0 alone.
+
+Cancellation is not cooperative here: the launching process stops the whole
+process group, because ranks that stop on different steps would hang in the
+next collective call.
 
 The Hugging Face token is read from ``HF_TOKEN`` in the environment, never
 from the request file.
@@ -48,14 +53,15 @@ from trainer.schemas import SubmitJobRequest
 
 
 class EventLog:
-    """Append-only JSON-lines sink for a job's progress, written by rank 0."""
+    """Append-only JSON-lines sink for a job's events; ranks append to it concurrently."""
 
     def __init__(self, path: Path) -> None:
         """Bind the log to ``path``; the file is created on the first event."""
         self._path = path
 
     def _write(self, event: dict[str, Any]) -> None:
-        # One short write per line, so a reader polling the file never sees a partial line.
+        # One short append per line, so a reader polling the file never sees a
+        # partial line and lines from different ranks never interleave.
         with self._path.open("a", encoding="utf-8") as events:
             events.write(json.dumps(event, default=str) + "\n")
 
@@ -67,9 +73,9 @@ class EventLog:
         """Record that the job finished and its model archive is at ``archive``."""
         self._write({"type": "completed", "archive": str(archive)})
 
-    def failed(self, error: str) -> None:
-        """Record that the job failed with ``error``."""
-        self._write({"type": "failed", "error": error})
+    def failed(self, error: str, *, rank: int) -> None:
+        """Record that global rank ``rank`` failed with ``error``."""
+        self._write({"type": "failed", "error": error, "rank": rank})
 
 
 class EventReader:
@@ -111,7 +117,7 @@ def build_command(job_id: str, request_path: Path, events_path: Path, *, nproc: 
     Args:
         job_id: The trainer job id; selects the dataset, model, and cache paths.
         request_path: JSON file holding the job's ``SubmitJobRequest``.
-        events_path: JSON-lines file rank 0 appends the job's events to.
+        events_path: JSON-lines file the ranks append the job's events to.
         nproc: Number of processes, one per device.
 
     Returns:
@@ -151,17 +157,17 @@ def run(job_id: str, request: SubmitJobRequest, events: EventLog, *, rank: int) 
     """Run this rank's share of a DDP job.
 
     Raises:
-        Exception: Whatever training raised. On rank 0 a ``failed`` event is
-            written first.
+        Exception: Whatever training raised, after a ``failed`` event for this
+            rank is written.
     """
     runner = TrainerRunner()
-    if rank != 0:
-        runner.train_worker_rank(job_id, request)
-        return
     try:
+        if rank != 0:
+            runner.train_worker_rank(job_id, request)
+            return
         archive = runner.run(job_id, request, should_stop=lambda: False, report=events.progress)
     except Exception as exc:
-        events.failed(str(exc) or type(exc).__name__)
+        events.failed(str(exc) or type(exc).__name__, rank=rank)
         raise
     events.completed(archive)
 
