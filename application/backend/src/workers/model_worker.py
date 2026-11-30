@@ -7,10 +7,10 @@ the chunk (queueing, smoothing, when to ask again) is up to the executor in the
 session's ``ModelControl``, which keeps writing ``action`` itself.
 
 An export made with RTC (real-time chunking) inputs also takes the unplayed
-tail of the previous chunk and the guidance settings. RTC execution sends them
-with the request; sync and async execution do not, and the worker then fills
-in the neutral values RTC itself sends for a first chunk (no tail, guidance
-weight 1e-8), so such an export runs in every mode.
+tail of the previous chunk and the guidance settings. Only RTC execution sends
+them, so such an export runs only with RTC, and an export without them only
+with sync or async execution. The session refuses a mismatch before it starts
+a control; the worker refuses one too rather than fill in values.
 
 Its own process, because preprocessing and the runtimes' Python side hold the
 GIL for long stretches, which would stall the API process's event loop.
@@ -121,16 +121,15 @@ class Inference:
         if self.rtc_chunk is None:
             if rtc is not None:
                 # The export would drop them without a word and run unguided.
-                raise ValueError("This export takes no RTC inputs; it cannot run with RTC execution")
+                raise ValueError(
+                    "This model was exported without real-time chunking (RTC), so it cannot run with RTC: export it "
+                    "with RTC enabled, or run it with sync or async execution"
+                )
             return {}
-        # Sync or async: what RTC sends for a first chunk, which leaves the chunk unguided. Drop this once the
-        # runtime's InferenceModel fills these itself (physicalai branch fix/inference-rtc-inputs-any-mode, not merged).
         if rtc is None:
-            rtc = RtcInputs(
-                prev_chunk_left_over=np.zeros(self.rtc_chunk).tolist(),
-                inference_delay=0,
-                max_guidance_weight=1e-8,
-                execution_horizon=1,
+            raise ValueError(
+                "This model was exported with real-time chunking (RTC), so it runs only with RTC execution: run it "
+                "with RTC, or export it without RTC to use sync or async execution"
             )
         left_over = np.asarray(rtc.prev_chunk_left_over, dtype=self.rtc_dtypes[PREV_CHUNK_LEFT_OVER])
         if left_over.shape != self.rtc_chunk:

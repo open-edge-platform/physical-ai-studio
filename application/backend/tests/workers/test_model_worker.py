@@ -35,6 +35,13 @@ def _request(rtc: RtcInputs | None = None) -> InferRequest:
     return InferRequest(state=[0.1, 0.2], task="pick", rtc=rtc)
 
 
+def _first_chunk(chunk: tuple[int, int]) -> RtcInputs:
+    """What ``RTCExecution`` sends for its first chunk: no tail, guidance weight 1e-8."""
+    return RtcInputs(
+        prev_chunk_left_over=np.zeros(chunk).tolist(), inference_delay=0, max_guidance_weight=1e-8, execution_horizon=1
+    )
+
+
 def test_an_rtc_export_gets_the_rtc_inputs_it_is_sent() -> None:
     inference, model = _inference((4, 2))
     left_over = [[1.0, 2.0], [3.0, 4.0], [0.0, 0.0], [0.0, 0.0]]
@@ -50,15 +57,11 @@ def test_an_rtc_export_gets_the_rtc_inputs_it_is_sent() -> None:
     )
 
 
-def test_an_rtc_export_run_without_rtc_gets_the_neutral_inputs() -> None:
+def test_an_rtc_export_run_without_rtc_inputs_is_refused_not_filled_in() -> None:
     inference, model = _inference((4, 2))
-    inference.infer(_request())
-    sent = model.observation
-    assert set(RTC_INPUTS) <= set(sent)
-    assert not sent["prev_chunk_left_over"].any()
-    assert sent["prev_chunk_left_over"].shape == (1, 4, 2)
-    assert float(sent["max_guidance_weight"]) == pytest.approx(1e-8)
-    assert (int(sent["inference_delay"]), int(sent["execution_horizon"])) == (0, 1)
+    with pytest.raises(ValueError, match=r"exported with real-time chunking \(RTC\), so it runs only with RTC"):
+        inference.infer(_request())
+    assert model.observation == {}
 
 
 def test_a_plain_export_refuses_rtc_inputs() -> None:
@@ -66,7 +69,7 @@ def test_a_plain_export_refuses_rtc_inputs() -> None:
     inference.infer(_request())
     assert not set(RTC_INPUTS) & set(model.observation)
     rtc = RtcInputs(prev_chunk_left_over=[[0.0, 0.0]], inference_delay=0, max_guidance_weight=5, execution_horizon=1)
-    with pytest.raises(ValueError, match="no RTC inputs"):
+    with pytest.raises(ValueError, match=r"exported without real-time chunking \(RTC\), so it cannot run with RTC"):
         inference.infer(_request(rtc))
 
 
@@ -113,7 +116,7 @@ def _tiny_rtc_onnx(path: Path, *, rtc: bool = True) -> Path:
     return path
 
 
-@pytest.mark.parametrize("guided", [False, True], ids=["neutral", "guided"])
+@pytest.mark.parametrize("guided", [False, True], ids=["first-chunk", "guided"])
 def test_onnx_runtime_takes_the_rtc_inputs_the_worker_sends(tmp_path: Path, guided: bool) -> None:
     from physicalai.inference.adapters.onnx import ONNXAdapter
 
@@ -122,7 +125,7 @@ def test_onnx_runtime_takes_the_rtc_inputs_the_worker_sends(tmp_path: Path, guid
     inference, model = _inference((10, 2))
     tail = [[1.0, 1.0]] * 3 + [[0.0, 0.0]] * 7
     rtc = RtcInputs(prev_chunk_left_over=tail, inference_delay=1, max_guidance_weight=2, execution_horizon=3)
-    inference.infer(_request(rtc if guided else None))
+    inference.infer(_request(rtc if guided else _first_chunk((10, 2))))
     sent = {name: value for name, value in model.observation.items() if name != "task"}
 
     action = adapter.predict(sent)["action"]
@@ -152,7 +155,7 @@ def _tiny_rtc_openvino(path: Path) -> Path:
     return path
 
 
-@pytest.mark.parametrize("guided", [False, True], ids=["neutral", "guided"])
+@pytest.mark.parametrize("guided", [False, True], ids=["first-chunk", "guided"])
 def test_openvino_takes_the_rtc_inputs_the_worker_sends(tmp_path: Path, guided: bool) -> None:
     from physicalai.inference.adapters.openvino import OpenVINOAdapter
 
@@ -161,7 +164,7 @@ def test_openvino_takes_the_rtc_inputs_the_worker_sends(tmp_path: Path, guided: 
     inference, model = _inference((10, 2))
     tail = [[1.0, 1.0]] * 3 + [[0.0, 0.0]] * 7
     rtc = RtcInputs(prev_chunk_left_over=tail, inference_delay=1, max_guidance_weight=2, execution_horizon=3)
-    inference.infer(_request(rtc if guided else None))
+    inference.infer(_request(rtc if guided else _first_chunk((10, 2))))
     sent = {name: value for name, value in model.observation.items() if name != "task"}
 
     action = next(iter(adapter.predict(sent).values()))
@@ -178,7 +181,7 @@ def test_the_worker_sends_rank_zero_arrays_of_the_declared_dtypes() -> None:
         "execution_horizon": "int32",
     }
     inference = Inference(model, cast("Any", None), {}, (4, 2), dtypes)
-    inference.infer(_request())
+    inference.infer(_request(_first_chunk((4, 2))))
     for name, dtype in dtypes.items():
         sent = model.observation[name]
         assert isinstance(sent, np.ndarray)

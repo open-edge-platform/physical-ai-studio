@@ -532,11 +532,12 @@ class RuntimeSession:
             )
         async with self._lock:
             loaded = self._environment.require("Load an environment first.")
-            if isinstance(config, ModelControlConfig) and config.execution.mode == "rtc":
+            if isinstance(config, ModelControlConfig):
                 # Before the running control and an open episode are stopped for a request that cannot run.
-                if self._model.value is None:
+                if self._model.value is not None:
+                    check_execution(self._model.value, config)
+                elif config.execution.mode == "rtc":
                     raise ValueError("Load a model first")
-                check_execution(self._model.value, config)
             try:
                 await self._switch_control(loaded.environment, config)
             finally:

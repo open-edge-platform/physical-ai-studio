@@ -203,6 +203,15 @@ class ProcessModel:
         )
 
     @property
+    def rtc_inputs(self) -> tuple[str, ...]:
+        """The RTC inputs the loaded graph takes: all four for an RTC export, none otherwise.
+
+        What ``InferenceModel.rtc_inputs`` reports in the worker, so ``physicalai.runtime``'s executions, which
+        check it in ``start()``, see the export through this proxy too.
+        """
+        return RTC_INPUTS if self.inputs.rtc_chunk is not None else ()
+
+    @property
     def chunk_size(self) -> int:
         """The export's chunk size when it says (an RTC export does), else 1 as ``InferenceModel`` reports."""
         return self.inputs.rtc_chunk[0] if self.inputs.rtc_chunk is not None else 1

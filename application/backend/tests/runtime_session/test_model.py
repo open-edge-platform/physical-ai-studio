@@ -7,6 +7,7 @@ import os
 import signal
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 from uuid import uuid4
@@ -16,7 +17,7 @@ import pytest
 
 from exceptions import RuntimeSessionCommandError
 from runtime_session.bus import command_key
-from runtime_session.controls.model import ModelControl
+from runtime_session.controls.model import ModelControl, mode_mismatch
 from runtime_session.model import ModelInputs, model_inputs
 from runtime_session.session import RuntimeSession
 from runtime_session.store import ACTION, STATE, FeatureSpec, ImageSpec, Store
@@ -27,6 +28,7 @@ from tests.workers.fake_dataset import FakeDatasetWorker
 from tests.workers.fake_model import CHUNK, NO_FRAME, FakeModelWorker
 from workers.base import WorkerStartupError
 from workers.dataset_worker import RecordingStatus
+from workers.model_worker import RTC_INPUTS
 
 from .fixtures import make_environment, next_status, subscribe_statuses
 
@@ -174,9 +176,7 @@ def test_an_rtc_export_says_the_dtypes_of_its_rtc_inputs(tmp_path: Path) -> None
         model_inputs(_rtc_export(tmp_path / "b", features), SPEC)
 
 
-@pytest.mark.parametrize(
-    ("mode", "rtc_export"), [("sync", False), ("async", False), ("sync", True), ("async", True), ("rtc", True)]
-)
+@pytest.mark.parametrize(("mode", "rtc_export"), [("sync", False), ("async", False), ("rtc", True)])
 async def test_the_model_drives_the_follower(
     new_session, fake_cameras, fake_model_worker, tmp_path, mode, rtc_export
 ) -> None:
@@ -202,13 +202,14 @@ async def test_the_model_drives_the_follower(
     assert session.state().control is None
 
 
+@pytest.mark.parametrize(("rtc_chunk", "modes"), [(None, ("sync", "async", "sync")), (CHUNK, ("rtc", "rtc"))])
 async def test_switching_modes_keeps_driving_the_follower(
-    new_session, fake_cameras, fake_model_worker, tmp_path
+    new_session, fake_cameras, fake_model_worker, tmp_path, rtc_chunk, modes
 ) -> None:
     session: RuntimeSession = await new_session()
     await session.load_environment(make_environment())
-    await session.load_model(_model(tmp_path, rtc_chunk=CHUNK), "torch", "cpu")
-    for mode in ("rtc", "sync", "async", "rtc"):
+    await session.load_model(_model(tmp_path, rtc_chunk=rtc_chunk), "torch", "cpu")
+    for mode in modes:
         start = session.store.read(STATE).value.copy()
         execution = ExecutionConfig(mode=mode, execution_horizon=5)
         await session.set_control(ModelControlConfig(task="pick", hz=50, execution=execution, grace_s=0))
@@ -354,7 +355,7 @@ async def test_a_failed_inference_reports_the_models_own_error(
 ) -> None:
     session: RuntimeSession = await new_session()
     await session.load_environment(make_environment())
-    model = _model(tmp_path, rtc_chunk=CHUNK)
+    model = _model(tmp_path, rtc_chunk=CHUNK if mode == "rtc" else None)
     (Path(model.path) / "exports" / "torch" / "fail").touch()
     await session.load_model(model, "torch", "cpu")
     statuses = subscribe_statuses(session)
@@ -380,18 +381,66 @@ async def test_a_plain_graph_under_a_stale_rtc_manifest_runs_as_a_plain_export(
         execution = ExecutionConfig(mode=mode)
         await session.set_control(ModelControlConfig(task="pick", hz=50, execution=execution, grace_s=0))
         await _until(lambda start=start: session.store.read(STATE).value[0] > start[0] + 3)
-    with pytest.raises(ValueError, match="without RTC inputs"):
+    with pytest.raises(ValueError, match=r"exported without real-time chunking \(RTC\)"):
         await session.set_control(ModelControlConfig(execution=ExecutionConfig(mode="rtc", execution_horizon=5)))
     await session.set_control(None)
+
+
+PLAIN_EXPORT_IN_RTC = (
+    "This model was exported without real-time chunking (RTC), so RTCExecution cannot run it: its graph takes none "
+    "of the RTC inputs (prev_chunk_left_over, inference_delay, max_guidance_weight, execution_horizon). Export it with "
+    "RTC enabled, or run it with SyncExecution or AsyncExecution."
+)
+RTC_EXPORT_IN_SYNC = (
+    "This model was exported with real-time chunking (RTC), so {execution} cannot run it: its graph takes the RTC "
+    "inputs (prev_chunk_left_over, inference_delay, max_guidance_weight, execution_horizon). Run it with RTCExecution, "
+    "or export it without RTC to use SyncExecution or AsyncExecution."
+)
 
 
 async def test_rtc_refuses_an_export_without_rtc_inputs(new_session, fake_cameras, fake_model_worker, tmp_path) -> None:
     session = await new_session()
     await session.load_environment(make_environment())
     await session.load_model(_model(tmp_path), "torch", "cpu")
-    with pytest.raises(ValueError, match="without RTC inputs"):
+    with pytest.raises(ValueError) as refused:
         await session.set_control(ModelControlConfig(execution=ExecutionConfig(mode="rtc")))
+    assert str(refused.value) == PLAIN_EXPORT_IN_RTC
     assert session.state().control is None
+
+
+@pytest.mark.parametrize(("mode", "execution"), [("sync", "SyncExecution"), ("async", "AsyncExecution")])
+async def test_sync_and_async_refuse_an_rtc_export_rather_than_fill_its_rtc_inputs(
+    new_session, fake_cameras, fake_model_worker, tmp_path, mode, execution
+) -> None:
+    session = await new_session()
+    await session.load_environment(make_environment())
+    model = _model(tmp_path, rtc_chunk=CHUNK)
+    export = Path(model.path) / "exports" / "torch"
+    (export / "record").touch()
+    await session.load_model(model, "torch", "cpu")
+    with pytest.raises(ValueError) as refused:
+        await session.set_control(ModelControlConfig(execution=ExecutionConfig(mode=mode)))
+    assert str(refused.value) == RTC_EXPORT_IN_SYNC.format(execution=execution)
+    assert session.state().control is None
+    assert _received(export) == []  # the model never ran
+
+
+@pytest.mark.parametrize(("rtc_export", "mode"), [(True, "sync"), (True, "async"), (False, "rtc")])
+def test_the_refusal_reads_as_the_runtimes_own(rtc_export: bool, mode: str) -> None:
+    """Studio refuses first, in the runtime's words; once the runtime refuses too (#497), both must say the same."""
+    runtime = pytest.importorskip("physicalai.runtime")
+    if not hasattr(runtime, "ExecutionModeError"):
+        pytest.skip("the pinned physicalai predates openvinotoolkit/physicalai#497's rework: no ExecutionModeError")
+    model = SimpleNamespace(rtc_inputs=RTC_INPUTS if rtc_export else ())
+    if mode == "rtc":
+        execution, queue = runtime.RTCExecution(chunk_size=CHUNK, execution_horizon=2), runtime.RTCActionQueue()
+    else:
+        execution = runtime.SyncExecution() if mode == "sync" else runtime.AsyncExecution()
+        queue = runtime.ChunkedActionQueue()
+    with pytest.raises(ValueError) as refused:
+        execution.start(model, queue)
+    assert type(refused.value).__name__ == "ExecutionModeError"
+    assert str(refused.value) == mode_mismatch(rtc_export, mode)
 
 
 async def _recording(session: RuntimeSession, dataset: Dataset) -> None:
@@ -454,9 +503,18 @@ async def test_a_refused_rtc_export_keeps_the_loaded_model_its_control_and_episo
         await session.set_control(None)
 
 
-@pytest.mark.parametrize(("rtc_chunk", "horizon"), [(None, 5), (CHUNK, 6)])
-async def test_a_refused_rtc_request_keeps_the_running_control_and_episode(
-    new_session, fake_cameras, fake_model_worker, tmp_path, rtc_chunk, horizon
+@pytest.mark.parametrize(
+    ("rtc_chunk", "mode", "horizon", "reason"),
+    [
+        (None, "rtc", 5, "exported without real-time chunking"),
+        (CHUNK, "rtc", 6, "at most half the chunk"),
+        (CHUNK, "sync", None, "so SyncExecution cannot run it"),
+        (CHUNK, "async", None, "so AsyncExecution cannot run it"),
+    ],
+    ids=["rtc-on-plain-export", "rtc-horizon", "sync-on-rtc-export", "async-on-rtc-export"],
+)
+async def test_a_refused_request_keeps_the_running_control_and_episode(
+    new_session, fake_cameras, fake_model_worker, tmp_path, rtc_chunk, mode, horizon, reason
 ) -> None:
     dataset = Dataset(id=uuid4(), name="Blocks", default_task="pick", project_id=uuid4(), environment_id=uuid4())
     Path(dataset.path).mkdir(parents=True)
@@ -465,16 +523,18 @@ async def test_a_refused_rtc_request_keeps_the_running_control_and_episode(
         await session.load_environment(make_environment())
         await session.load_dataset(dataset)
         await session.load_model(_model(tmp_path, rtc_chunk=rtc_chunk), "torch", "cpu")
-        running = ModelControlConfig(task="pick", hz=50, execution=ExecutionConfig(mode="sync"), grace_s=0)
+        # Each export runs in the mode it was made for.
+        execution = ExecutionConfig(mode="rtc", execution_horizon=5) if rtc_chunk else ExecutionConfig(mode="sync")
+        running = ModelControlConfig(task="pick", hz=50, execution=execution, grace_s=0)
         await session.set_control(running)
         command = StartEpisodeCommand(request_id="", task="pick")
         await session.bus.request(command_key("start_episode"), command, RecordingStatus, timeout=10)
         await _until(lambda: session.state().dataset.is_recording)
 
         refused = ModelControlConfig(
-            task="pick", hz=50, execution=ExecutionConfig(mode="rtc", execution_horizon=horizon)
+            task="pick", hz=50, execution=ExecutionConfig(mode=mode, execution_horizon=horizon)
         )
-        with pytest.raises(ValueError, match=r"without RTC inputs|at most half the chunk"):
+        with pytest.raises(ValueError, match=reason):
             await session.set_control(refused)
 
         assert session.state().control == running

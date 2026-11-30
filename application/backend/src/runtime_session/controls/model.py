@@ -17,6 +17,7 @@ from physicalai.runtime.events import TickEvent
 
 from runtime_session.controls.base import Control
 from runtime_session.store import ACTION, STATE
+from workers.model_worker import RTC_INPUTS
 
 if TYPE_CHECKING:
     import numpy as np
@@ -50,7 +51,8 @@ class ModelControl(Control):
     chunk, queues and smooths it, as an exported runtime does; only the model
     runs in its own process. With ``async`` execution the chunk is requested on the executor's
     own thread while the queue keeps playing. ``rtc`` does too, and guides each new chunk to
-    continue the actions still queued; it needs an export with RTC inputs.
+    continue the actions still queued. An export with RTC inputs runs only with ``rtc``, and one
+    without them only with ``sync`` or ``async``.
 
     A model can command a pose far from where the follower is (its rest pose,
     say), so for the first ``grace_s`` each action is stamped due at the end of
@@ -154,22 +156,45 @@ class _RTCQueue(RTCActionQueue):
         return last[1] if last is not None and last[0] is chunk else None
 
 
+_EXECUTIONS = {"sync": "SyncExecution", "async": "AsyncExecution", "rtc": "RTCExecution"}
+
+
+def mode_mismatch(rtc_export: bool, mode: str) -> str | None:
+    """Why an export with (or without) RTC inputs cannot run in ``mode``, or ``None`` if it can.
+
+    The text is the one ``physicalai.runtime`` raises as ``ExecutionModeError`` from ``start()`` for the same
+    mismatch (openvinotoolkit/physicalai#497), so the UI reads the same whichever of the two refuses first.
+    """
+    if rtc_export and mode != "rtc":
+        return (
+            f"This model was exported with real-time chunking (RTC), so {_EXECUTIONS[mode]} cannot run it: its graph "
+            f"takes the RTC inputs ({', '.join(RTC_INPUTS)}). Run it with RTCExecution, or export it without RTC to "
+            "use SyncExecution or AsyncExecution."
+        )
+    if not rtc_export and mode == "rtc":
+        return (
+            "This model was exported without real-time chunking (RTC), so RTCExecution cannot run it: its graph takes "
+            f"none of the RTC inputs ({', '.join(RTC_INPUTS)}). Export it with RTC enabled, or run it with "
+            "SyncExecution or AsyncExecution."
+        )
+    return None
+
+
 def check_execution(model: ProcessModel, config: ModelControlConfig) -> None:
     """Refuse an execution mode the loaded export cannot run, before anything is stopped for it.
 
+    An RTC export runs only with ``rtc``, and an export without RTC inputs only with ``sync`` or ``async``.
+
     Raises:
-        ValueError: ``rtc`` with an export that takes no RTC inputs, which would run unguided without a word,
-            or a horizon the export's chunk has no room for.
+        ValueError: The mode does not match the export (see ``mode_mismatch``), or the RTC horizon is more than
+            the export's chunk has room for.
     """
     settings = config.execution
+    if (mismatch := mode_mismatch(model.inputs.rtc_chunk is not None, settings.mode)) is not None:
+        raise ValueError(mismatch)
     if settings.mode != "rtc":
         return
-    if model.inputs.rtc_chunk is None:
-        raise ValueError(
-            f"Model {model.model.name!r} ({model.backend}) was exported without RTC inputs, so it cannot run with "
-            "real-time chunking: choose Synchronous or Asynchronous, or load an RTC export"
-        )
-    chunk_size = model.inputs.rtc_chunk[0]
+    chunk_size = cast("tuple[int, int]", model.inputs.rtc_chunk)[0]
     if settings.execution_horizon is not None and settings.execution_horizon > chunk_size // 2:
         raise ValueError(f"The RTC horizon is at most half the chunk: {settings.execution_horizon} > {chunk_size // 2}")
 
