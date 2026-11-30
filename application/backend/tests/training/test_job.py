@@ -582,6 +582,39 @@ class TestRunTrainingJob:
 
         assert datamodule.call_args.kwargs["val_split_seed"] == DDP_VAL_SPLIT_SEED
 
+    @pytest.mark.parametrize(
+        ("all_devices", "num_workers", "expected"),
+        [(True, "auto", 2), (True, 3, 3), (False, "auto", "auto")],
+    )
+    def test_automatic_dataloader_workers_are_shared_across_the_local_ranks(
+        self, tmp_path: Path, monkeypatch, all_devices: bool, num_workers: int | str, expected: int | str
+    ) -> None:
+        """Without the split, 4 GPUs would each start the auto count: 4x the workers and shared memory."""
+        monkeypatch.setenv("LOCAL_WORLD_SIZE", "4")
+        device_type = "cuda" if all_devices else None
+        spec = TrainingJobSpec(policy="act", device_type=device_type, all_devices=all_devices, num_workers=num_workers)
+
+        with (
+            patch("physicalai.data.LeRobotDataModule") as datamodule,
+            patch("physicalai.data.datamodules.resolve_auto_num_workers", return_value=8),
+            patch(f"{JOB}.build_policy"),
+            patch(f"{JOB}._load_policy_from_checkpoint", return_value=MagicMock()),
+            patch("physicalai.train.trainer.Trainer") as trainer_class,
+        ):
+            trainer_class.return_value.fit.side_effect = lambda *a, **k: (
+                tmp_path / "cache" / "job" / CHECKPOINT_NAME
+            ).write_text("x")
+            run_training_job(
+                spec,
+                dataset_root=tmp_path / "snapshot",
+                output_dir=tmp_path / "model",
+                cache_dir=tmp_path / "cache" / "job",
+                report=MagicMock(),
+                should_stop=lambda: False,
+            )
+
+        assert datamodule.call_args.kwargs["num_workers"] == expected
+
     @pytest.mark.parametrize("augment_images", [True, False])
     def test_image_augmentation_is_opt_in(self, tmp_path: Path, augment_images: bool) -> None:
         """The GUI checkbox is the only thing standing between off and the default pipeline."""
