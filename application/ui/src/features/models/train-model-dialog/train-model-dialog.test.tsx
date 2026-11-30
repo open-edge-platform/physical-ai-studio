@@ -863,7 +863,7 @@ describe('TrainModelDialog', () => {
 
     it('offers training on all GPUs of a multi-GPU trainer and submits it', async () => {
         const user = userEvent.setup();
-        let submitted: { device?: unknown; auto_scale_batch_size?: boolean } = {};
+        let submitted: { device?: unknown; auto_scale_batch_size?: boolean; compile_model?: boolean } = {};
         mockProjectWithRemoteTrainer();
         server.use(
             http.get('/api/dataset/{dataset_id}/episodes', () =>
@@ -903,11 +903,71 @@ describe('TrainModelDialog', () => {
         expect(await screen.findByText('Estimated training steps: 30')).toBeInTheDocument();
         expect(screen.getByText(/each training step uses 16 samples across 2 GPUs/)).toBeInTheDocument();
         expect(screen.getByRole('switch', { name: 'Auto' })).toBeDisabled();
+        // Compilation is not verified under DDP.
+        expect(screen.getByRole('checkbox', { name: 'Compile model' })).toBeDisabled();
 
         await goToLastStep(user);
         await user.click(screen.getByRole('button', { name: 'Train' }));
         await waitFor(() => expect(submitted.device).toEqual({ type: 'cuda', index: null, all_devices: true }));
         expect(submitted.auto_scale_batch_size).toBe(false);
+        expect(submitted.compile_model).toBe(false);
+    });
+
+    const twoGpuTrainer = (devices: Array<{ name: string; memory: number }>) =>
+        http.get('/api/remote-trainers/{remote_trainer_id}/health', () =>
+            HttpResponse.json({
+                ...healthyRemoteTrainer,
+                capabilities: ['all_devices'],
+                devices: devices.map((device, index) => ({ type: 'cuda' as const, index, ...device })),
+            })
+        );
+
+    it('describes a mixed set of GPUs by its smallest one', async () => {
+        // Every GPU holds a full copy of the model, so the smallest decides what fits.
+        const user = userEvent.setup();
+        mockProjectWithRemoteTrainer();
+        server.use(
+            twoGpuTrainer([
+                { name: 'RTX 3090', memory: 24_000_000_000 },
+                { name: 'RTX 3060', memory: 12_000_000_000 },
+            ])
+        );
+
+        renderDialog();
+        await user.click(await screen.findByRole('button', { name: /select…/i }));
+        await user.click(await screen.findByRole('option', { name: 'Test dataset' }));
+        await user.click(screen.getByRole('button', { name: /this machine \(local\)/i }));
+        await user.click(await screen.findByRole('option', { name: remoteTrainer.name }));
+        await user.click(await screen.findByRole('button', { name: /CUDA 0 — RTX 3090/i }));
+        await user.click(await screen.findByRole('option', { name: /All GPUs \(2\)/i }));
+
+        expect(await screen.findByText(/2 mixed GPUs, smallest .* VRAM/)).toBeInTheDocument();
+        expect(screen.queryByText(/VRAM each/)).not.toBeInTheDocument();
+    });
+
+    it('only offers all GPUs for policies verified to train on them', async () => {
+        const user = userEvent.setup();
+        mockProjectWithRemoteTrainer();
+        server.use(
+            twoGpuTrainer([
+                { name: 'RTX 3090', memory: 24_000_000_000 },
+                { name: 'RTX 3090', memory: 24_000_000_000 },
+            ])
+        );
+
+        renderDialog();
+        await user.click(await screen.findByRole('button', { name: /select…/i }));
+        await user.click(await screen.findByRole('option', { name: 'Test dataset' }));
+        await user.click(screen.getByRole('button', { name: /this machine \(local\)/i }));
+        await user.click(await screen.findByRole('option', { name: remoteTrainer.name }));
+        await user.click(await screen.findByRole('button', { name: /CUDA 0 — RTX 3090/i }));
+        await user.click(await screen.findByRole('option', { name: /All GPUs \(2\)/i }));
+
+        // Switching to a policy without multi-GPU support falls back to a single GPU.
+        await user.click(screen.getByLabelText('Select Pi0.5 policy'));
+        await user.click(await screen.findByRole('button', { name: /CUDA 0 — RTX 3090/i }));
+        expect(await screen.findByRole('option', { name: /CUDA 1 — RTX 3090/i })).toBeInTheDocument();
+        expect(screen.queryByRole('option', { name: /All GPUs/i })).not.toBeInTheDocument();
     });
 
     it('does not offer all GPUs when the trainer image does not support it', async () => {
