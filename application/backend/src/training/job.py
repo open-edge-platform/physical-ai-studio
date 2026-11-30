@@ -440,7 +440,7 @@ def run_training_job(
             repo_id=_DATASET_REPO_ID,
             root=str(dataset_root),
             train_batch_size=spec.batch_size,
-            num_workers=spec.num_workers,
+            num_workers=_resolve_num_workers(spec),
             val_split=spec.val_split,
             val_split_seed=DDP_VAL_SPLIT_SEED if spec.all_devices else None,
             # Applied to the train split only; the datamodule leaves validation
@@ -497,6 +497,25 @@ def run_training_job(
         _release_memory()
         export_policy = _export_policy(spec, output_dir)
         _export(export_policy, output_dir, report, spec.export_backends)
+
+
+def _resolve_num_workers(spec: TrainingJobSpec) -> int | Literal["auto"]:
+    """Return the dataloader worker count for this process.
+
+    ``"auto"`` sizes the workers for a single process. Under DDP every rank on
+    this machine builds its own dataloaders, so an all-device run splits the
+    automatic count across the local ranks instead of starting that many per
+    GPU, which would oversubscribe the CPUs and the shared memory sized for one
+    job. An explicit count is used as given, per rank.
+    """
+    if spec.num_workers != "auto" or not spec.all_devices:
+        return spec.num_workers
+
+    from physicalai.data.datamodules import resolve_auto_num_workers
+
+    workers = resolve_auto_num_workers()
+    local_ranks = max(1, int(os.environ.get("LOCAL_WORLD_SIZE", "1")))
+    return max(1, workers // local_ranks) if workers else 0
 
 
 def _build_snapflow_callback(spec: TrainingJobSpec) -> Any:
