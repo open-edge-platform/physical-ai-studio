@@ -38,7 +38,6 @@ from services.runtime_export import (
     RUNTIME_FPS,
     build_runtime_config,
     policy_source_fragment,
-    rtc_chunk_size,
     runtime_config_change_me,
     runtime_export_readme,
 )
@@ -71,16 +70,13 @@ async def _runtime_recipe_texts(  # noqa: PLR0913 - the download endpoint's depe
             detail="Runtime export requires exactly one follower robot",
         )
 
+    fragment = policy_source_fragment(
+        export_dir=f"./exports/{backend.value}",
+        backend=backend.value,
+        device=device,
+        task=(task.strip() or None) if task else None,
+    )
     try:
-        # An RTC export runs only with RTC, so its recipe does too.
-        fragment = policy_source_fragment(
-            export_dir=f"./exports/{backend.value}",
-            backend=backend.value,
-            device=device,
-            task=(task.strip() or None) if task else None,
-            rtc_chunk=rtc_chunk_size(Path(model.path) / "exports" / backend.value),
-            fps=RUNTIME_FPS,
-        )
         document = await build_runtime_config(
             follower=environment.robots[0].robot,
             leader=None,

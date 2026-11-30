@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import io
-import json
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -260,45 +259,3 @@ def test_openvino_export_download_recipe_400_when_device_missing(tmp_path) -> No
         app.dependency_overrides.clear()
 
     assert response.status_code == 400
-
-
-def test_an_rtc_export_download_recipe_runs_rtc(tmp_path, mocker) -> None:
-    model_dir = tmp_path / "model"
-    export_dir = model_dir / "exports" / "openvino"
-    export_dir.mkdir(parents=True)
-    (export_dir / "model.xml").write_text("<net/>")
-    features = [
-        {"init_args": {"ftype": "STATE", "shape": [6], "name": "state"}},
-        {"init_args": {"ftype": "COMMON", "shape": [50, 6], "name": "prev_chunk_left_over"}},
-    ]
-    (export_dir / "manifest.json").write_text(json.dumps({"model": {"input_features": features}}))
-    model = _make_model(model_dir)
-    environment = _environment()
-    environment_service = SimpleNamespace(
-        get_environment_by_id=mocker.AsyncMock(return_value=environment), session=None
-    )
-
-    async def runtime_with(**kwargs: object) -> dict:
-        robot = {"class_path": "physicalai.robot.SharedRobot", "init_args": {"name": "rt-follower"}}
-        return Config(
-            "physicalai.runtime.RobotRuntime", {"robot": robot, "fps": 30.0, "action_source": kwargs["action_source"]}
-        ).to_dict()
-
-    mocker.patch("api.models.build_runtime_config", side_effect=runtime_with)
-    _override_export_download(model, environment_service=environment_service)
-    try:
-        response = TestClient(app).get(
-            f"/api/models/{model.id}/exports/openvino/download",
-            params={"environment_id": str(environment.id), "device": "CPU"},
-        )
-    finally:
-        app.dependency_overrides.clear()
-
-    assert response.status_code == 200
-    with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
-        yaml_text = archive.read("runtime.yaml").decode()
-    assert "physicalai.runtime.RTCExecution" in yaml_text
-    assert "physicalai.runtime.RTCActionQueue" in yaml_text
-    assert "chunk_size: 50" in yaml_text
-    assert "execution_horizon: 25" in yaml_text
-    assert "SyncExecution" not in yaml_text

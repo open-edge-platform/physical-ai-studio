@@ -1,8 +1,7 @@
 from __future__ import annotations
 
-import json
 from tempfile import NamedTemporaryFile
-from typing import TYPE_CHECKING, Any
+from typing import Any
 from uuid import uuid4
 
 import pytest
@@ -17,13 +16,9 @@ from schemas.runtime_session import ExecutionConfig
 from services.runtime_export import (
     build_runtime_config,
     policy_source_fragment,
-    rtc_chunk_size,
     runtime_config_change_me,
     runtime_export_readme,
 )
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 
 class FakePortFinder:
@@ -265,93 +260,3 @@ async def test_inference_export_document_validates_with_a_policy_source(mocker: 
     )
     validate_config(document)
     assert document["init_args"]["action_source"]["class_path"] == "physicalai.runtime.PolicySource"
-
-
-def _manifest(export_dir: Path, *, tail: list[int] | None) -> Path:
-    features = [{"init_args": {"ftype": "STATE", "shape": [7], "name": "state"}}]
-    if tail is not None:  # as a pi05 export made with rtc_enabled lists them
-        features.append({"init_args": {"ftype": "COMMON", "shape": tail, "name": "prev_chunk_left_over"}})
-        features += [
-            {"init_args": {"ftype": "COMMON", "shape": [], "name": name}}
-            for name in ("inference_delay", "max_guidance_weight", "execution_horizon")
-        ]
-    export_dir.mkdir(parents=True)
-    (export_dir / "manifest.json").write_text(json.dumps({"model": {"input_features": features}}))
-    return export_dir
-
-
-def test_rtc_chunk_size_reads_an_rtc_export_from_its_manifest(tmp_path: Path) -> None:
-    assert rtc_chunk_size(_manifest(tmp_path / "rtc", tail=[50, 7])) == 50
-    assert rtc_chunk_size(_manifest(tmp_path / "plain", tail=None)) is None
-    assert rtc_chunk_size(tmp_path / "no_manifest") is None
-    with pytest.raises(ValueError, match="not \\(chunk_size, action_dim\\)"):
-        rtc_chunk_size(_manifest(tmp_path / "bad", tail=[-1, 7]))
-
-
-@pytest.mark.parametrize(("chunk", "horizon"), [(50, 25), (10, 5)])
-def test_an_rtc_export_s_recipe_runs_rtc_as_a_session_s_rtc_run_does(chunk: int, horizon: int) -> None:
-    fragment = policy_source_fragment(
-        export_dir="./exports/openvino", backend="openvino", device="CPU", rtc_chunk=chunk
-    )
-
-    assert fragment["init_args"]["execution"] == {
-        "class_path": "physicalai.runtime.RTCExecution",
-        "init_args": {"chunk_size": chunk, "execution_horizon": horizon, "fps": 30.0, "max_guidance_weight": 5.0},
-    }
-    assert fragment["init_args"]["action_queue"] == {"class_path": "physicalai.runtime.RTCActionQueue", "init_args": {}}
-
-
-def test_an_rtc_export_s_recipe_takes_the_session_s_rtc_settings() -> None:
-    execution = ExecutionConfig(mode="rtc", execution_horizon=8, max_guidance_weight=3.0, initial_latency_s=0.2)
-    fragment = policy_source_fragment(
-        export_dir="./exports/openvino", backend="openvino", device="CPU", execution=execution, rtc_chunk=50, fps=20
-    )
-
-    assert fragment["init_args"]["execution"]["init_args"] == {
-        "chunk_size": 50,
-        "execution_horizon": 8,
-        "fps": 20.0,
-        "max_guidance_weight": 3.0,
-        "initial_latency_s": 0.2,
-    }
-
-
-@pytest.mark.parametrize(
-    ("mode", "rtc_chunk", "reason"),
-    [
-        ("sync", 50, "so SyncExecution cannot run it"),
-        ("async", 50, "so AsyncExecution cannot run it"),
-        ("rtc", None, "exported without real-time chunking"),
-    ],
-)
-def test_a_recipe_in_a_mode_the_export_cannot_run_is_refused(mode: str, rtc_chunk: int | None, reason: str) -> None:
-    with pytest.raises(ValueError, match=reason):
-        policy_source_fragment(
-            export_dir="./exports/openvino",
-            backend="openvino",
-            device="CPU",
-            execution=ExecutionConfig(mode=mode),  # type: ignore[arg-type]
-            rtc_chunk=rtc_chunk,
-        )
-
-
-async def test_an_rtc_export_s_recipe_validates_and_instantiates_its_execution(mocker: Any) -> None:
-    from physicalai.runtime import RTCActionQueue, RTCExecution
-
-    _stub_device_paths(mocker)
-    fragment = policy_source_fragment(export_dir="./exports/openvino", backend="openvino", device="CPU", rtc_chunk=50)
-    document = await build_runtime_config(
-        follower=_robot("follower"),
-        leader=None,
-        cameras=[],
-        robot_factory=_robot_factory(),
-        allow_stored_port=True,
-        action_source=fragment,
-    )
-
-    validate_config(document)
-    source = document["init_args"]["action_source"]["init_args"]
-    execution = Config.from_dict(source["execution"]).instantiate()
-    assert isinstance(execution, RTCExecution)
-    assert (execution.chunk_size, execution.queue_threshold) == (50, 25)  # horizon 25, no measured delay yet
-    assert isinstance(Config.from_dict(source["action_queue"]).instantiate(), RTCActionQueue)

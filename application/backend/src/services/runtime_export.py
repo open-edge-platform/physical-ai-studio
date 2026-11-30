@@ -7,7 +7,6 @@ the one place that names ``physicalai.runtime`` classes.
 
 from __future__ import annotations
 
-import json
 from typing import TYPE_CHECKING, Any, cast
 
 from loguru import logger
@@ -17,13 +16,10 @@ from physicalai_studio_plugin import shared_robot_name
 
 from robots.features import sanitize_camera_name
 from robots.robot_client_factory import RobotClientFactory
-from runtime_session.controls.model import mode_mismatch
-from schemas.runtime_session import ExecutionConfig, rtc_horizon
+from schemas.runtime_session import ExecutionConfig
 from utils.camera_factory import build_camera_config, is_migrated
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
     from physicalai_studio_plugin import CatalogRobotFactory, SerialPortInfo
 
     from schemas.project_camera import Camera
@@ -73,29 +69,6 @@ def _shared_camera_config(camera: Camera) -> dict[str, Any]:
     return Config.from_instance(shared_camera).to_dict()
 
 
-def rtc_chunk_size(export_dir: Path) -> int | None:
-    """The chunk size of an RTC export, read from its manifest; ``None`` for an export without RTC inputs or manifest.
-
-    An RTC export lists ``prev_chunk_left_over`` among its input features as ``(chunk_size, action_dim)``, as the
-    session reads it. The graph is not loaded here; the runtime checks it again when the recipe starts.
-
-    Raises:
-        ValueError: The manifest lists ``prev_chunk_left_over`` with a shape RTC cannot use.
-    """
-    path = export_dir / "manifest.json"
-    if not path.is_file():
-        return None
-    manifest = json.loads(path.read_text())
-    features = [feature.get("init_args", feature) for feature in manifest["model"].get("input_features", [])]
-    tail = next((feature for feature in features if feature.get("name") == "prev_chunk_left_over"), None)
-    if tail is None:
-        return None
-    shape = tail.get("shape")
-    if not (isinstance(shape, list) and len(shape) == 2 and all(type(size) is int for size in shape) and shape[0] >= 2):
-        raise ValueError(f"The export's prev_chunk_left_over has shape {shape}, not (chunk_size, action_dim)")
-    return shape[0]
-
-
 def policy_source_fragment(
     *,
     export_dir: str,
@@ -103,52 +76,28 @@ def policy_source_fragment(
     device: str,
     task: str | None = None,
     execution: ExecutionConfig | None = None,
-    rtc_chunk: int | None = None,
-    fps: float = RUNTIME_FPS,
 ) -> dict[str, Any]:
     """Return the PolicySource recipe the inference export instantiates.
 
-    ``execution`` is what a session's ``ModelControl`` runs with, so the export runs the same. Pass ``rtc_chunk``
-    (see ``rtc_chunk_size``) for an RTC export: it runs only with ``RTCExecution``, set up as a session's RTC run
-    sets it up (chunk size, horizon, guidance weight, ``fps``), with an ``RTCActionQueue``. Without ``execution``,
-    an RTC export gets RTC and any other export sync.
+    ``execution`` is what a session's ``ModelControl`` runs with, so the export runs the same.
 
     Omit ``policy_name`` so the manifest is read. Omit ``duration_frames`` so
     ``LerpSmoother`` keeps its upstream default of 5.
-
-    Raises:
-        ValueError: ``execution`` asks for a mode the export cannot run, in the runtime's words.
     """
-    execution = execution or ExecutionConfig(mode="rtc" if rtc_chunk is not None else "sync")
-    if (mismatch := mode_mismatch(rtc_chunk is not None, execution.mode)) is not None:
-        raise ValueError(mismatch)
-    if rtc_chunk is not None:
-        rtc_args: dict[str, Any] = {
-            "chunk_size": rtc_chunk,
-            "execution_horizon": rtc_horizon(rtc_chunk, execution.execution_horizon),
-            "fps": float(fps),
-            "max_guidance_weight": execution.max_guidance_weight,
-        }
-        if execution.initial_latency_s is not None:
-            rtc_args["initial_latency_s"] = execution.initial_latency_s
-        execution_config = Config("physicalai.runtime.RTCExecution", rtc_args).to_dict()
-        queue_config = Config("physicalai.runtime.RTCActionQueue", {}).to_dict()
-    else:
-        execution_config = Config(
-            "physicalai.runtime.AsyncExecution" if execution.mode == "async" else "physicalai.runtime.SyncExecution",
-            {"request_threshold": execution.request_threshold},
-        ).to_dict()
-        queue_config = Config(
-            "physicalai.runtime.ChunkedActionQueue",
-            {"smoother": Config("physicalai.runtime.LerpSmoother", {}).to_dict()},
-        ).to_dict()
+    execution = execution or ExecutionConfig()
     init_args: dict[str, Any] = {
         "model": Config(
             "physicalai.inference.InferenceModel",
             {"export_dir": export_dir, "backend": backend, "device": device},
         ).to_dict(),
-        "execution": execution_config,
-        "action_queue": queue_config,
+        "execution": Config(
+            "physicalai.runtime.AsyncExecution" if execution.mode == "async" else "physicalai.runtime.SyncExecution",
+            {"request_threshold": execution.request_threshold},
+        ).to_dict(),
+        "action_queue": Config(
+            "physicalai.runtime.ChunkedActionQueue",
+            {"smoother": Config("physicalai.runtime.LerpSmoother", {}).to_dict()},
+        ).to_dict(),
     }
     if task:
         init_args["task"] = task
