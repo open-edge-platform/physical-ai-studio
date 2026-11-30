@@ -11,6 +11,8 @@ interface TrainingDeviceInfoProps {
     remoteDevice: SchemaDeviceInfo | null;
     /** How many such devices the job trains on together (all GPUs of the trainer). */
     remoteDeviceCount?: number;
+    /** Whether those devices are all the same model; `remoteDevice` is then the one with the least memory. */
+    areRemoteDevicesAlike?: boolean;
     isRemoteDeviceBusy: boolean;
     isCheckingRemote: boolean;
 }
@@ -21,6 +23,7 @@ export const TrainingDeviceInfo = ({
     localDevice,
     remoteDevice,
     remoteDeviceCount = 1,
+    areRemoteDevicesAlike = true,
     isRemoteDeviceBusy,
     isCheckingRemote,
 }: TrainingDeviceInfoProps) => {
@@ -33,10 +36,14 @@ export const TrainingDeviceInfo = ({
                     <StatusLight variant='neutral'>Starting trainer container…</StatusLight>
                 ) : remoteDevice ? (
                     <StatusLight variant={isRemoteDeviceBusy ? 'yellow' : 'positive'}>
-                        {remoteDeviceCount > 1 ? (
+                        {remoteDeviceCount > 1 && !areRemoteDevicesAlike ? (
+                            // A mixed set trains at the pace, and within the memory, of its weakest GPU.
                             <>
-                                {remoteDeviceCount} × {remoteDevice.name}, {formatBytes(remoteDevice.memory!)} VRAM
-                                each
+                                {remoteDeviceCount} mixed GPUs, smallest {formatBytes(remoteDevice.memory!)} VRAM
+                            </>
+                        ) : remoteDeviceCount > 1 ? (
+                            <>
+                                {remoteDeviceCount} × {remoteDevice.name}, {formatBytes(remoteDevice.memory!)} VRAM each
                             </>
                         ) : (
                             <>
