@@ -8,7 +8,7 @@ import {
     SchemaDeviceInfo,
     SchemaTrainJob as SchemaJob,
     SchemaModel,
-    SchemaRemoteTrainJobPayload,
+    SchemaRemoteTrainJobRequest,
 } from '../../../api/openapi-spec';
 import { isOperationalIssue, issueToasts, showIssueError } from '../../../components/notification/issue-toasts';
 import { useProject } from '../../projects/use-project';
@@ -434,7 +434,7 @@ export const TrainModelDialog = ({ baseModel, close, defaultMaxEpochs = 5 }: Tra
                       ...commonPayload,
                       training_target: 'remote',
                       remote_trainer_id: targetRawId(selectedTarget.id),
-                      ...(isModalTarget ? { modal_gpu: modalGpu as SchemaRemoteTrainJobPayload['modal_gpu'] } : {}),
+                      ...(isModalTarget ? { modal_gpu: modalGpu as SchemaRemoteTrainJobRequest['modal_gpu'] } : {}),
                   }
                 : { ...commonPayload, training_target: 'local' };
 
