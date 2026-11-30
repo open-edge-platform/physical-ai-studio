@@ -153,6 +153,39 @@ async def test_all_gpus_is_rejected_on_modal() -> None:
     service.check_remote_trainer.assert_not_called()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("update", "reason"),
+    [
+        ({"policy": "pi05"}, "not available for 'pi05'"),
+        ({"policy": "smolvla", "snapflow_enabled": True}, "SnapFlow distillation"),
+        ({"compile_model": True}, "model compilation"),
+    ],
+)
+async def test_all_gpus_is_rejected_for_policies_and_options_not_verified_under_ddp(
+    update: dict[str, object], reason: str
+) -> None:
+    service, payload = _all_gpus_submission(_health(capabilities=["all_devices"]))
+    payload = RemoteTrainJobPayload.model_validate({**payload.model_dump(), **update})
+
+    with pytest.raises(RemoteAllDevicesUnsupportedError, match=reason):
+        await RemoteTrainingTargetHandler(service).prepare(payload)
+    service.check_remote_trainer.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_smolvla_trains_on_all_gpus() -> None:
+    service, payload = _all_gpus_submission(_health(capabilities=["all_devices"]))
+    payload = payload.model_copy(update={"policy": "smolvla"})
+    service.get_policy_catalog.return_value.available.append(
+        AvailablePolicy(id="smolvla", name="SmolVLA", description="", min_vram=None)
+    )
+
+    prepared = await RemoteTrainingTargetHandler(service).prepare(payload)
+
+    assert prepared.device.all_devices is True
+
+
 def test_trainer_reports_its_own_policy_extras(monkeypatch) -> None:
     installed_version = metadata.version
 
