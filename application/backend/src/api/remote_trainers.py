@@ -22,7 +22,7 @@ from schemas.remote_trainer import (
 )
 from services.aws_auth_service import get_credential_provider
 from services.aws_batch import resolve_aws_batch_configuration
-from services.modal_deployment import new_modal_connection, start_modal_deployment
+from services.modal.deployment import new_modal_connection, start_modal_deployment
 from services.remote_trainer_service import RemoteTrainerService
 
 router = APIRouter(prefix="/api/remote-trainers", tags=["Remote trainers"])
@@ -78,7 +78,7 @@ async def deploy_modal_trainer(
     remote_trainer_service: Annotated[RemoteTrainerService, Depends(get_remote_trainer_service)],
 ) -> RemoteTrainer:
     """Create a unique trainer and deploy in the background; poll its health for progress."""
-    connection = new_modal_connection(deployment.environment_name)
+    connection = new_modal_connection(deployment.environment_name, deployment.name)
     trainer = await remote_trainer_service.create_remote_trainer(
         RemoteTrainerCreate(name=deployment.name, connection=connection)
     )

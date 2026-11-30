@@ -16,6 +16,7 @@ import { MoreMenu } from '@geti-ui/ui/icons';
 import { useQueryClient } from '@tanstack/react-query';
 
 import { $api } from '../../../api/client';
+import { SchemaRemoteTrainer } from '../../../api/openapi-spec';
 import { ReactComponent as AwsIcon } from '../../../assets/icons/aws-icon.svg';
 import { ReactComponent as ModalIcon } from '../../../assets/icons/modal-icon.svg';
 import { ElapsedDuration } from '../../../components/elapsed-duration.component';
@@ -33,6 +34,13 @@ import { SchemaTrainJob } from '../train-model-dialog/train-model-dialog';
 import { JobRowContent } from './job-row-content';
 
 import classes from './job-table.module.css';
+
+const getTrainerProvider = (payload: SchemaTrainJob['payload'], remoteTrainer?: SchemaRemoteTrainer) => {
+    if (payload.training_target !== 'remote') return undefined;
+    if (payload.remote_trainer_url?.startsWith('aws-batch://')) return 'aws_batch';
+    if (payload.remote_trainer_url?.startsWith('modal://')) return 'modal';
+    return remoteTrainer?.connection_mode;
+};
 
 const TrainerCell = ({ job }: { job: SchemaTrainJob }) => {
     const { payload } = job;
@@ -54,14 +62,7 @@ const TrainerCell = ({ job }: { job: SchemaTrainJob }) => {
         payload.training_target === 'remote'
             ? (payload.remote_trainer_name ?? remoteTrainer?.name ?? payload.remote_trainer_url ?? 'Remote')
             : getTrainerLabel(payload);
-    const provider =
-        payload.training_target !== 'remote'
-            ? undefined
-            : payload.remote_trainer_url?.startsWith('aws-batch://')
-              ? 'aws_batch'
-              : payload.remote_trainer_url?.startsWith('modal://')
-                ? 'modal'
-                : remoteTrainer?.connection_mode;
+    const provider = getTrainerProvider(payload, remoteTrainer);
     const ProviderIcon = provider === 'aws_batch' ? AwsIcon : provider === 'modal' ? ModalIcon : undefined;
     const devices = health?.devices ?? [];
     const selected = payload.device;

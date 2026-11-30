@@ -17,7 +17,7 @@ from api.dependencies import get_remote_trainer_service
 from api.remote_trainers import router
 from exceptions import ResourceInUseError
 from schemas.remote_trainer import ModalDeploymentRequest, RemoteTrainer, RemoteTrainerUpdate
-from services import modal_deployment as deployment
+from services.modal import deployment
 from services.remote_trainer_service import RemoteTrainerService
 
 
@@ -49,7 +49,7 @@ def clear_deployments():
 def start(**kwargs):
     request = ModalDeploymentRequest(name="Modal", confirm_deployment=True, **kwargs)
     trainer_id = uuid4()
-    connection = deployment.new_modal_connection(request.environment_name)
+    connection = deployment.new_modal_connection(request.environment_name, request.name)
     deployment.start_modal_deployment(trainer_id, connection, request)
     return trainer_id, connection, deployment._deployments[trainer_id].task
 
@@ -161,7 +161,7 @@ async def test_timed_out_cli_is_killed_and_reported_as_failed(sdk):
 async def test_active_deployment_cannot_be_edited():
     trainer_id = uuid4()
     deployment._deployments[trainer_id] = deployment._Deployment()
-    trainer = RemoteTrainer(id=trainer_id, name="Modal", connection=deployment.new_modal_connection("main"))
+    trainer = RemoteTrainer(id=trainer_id, name="Modal", connection=deployment.new_modal_connection("main", "Modal"))
     service = RemoteTrainerService(MagicMock())
     service.repo = MagicMock(get_by_id=AsyncMock(return_value=trainer))
     with pytest.raises(ResourceInUseError):
@@ -220,5 +220,6 @@ def test_api_saves_unique_connection_then_starts_background_deployment(monkeypat
     assert response.status_code == 202
     connection = response.json()["connection"]
     assert connection["connection_mode"] == "modal" and connection["function_name"] == "train"
+    assert connection["app_name"].startswith("physicalai-new-modal-")
     assert second.json()["connection"]["app_name"] != connection["app_name"]
     assert launch.call_count == 2

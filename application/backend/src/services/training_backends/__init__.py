@@ -30,7 +30,7 @@ async def get_training_backend(payload: TrainJobPayload) -> TrainingBackend:
 
             return AwsBatchTrainingBackend(aws_batch_connection_from_url(payload.remote_trainer_url))
         if payload.remote_trainer_url.startswith("modal://"):
-            from services.modal_training import modal_connection_from_url
+            from services.modal.training import modal_connection_from_url
             from services.training_backends.modal import ModalTrainingBackend
 
             return ModalTrainingBackend(modal_connection_from_url(payload.remote_trainer_url))

@@ -14,7 +14,7 @@ from schemas.job import RemoteTrainJobPayload, TrainingTarget, TrainJobPayload
 from schemas.remote_trainer import AwsBatchConnection, ModalConnection
 from services.aws_auth_service import AwsAuthenticationRequiredError, get_credential_provider
 from services.aws_batch import _make_session, aws_batch_trainer_url
-from services.modal_training import modal_trainer_url
+from services.modal.training import modal_trainer_url
 from services.remote_trainer_service import RemoteTrainerService
 
 

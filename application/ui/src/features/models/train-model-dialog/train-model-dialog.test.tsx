@@ -592,7 +592,7 @@ describe('TrainModelDialog', () => {
         expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled();
     });
 
-    it('uses remote credentials for Modal Pi0.5 and restores local access gating when switching back', async () => {
+    it.each(['missing_token', 'denied'] as const)('checks Pi0.5 Hugging Face access on Modal (%s)', async (status) => {
         const user = userEvent.setup();
         mockProjectWithRemoteTrainer([testDataset]);
         const modalTrainer = getMockedRemoteTrainer({
@@ -619,7 +619,7 @@ describe('TrainModelDialog', () => {
                             ? [
                                   {
                                       repository: 'google/paligemma-3b-pt-224',
-                                      status: 'missing_token',
+                                      status,
                                       required: true,
                                       access_url: 'https://huggingface.co/google/paligemma-3b-pt-224',
                                   },
@@ -632,14 +632,16 @@ describe('TrainModelDialog', () => {
         await user.click(await screen.findByRole('button', { name: /this machine \(local\)/i }));
         await user.click(await screen.findByRole('option', { name: modalTrainer.name }));
         await user.click(await screen.findByLabelText('Select Pi0.5 policy'));
-        expect(
-            await screen.findByText(/Studio securely forwards the Hugging Face token from Settings/i)
-        ).toBeInTheDocument();
-        expect(screen.getByText(/the deployed function’s HF_TOKEN secret is used/i)).toBeInTheDocument();
+        expect(await screen.findByText(/uses the deployed function's HF_TOKEN secret/i)).toBeInTheDocument();
+        if (status === 'denied') {
+            expect(await screen.findByText(/does not have access to this policy/i)).toBeInTheDocument();
+            expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled();
+            return;
+        }
         await waitFor(() => expect(screen.getByRole('button', { name: 'Next' })).toBeEnabled());
         await user.click(screen.getByRole('button', { name: 'Next' }));
-        expect(screen.queryByText(/Studio does not verify these remote credentials/i)).not.toBeInTheDocument();
-        expect(pi05AccessChecks).toBe(0);
+        expect(screen.queryByText(/uses the deployed function's HF_TOKEN secret/i)).not.toBeInTheDocument();
+        expect(pi05AccessChecks).toBeGreaterThan(0);
         await user.click(screen.getByRole('button', { name: 'Back' }));
         await user.click(screen.getByRole('button', { name: /Modal trainer/ }));
         await user.click(await screen.findByRole('option', { name: /this machine \(local\)/i }));

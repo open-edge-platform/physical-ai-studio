@@ -17,7 +17,7 @@ from pydantic import SecretStr, ValidationError
 from exceptions import InvalidResourceError
 from schemas.job import RemoteJobIdAdapter, RemoteTrainJobPayload, TrainingDevice, TrainJobPayloadAdapter
 from schemas.remote_trainer import ModalConnection, RemoteTrainer
-from services.modal_training import modal_connection_from_url, modal_trainer_url, probe_modal
+from services.modal.training import modal_connection_from_url, modal_trainer_url, probe_modal
 from services.remote_trainer_service import RemoteTrainerService
 from services.training_backends import get_training_backend
 from services.training_backends.base import TrainingCanceledError, TrainingContext, TrainingSuspendedError
@@ -634,7 +634,7 @@ async def test_metrics_deduplicate_and_wait_for_complete_rows(connection, monkey
         iter([b"epoch,train/loss\n0,1.5\n1,"]),
         iter([b"epoch,train/loss\n0,1.5\n1,0.5\n"]),
     ]
-    monkeypatch.setattr("services.modal_training.modal_resources", lambda connection: (function, volume))
+    monkeypatch.setattr("services.modal.training.modal_resources", lambda connection: (function, volume))
     monkeypatch.setattr("services.model_metrics_service.asyncio.sleep", AsyncMock())
     stream = ModelMetricsService.tail_modal_csv_file(modal_trainer_url(connection), str(uuid4()))
     try:
@@ -667,7 +667,7 @@ def test_snapshot_size_limit_and_missing_file():
 async def test_health_only_hydrates_resources(connection, monkeypatch, error, status, reason):
     function, volume = MagicMock(), MagicMock()
     function.hydrate.side_effect = error
-    monkeypatch.setattr("services.modal_training.modal_resources", lambda connection: (function, volume))
+    monkeypatch.setattr("services.modal.training.modal_resources", lambda connection: (function, volume))
     result = await probe_modal(uuid4(), connection, datetime.now(UTC))
     assert result.status == status and result.reason_code == reason and result.devices == []
     function.spawn.assert_not_called()

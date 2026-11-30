@@ -16,8 +16,7 @@ from api.remote_trainers import router
 from schemas.base_job import JobStatus
 from schemas.job import RemoteTrainJobPayload, TrainJob
 from schemas.remote_trainer import ModalConnection, RemoteTrainer
-from services import modal_cleanup as cleanup
-from services import modal_deployment as deployment
+from services.modal import cleanup, deployment
 from services.remote_trainer_service import RemoteTrainerService
 
 

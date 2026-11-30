@@ -45,9 +45,9 @@ from schemas.remote_trainer import (
 )
 from services import remote_trainer_tunnel_manager
 from services.aws_batch import batch_policy_catalog, probe_aws_batch
-from services.modal_cleanup import cleanup_modal_target
-from services.modal_deployment import forget_modal_deployment, modal_deployment_health
-from services.modal_training import modal_policy_catalog, probe_modal
+from services.modal.cleanup import cleanup_modal_target
+from services.modal.deployment import forget_modal_deployment, modal_deployment_health
+from services.modal.training import modal_policy_catalog, probe_modal
 from services.ssh import host_installer, persistent_trainer
 from services.ssh.transport import SshTransport
 from training.policy_catalog import PolicyCatalog

@@ -52,7 +52,7 @@ export const SetupStep = ({
     onSelectedPolicyChange,
     isPolicyDisabled,
     isModalTarget = false,
-    modalGpu = 'A10G',
+    modalGpu,
     onModalGpuChange,
     activeDevice,
 }: SetupStepProps) => (
@@ -144,14 +144,12 @@ export const SetupStep = ({
             isDisabled={isPolicyDisabled}
             trainingDevice={activeDevice}
         />
-        {isModalTarget ? (
+        <PolicyAccessAlert policy={selectedPolicy} allowMissingToken={isModalTarget} />
+        {isModalTarget && (
             <InlineAlert variant='warning'>
-                Studio securely forwards the Hugging Face token from Settings to your Modal training container. If none
-                is configured, the deployed function’s HF_TOKEN secret is used. Grant the token access to any gated
-                models. Studio does not verify these remote credentials.
+                Modal uses Studio&apos;s Hugging Face token when configured. Otherwise, it uses the deployed
+                function&apos;s HF_TOKEN secret, which Studio cannot verify.
             </InlineAlert>
-        ) : (
-            <PolicyAccessAlert policy={selectedPolicy} />
         )}
     </Flex>
 );

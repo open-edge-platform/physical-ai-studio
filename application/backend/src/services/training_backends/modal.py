@@ -19,7 +19,7 @@ from modal.exception import Error as ModalError
 
 from schemas.job import RemoteTrainJobPayload
 from services.dataset_download_service import DatasetDownloadService
-from services.modal_training import modal_resources, read_volume_file
+from services.modal.training import modal_resources, read_volume_file
 from services.staged_archive import cleanup_staged_archive
 from services.training_backends._transfer_progress import TransferProgressLogger, format_bytes, format_throughput
 from services.training_backends.artifacts import extract_training_artifact

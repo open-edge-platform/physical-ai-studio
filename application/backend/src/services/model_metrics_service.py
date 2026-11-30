@@ -134,7 +134,7 @@ class ModelMetricsService:
         """Stream complete rows from successive Modal Volume snapshots."""
         import modal
 
-        from services.modal_training import modal_connection_from_url, modal_resources, read_volume_file
+        from services.modal.training import modal_connection_from_url, modal_resources, read_volume_file
 
         _, volume = modal_resources(modal_connection_from_url(trainer_url))
         rows_sent = 0

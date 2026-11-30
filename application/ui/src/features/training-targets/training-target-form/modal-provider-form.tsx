@@ -28,10 +28,7 @@ import { InlineAlert } from '../../robots/setup-wizard/shared/inline-alert';
 
 import classes from './training-target-form.module.css';
 
-const environmentDescription =
-    'An existing environment in your Modal workspace. Environments isolate apps, storage Volumes, and Secrets ' +
-    '(for example, development and production). Keep main unless you have created another environment in Modal. ' +
-    'This is not a Python or robot environment.';
+const environmentDescription = 'Use main or the name of an existing environment in your Modal workspace.';
 
 interface ModalProviderFormProps {
     remoteTrainer?: SchemaRemoteTrainer;
@@ -144,6 +141,12 @@ export const ModalProviderForm = ({ remoteTrainer, close }: ModalProviderFormPro
                                         : 'Studio deploys a new trainer and connects it automatically. ' +
                                           'Select the GPU when starting a training job.'}
                                 </Text>
+                                <Text>
+                                    Configure Modal credentials on the Studio backend: run{' '}
+                                    <code className={classes.inlineCode}>modal setup</code> or set{' '}
+                                    <code className={classes.inlineCode}>MODAL_TOKEN_ID</code> and{' '}
+                                    <code className={classes.inlineCode}>MODAL_TOKEN_SECRET</code>.
+                                </Text>
                                 <TextField
                                     label='Name'
                                     placeholder='e.g. Modal'
@@ -236,22 +239,6 @@ export const ModalProviderForm = ({ remoteTrainer, close }: ModalProviderFormPro
                                         </Flex>
                                     </View>
                                 )}
-                                <Disclosure isQuiet>
-                                    <DisclosureTitle UNSAFE_className={classes.disclosureTitle}>
-                                        Deployment &amp; credentials
-                                    </DisclosureTitle>
-                                    <DisclosurePanel UNSAFE_style={{ paddingInline: 0 }}>
-                                        <Flex direction='column' gap='size-150'>
-                                            <Text>
-                                                Sign in with <code className={classes.inlineCode}>modal setup</code> on
-                                                the Studio backend, or set{' '}
-                                                <code className={classes.inlineCode}>MODAL_TOKEN_ID</code> and{' '}
-                                                <code className={classes.inlineCode}>MODAL_TOKEN_SECRET</code> in its
-                                                environment. Credentials are managed on the backend, not in this form.
-                                            </Text>
-                                        </Flex>
-                                    </DisclosurePanel>
-                                </Disclosure>
                                 {!remoteTrainer && (
                                     <Text>
                                         Deploy and connect creates a new Modal app and storage Volume. Cloud charges may

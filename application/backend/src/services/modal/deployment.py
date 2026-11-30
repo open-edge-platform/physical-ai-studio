@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import sys
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -30,11 +31,13 @@ class _Deployment:
 _deployments: dict[UUID, _Deployment] = {}
 
 
-def new_modal_connection(environment_name: str) -> ModalConnection:
-    """Use unpredictable resource names instead of accepting an app to overwrite."""
+def new_modal_connection(environment_name: str, trainer_name: str) -> ModalConnection:
+    """Include a readable target name and an unpredictable suffix to avoid overwriting apps."""
     suffix = uuid4().hex
+    label = re.sub(r"[^a-z0-9]+", "-", trainer_name.lower()).strip("-")[:20].rstrip("-")
+    prefix = f"physicalai-{label}" if label else "physicalai"
     return ModalConnection(
-        app_name=f"physicalai-{suffix}",
+        app_name=f"{prefix}-{suffix}",
         volume_name=f"physicalai-training-{suffix}",
         environment_name=environment_name,
     )
@@ -118,7 +121,7 @@ async def _deploy(
             "PHYSICALAI_MODAL_IMAGE": "ghcr.io/open-edge-platform/physicalai-trainer-cuda:main",
         }
         environment.pop("PHYSICALAI_MODAL_GPU", None)
-        script = Path(__file__).resolve().parents[1] / "trainer" / "modal_app.py"
+        script = Path(__file__).resolve().parents[2] / "trainer" / "modal_app.py"
         # Per-process environment avoids changing another deployment's app or secret.
         process = await asyncio.create_subprocess_exec(
             sys.executable,

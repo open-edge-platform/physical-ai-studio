@@ -148,19 +148,14 @@ describe('TrainingTargetsPage', () => {
         const dialog = await screen.findByRole('dialog', { name: 'Edit Modal training target' });
         expect(within(dialog).getByRole('heading', { name: 'Modal resources' })).toBeInTheDocument();
         expect(within(dialog).getByRole('textbox', { name: /^Environment/ })).toHaveAccessibleDescription(
-            /An existing environment in your Modal workspace.*Keep main.*not a Python or robot environment/
+            'Use main or the name of an existing environment in your Modal workspace.'
         );
         expect(within(dialog).queryByRole('radio')).not.toBeInTheDocument();
         expect(within(dialog).queryByRole('button', { name: 'Deploy and connect' })).not.toBeInTheDocument();
-        const deploymentHelp = within(dialog).getByRole('button', { name: 'Deployment & credentials' });
-        expect(deploymentHelp).toHaveAttribute('aria-expanded', 'false');
-        await user.click(deploymentHelp);
-        expect(deploymentHelp).toHaveAttribute('aria-expanded', 'true');
+
         expect(within(dialog).getByText('modal setup')).toBeVisible();
         expect(within(dialog).getByText('MODAL_TOKEN_ID')).toBeVisible();
         expect(within(dialog).getByText('MODAL_TOKEN_SECRET')).toBeVisible();
-        await user.click(deploymentHelp);
-        expect(deploymentHelp).toHaveAttribute('aria-expanded', 'false');
         expect(within(dialog).queryByRole('textbox', { name: /token secret/i })).not.toBeInTheDocument();
         const appName = within(dialog).getByRole('textbox', { name: /^App name/ });
         expect(appName).toHaveValue('physicalai-trainer');
@@ -212,6 +207,7 @@ describe('TrainingTargetsPage', () => {
         expect(within(dialog).queryByRole('radio')).not.toBeInTheDocument();
         expect(within(dialog).queryByRole('checkbox')).not.toBeInTheDocument();
         expect(within(dialog).getByText(/Cloud charges may apply/)).toBeInTheDocument();
+        expect(within(dialog).getByText('modal setup')).toBeVisible();
         expect(within(dialog).queryByRole('textbox', { name: 'App name' })).not.toBeInTheDocument();
         const advancedSettings = within(dialog).getByRole('button', { name: 'Advanced settings' });
         expect(advancedSettings).toHaveAttribute('aria-expanded', 'false');
@@ -219,7 +215,7 @@ describe('TrainingTargetsPage', () => {
         const environment = within(dialog).getByRole('textbox', { name: /^Environment/ });
         expect(environment).toHaveValue('main');
         expect(environment).toHaveAccessibleDescription(
-            /Environments isolate apps, storage Volumes, and Secrets.*Keep main.*not a Python or robot environment/
+            'Use main or the name of an existing environment in your Modal workspace.'
         );
         await user.click(advancedSettings);
         expect(advancedSettings).toHaveAttribute('aria-expanded', 'false');

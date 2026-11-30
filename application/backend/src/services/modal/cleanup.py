@@ -11,7 +11,7 @@ from uuid import UUID
 from loguru import logger
 
 from schemas.remote_trainer import ModalConnection
-from services.modal_deployment import stop_modal_deployment
+from services.modal.deployment import stop_modal_deployment
 
 
 async def cleanup_modal_target(trainer_id: UUID, connection: ModalConnection, call_ids: Sequence[str]) -> None:
