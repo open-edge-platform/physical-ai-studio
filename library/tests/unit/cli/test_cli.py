@@ -10,8 +10,10 @@ from typing import TYPE_CHECKING, cast
 from unittest.mock import MagicMock, patch
 
 import pytest
+import torch
 from jsonargparse import ArgumentParser, Namespace
 
+from physicalai import policies
 from physicalai.cli import benchmark as benchmark_module
 from physicalai.cli import export as export_module
 from physicalai.cli import fit as fit_module
@@ -19,6 +21,9 @@ from physicalai.cli import predict as predict_module
 from physicalai.cli import test as test_module
 from physicalai.cli import validate as validate_module
 from physicalai.cli._spec import SubcommandSpec  # noqa: PLC2701
+from physicalai.data.lerobot import LeRobotDataModule
+from physicalai.data.observation import Feature, FeatureType, NormalizationParameters
+from physicalai.train import Trainer
 
 if TYPE_CHECKING:
     from typing import Protocol
@@ -246,6 +251,66 @@ class TestDispatch:
 
         assert exit_code == 0
         assert trainer.validate.call_args.kwargs["ckpt_path"] == "/tmp/best.ckpt"
+
+    @pytest.mark.parametrize(
+        ("method", "policy_name"),
+        [("fit", "Pi05"), ("validate", "SmolVLA"), ("test", "SmolVLA"), ("predict", "XR0")],
+    )
+    def test_dispatch_restores_checkpoint_hparams_without_loading_base(
+        self,
+        tmp_path: Path,
+        method: str,
+        policy_name: str,
+    ) -> None:
+        """Use the saved architecture without preloading the weights Trainer will restore."""
+        policy_class = getattr(policies, policy_name)
+        checkpoint = tmp_path / "policy.ckpt"
+        hparams: dict[str, object] = {"chunk_size": 17, "n_action_steps": 17}
+        if policy_name == "XR0":
+            hparams["input_features"] = [Feature(name="state", shape=(1,), ftype=FeatureType.STATE)]
+            hparams["output_features"] = [
+                Feature(
+                    name="action",
+                    shape=(1,),
+                    ftype=FeatureType.ACTION,
+                    normalization_data=NormalizationParameters(mean=0.0),
+                ),
+            ]
+        torch.save({"hyper_parameters": hparams}, checkpoint)
+
+        spec = _SUBCOMMAND_MODULES[method].register()
+        parser = spec.parser
+        cfg = parser.parse_object(
+            {
+                "model": f"physicalai.policies.{policy_name}",
+                "data": {
+                    "class_path": "physicalai.data.lerobot.LeRobotDataModule",
+                    "init_args": {"repo_id": "lerobot/pusht"},
+                },
+                "trainer": {"accelerator": "cpu", "logger": False},
+                method: {"ckpt_path": str(checkpoint)},
+            },
+        )
+        loader = (
+            patch("physicalai.policies.xr0.policy.resolve_pretrained_path")
+            if policy_name == "XR0"
+            else patch.object(policy_class, "_from_hf")
+        )
+        with (
+            loader as load_base,
+            patch.object(policy_class, "_initialize_model"),
+            patch.object(policies.XR0, "_rebuild_preprocessors"),
+            patch.object(LeRobotDataModule, "__init__", return_value=None),
+            patch.object(Trainer, method) as trainer_method,
+        ):
+            load_base.side_effect = AssertionError("Unexpected attempt to load the pretrained base")
+            assert spec.dispatch(parser, cfg) == 0
+
+        load_base.assert_not_called()
+        trainer_method.assert_called_once()
+        kwargs = trainer_method.call_args.kwargs
+        assert kwargs["ckpt_path"] == str(checkpoint)
+        assert kwargs["model"].config.chunk_size == hparams["chunk_size"]
 
     def test_fit_dispatch_weights_from_warm_starts_without_resuming(self) -> None:
         """``--weights_from`` must load weights only, replaying --model init_args as overrides."""

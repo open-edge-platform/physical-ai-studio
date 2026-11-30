@@ -185,7 +185,7 @@ class Pi05(PeftPolicyMixin, SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolic
 
         weight_file = None
         if pretrained_name_or_path is not None:
-            self.config, dataset_stats, weight_file = self._from_hf(
+            self.config, pretrained_stats, weight_file = self._from_hf(
                 pretrained_name_or_path,
                 dtype=dtype,
                 n_action_steps=n_action_steps,
@@ -218,6 +218,8 @@ class Pi05(PeftPolicyMixin, SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolic
                 snapflow_lambda=snapflow_lambda,
                 snapflow_num_inference_steps=snapflow_num_inference_steps,
             )
+            if dataset_stats is None:
+                dataset_stats = pretrained_stats
         else:
             self.config = Pi05Config(
                 paligemma_variant=paligemma_variant,

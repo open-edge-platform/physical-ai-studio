@@ -74,6 +74,31 @@ def test_pretrained_base_is_default_but_skipped_on_checkpoint_load(policy_cls: A
     assert lightning_load.call_args.kwargs["pretrained_name_or_path"] is None
 
 
+@pytest.mark.parametrize(("policy_cls", "config_cls"), [(Pi05, Pi05Config), (SmolVLA, SmolVLAConfig)])
+@pytest.mark.parametrize("explicit_stats", [False, True])
+def test_pretrained_policy_prefers_explicit_dataset_stats(
+    policy_cls: type[Pi05] | type[SmolVLA],
+    config_cls: type[Pi05Config] | type[SmolVLAConfig],
+    explicit_stats: bool,
+) -> None:
+    """Use pretrained normalization only when no dataset stats are supplied."""
+    base_stats = _minimal_export_stats()
+    supplied_stats = _minimal_export_stats() if explicit_stats else None
+    if supplied_stats is not None:
+        supplied_stats["action"]["mean"] = [1.0] * 7
+    expected_stats = supplied_stats if supplied_stats is not None else base_stats
+    weights_file = Path("base.safetensors")
+
+    with (
+        patch.object(policy_cls, "_from_hf", return_value=(config_cls(), base_stats, weights_file)),
+        patch.object(policy_cls, "_initialize_model") as initialize_model,
+    ):
+        policy = policy_cls(dataset_stats=supplied_stats)
+
+    initialize_model.assert_called_once_with(expected_stats, weights_file)
+    assert policy.hparams["dataset_stats"] == expected_stats
+
+
 @pytest.mark.parametrize("legacy_vision_keys", [False, True])
 @pytest.mark.parametrize("missing_key", [False, True])
 def test_pi05_checkpoint_vision_keys(tmp_path: Path, legacy_vision_keys: bool, missing_key: bool) -> None:

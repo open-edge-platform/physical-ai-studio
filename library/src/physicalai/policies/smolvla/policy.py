@@ -183,7 +183,7 @@ class SmolVLA(SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolicyMixin, Policy
 
         weights_file = None
         if pretrained_name_or_path is not None:
-            self.config, dataset_stats, weights_file = self._from_hf(
+            self.config, pretrained_stats, weights_file = self._from_hf(
                 pretrained_name_or_path,
                 dtype=dtype,
                 tokenizer_max_length=tokenizer_max_length,
@@ -210,6 +210,8 @@ class SmolVLA(SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolicyMixin, Policy
                 scheduler_decay_steps=scheduler_decay_steps,
                 scheduler_decay_lr=scheduler_decay_lr,
             )
+            if dataset_stats is None:
+                dataset_stats = pretrained_stats
         else:
             # Create config from explicit args (policy-level config)
             self.config = SmolVLAConfig(
