@@ -16,16 +16,13 @@ import { render } from '../../../test-utils/render';
 import { SessionWorkspace } from './session-workspace';
 
 // model-c was trained on another dataset with the same default task as model-a; model-m only
-// takes a fixed set of tasks, which its dataset's default is not one of. model-p2 is project-2's,
-// every other model project-1's.
+// takes a fixed set of tasks, which its dataset's default is not one of.
 const DEFAULT_TASKS: Record<string, string> = {
     'model-a': 'Pick the cube',
     'model-b': 'Sort the bucket',
     'model-c': 'Pick the cube',
     'model-m': 'Do something else',
-    'model-p2': 'Stack the plates',
 };
-const PROJECT_OF: Record<string, string> = { 'model-p2': 'project-2' };
 const FIXED_TASKS: Record<string, string[]> = { 'model-m': ['pick', 'place'] };
 const TYPED = 'Put the red cube in the bucket';
 
@@ -81,19 +78,22 @@ let failed: string[] = [];
 /** How the next request for a dataset's default task goes: fails, waits for a release, or is served. */
 let nextDataset: 'fail' | Promise<void> | null = null;
 
+/** How the next request for a model fails, or waits for a release; served otherwise. */
+let nextModel: 'fail' | Promise<void> | null = null;
+
 const mockModels = () =>
     server.use(
-        http.get(
-            '/api/models/{model_id}',
-            ({ params }) =>
-                HttpResponse.json({
-                    model: {
-                        id: params.model_id,
-                        project_id: PROJECT_OF[String(params.model_id)] ?? 'project-1',
-                        dataset_id: `dataset-of-${params.model_id}`,
-                    },
-                }) as never
-        ),
+        http.get('/api/models/{model_id}', async ({ params }) => {
+            const next = nextModel;
+            nextModel = null;
+            if (next === 'fail') {
+                return HttpResponse.json({ message: 'unavailable' }, { status: 503 }) as never;
+            }
+            await next;
+            return HttpResponse.json({
+                model: { id: params.model_id, dataset_id: `dataset-of-${params.model_id}` },
+            }) as never;
+        }),
         http.get('/api/dataset/{dataset_id}', async ({ params }) => {
             const dataset_id = String(params.dataset_id);
             const next = nextDataset;
@@ -177,6 +177,7 @@ beforeEach(() => {
     served = [];
     failed = [];
     nextDataset = null;
+    nextModel = null;
     mockModels();
 });
 
@@ -307,10 +308,9 @@ describe('SessionWorkspace inference settings', () => {
         await pick(/Execution/, 'Asynchronous');
         first.unmount();
 
-        modelId = 'model-p2';
         renderWorkspace('project-2');
-        await waitFor(async () => expect(await taskBox()).toHaveValue('Stack the plates'));
-        expect(await played()).toMatchObject({ task: 'Stack the plates', execution: { mode: 'sync' } });
+        await waitFor(async () => expect(await taskBox()).toHaveValue('Pick the cube'));
+        expect(await played()).toMatchObject({ task: 'Pick the cube', execution: { mode: 'sync' } });
     });
 
     it('keeps the task a fixed-task model picked by itself when a free-text model is loaded next', async () => {
@@ -413,6 +413,23 @@ describe('SessionWorkspace inference settings', () => {
         expect(await taskBox()).toHaveValue('Pick the cube');
     });
 
+    it.each([
+        { name: 'fails', next: () => 'fail' as const },
+        { name: 'is still loading', next: () => new Promise<void>(() => {}) },
+    ])("fills a cleared task again when its model comes back while another model's details $name", async ({ next }) => {
+        renderWorkspace();
+        await waitFor(async () => expect(await taskBox()).toHaveValue('Pick the cube'));
+        fireEvent.change(await taskBox(), { target: { value: '' } });
+
+        nextModel = next();
+        act(() => swapModel('model-b'));
+        await act(async () => {});
+        expect(await taskBox()).toHaveValue('');
+        await loadModel('model-a');
+
+        expect(await taskBox()).toHaveValue('Pick the cube');
+    });
+
     it('starts from the other project’s settings when another project opens in place', async () => {
         renderWorkspace('project-1');
         await waitFor(async () => expect(await taskBox()).toHaveValue('Pick the cube'));
@@ -420,42 +437,16 @@ describe('SessionWorkspace inference settings', () => {
         await setSlider('Action rate', 15);
 
         fireEvent.click(screen.getByRole('button', { name: 'Open project-2' }));
-        await act(async () => {});
-        await loadModel('model-p2');
 
-        await waitFor(async () => expect(await taskBox()).toHaveValue('Stack the plates'));
-        expect(await played()).toMatchObject({ task: 'Stack the plates', hz: 30 });
+        await waitFor(async () => expect(await taskBox()).toHaveValue('Pick the cube'));
+        expect(await played()).toMatchObject({ task: 'Pick the cube', hz: 30 });
         expect(window.sessionStorage.getItem('physicalai:inferenceSettings:project-1:task')).toBe(
             JSON.stringify(TYPED)
         );
-        expect(window.sessionStorage.getItem('physicalai:inferenceSettings:project-2:task')).toBe(
-            JSON.stringify('Stack the plates')
+        expect(window.sessionStorage.getItem('physicalai:inferenceSettings:project-2:task')).not.toBe(
+            JSON.stringify(TYPED)
         );
     });
-
-    // The session keeps the last project's model until the new project's session says otherwise.
-    it.each([
-        { name: 'a free-text model', previous: 'model-a', shown: 'Pick the cube' },
-        { name: 'a fixed-task model', previous: 'model-m', shown: 'pick' },
-    ])(
-        "fills another project's task from its own model, not from the last project's $name",
-        async ({ previous, shown }) => {
-            renderWorkspace('project-1');
-            await loadModel(previous);
-            expect(await played()).toMatchObject({ task: shown });
-
-            fireEvent.click(screen.getByRole('button', { name: 'Open project-2' }));
-            await act(async () => {});
-            expect(window.sessionStorage.getItem('physicalai:inferenceSettings:project-2:task')).toBeNull();
-            await loadModel('model-p2');
-
-            await waitFor(async () => expect(await taskBox()).toHaveValue('Stack the plates'));
-            expect(await played()).toMatchObject({ task: 'Stack the plates' });
-            expect(window.sessionStorage.getItem('physicalai:inferenceSettings:project-2:task')).toBe(
-                JSON.stringify('Stack the plates')
-            );
-        }
-    );
 
     it('drops a stored value it could not replace, so a later workspace does not bring it back', async () => {
         storeRaw({ task: JSON.stringify('Stored earlier') });

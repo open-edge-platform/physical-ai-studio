@@ -118,48 +118,37 @@ const projectStorage = (projectId: string) => {
 };
 
 /**
- * The session's model ``model_id`` if it is one of ``project_id``'s, and the default task of the
- * dataset it was trained on: empty if none, undefined while it is not known, which includes a
- * failed fetch: a reload or the next load tries again.
- *
- * After another project opens in place, the session can still hold the last project's model until
- * the new project's session reports; until the model is known to be this project's, there is none.
+ * The default task of the dataset ``model_id`` was trained on: empty if none, undefined while
+ * it is not known, which includes a failed fetch: a reload or the next load tries again.
  */
-const useProjectModel = (
-    model_id: string | undefined,
-    project_id: string
-): { model_id: string | undefined; defaultTask: string | undefined } => {
+const useDefaultTask = (model_id: string | undefined): string | undefined => {
     const { data: model } = $api.useQuery(
         'get',
         '/api/models/{model_id}',
         { params: { path: { model_id: model_id ?? '' } } },
         { enabled: model_id !== undefined }
     );
-    const own = model !== undefined && model.model.project_id === project_id;
-    const dataset_id = own ? (model.model.dataset_id ?? undefined) : undefined;
+    const dataset_id = model?.model.dataset_id ?? undefined;
     const { data: dataset } = $api.useQuery(
         'get',
         '/api/dataset/{dataset_id}',
         { params: { path: { dataset_id: dataset_id ?? '' } } },
         { enabled: dataset_id !== undefined }
     );
-    if (!own) {
-        return { model_id: undefined, defaultTask: undefined };
+    if (model === undefined) {
+        return undefined;
     }
     if (dataset_id === undefined) {
-        return { model_id, defaultTask: '' };
+        return '';
     }
-    return { model_id, defaultTask: dataset === undefined ? undefined : (dataset.default_task ?? '') };
+    return dataset === undefined ? undefined : (dataset.default_task ?? '');
 };
 
 interface InferenceSettings {
     task: string;
     /** The operator set the task. */
     setTask: (task: string) => void;
-    /**
-     * A task picked for the operator, such as a fixed-task model's first one: kept unless they set one,
-     * and taken only once the session's model is known to be this project's.
-     */
+    /** A task picked for the operator, such as a fixed-task model's first one: kept unless they set one. */
     offerTask: (task: string) => void;
     mode: SchemaExecutionConfig['mode'];
     setMode: (mode: SchemaExecutionConfig['mode']) => void;
@@ -185,8 +174,8 @@ const STORAGE_FAILED_MESSAGE =
 export const InferenceSettingsProvider = ({ children }: { children: ReactNode }) => {
     const { project_id } = useProjectId();
     const { state } = useRuntimeSession();
-    // Undefined while the session's model is not known to be this project's.
-    const { model_id, defaultTask } = useProjectModel(state?.model?.model_id, project_id);
+    const model_id = state?.model?.model_id;
+    const defaultTask = useDefaultTask(model_id);
 
     const storage = useMemo(() => projectStorage(project_id), [project_id]);
     const [opened, setOpened] = useState(() => ({ project_id, ...storage.readAll() }));
@@ -225,7 +214,7 @@ export const InferenceSettingsProvider = ({ children }: { children: ReactNode })
             task: settings.task,
             setTask: (task) => update({ task, taskEdited: true }),
             offerTask: (task) => {
-                if (model_id !== undefined && !settings.taskEdited) {
+                if (!settings.taskEdited) {
                     update({ task });
                 }
             },
@@ -236,11 +225,10 @@ export const InferenceSettingsProvider = ({ children }: { children: ReactNode })
             hz: settings.hz,
             setHz: (hz) => update({ hz }),
         }),
-        [update, settings, model_id]
+        [update, settings]
     );
 
-    // Each of this project's models loaded owes its default task, which fills the task once known if
-    // the task is empty.
+    // Each model loaded owes its default task, which fills the task once known if the task is empty.
     // A failed fetch leaves it owed, for a reload or the next load of that model.
     useEffect(() => {
         if (model_id === undefined) {
