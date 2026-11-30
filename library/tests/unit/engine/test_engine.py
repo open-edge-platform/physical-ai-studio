@@ -260,6 +260,33 @@ def test_enablements_can_declare_their_own_environments(tmp_path: Path) -> None:
         _Duplicate.environments()
 
 
+def test_enablements_sharing_one_environment_are_listed_once(tmp_path: Path) -> None:
+    shared_export = _policy_env(tmp_path, "export", accelerators=("cpu",))
+
+    class _SharedExport(_ExportOnlyEngine):
+        framework: ClassVar[str] = "fake"
+        env = _policy_env(tmp_path, "default")
+        enablements: ClassVar[tuple[Enablement, ...]] = (
+            Enablement(name="openvino", provides={"*": {"export": ("openvino",)}}, env=shared_export),
+            Enablement(name="executorch-openvino", provides={"*": {"export": ("executorch_openvino",)}}, env=shared_export),
+        )
+
+    assert _SharedExport.environments() == (_SharedExport.env, shared_export)
+    assert _SharedExport.environment("openvino") is shared_export
+    assert _SharedExport.environment("executorch-openvino") is shared_export
+
+    class _DistinctSameName(_ExportOnlyEngine):
+        framework: ClassVar[str] = "fake"
+        env = _policy_env(tmp_path, "default")
+        enablements: ClassVar[tuple[Enablement, ...]] = (
+            Enablement(name="a", env=_policy_env(tmp_path / "a", "export")),
+            Enablement(name="b", env=_policy_env(tmp_path / "b", "export")),
+        )
+
+    with pytest.raises(ValueError, match="duplicate environment names"):
+        _DistinctSameName.environments()
+
+
 def _policy_env(tmp_path: Path, name: str, accelerators: tuple[str, ...] = ("cpu", "cu128", "xpu")) -> WorkerEnv:
     return WorkerEnv(
         framework="fake",

@@ -18,12 +18,13 @@ import importlib.util
 import json
 import logging
 import math
+import os
+import shutil
 import subprocess  # ruff: ignore[suspicious-subprocess-import]  # nosec B404
 import sys
 from collections import deque
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from importlib import resources  # nosemgrep  # Python 3.10+ only.
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, BinaryIO, Protocol
 
@@ -700,23 +701,63 @@ def _read_exact(stream: BinaryIO, count: int) -> bytes:
     return bytes(chunks)
 
 
-def _prepare_export_isolate_env(expected_key: str | None) -> isolate.PreparedEnvironment:
-    """Prepare the cached ``envs/export/`` environment, attaching Engine markers when available."""
-    try:
-        from physicalai.engine import prepare_environment
-    except ImportError:
-        env = export_isolate_environment()
-        return isolate.prepare(env, provider=isolate.UvProvider())
+def _installed_uv() -> str | None:
+    """Return the ``uv`` executable bundled with the ``uv`` package, if installed.
 
-    worker_env = export_worker_env()
-    if expected_key is not None and worker_env.key() != expected_key:
+    Returns:
+        Path to the bundled ``uv`` executable, or ``None`` to fall back to ``PATH``.
+    """
+    try:
+        from uv import find_uv_bin  # ruff: ignore[import-outside-top-level]
+    except ImportError:
+        return None
+    try:
+        return find_uv_bin()
+    except FileNotFoundError:
+        return None
+
+
+def _find_interpreter(interpreter: str | Path) -> str | Path:
+    """Look up a bare interpreter name on ``PATH``; isolate resolves all other paths.
+
+    Returns:
+        The interpreter path found on ``PATH``, or *interpreter* unchanged if it has a directory.
+
+    Raises:
+        FileNotFoundError: If a bare interpreter name is not on ``PATH``.
+    """
+    name = os.fspath(interpreter)
+    if not name or os.sep in name or (os.altsep is not None and os.altsep in name):
+        return interpreter
+    found = shutil.which(name)
+    if found is None:
+        msg = f"Interpreter {name!r} was not found on PATH."
+        raise FileNotFoundError(msg)
+    return found
+
+
+def _prepare_export_isolate_env(expected_key: str | None) -> isolate.PreparedEnvironment:
+    """Prepare the cached ``envs/export/`` environment, recording Engine labels when available.
+
+    Returns:
+        The prepared ``physicalai.isolate`` environment.
+
+    Raises:
+        RuntimeError: If *expected_key* does not match this plugin's export environment.
+    """
+    isolate_env = export_isolate_environment()
+    if expected_key is not None and isolate_env.key() != expected_key:
         msg = (
             f"Exported bundle was built for environment key {expected_key[:12]}..., "
-            f"which does not match this plugin's export environment ({worker_env.key()[:12]}...). "
+            f"which does not match this plugin's export environment ({isolate_env.key()[:12]}...). "
             "Re-export the policy or pass an explicit `interpreter=`."
         )
         raise RuntimeError(msg)
-    return prepare_environment(worker_env, "cpu").isolate
+    try:
+        from physicalai.engine import prepare_environment  # ruff: ignore[import-outside-top-level]
+    except ImportError:
+        return isolate.prepare(isolate_env, provider=isolate.UvProvider(uv=_installed_uv()))
+    return prepare_environment(export_worker_env(), "cpu").isolate
 
 
 def _read_package_metadata(bundle_dir: Path) -> dict[str, Any]:
@@ -743,7 +784,7 @@ class IsolatedBundleExecutor:
         task: str = "",
         interpreter: str | Path | None = None,
     ) -> None:
-        self._process: isolate.Session | subprocess.Popen[bytes] | None = None
+        self._process: isolate.Session | None = None
         self._closed = False
         self.torch_loaded: bool | None = None
 
@@ -752,32 +793,32 @@ class IsolatedBundleExecutor:
         entrypoint = infer_worker_resource()
         args = [str(bundle_dir), task] if task else [str(bundle_dir)]
 
-        if interpreter is not None:
-            python = Path(interpreter).expanduser()
-            with resources.as_file(entrypoint) as worker_path:
-                self._process = subprocess.Popen(  # nosec B603  # User-managed interpreter escape hatch.
-                    [str(python), "-P", str(worker_path), *args],
-                    stdin=subprocess.PIPE,
-                    stdout=subprocess.PIPE,
-                    stderr=None,
-                    shell=False,
-                )
-        else:
-            prepared = _prepare_export_isolate_env(expected_key)
-            self._process = isolate.start(
-                prepared,
-                entrypoint=entrypoint,
-                args=args,
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=None,
-            )
+        target: isolate.PreparedEnvironment | isolate.ExternalInterpreter = (
+            isolate.ExternalInterpreter(_find_interpreter(interpreter))
+            if interpreter is not None
+            else _prepare_export_isolate_env(expected_key)
+        )
+        self._process = isolate.start(
+            target,
+            entrypoint=entrypoint,
+            args=args,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=None,
+        )
 
+        try:
+            self._complete_handshake()
+        except BaseException:
+            self.close()
+            raise
+
+    def _complete_handshake(self) -> None:
         ready = self._read_header()
         if ready.get("type") != "ready":
             error_msg = ready.get("message", f"Unexpected worker handshake: {ready!r}")
-            self.close()
-            raise RuntimeError(f"LeRobot bundle inference worker failed to start: {error_msg}")
+            msg = f"LeRobot bundle inference worker failed to start: {error_msg}"
+            raise RuntimeError(msg)
 
         self.frame_shapes = {name: tuple(int(d) for d in shape) for name, shape in ready["frame_shapes"].items()}
         self.frame_dtypes = {name: np.dtype(dtype) for name, dtype in ready["frame_dtypes"].items()}
@@ -854,22 +895,8 @@ class IsolatedBundleExecutor:
                 with contextlib.suppress(OSError):
                     process.stdin.write(b'{"cmd":"close"}\n')
                     process.stdin.flush()
-                with contextlib.suppress(OSError):
-                    process.stdin.close()
-            try:
-                process.wait(timeout=5.0)
-            except subprocess.TimeoutExpired:
-                process.terminate()
-                try:
-                    process.wait(timeout=3.0)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait()
         finally:
-            if isinstance(process, isolate.Session):
-                process.close()
-            elif process.stdout is not None:
-                process.stdout.close()
+            process.close()
 
 
 @adapter_registry.register("lerobot_bundle", extensions=(".lerobot-bundle",))

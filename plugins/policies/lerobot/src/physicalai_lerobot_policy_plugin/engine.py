@@ -35,6 +35,7 @@ from physicalai.engine import (
 
 from .environments import (
     LEROBOT_EXPORT_UPSTREAM_REF,
+    export_isolate_environment,
     export_worker_env,
     openvino_enablement_resource,
     training_worker_env,
@@ -408,7 +409,7 @@ class LeRobotEngine(TrainingEngine):
                     interpreter=interpreter,
                 )
 
-            worker_env_key = _EXPORT_ENV.key() if backend == "executorch_openvino" else None
+            worker_env_key = export_isolate_environment().key() if backend == "executorch_openvino" else None
             return package_lerobot_bundle(
                 staged_bundle_dir,
                 package_root,

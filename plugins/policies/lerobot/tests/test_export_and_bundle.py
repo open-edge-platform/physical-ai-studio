@@ -5,7 +5,9 @@
 
 from __future__ import annotations
 
+import builtins
 import json
+import os
 import subprocess
 import sys
 from importlib import resources
@@ -16,21 +18,26 @@ import numpy as np
 import openvino as ov
 import pytest
 from openvino import opset13 as opset
-from physicalai.engine import Engine, Run
+from physicalai import isolate
+from physicalai.engine import Engine, Run, to_isolate_environment
 from safetensors.numpy import save_file as save_safetensors
 
+from physicalai_lerobot_policy_plugin import bundle_runtime
 from physicalai_lerobot_policy_plugin import engine as engine_module
 from physicalai_lerobot_policy_plugin._worker import export as export_worker
 from physicalai_lerobot_policy_plugin.bundle_runtime import (
+    IsolatedBundleExecutor,
     LeRobotBundleAdapter,
     OpenVINOBundleExecutor,
     _ActionDecoder,
     _ActionTokensSpec,
     _BundleManifest,
+    _prepare_export_isolate_env,
     _read_package_metadata,
     _to_bundle_frame,
 )
 from physicalai_lerobot_policy_plugin.engine import LeRobotEngine, LeRobotExportOptions
+from physicalai_lerobot_policy_plugin.environments import export_isolate_environment, export_worker_env
 from physicalai_lerobot_policy_plugin.package import package_lerobot_bundle
 from physicalai_lerobot_policy_plugin.policy_support import SUPPORTED_POLICY_TYPES, require_exportable_policy
 
@@ -185,7 +192,7 @@ def test_export_routing_options_kwargs_and_errors(monkeypatch: pytest.MonkeyPatc
     )
     meta = _read_package_metadata(xvla_pkg / "xvla.lerobot-bundle")
     assert meta["policy"] == "xvla" and meta["export_backend"] == "executorch_openvino"
-    assert isinstance(meta.get("worker_env_key"), str)
+    assert meta["worker_env_key"] == export_isolate_environment().key()
 
     # Error edge cases
     with pytest.raises(ValueError, match="supports export backends"):
@@ -422,3 +429,113 @@ def test_worker_staging_device_forwarding_and_isolation_boundaries(
             )
             wres = subprocess.run([sys.executable, "-P", "-c", code], capture_output=True, text=True, check=False)
             assert wres.returncode == 0, wres.stderr
+
+
+def test_export_isolate_environment_matches_engine_and_checks_provenance(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Studio and Runtime-only installs share one isolate cache entry and enforce provenance."""
+    isolate_env = export_isolate_environment()
+    assert isolate_env == to_isolate_environment(export_worker_env(), "cpu")
+
+    # Mismatched bundle provenance key is rejected before preparing or importing physicalai.engine.
+    with pytest.raises(RuntimeError, match="does not match this plugin's export environment"):
+        _prepare_export_isolate_env("0" * 64)
+
+    # Runtime-only fallback (no physicalai.engine) uses isolate.prepare with uv resolution.
+    real_import = builtins.__import__
+
+    def block_engine_import(name: str, *args: Any, **kwargs: Any) -> Any:
+        if name == "physicalai.engine" or name.startswith("physicalai.engine."):
+            msg = "physicalai-train not installed"
+            raise ImportError(msg)
+        return real_import(name, *args, **kwargs)
+
+    prepared_calls: list[tuple[isolate.Environment, isolate.UvProvider]] = []
+    fake_prepared = isolate.PreparedEnvironment(
+        path=tmp_path / "env",
+        key=isolate_env.key(),
+        profile=isolate_env.profile,
+    )
+
+    def fake_isolate_prepare(env: isolate.Environment, *, provider: isolate.UvProvider) -> isolate.PreparedEnvironment:
+        prepared_calls.append((env, provider))
+        return fake_prepared
+
+    monkeypatch.setattr(builtins, "__import__", block_engine_import)
+    monkeypatch.setattr(isolate, "prepare", fake_isolate_prepare)
+    monkeypatch.setattr(bundle_runtime, "_installed_uv", lambda: "/venv/bin/uv")
+
+    assert _prepare_export_isolate_env(isolate_env.key()) is fake_prepared
+    assert prepared_calls == [(isolate_env, isolate.UvProvider(uv="/venv/bin/uv"))]
+
+
+def test_isolated_bundle_executor_launches_external_interpreter_through_isolate(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """User-managed interpreters launch through isolate.ExternalInterpreter and bare PATH lookup."""
+    worker = tmp_path / "fake_infer.py"
+    worker.write_text(
+        "\n".join(
+            [
+                "import json, sys",
+                "import numpy as np",
+                "out = sys.stdout.buffer",
+                "def send(header, payload=b''):",
+                "    out.write(json.dumps(header).encode() + b'\\n')",
+                "    if payload:",
+                "        out.write(payload)",
+                "    out.flush()",
+                "send({'type': 'ready', 'frame_shapes': {'observation.state': [2]}, 'frame_dtypes': {'observation.state': 'float32'}, 'action_dim': 2, 'chunk_length': 1, 'has_history': False, 'torch_loaded': False})",
+                "for raw in sys.stdin.buffer:",
+                "    req = json.loads(raw.decode())",
+                "    cmd = req['cmd']",
+                "    if cmd == 'close':",
+                "        send({'ok': True})",
+                "        break",
+                "    if cmd == 'reset':",
+                "        send({'ok': True})",
+                "    elif cmd == 'predict_chunk':",
+                "        spec = req['arrays'][0]",
+                "        arr = np.frombuffer(sys.stdin.buffer.read(spec['nbytes']), dtype=spec['dtype']).reshape(spec['shape'])",
+                "        res = np.ascontiguousarray((arr * 3.0)[None, :], dtype=np.float32)",
+                "        payload = res.tobytes()",
+                "        send({'ok': True, 'shape': list(res.shape), 'dtype': str(res.dtype), 'nbytes': len(payload)}, payload)",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(bundle_runtime, "infer_worker_resource", lambda: worker)
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    wrapper = bin_dir / "custom-bundle-python"
+    wrapper.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n', encoding="utf-8")
+    wrapper.chmod(0o755)
+    monkeypatch.setenv("PATH", os.pathsep.join([str(bin_dir), os.environ.get("PATH", "")]))
+
+    started_targets: list[object] = []
+    real_start = isolate.start
+
+    def track_start(target: object, **kwargs: Any) -> isolate.Session:
+        started_targets.append(target)
+        return real_start(target, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(isolate, "start", track_start)
+
+    bundle_dir = tmp_path / "bundle"
+    bundle_dir.mkdir()
+    executor = IsolatedBundleExecutor(bundle_dir, interpreter="custom-bundle-python")
+    try:
+        assert started_targets == [isolate.ExternalInterpreter(wrapper)]
+        assert executor.torch_loaded is False
+        chunk = executor.predict_chunk({"observation.state": np.array([1.0, -2.0], dtype=np.float32)})
+        np.testing.assert_allclose(chunk, np.array([[3.0, -6.0]], dtype=np.float32))
+        executor.reset()
+    finally:
+        executor.close()
+
+    with pytest.raises(FileNotFoundError, match="'missing-bundle-python' was not found on PATH"):
+        IsolatedBundleExecutor(bundle_dir, interpreter="missing-bundle-python")
