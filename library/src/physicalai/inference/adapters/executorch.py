@@ -13,14 +13,12 @@ import json
 import logging
 from typing import TYPE_CHECKING, Any
 
-import torch
+import numpy as np
 from physicalai.inference.adapters.base import RuntimeAdapter
 from physicalai.inference.adapters.registry import adapter_registry
 
 if TYPE_CHECKING:
     from pathlib import Path
-
-    import numpy as np
 
 logger = logging.getLogger(__name__)
 
@@ -31,9 +29,10 @@ class ExecuTorchAdapter(RuntimeAdapter):
 
     This adapter loads and runs models exported for ExecuTorch runtime using
     the `.pte` format. Input and output names are read from `manifest.json`
-    colocated with the model when available. Inference expects dictionary
-    inputs and converts them to the ordered tensor list required by
-    ExecuTorch's `method.execute(...)` API.
+    colocated with the model when available. Inference expects NumPy array
+    inputs, orders them, and normalizes their dtypes and memory layout for
+    ExecuTorch's `method.execute(...)` API. Requires ExecuTorch 1.6 or newer;
+    no PyTorch or ExecuTorch export helpers are used by this adapter.
 
     Examples:
         >>> adapter = ExecuTorchAdapter()
@@ -53,7 +52,7 @@ class ExecuTorchAdapter(RuntimeAdapter):
         self._method: Any = None
         self._input_names: list[str] = []
         self._output_names: list[str] = []
-        self._input_dtypes: list[torch.dtype | None] = []
+        self._input_dtypes: list[np.dtype[Any] | None] = []
 
     def load(self, model_path: Path) -> None:
         """Load .pte model and optional manifest.
@@ -102,72 +101,57 @@ class ExecuTorchAdapter(RuntimeAdapter):
                 self._input_names = []
                 self._output_names = []
 
-    def _read_input_dtypes(self) -> list[torch.dtype | None]:
+    def _read_input_dtypes(self) -> list[np.dtype[Any] | None]:
         """Read expected dtype per ``forward`` input.
 
         Returns:
             Expected dtype per input; ``None`` for non-tensor/unknown inputs. Empty if unavailable.
         """
-        # input_tensor_meta().dtype() returns an ExecuTorch ScalarType int code.
-        try:
-            from executorch.exir.tensor import ScalarType, enum_to_scalar_map  # noqa: PLC0415
-        except ImportError as exc:
-            logger.warning("Could not import ExecuTorch EXIR tensor metadata helpers: %s", exc)
-            return []
-
-        dtypes: list[torch.dtype | None] = []
+        dtypes: list[np.dtype[Any] | None] = []
         try:
             meta = self._method.metadata
-            num_inputs = meta.num_inputs() if callable(meta.num_inputs) else meta.num_inputs
+            num_inputs = meta.num_inputs
+            if callable(num_inputs):
+                num_inputs = num_inputs()
+            if not isinstance(num_inputs, int):
+                logger.warning("Could not read ExecuTorch input dtypes: input count must be an integer")
+                return []
             for i in range(num_inputs):
                 try:
-                    code = int(meta.input_tensor_meta(i).dtype())
-                    dtypes.append(enum_to_scalar_map.get(ScalarType(code)))
-                except (RuntimeError, IndexError, TypeError, ValueError):
+                    dtypes.append(np.dtype(meta.input_tensor_meta(i).dtype_name()))
+                except (RuntimeError, IndexError):
                     dtypes.append(None)  # non-tensor input
+                except (TypeError, ValueError) as exc:
+                    logger.warning("Could not read NumPy dtype for ExecuTorch input %d: %s", i, exc)
+                    dtypes.append(None)
         except (AttributeError, RuntimeError, TypeError) as exc:
             logger.warning("Could not read ExecuTorch input dtypes: %s", exc)
             return []
         return dtypes
 
-    def _cast_input_dtypes(self, ordered_inputs: list[Any]) -> list[Any]:
-        """Cast each tensor to its expected dtype (``set_inputs()`` needs an exact match).
+    def _cast_input_dtypes(self, ordered_inputs: list[np.ndarray]) -> list[np.ndarray]:
+        """Cast each array to its expected dtype (``set_inputs()`` needs an exact match).
 
         Returns:
-            Inputs with tensors cast to their expected dtypes.
+            Inputs with arrays cast to their expected dtypes.
         """
         if not self._input_dtypes:
             return ordered_inputs
 
-        cast_inputs: list[Any] = []
+        cast_inputs: list[np.ndarray] = []
         for i, value in enumerate(ordered_inputs):
             expected = self._input_dtypes[i] if i < len(self._input_dtypes) else None
-            if isinstance(value, torch.Tensor) and expected is not None and value.dtype != expected:
-                cast_inputs.append(value.to(expected))
+            if expected is not None and value.dtype != expected:
+                cast_inputs.append(value.astype(expected, copy=False))
             else:
                 cast_inputs.append(value)
         return cast_inputs
 
-    @staticmethod
-    def _convert_to_tensor(value: Any) -> torch.Tensor | None:  # noqa: ANN401
-        """Convert input to a contiguous tensor.
-
-        Returns:
-            Contiguous tensor, or ``None`` for strings/None (traced out at export).
-        """
-        if value is None:
-            return None
-        if isinstance(value, str):
-            return None  # strings are traced out at export
-        tensor = value if isinstance(value, torch.Tensor) else torch.from_numpy(value)
-        # ExecuTorch requires contiguous inputs.
-        return tensor.contiguous()
-
-    def predict(self, inputs: dict[str, Any]) -> dict[str, np.ndarray]:
+    def predict(self, inputs: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
         """Run inference.
 
         Args:
-            inputs: Mapping of input names to numpy arrays, strings, or None values.
+            inputs: Mapping of input names to numpy arrays.
 
         Returns:
             Mapping of output names to numpy arrays.
@@ -185,11 +169,13 @@ class ExecuTorchAdapter(RuntimeAdapter):
             if missing_inputs:
                 msg = f"Missing required inputs: {missing_inputs}. Expected: {self._input_names}"
                 raise ValueError(msg)
-            ordered_inputs = [self._convert_to_tensor(inputs[name]) for name in self._input_names]
+            ordered_inputs = [inputs[name] for name in self._input_names]
         else:
-            ordered_inputs = [self._convert_to_tensor(value) for value in inputs.values()]
+            ordered_inputs = list(inputs.values())
 
         ordered_inputs = self._cast_input_dtypes(ordered_inputs)
+        # ExecuTorch rejects non-dense slices and negative strides.
+        ordered_inputs = [value if value.flags.c_contiguous else value.copy(order="C") for value in ordered_inputs]
 
         outputs = self._method.execute(ordered_inputs)
 
@@ -201,11 +187,7 @@ class ExecuTorchAdapter(RuntimeAdapter):
         else:
             names = [f"output_{idx}" for idx in range(len(outputs))]
 
-        result: dict[str, np.ndarray] = {}
-        for name, output in zip(names, outputs, strict=True):
-            result[name] = output.numpy() if isinstance(output, torch.Tensor) else output
-
-        return result
+        return {name: np.asarray(output) for name, output in zip(names, outputs, strict=True)}
 
     @property
     def input_names(self) -> list[str]:

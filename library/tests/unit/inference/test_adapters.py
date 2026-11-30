@@ -11,6 +11,8 @@ Tests for the core ``onnx`` and ``openvino`` adapters live in
 """
 
 import json
+import subprocess
+import sys
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -241,6 +243,22 @@ class TestTorchAdapter:
 class TestExecuTorchAdapter:
     """Test ExecuTorch inference adapter."""
 
+    def test_import_without_torch(self) -> None:
+        """The adapter imports without Torch or ExecuTorch export helpers."""
+        subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                (
+                    "import sys; sys.modules['torch'] = None; sys.modules['executorch.exir'] = None; "
+                    "from physicalai.inference.adapters.executorch import ExecuTorchAdapter"
+                ),
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+
     @staticmethod
     def _build_executorch_mocks() -> tuple[MagicMock, MagicMock, MagicMock, MagicMock]:
         """Build the mock objects for executorch.runtime.
@@ -305,7 +323,7 @@ class TestExecuTorchAdapter:
         manifest_path.write_text('{"input_names": ["state"], "output_names": ["action"]}')
 
         mock_et_runtime, _, _, mock_method = self._build_executorch_mocks()
-        mock_method.execute.return_value = [torch.tensor([[1.0, 2.0]])]
+        mock_method.execute.return_value = [np.array([[1.0, 2.0]], dtype=np.float32)]
 
         with patch.dict("sys.modules", {"executorch": MagicMock(), "executorch.runtime": mock_et_runtime}):
             adapter = ExecuTorchAdapter()
@@ -326,7 +344,7 @@ class TestExecuTorchAdapter:
         """Test input order matches input_names, not dict insertion order."""
         adapter = ExecuTorchAdapter()
         mock_method = MagicMock()
-        mock_method.execute.return_value = [torch.tensor([[0.0]])]
+        mock_method.execute.return_value = [np.array([[0.0]], dtype=np.float32)]
 
         adapter._method = mock_method
         adapter._input_names = ["b_input", "a_input"]
@@ -337,30 +355,73 @@ class TestExecuTorchAdapter:
         # Verify execute was called with ordered inputs matching input_names order
         call_args = mock_method.execute.call_args[0][0]
         # First tensor should be b_input (2.0), second should be a_input (1.0)
-        np.testing.assert_array_almost_equal(call_args[0].numpy(), [[2.0]])
-        np.testing.assert_array_almost_equal(call_args[1].numpy(), [[1.0]])
+        assert all(isinstance(value, np.ndarray) for value in call_args)
+        np.testing.assert_array_almost_equal(call_args[0], [[2.0]])
+        np.testing.assert_array_almost_equal(call_args[1], [[1.0]])
 
-    def test_predict_converts_and_casts_inputs(self) -> None:
-        """Strings/None become None; tensors are made contiguous and cast to expected dtypes."""
+    def test_predict_casts_inputs(self) -> None:
+        """NumPy inputs are cast to the model's expected dtypes."""
         adapter = ExecuTorchAdapter()
         adapter._method = MagicMock()
-        adapter._method.execute.return_value = [torch.tensor([0.0])]
-        adapter._input_names = ["state", "task", "mask", "ids"]
-        adapter._input_dtypes = [torch.float32, None, None, torch.int64]
+        adapter._method.execute.return_value = [np.array([0.0], dtype=np.float32)]
+        adapter._input_names = ["state", "ids"]
+        adapter._input_dtypes = [np.dtype("float32"), np.dtype("int64")]
 
         adapter.predict({
-            "state": np.arange(6, dtype=np.float64).reshape(2, 3).T,  # non-contiguous float64
-            "task": "pick",
-            "mask": None,
+            "state": np.arange(6, dtype=np.float64).reshape(2, 3),
             "ids": np.array([1, 2], dtype=np.int32),
         })
 
-        state, task, mask, ids = adapter._method.execute.call_args[0][0]
-        assert state.dtype == torch.float32
-        assert state.is_contiguous()
-        assert task is None
-        assert mask is None
-        assert ids.dtype == torch.int64
+        state, ids = adapter._method.execute.call_args[0][0]
+        assert state.dtype == np.float32
+        np.testing.assert_array_equal(state, np.arange(6, dtype=np.float32).reshape(2, 3))
+        assert ids.dtype == np.int64
+        np.testing.assert_array_equal(ids, [1, 2])
+
+    @pytest.mark.parametrize("stride", [1, 2, -1])
+    def test_predict_normalizes_input_layout(self, stride: int) -> None:
+        """Unsupported slices become contiguous without copying already contiguous inputs."""
+        state = np.arange(12, dtype=np.float32)[::stride]
+        adapter = ExecuTorchAdapter()
+        adapter._method = MagicMock()
+        adapter._method.execute.return_value = [np.zeros(1, dtype=np.float32)]
+        adapter._input_dtypes = [np.dtype("float32")]
+
+        adapter.predict({"state": state})
+
+        value = adapter._method.execute.call_args[0][0][0]
+        assert value.flags.c_contiguous
+        np.testing.assert_array_equal(value, state)
+        if stride == 1:
+            assert value is state
+
+    def test_predict_preserves_scalar_shape(self) -> None:
+        """Contiguous conversion must not add dimensions to scalar tensor inputs."""
+        adapter = ExecuTorchAdapter()
+        adapter._method = MagicMock()
+        adapter._method.execute.return_value = np.array(2.0, dtype=np.float32)
+        adapter._input_dtypes = [np.dtype("float32")]
+
+        outputs = adapter.predict({"scale": np.array(1.0, dtype=np.float64)})
+
+        value = adapter._method.execute.call_args[0][0][0]
+        assert isinstance(value, np.ndarray)
+        assert value.shape == ()
+        assert value.dtype == np.float32
+        assert outputs["output_0"].shape == ()
+
+    def test_predict_converts_buffer_outputs(self) -> None:
+        """Lightweight runtime tensor buffers must be returned as NumPy arrays."""
+        expected = np.array([[1.0, 2.0]], dtype=np.float32)
+        adapter = ExecuTorchAdapter()
+        adapter._method = MagicMock()
+        adapter._method.execute.return_value = [memoryview(expected)]
+        adapter._output_names = ["action"]
+
+        outputs = adapter.predict({"state": np.zeros((1, 2), dtype=np.float32)})
+
+        assert isinstance(outputs["action"], np.ndarray)
+        np.testing.assert_array_equal(outputs["action"], expected)
 
     def test_input_output_names(self) -> None:
         """Test properties return correct values."""
@@ -371,49 +432,25 @@ class TestExecuTorchAdapter:
         assert adapter.input_names == ["x"]
         assert adapter.output_names == ["y"]
 
-    @staticmethod
-    def _exir_tensor_modules() -> dict[str, MagicMock]:
-        """Fake ``executorch.exir.tensor`` with a minimal ScalarType enum."""
-        from enum import IntEnum
-
-        class FakeScalarType(IntEnum):
-            LONG = 4
-            FLOAT = 6
-
-        tensor_mod = MagicMock(
-            ScalarType=FakeScalarType,
-            enum_to_scalar_map={FakeScalarType.LONG: torch.int64, FakeScalarType.FLOAT: torch.float32},
-        )
-        return {"executorch": MagicMock(), "executorch.exir": MagicMock(), "executorch.exir.tensor": tensor_mod}
-
     def test_read_input_dtypes(self) -> None:
-        """Known codes map to torch dtypes; non-tensor or unknown inputs map to None."""
+        """Runtime dtype names map to NumPy without importing EXIR or Torch."""
 
         def input_tensor_meta(i: int) -> MagicMock:
             if i == 2:
                 raise RuntimeError("non-tensor input")
-            return MagicMock(dtype=MagicMock(return_value=[6, 4, None, 99][i]))
+            return MagicMock(dtype_name=MagicMock(return_value=["float32", "int64", None, "unknown"][i]))
 
         adapter = ExecuTorchAdapter()
         adapter._method = MagicMock()
         adapter._method.metadata.num_inputs.return_value = 4
         adapter._method.metadata.input_tensor_meta.side_effect = input_tensor_meta
 
-        with patch.dict("sys.modules", self._exir_tensor_modules()):
-            assert adapter._read_input_dtypes() == [torch.float32, torch.int64, None, None]
-
-    def test_read_input_dtypes_without_exir_returns_empty(self) -> None:
-        """Missing ExecuTorch EXIR helpers disable dtype casting."""
-        adapter = ExecuTorchAdapter()
-        adapter._method = MagicMock()
-
-        with patch.dict("sys.modules", {"executorch.exir.tensor": None}):
-            assert adapter._read_input_dtypes() == []
+        with patch.dict("sys.modules", {"executorch.exir": None, "executorch.exir.tensor": None}):
+            assert adapter._read_input_dtypes() == [np.dtype("float32"), np.dtype("int64"), None, None]
 
     def test_read_input_dtypes_without_metadata_returns_empty(self) -> None:
         """Methods without readable metadata disable dtype casting."""
         adapter = ExecuTorchAdapter()
         adapter._method = object()  # no ``metadata`` attribute
 
-        with patch.dict("sys.modules", self._exir_tensor_modules()):
-            assert adapter._read_input_dtypes() == []
+        assert adapter._read_input_dtypes() == []
