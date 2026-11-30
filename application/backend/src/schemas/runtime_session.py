@@ -41,6 +41,15 @@ class TeleopControlConfig(BaseModel):
     )
 
 
+DEFAULT_RTC_HORIZON = 25
+"""The RTC horizon of the reBot trials: guide 25 of a 50-action chunk."""
+
+
+def rtc_horizon(chunk_size: int, requested: int | None) -> int:
+    """The horizon an RTC run guides: ``requested``, or 25 capped at half of ``chunk_size`` when none is given."""
+    return requested or min(DEFAULT_RTC_HORIZON, chunk_size // 2)
+
+
 class ExecutionConfig(BaseModel):
     """How a model's action chunks are requested, as ``physicalai.runtime`` runs them."""
 

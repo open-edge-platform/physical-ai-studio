@@ -17,6 +17,7 @@ from physicalai.runtime.events import TickEvent
 
 from runtime_session.controls.base import Control
 from runtime_session.store import ACTION, STATE
+from schemas.runtime_session import rtc_horizon as rtc_execution_horizon
 from workers.model_worker import RTC_INPUTS
 
 if TYPE_CHECKING:
@@ -126,9 +127,6 @@ class ModelControl(Control):
         self.step += 1
 
 
-_DEFAULT_HORIZON = 25
-
-
 class _RTCQueue(RTCActionQueue):
     """``RTCActionQueue`` that remembers how many actions of its last chunk it dropped on the merge.
 
@@ -202,7 +200,7 @@ def check_execution(model: ProcessModel, config: ModelControlConfig) -> None:
 def rtc_horizon(model: ProcessModel, config: ModelControlConfig) -> int:
     """The RTC horizon ``config`` asks for, or 25 (the reBot trials'), capped at half the export's chunk."""
     chunk_size = cast("tuple[int, int]", model.inputs.rtc_chunk)[0]
-    return config.execution.execution_horizon or min(_DEFAULT_HORIZON, chunk_size // 2)
+    return rtc_execution_horizon(chunk_size, config.execution.execution_horizon)
 
 
 def _execution(model: ProcessModel, config: ModelControlConfig) -> tuple[Execution, ActionQueue]:
