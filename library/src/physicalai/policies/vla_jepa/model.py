@@ -341,7 +341,7 @@ class VLAJEPAModel(PeftModelMixin, Model):
         reference = batch["action"]
         prediction = self.predict_action_chunk(batch, noise=torch.zeros_like(reference))
         mse = reduce_losses((prediction - reference.to(prediction)).square(), in_episode_bound(batch))
-        return mse, {"loss": mse.detach(), "action_mse": mse.detach()}
+        return mse, {"loss": mse.detach(), "action_mse": mse.detach(), "action_pred": prediction}
 
     @property
     def action_delta_indices(self) -> list[int]:

@@ -470,10 +470,14 @@ class VLAJEPA(PeftPolicyMixin, ExportablePolicyMixin, Policy):
         Raises:
             RuntimeError: If the policy has not been initialized.
         """
-        if self.model is None:
+        if not isinstance(self.model, VLAJEPAModel) or self._postprocessor is None:
             msg = "VLA-JEPA is not initialized."
             raise RuntimeError(msg)
-        return self.model.compute_val_loss(self._prepare_batch(batch))
+        loss, metrics = self.model.compute_val_loss(self._prepare_batch(batch))
+        action_pred = metrics["action_pred"]
+        if isinstance(action_pred, Tensor):
+            metrics["action_pred"] = self._postprocessor(action_pred)
+        return loss, metrics
 
     def configure_optimizers(self) -> OptimizerLRScheduler:
         """Return separate backbone/head optimizer groups and a shared cosine schedule.

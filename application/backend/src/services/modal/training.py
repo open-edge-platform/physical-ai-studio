@@ -49,6 +49,7 @@ def modal_policy_catalog() -> PolicyCatalog:
             "pi05": ["torch", "openvino"],
             "rldx1": ["torch", "onnx", "openvino"],
             "smolvla": ["torch", "openvino"],
+            "vla_jepa": ["torch", "openvino"],
             "xr0": ["torch", "openvino"],
         }
     )

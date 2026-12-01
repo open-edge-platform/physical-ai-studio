@@ -127,6 +127,7 @@ async def test_catalog_preparation_and_factory(connection, monkeypatch):
         "pi05",
         "rldx1",
         "smolvla",
+        "vla_jepa",
         "xr0",
     }
     payload = RemoteTrainJobPayload(

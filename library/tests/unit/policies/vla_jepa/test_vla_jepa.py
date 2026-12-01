@@ -71,8 +71,10 @@ def test_native_loss_backward_and_denoising(tiny_config: VLAJEPAConfig, observat
     actions = policy.predict_action_chunk(observation)
     assert actions.shape == (2, 3, 3)
     assert torch.isfinite(actions).all()
-    validation, _ = policy.compute_val_loss(observation)
+    validation, val_metrics = policy.compute_val_loss(observation)
     assert torch.isfinite(validation)
+    assert isinstance(val_metrics["action_pred"], torch.Tensor)
+    assert val_metrics["action_pred"].shape == (2, 3, 3)
 
 
 def test_padding_does_not_supervise(tiny_config: VLAJEPAConfig) -> None:
