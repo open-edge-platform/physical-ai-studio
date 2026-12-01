@@ -349,6 +349,8 @@ async def test_manual_episode_commands_are_refused_while_it_runs(sim_session, ri
     session, dataset = await _ready(sim_session, rig)
     await _start(session, dataset)
     await _until(lambda: _phase(session) == "recording")
+    # The dataset worker's recording status is delivered separately from the autopilot phase.
+    await _until(lambda: session.state().dataset.is_recording)
 
     for command in ("start_episode", "save_episode", "discard_episode"):
         ack = await _request(

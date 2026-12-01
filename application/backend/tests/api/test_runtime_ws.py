@@ -187,10 +187,11 @@ def test_load_stream_and_unload(client: TestClient, registry) -> None:
             message = websocket.receive()
             if message.get("bytes"):
                 observation, frames = _parse_observation(message["bytes"])
-                if frames:
+                # Camera and robot workers publish independently during startup.
+                if frames and observation["action"] is not None:
                     break
         else:
-            raise AssertionError("no observation with a camera frame")
+            raise AssertionError("no observation with a camera frame and a robot action")
         assert observation["state"] == {"shoulder_pan.pos": 1.0, "gripper.pos": 2.0}
         assert observation["action"] == {"shoulder_pan.pos": 1.0, "gripper.pos": 2.0}
         assert set(frames) == {"cam 0"}
