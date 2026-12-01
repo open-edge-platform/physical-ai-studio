@@ -83,10 +83,9 @@ async def deploy_provider(
     return await _PROVIDER_DEPLOYERS[deployment.type](deployment, remote_trainer_service)
 
 
-@router.post("/providers/modal/deploy", status_code=status.HTTP_202_ACCEPTED, deprecated=True)
-async def deploy_modal_trainer(
+async def _deploy_modal_trainer(
     deployment: ModalDeploymentRequest,
-    remote_trainer_service: Annotated[RemoteTrainerService, Depends(get_remote_trainer_service)],
+    remote_trainer_service: RemoteTrainerService,
 ) -> RemoteTrainer:
     """Create a unique trainer and deploy in the background; poll its health for progress."""
     require_modal_loopback()
@@ -98,7 +97,7 @@ async def deploy_modal_trainer(
     return trainer
 
 
-_PROVIDER_DEPLOYERS = {"modal": deploy_modal_trainer}
+_PROVIDER_DEPLOYERS = {"modal": _deploy_modal_trainer}
 
 
 @router.get("")

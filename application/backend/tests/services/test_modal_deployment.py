@@ -14,11 +14,12 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from api.dependencies import get_remote_trainer_service
-from api.remote_trainers import deploy_modal_trainer, router
+from api.remote_trainers import deploy_provider, router
 from exceptions import InvalidResourceError, ResourceInUseError
 from schemas.remote_trainer import (
     ModalConnection,
     ModalDeploymentRequest,
+    ModalProviderDeployment,
     RemoteTrainer,
     RemoteTrainerCreate,
     RemoteTrainerUpdate,
@@ -223,7 +224,7 @@ async def test_network_exposed_backend_blocks_modal_mutations(monkeypatch):
     monkeypatch.setattr("api.remote_trainers.start_modal_deployment", launch)
 
     with pytest.raises(InvalidResourceError, match="loopback"):
-        await deploy_modal_trainer(ModalDeploymentRequest(name="Modal", confirm_deployment=True), service)
+        await deploy_provider(ModalProviderDeployment(type="modal", name="Modal", confirm_deployment=True), service)
     with pytest.raises(InvalidResourceError, match="loopback"):
         await service.create_remote_trainer(RemoteTrainerCreate(name="Modal", connection=trainer.connection))
     with pytest.raises(InvalidResourceError, match="loopback"):
@@ -247,9 +248,9 @@ def test_api_saves_unique_connection_then_starts_background_deployment(monkeypat
     launch = MagicMock()
     monkeypatch.setattr("api.remote_trainers.start_modal_deployment", launch)
     client = TestClient(app)
-    payload = {"name": "New Modal", "confirm_deployment": True}
-    response = client.post("/api/remote-trainers/providers/modal/deploy", json=payload)
-    second = client.post("/api/remote-trainers/providers/deploy", json={**payload, "type": "modal"})
+    payload = {"name": "New Modal", "type": "modal", "confirm_deployment": True}
+    response = client.post("/api/remote-trainers/providers/deploy", json=payload)
+    second = client.post("/api/remote-trainers/providers/deploy", json=payload)
     assert response.status_code == 202
     connection = response.json()["connection"]
     assert connection["connection_mode"] == "modal" and connection["function_name"] == "train"

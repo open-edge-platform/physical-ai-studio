@@ -83,12 +83,6 @@ async def get_supported_backends_per_policy(
     return policy_catalog(_available_policy_classes()).backends
 
 
-@router.get("/{policy}/huggingface-access", deprecated=True)
-async def check_huggingface_access(policy: str) -> HuggingFaceAccessResponse:
-    """Check Hub access with Studio credentials for legacy clients."""
-    return await check_training_backend_huggingface_access(policy, "local")
-
-
 @router.get("/{policy}/training-backend/{backend}/huggingface-access")
 async def check_training_backend_huggingface_access(policy: str, backend: TrainingBackend) -> HuggingFaceAccessResponse:
     """Check Hub access with Studio credentials, accounting for the backend's fallback."""
