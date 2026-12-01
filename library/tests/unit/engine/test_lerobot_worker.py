@@ -156,12 +156,12 @@ def test_native_worker_waits_for_the_host_to_accept_its_handshake(
 @pytest.mark.parametrize(
     ("variable", "value", "error"),
     [
-        ("FAKE_POLICY_TYPE", "groot", "LeRobot policy 'groot' is not supported"),
+        ("FAKE_POLICY_TYPE", "../escape", "must match"),
         ("FAKE_REWARD_MODEL_TYPE", "reward_classifier", "LeRobot reward model 'reward_classifier' is not supported"),
     ],
-    ids=["policy", "reward-model"],
+    ids=["invalid-policy", "reward-model"],
 )
-def test_native_worker_rejects_an_unsupported_resolved_model_before_training(
+def test_native_worker_rejects_an_invalid_or_reward_model_before_training(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     variable: str,
@@ -169,10 +169,6 @@ def test_native_worker_rejects_an_unsupported_resolved_model_before_training(
     error: str,
 ) -> None:
     """The worker re-checks what LeRobot will train after config validation."""
-    from physicalai_lerobot_policy_plugin import policy_support
-    from physicalai_lerobot_policy_plugin._worker import train as _worker
-
-    assert _worker._SUPPORTED_POLICY_TYPES == policy_support.SUPPORTED_POLICY_TYPES
     env, output_dir = _fake_lerobot_worker(monkeypatch, tmp_path)
     monkeypatch.setenv(variable, value)
 
@@ -186,10 +182,11 @@ def test_native_worker_rejects_an_unsupported_resolved_model_before_training(
     ("variable", "value", "exit_code"),
     [
         (None, None, 0),
-        ("FAKE_POLICY_TYPE", "groot", 1),
+        ("FAKE_POLICY_TYPE", "groot", 0),
+        ("FAKE_POLICY_TYPE", "../escape", 1),
         ("FAKE_REWARD_MODEL_TYPE", "reward_classifier", 1),
     ],
-    ids=["supported", "policy", "reward-model"],
+    ids=["supported", "groot-policy", "invalid-policy", "reward-model"],
 )
 def test_lerobot_cli_checks_what_native_lerobot_resolves(
     monkeypatch: pytest.MonkeyPatch,

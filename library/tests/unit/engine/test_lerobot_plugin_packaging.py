@@ -69,36 +69,25 @@ def test_worker_project_has_only_locked_framework_dependencies() -> None:
     assert "https://download.pytorch.org/whl/xpu" in lock_text
 
 
-@pytest.mark.parametrize(
-    ("family", "marker_package"),
-    [("smolvla", "num2words"), ("pi", "scipy"), ("molmoact2", "peft")],
-)
-def test_each_policy_family_installs_its_own_extra_of_the_shared_worker_project(family: str, marker_package: str) -> None:
-    """Each family gets its own environment from the one locked project, through its extra."""
-    env = LeRobotEngine.environment_for_policy({"smolvla": "smolvla", "pi": "pi05", "molmoact2": "molmoact2"}[family])
+def test_unified_worker_project_locks_all_policy_family_dependencies() -> None:
+    """LeRobot 0.7 shares one non-conflicting dependency pin set across policy families."""
+    env = LeRobotEngine.environment_for_policy("pi05")
     project = resources.files("physicalai_lerobot_policy_plugin") / "envs" / "default"
-    pyproject = tomllib.loads((project / "pyproject.toml").read_text(encoding="utf-8"))
     lock_packages = {package["name"] for package in tomllib.loads((project / "uv.lock").read_text(encoding="utf-8"))["package"]}
-    families = {"smolvla", "pi", "molmoact2"}
 
-    assert env.name == family
-    assert env.extras_for("cuda") == ("cu132", family)
-    assert env.extras_for("cpu") == ("cpu", family)
-    assert LeRobotEngine.env.extras_for("cuda") == ("cu132",)
-    assert env.key() != LeRobotEngine.env.key()
+    assert env == LeRobotEngine.env
+    assert env.name == "default"
+    assert env.extras_for("cuda") == ("cu132",)
+    assert env.extras_for("cpu") == ("cpu",)
     assert locked_version(env) in supported_versions(env)
-    assert pyproject["project"]["optional-dependencies"][family] == [f"lerobot[{family}]>=0.7,<0.8"]
-    assert [{"extra": name} for name in sorted(families)] in [
-        sorted(group, key=lambda item: item["extra"]) for group in pyproject["tool"]["uv"]["conflicts"]
-    ]
-    assert marker_package in lock_packages
+    assert {"num2words", "scipy", "peft", "timm", "qwen-vl-utils", "dm-tree"} <= lock_packages
 
 
 def test_bundled_worker_projects_declare_default_and_export_locks() -> None:
     plugin = resources.files("physicalai_lerobot_policy_plugin")
     assert (plugin / "envs" / "default" / "uv.lock").is_file()
     assert (plugin / "envs" / "export" / "uv.lock").is_file()
-    assert {env.name for env in LeRobotEngine.environments()} == {"default", "smolvla", "pi", "molmoact2", "export"}
+    assert {env.name for env in LeRobotEngine.environments()} == {"default", "export"}
 
 
 def test_runtime_registration_import_does_not_load_the_training_engine() -> None:

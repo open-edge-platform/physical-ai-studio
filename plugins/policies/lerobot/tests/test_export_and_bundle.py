@@ -39,7 +39,7 @@ from physicalai_lerobot_policy_plugin.bundle_runtime import (
 from physicalai_lerobot_policy_plugin.engine import LeRobotEngine, LeRobotExportOptions
 from physicalai_lerobot_policy_plugin.environments import export_isolate_environment, export_worker_env
 from physicalai_lerobot_policy_plugin.package import package_lerobot_bundle
-from physicalai_lerobot_policy_plugin.policy_support import SUPPORTED_POLICY_TYPES, require_exportable_policy
+from physicalai_lerobot_policy_plugin.policy_support import require_exportable_policy
 
 
 def _write_ov_bundle(
@@ -143,7 +143,9 @@ def test_enablements_and_policy_name_validation(caplog: pytest.LogCaptureFixture
     assert {e.name for e in LeRobotEngine.enablements} == {"openvino", "executorch-openvino"}
     assert LeRobotEngine.environment("openvino").name == "export"
     assert LeRobotEngine.environment("executorch-openvino").name == "export"
-    for policy in SUPPORTED_POLICY_TYPES:
+    policies = LeRobotEngine.policies()
+    assert {"act", "diffusion", "pi05", "smolvla", "groot", "xvla"} <= set(policies)
+    for policy in ("act", "diffusion", "pi05", "smolvla", "groot", "xvla"):
         caps = LeRobotEngine.capabilities(policy)
         assert set(caps.export_formats) == {"native", "openvino", "executorch_openvino"}
         assert set(caps.enablements) == {"openvino", "executorch-openvino"}

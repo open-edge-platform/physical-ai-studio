@@ -219,14 +219,23 @@ def test_export_rejects_unsafe_policy_directory_component(tmp_path: Path) -> Non
     ("step_overrides", "error"),
     [
         ({"registry_name": "smolvla_new_line_processor"}, None),
-        ({"registry_name": "action_tokenizer_processor"}, "disallowed processor step"),
+        ({"registry_name": "action_tokenizer_processor"}, None),
+        ({"registry_name": "../bad step"}, "invalid processor step name"),
         (
             {"registry_name": None, "class": "lerobot.processor.tokenizer_processor.ActionTokenizerProcessorStep"},
-            "disallowed processor class",
+            None,
         ),
         (
             {"registry_name": None, "class": "lerobot.processor.normalize_processor.NormalizerProcessorStep"},
             None,
+        ),
+        (
+            {"registry_name": None, "class": "os.system"},
+            "disallowed processor class",
+        ),
+        (
+            {"registry_name": None, "class": "subprocess.Popen"},
+            "disallowed processor class",
         ),
         ({"registry_name": "normalizer_processor", "class": "lerobot.processor.X"}, "not both"),
         ({"state_file": "../outside.safetensors"}, "invalid state file"),
@@ -268,19 +277,28 @@ def test_processor_validation_rejects_symlinks(tmp_path: Path) -> None:
         validate_processor_configs(model_dir)
 
 
-def test_export_rejects_an_incomplete_or_unsupported_checkpoint(tmp_path: Path) -> None:
+def test_export_rejects_an_incomplete_or_invalid_checkpoint(tmp_path: Path) -> None:
     incomplete = tmp_path / "incomplete" / "pretrained_model"
     _write_native_checkpoint(incomplete)
     (incomplete / "policy_postprocessor.json").unlink()
     with pytest.raises(FileNotFoundError, match="missing policy_postprocessor.json"):
         LeRobotEngine.export(incomplete, output_path=tmp_path / "export-incomplete")
 
-    unsupported = tmp_path / "unsupported" / "pretrained_model"
-    _write_native_checkpoint(unsupported)
+    # Any valid LeRobot policy (including pi0_fast, groot, etc.) packages cleanly.
+    pi0_fast = tmp_path / "pi0_fast" / "pretrained_model"
+    _write_native_checkpoint(pi0_fast)
     for name in ("config.json", "train_config.json"):
-        path = unsupported / name
+        path = pi0_fast / name
         path.write_text(path.read_text(encoding="utf-8").replace('"act"', '"pi0_fast"'), encoding="utf-8")
-    with pytest.raises(ValueError, match="LeRobot policy 'pi0_fast' is not supported"):
-        LeRobotEngine.export(unsupported, output_path=tmp_path / "export-unsupported")
+    exported = LeRobotEngine.export(pi0_fast, output_path=tmp_path / "export-pi0-fast")
+    assert (exported / "pi0_fast.lerobot" / "pretrained_model" / "config.json").is_file()
+
+    invalid = tmp_path / "invalid" / "pretrained_model"
+    _write_native_checkpoint(invalid)
+    for name in ("config.json", "train_config.json"):
+        path = invalid / name
+        path.write_text(path.read_text(encoding="utf-8").replace('"act"', '"../escape"'), encoding="utf-8")
+    with pytest.raises(ValueError, match="must match"):
+        LeRobotEngine.export(invalid, output_path=tmp_path / "export-invalid")
     assert not (tmp_path / "export-incomplete").exists()
-    assert not (tmp_path / "export-unsupported").exists()
+    assert not (tmp_path / "export-invalid").exists()

@@ -70,19 +70,18 @@ def export_isolate_environment() -> isolate.Environment:
     )
 
 
-def training_worker_env(name: str = "default") -> WorkerEnv:
-    """Declare a stock LeRobot training ``WorkerEnv`` from ``envs/default/``."""
+def training_worker_env() -> WorkerEnv:
+    """Declare the unified stock LeRobot training ``WorkerEnv`` from ``envs/default/``."""
     from physicalai.engine import WorkerEnv
 
-    family = () if name == "default" else (name,)
     return WorkerEnv(
         framework="lerobot",
         project=isolate.BundledProject(default_project_resource()),
         worker=train_worker_resource(),
         distribution=PLUGIN_DISTRIBUTION,
         package="lerobot",
-        name=name,
-        extras={accelerator: (extra, *family) for accelerator, extra in _TRAINING_ACCELERATOR_EXTRAS.items()},
+        name="default",
+        extras={accelerator: (extra,) for accelerator, extra in _TRAINING_ACCELERATOR_EXTRAS.items()},
     )
 
 
