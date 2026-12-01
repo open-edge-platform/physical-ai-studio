@@ -36,9 +36,6 @@ _DDP_POLL_S = 0.5
 _DDP_TERMINATE_GRACE_S = 30.0
 """How long a canceled multi-device job gets to exit after SIGTERM before SIGKILL."""
 
-_DDP_PGID_FILE = "pgid"
-"""File in a multi-device job's directory holding the id of its ``torchrun`` process group."""
-
 
 def _job_device(request: SubmitJobRequest | None) -> tuple[str, int] | None:
     """Return the single GPU a job trains on, or None when it may use (or uses) every device."""
@@ -47,59 +44,65 @@ def _job_device(request: SubmitJobRequest | None) -> tuple[str, int] | None:
     return request.spec.device_type, request.spec.device_index or 0
 
 
-def _process_group_alive(pgid: int) -> bool:
-    """Return whether any process is still in process group ``pgid``."""
-    try:
-        os.killpg(pgid, 0)
-    except ProcessLookupError:
-        return False
-    return True
+def _job_processes(job_id: str) -> dict[int, int]:
+    """Return ``{pid: process group id}`` for every live process of multi-device job ``job_id``.
 
-
-async def _terminate_process_group(process: asyncio.subprocess.Process, grace_s: float) -> None:
-    """Stop a process started with ``start_new_session=True`` and everything it spawned.
-
-    The group gets SIGTERM, then SIGKILL for whatever is left after ``grace_s``.
-    The leader exiting is not enough: a rank or dataloader worker that ignores
-    SIGTERM would keep its GPU after the job's reservation is released.
+    ``torchrun`` starts each rank in a session of its own, so a job spans one
+    process group per rank besides ``torchrun``'s. What they all share, forked
+    dataloader workers included, is the ``trainer.ddp_entry --job-id`` command
+    line, and the job id is a UUID no other process carries.
     """
-    try:
+    marker, job = b"trainer.ddp_entry", job_id.encode()
+    found: dict[int, int] = {}
+    for proc in Path("/proc").glob("[0-9]*"):
+        try:
+            argv = (proc / "cmdline").read_bytes().split(b"\0")
+            if marker not in argv or job not in argv:
+                continue
+            stat = (proc / "stat").read_text(encoding="utf-8")
+            found[int(proc.name)] = int(stat.rsplit(")", 1)[1].split()[2])
+        except (OSError, IndexError, ValueError):
+            continue
+    found.pop(os.getpid(), None)
+    return found
+
+
+def _kill_job(job_id: str) -> bool:
+    """SIGKILL every process of multi-device job ``job_id``; return whether there were any.
+
+    Groups led by one of the job's processes are killed whole, so a rank's
+    children go with it even when their command line differs.
+    """
+    processes = _job_processes(job_id)
+    for pgid in set(processes.values()) & processes.keys():
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(pgid, signal.SIGKILL)
+    for pid in processes:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.kill(pid, signal.SIGKILL)
+    return bool(processes)
+
+
+async def _terminate_job(process: asyncio.subprocess.Process, job_id: str, grace_s: float) -> None:
+    """Stop multi-device job ``job_id``: ``torchrun``, every rank, and their dataloader workers.
+
+    ``torchrun`` gets SIGTERM and passes it on to each rank's session; whatever
+    is left of the job after ``grace_s`` gets SIGKILL. ``torchrun`` exiting is
+    not enough: a rank it failed to stop, or that outlived it, would keep its
+    GPU after the job's reservation is released.
+    """
+    with contextlib.suppress(ProcessLookupError):
         os.killpg(process.pid, signal.SIGTERM)
-    except ProcessLookupError:
-        return
     loop = asyncio.get_running_loop()
     deadline = loop.time() + grace_s
     with contextlib.suppress(TimeoutError):
         await asyncio.wait_for(process.wait(), grace_s)
-    # Nothing signals when the last member of a process group exits, so poll.
-    while _process_group_alive(process.pid) and loop.time() < deadline:  # noqa: ASYNC110
+    # Nothing signals when the last rank exits, so poll.
+    while _job_processes(job_id) and loop.time() < deadline:  # noqa: ASYNC110
         await asyncio.sleep(_DDP_POLL_S)
-    if _process_group_alive(process.pid):
-        logger.warning("Multi-device job did not exit within {}s of SIGTERM; killing it", grace_s)
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(process.pid, signal.SIGKILL)
+    if _kill_job(job_id):
+        logger.warning("Multi-device job {} did not exit within {}s of SIGTERM; killed it", job_id, grace_s)
     await process.wait()
-
-
-def _process_group_runs_job(pgid: int, job_id: str) -> bool:
-    """Return whether process group ``pgid`` still holds a process of multi-device job ``job_id``.
-
-    Guards :meth:`QueueManager._reap_orphaned_ddp_jobs` against a recorded
-    group id that, after a container restart, now belongs to something else.
-    """
-    if pgid in {os.getpgrp(), os.getpid()}:
-        return False
-    for proc in Path("/proc").glob("[0-9]*"):
-        try:
-            stat = (proc / "stat").read_text(encoding="utf-8")
-            if int(stat.rsplit(")", 1)[1].split()[2]) != pgid:
-                continue
-            argv = (proc / "cmdline").read_bytes().split(b"\0")
-        except (OSError, IndexError, ValueError):
-            continue
-        if b"trainer.ddp_entry" in argv and job_id.encode() in argv:
-            return True
-    return False
 
 
 def _train_in_process(job_id: str, request: SubmitJobRequest, updates: Any, stop: Any) -> None:
@@ -168,14 +171,8 @@ class QueueManager:
             if not job_dir.is_dir():
                 continue
             job_id = job_dir.name
-            try:
-                pgid = int((job_dir / _DDP_PGID_FILE).read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                pgid = None
-            if pgid is not None and _process_group_runs_job(pgid, job_id):
-                logger.warning("Killing multi-device job {} left running by a previous trainer process", job_id)
-                with contextlib.suppress(ProcessLookupError, PermissionError):
-                    os.killpg(pgid, signal.SIGKILL)
+            if _kill_job(job_id):
+                logger.warning("Killed multi-device job {} left running by a previous trainer process", job_id)
             shutil.rmtree(job_dir, ignore_errors=True)
             self._runner.cleanup_uploaded_dataset(job_id)
             self._runner.cleanup_job_outputs(job_id)
@@ -330,7 +327,7 @@ class QueueManager:
         in an ``mp`` child. The request goes to the job's DDP directory without
         its HF token, which travels in the child's environment instead. Every
         rank may record a failure; the first one is the job's failure message.
-        Cancellation stops the whole process group.
+        Cancellation stops torchrun and every rank.
 
         Raises:
             JobCanceledError: If cancellation was requested.
@@ -372,13 +369,11 @@ class QueueManager:
             command = ddp_entry.build_command(job_id, request_path, events_path, nproc=nproc)
             logger.info("Starting multi-device job on {} CUDA devices", nproc)
             process = await asyncio.create_subprocess_exec(*command, env=env, start_new_session=True)
-            # Lets a restarted trainer stop this group if this process dies first.
-            (job_dir / _DDP_PGID_FILE).write_text(str(process.pid), encoding="utf-8")
             events = ddp_entry.EventReader(events_path)
 
             while process.returncode is None:
                 if should_stop():
-                    await _terminate_process_group(process, _DDP_TERMINATE_GRACE_S)
+                    await _terminate_job(process, job_id, _DDP_TERMINATE_GRACE_S)
                     raise JobCanceledError("Training canceled")
                 with contextlib.suppress(TimeoutError):
                     await asyncio.wait_for(process.wait(), _DDP_POLL_S)
@@ -389,9 +384,9 @@ class QueueManager:
             msg = error or f"Multi-device training exited with code {process.returncode}"
             raise RuntimeError(msg)
         finally:
-            # Also reaps stragglers of a group whose leader already exited.
+            # Also stops ranks that outlived torchrun.
             if process is not None:
-                await _terminate_process_group(process, _DDP_TERMINATE_GRACE_S)
+                await _terminate_job(process, job_id, _DDP_TERMINATE_GRACE_S)
             shutil.rmtree(job_dir, ignore_errors=True)
             # Rank 0 normally removes it; a killed or failed rank 0 may not have.
             self._runner.cleanup_uploaded_dataset(job_id)

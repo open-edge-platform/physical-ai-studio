@@ -371,10 +371,15 @@ class TestAllDevicesReservation:
         assert manager.store.get(ddp).status == TrainerJobStatus.COMPLETED
 
 
-# Plays rank 0 of a torchrun job: argv is [request_path, events_path, mode].
+# Plays rank 0 of a torchrun job: argv is [request_path, events_path, mode, *job markers]. The
+# markers are the ``-m trainer.ddp_entry --job-id`` arguments real torchrun processes and ranks carry.
 _FAKE_RANK_ZERO = r"""
 import json, os, subprocess, sys, time
 request_path, events_path, mode = sys.argv[1:4]
+markers = sys.argv[4:]
+def save_child_pid(child):
+    with open(os.path.join(os.path.dirname(os.path.dirname(events_path)), "child.pid"), "w") as f:
+        f.write(str(child.pid))
 def emit(event):
     with open(events_path, "a") as f:
         f.write(json.dumps(event) + "\n")
@@ -392,20 +397,23 @@ elif mode == "rank-fail":
 elif mode == "crash":
     sys.exit(3)
 elif mode == "hang":
-    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"])
-    with open(os.path.join(os.path.dirname(os.path.dirname(events_path)), "child.pid"), "w") as f:
-        f.write(str(child.pid))
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)", *markers])
+    save_child_pid(child)
     emit({"type": "progress", "progress": 5, "message": "started", "extra_info": None})
     time.sleep(600)
 elif mode == "straggler":
     # A worker that ignores SIGTERM and outlives the leader.
     code = "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(600)"
-    child = subprocess.Popen([sys.executable, "-c", code])
+    child = subprocess.Popen([sys.executable, "-c", code, *markers])
     time.sleep(0.5)  # let the child install its handler
-    with open(os.path.join(os.path.dirname(os.path.dirname(events_path)), "child.pid"), "w") as f:
-        f.write(str(child.pid))
+    save_child_pid(child)
     emit({"type": "progress", "progress": 5, "message": "started", "extra_info": None})
     time.sleep(600)
+elif mode == "orphaned-rank":
+    # torchrun starts each rank in a session of its own, so a rank outlives a torchrun that dies.
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)", *markers], start_new_session=True)
+    save_child_pid(child)
+    sys.exit(3)
 """
 
 
@@ -434,9 +442,10 @@ class TestRunDdp:
         monkeypatch.delenv("HF_TOKEN", raising=False)
         mode = {"value": "complete"}
 
-        def fake_command(_job_id, request_path, events_path, *, nproc):
+        def fake_command(job_id, request_path, events_path, *, nproc):
             mode["nproc"] = nproc
-            return [sys.executable, "-c", _FAKE_RANK_ZERO, str(request_path), str(events_path), mode["value"]]
+            markers = ["-m", "trainer.ddp_entry", "--job-id", job_id]
+            return [sys.executable, "-c", _FAKE_RANK_ZERO, str(request_path), str(events_path), mode["value"], *markers]
 
         with (
             patch(f"{QUEUE}.ddp_entry.build_command", side_effect=fake_command),
@@ -494,7 +503,7 @@ class TestRunDdp:
         with pytest.raises(RuntimeError, match="exited with code 3"):
             asyncio.run(manager._run_ddp("job-1", self._request(sample_request), MagicMock(), lambda: False))
 
-    def test_cancel_stops_the_whole_process_group(self, ddp, sample_request: SubmitJobRequest, tmp_path: Path) -> None:
+    def test_cancel_stops_torchrun_and_every_rank(self, ddp, sample_request: SubmitJobRequest, tmp_path: Path) -> None:
         """Dataloader workers and every rank must go, not just the torchrun parent."""
         from trainer.runner import JobCanceledError
 
@@ -514,7 +523,7 @@ class TestRunDdp:
         child_pid = int((tmp_path / "ddp" / "child.pid").read_text())
         assert not _process_running(child_pid)
 
-    def test_cancel_kills_group_members_that_outlive_the_leader(
+    def test_cancel_kills_ranks_that_outlive_torchrun(
         self, ddp, sample_request: SubmitJobRequest, tmp_path: Path
     ) -> None:
         """A worker ignoring SIGTERM must not keep its GPU after the reservation is released."""
@@ -530,6 +539,19 @@ class TestRunDdp:
                     "job-1", self._request(sample_request), lambda *a: reported.append(a), lambda: bool(reported)
                 )
             )
+
+        child_pid = int((tmp_path / "ddp" / "child.pid").read_text())
+        assert not _process_running(child_pid)
+
+    def test_a_rank_left_by_a_dead_torchrun_is_killed(
+        self, ddp, sample_request: SubmitJobRequest, tmp_path: Path
+    ) -> None:
+        """A rank sits in a session of its own, out of reach of torchrun's process group."""
+        manager, mode = ddp
+        mode["value"] = "orphaned-rank"
+
+        with pytest.raises(RuntimeError, match="exited with code 3"):
+            asyncio.run(manager._run_ddp("job-1", self._request(sample_request), MagicMock(), lambda: False))
 
         child_pid = int((tmp_path / "ddp" / "child.pid").read_text())
         assert not _process_running(child_pid)
@@ -562,37 +584,41 @@ class TestReapOrphanedDdpJobs:
     """A trainer restart must stop DDP jobs its previous process left running."""
 
     @staticmethod
-    def _orphan(ddp_dir: Path, job_id: str, *argv: str) -> subprocess.Popen:
-        process = subprocess.Popen(
-            [sys.executable, "-c", "import time; time.sleep(600)", *argv], start_new_session=True
-        )
-        (ddp_dir / job_id).mkdir(parents=True)
-        (ddp_dir / job_id / "pgid").write_text(str(process.pid))
-        return process
+    def _process(*argv: str) -> subprocess.Popen:
+        # Each in a session of its own, like torchrun and each of its ranks.
+        return subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)", *argv], start_new_session=True)
 
-    def test_kills_the_group_and_removes_its_files(self, manager, tmp_path: Path) -> None:
+    def test_kills_torchrun_and_every_rank_and_removes_the_files(self, manager, tmp_path: Path) -> None:
         manager._ddp_dir = tmp_path / "ddp"
-        orphan = self._orphan(manager._ddp_dir, "job-9", "-m", "trainer.ddp_entry", "--job-id", "job-9")
+        (manager._ddp_dir / "job-9").mkdir(parents=True)
+        job = ("-m", "trainer.ddp_entry", "--job-id", "job-9")
+        torchrun, rank = self._process("-m", "torch.distributed.run", *job), self._process("-u", *job)
 
         manager._reap_orphaned_ddp_jobs()
 
-        assert orphan.wait(timeout=5) == -signal.SIGKILL
+        assert torchrun.wait(timeout=5) == -signal.SIGKILL
+        assert rank.wait(timeout=5) == -signal.SIGKILL
         assert not (manager._ddp_dir / "job-9").exists()
         manager._runner.cleanup_uploaded_dataset.assert_called_once_with("job-9")
         manager._runner.cleanup_job_outputs.assert_called_once_with("job-9")
 
-    def test_leaves_a_reused_group_id_alone(self, manager, tmp_path: Path) -> None:
-        """After a container restart the recorded id may belong to an unrelated process."""
+    def test_leaves_other_processes_alone(self, manager, tmp_path: Path) -> None:
+        """Only processes running this job's ddp_entry are its own."""
         manager._ddp_dir = tmp_path / "ddp"
-        unrelated = self._orphan(manager._ddp_dir, "job-9", "-m", "some.other.service")
+        (manager._ddp_dir / "job-9").mkdir(parents=True)
+        others = [
+            self._process("-m", "trainer.ddp_entry", "--job-id", "job-8"),
+            self._process("-m", "some.other.service", "--job-id", "job-9"),
+        ]
         try:
             manager._reap_orphaned_ddp_jobs()
 
-            assert unrelated.poll() is None
+            assert all(other.poll() is None for other in others)
             assert not (manager._ddp_dir / "job-9").exists()
         finally:
-            unrelated.kill()
-            unrelated.wait()
+            for other in others:
+                other.kill()
+                other.wait()
 
     def test_runs_on_start(self, manager) -> None:
         manager._reap_orphaned_ddp_jobs = MagicMock()
