@@ -55,8 +55,13 @@ export const MetricTooltipContent = ({
                     fontSize: 'var(--spectrum-global-dimension-font-size-75)',
                 }}
             >
+                {entry?.epoch != null && (
+                    <div>
+                        <span className={classes.tooltipLabel}>Epoch:</span> {entry.epoch}
+                    </div>
+                )}
                 <div>
-                    {xAxisLabel ?? 'Step'}: {sampleStep}
+                    <span className={classes.tooltipLabel}>{xAxisLabel ?? 'Step'}:</span> {sampleStep}
                 </div>
                 {visiblePayload.map(({ name, value, color }) => {
                     const line = lines?.find((candidate) => candidate.name === name);
