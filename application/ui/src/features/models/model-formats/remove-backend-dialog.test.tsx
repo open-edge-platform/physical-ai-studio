@@ -21,7 +21,15 @@ describe('RemoveBackendDialog', () => {
         );
         const user = userEvent.setup();
         render(<RemoveBackendDialog model={model} backend='torch' close={close} />);
-        expect(screen.getByText(/checkpoint, training history, and other backends are kept/i)).toBeInTheDocument();
+        expect(screen.getByText('Remove the PyTorch model format?')).toBeInTheDocument();
+        expect(
+            screen.getByText('Your original model weights, training history, and other model formats will be kept.')
+        ).toBeInTheDocument();
+        expect(
+            screen.getByText(
+                'You can re-export the model to this format at any time, as long as you still have the original model weights.'
+            )
+        ).toBeInTheDocument();
         await user.click(screen.getByRole('button', { name: 'Remove model' }));
         await waitFor(() => expect(removed).toHaveBeenCalledWith({ model_id: model.id, backend: 'torch' }));
         await waitFor(() => expect(close).toHaveBeenCalled());

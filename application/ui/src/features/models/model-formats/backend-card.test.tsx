@@ -78,7 +78,7 @@ describe('BackendCard', () => {
         const actions = screen.getByRole('button', { name: 'Actions for PyTorch' });
         await user.click(actions);
         await user.click(screen.getByRole('menuitem', { name: 'Remove model' }));
-        expect(await screen.findByRole('dialog', { name: 'Remove model' })).toBeInTheDocument();
+        expect(await screen.findByRole('dialog', { name: 'Remove model format' })).toBeInTheDocument();
         expect(removed).not.toHaveBeenCalled();
         await user.click(screen.getByRole('button', { name: 'Cancel' }));
         await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());

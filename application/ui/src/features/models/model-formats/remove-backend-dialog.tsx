@@ -25,13 +25,16 @@ export const RemoveBackendDialog = ({
     });
     return (
         <Dialog>
-            <Heading>Remove model</Heading>
+            <Heading>Remove model format</Heading>
             <Divider />
             <Content>
                 <Flex direction='column' gap='size-200'>
-                    <Text>Permanently remove the {INFERENCE_BACKENDS[backend].label} export?</Text>
-                    <Text>The training checkpoint, training history, and other backends are kept.</Text>
-                    <Text>Unload this model from inference and wait for export jobs to finish before removing it.</Text>
+                    <Text>Remove the {INFERENCE_BACKENDS[backend].label} model format?</Text>
+                    <Text>Your original model weights, training history, and other model formats will be kept.</Text>
+                    <Text>
+                        You can re-export the model to this format at any time, as long as you still have the original
+                        model weights.
+                    </Text>
                     {remove.error && (
                         <div role='alert'>{getApiErrorMessage(remove.error) ?? 'Could not remove the model.'}</div>
                     )}
