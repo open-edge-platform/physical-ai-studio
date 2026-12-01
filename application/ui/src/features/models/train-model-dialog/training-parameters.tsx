@@ -57,11 +57,15 @@ interface TrainingParametersProps {
     precision: Key | null;
     onPrecisionChange: (value: Key | null) => void;
     compileModel: boolean;
+    /** Compilation is not verified under DDP, so it is withdrawn when training on all GPUs. */
+    isCompileModelDisabled?: boolean;
     onCompileModelChange: (value: boolean) => void;
     augmentImages: boolean;
     onAugmentImagesChange: (value: boolean) => void;
     isAutoScaleBatchDisabled: boolean;
     deviceType: string | undefined;
+    /** GPUs training together; above 1 the batch size is per GPU. */
+    deviceCount?: number;
     /** False for policies without a LoRA/DoRA mixin; hides the LoRA controls entirely. */
     isLoraSupported: boolean;
     loraEnabled: boolean;
@@ -95,11 +99,13 @@ export const TrainingParameters = ({
     precision,
     onPrecisionChange,
     compileModel,
+    isCompileModelDisabled = false,
     onCompileModelChange,
     augmentImages,
     onAugmentImagesChange,
     isAutoScaleBatchDisabled,
     deviceType,
+    deviceCount = 1,
     isLoraSupported,
     loraEnabled,
     onLoraEnabledChange,
@@ -164,6 +170,14 @@ export const TrainingParameters = ({
                 </ContextualHelp>
             </Flex>
         </div>
+        {deviceCount > 1 && !autoScaleBatchSize && (
+            <Text>
+                Batch size is per GPU: each training step uses {(batchSize * deviceCount).toLocaleString()} samples
+                across {deviceCount} GPUs. Every GPU holds a full copy of the model, so this speeds training up but does
+                not help a model fit, and it needs a little more memory per GPU than a single-GPU run. Training on all
+                GPUs does not support Auto batch size.
+            </Text>
+        )}
         <div className={classes.parameterGrid}>
             <NumberField
                 label='Max Epochs'
@@ -250,7 +264,12 @@ export const TrainingParameters = ({
         <section className={classes.trainingOptions} aria-label='Additional options'>
             <h3 className={classes.sectionHeading}>Additional options</h3>
             <Flex direction='row' gap='size-100' alignItems='center'>
-                <Checkbox isEmphasized isSelected={compileModel} onChange={onCompileModelChange}>
+                <Checkbox
+                    isEmphasized
+                    isSelected={compileModel}
+                    onChange={onCompileModelChange}
+                    isDisabled={isCompileModelDisabled}
+                >
                     Compile model
                 </Checkbox>
                 <ContextualHelp variant='info'>
@@ -258,7 +277,7 @@ export const TrainingParameters = ({
                     <Content>
                         <Text>
                             Enables torch.compile for all policies. Can significantly speed up training after an initial
-                            compilation warmup, but increases startup time.
+                            compilation warmup, but increases startup time. Not available when training on all GPUs.
                         </Text>
                     </Content>
                 </ContextualHelp>

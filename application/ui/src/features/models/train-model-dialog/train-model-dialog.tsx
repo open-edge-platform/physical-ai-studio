@@ -16,6 +16,7 @@ import { InlineAlert } from '../../robots/setup-wizard/shared/inline-alert';
 import { getDisplayHealth, healthLabel, healthVariant } from '../../training-targets/remote-trainer-health-utils';
 import { useRemoteTrainersHealth } from '../../training-targets/training-targets-table/use-remote-trainers-health';
 import { useRemoteTrainerHealth } from '../../training-targets/use-remote-trainer-health';
+import { supportsAllGpus } from '../shared/multi-gpu';
 import { supportsLora } from '../shared/peft';
 import { supportsSnapflow } from '../shared/snapflow';
 import { ExportStep } from './export-step';
@@ -64,6 +65,9 @@ const targetRawId = (id: string): string => id.split(':', 2)[1] ?? id;
 
 const DEFAULT_MODAL_GPU = 'A10G';
 
+/** GPU picker key for training one job on every CUDA GPU of a remote trainer. */
+export const ALL_GPUS_KEY = 'cuda:all';
+
 const formatSummaryDevice = (target: string, device: SchemaDeviceInfo | null, modalGpu?: Key): string => {
     if (modalGpu !== undefined) return `${target} — NVIDIA ${modalGpu}`;
     if (!device) return target;
@@ -86,7 +90,9 @@ export const TrainModelDialog = ({ baseModel, close, defaultMaxEpochs = 5 }: Tra
                 job.status === 'running' &&
                 job.payload.training_target === 'remote' &&
                 job.payload.remote_trainer_id === trainerId
-                    ? [`${job.payload.device?.type ?? devices[0]?.type}:${job.payload.device?.index ?? 0}`]
+                    ? job.payload.device?.all_devices
+                        ? devices.map(gpuKey)
+                        : [`${job.payload.device?.type ?? devices[0]?.type}:${job.payload.device?.index ?? 0}`]
                     : []
             ),
         ]);
@@ -190,24 +196,17 @@ export const TrainModelDialog = ({ baseModel, close, defaultMaxEpochs = 5 }: Tra
     const modalGpu = selectedModalGpu ?? DEFAULT_MODAL_GPU;
     const selectedTarget = trainingTargetOptions.find((option) => option.id === targetId) ?? null;
     const isRemoteTarget = selectedTarget?.kind === 'trainer';
-    const isLoraSupported = supportsLora(selectedPolicy);
+    // Training on all GPUs is not verified with LoRA, SnapFlow or compilation, so
+    // those options are withdrawn while it is selected (see `supportsAllGpus`).
+    const isAllGpus = isRemoteTarget && !isOnDemandTarget && selectedGpuKey === ALL_GPUS_KEY;
+    const isLoraSupported = supportsLora(selectedPolicy) && !isAllGpus;
     const isLoraRequested = isLoraSupported && loraEnabled;
-    const isSnapflowSupported = supportsSnapflow(selectedPolicy);
+    const isSnapflowSupported = supportsSnapflow(selectedPolicy) && !isAllGpus;
+    const isCompileModelRequested = compileModel && !isAllGpus;
     // snapflow_distill_epochs is additive on top of max_epochs (the teacher phase
     // always runs the full max_epochs before distillation extends the run), so it
     // needs no clamp against max_epochs.
     const isSnapflowRequested = isSnapflowSupported && snapflowEnabled && maxEpochs >= MIN_EPOCHS_FOR_SNAPFLOW;
-    const trainingSteps = useMemo(
-        () =>
-            selectedDatasetEpisodes === undefined
-                ? undefined
-                : getEstimatedTrainingSteps(
-                      selectedDatasetEpisodes.map(({ length }) => length),
-                      batchSize,
-                      maxEpochs + (isSnapflowRequested ? snapflowDistillEpochs : 0)
-                  ),
-        [selectedDatasetEpisodes, batchSize, maxEpochs, isSnapflowRequested, snapflowDistillEpochs]
-    );
     const {
         health: remoteTrainerHealth,
         isChecking: isCheckingRemoteTrainer,
@@ -244,18 +243,58 @@ export const TrainModelDialog = ({ baseModel, close, defaultMaxEpochs = 5 }: Tra
     const trainingDevices = isRemoteTarget
         ? remoteDevices
         : localDevices.filter((device) => device.type === 'cuda' || device.type === 'xpu');
+    // Training on every GPU is opt-in, and only offered by trainers with several CUDA GPUs
+    // whose image reports it can (older trainer images reject the request).
+    const remoteCudaDevices = remoteDevices.filter((device) => device.type === 'cuda');
+    const trainerSupportsAllGpus = remoteTrainerHealth?.capabilities?.includes('all_devices') === true;
+    const allGpusCount =
+        isRemoteTarget &&
+        !isOnDemandTarget &&
+        trainerSupportsAllGpus &&
+        supportsAllGpus(selectedPolicy) &&
+        remoteCudaDevices.length > 1
+            ? remoteCudaDevices.length
+            : 0;
+    const trainingDeviceCount = isAllGpus ? remoteCudaDevices.length : 1;
     // Remote jobs default to the first free GPU; local jobs keep the highest-VRAM default.
     const defaultDevice = isRemoteTarget
         ? (remoteDevices.find((device) => !busyGpuKeys.has(gpuKey(device))) ?? remoteDevices[0] ?? null)
         : (bestDevice ?? trainingDevices[0] ?? null);
-    const activeDevice =
-        selectedGpuKey === null
-            ? defaultDevice
-            : (trainingDevices.find((device) => gpuKey(device) === selectedGpuKey) ?? null);
-    const selectedGpuUnavailable = selectedGpuKey !== null && activeDevice === null;
-    const selectedGpuBusy = isRemoteTarget && activeDevice !== null && busyGpuKeys.has(gpuKey(activeDevice));
-
+    // With every GPU selected, the one with the least memory stands in for "the
+    // device" wherever a single one is described (precision, memory hints): every
+    // GPU holds a full copy of the model, so the smallest one decides what fits.
+    const smallestCudaDevice = remoteCudaDevices.reduce<SchemaDeviceInfo | null>(
+        (smallest, device) =>
+            smallest === null || (device.memory ?? Infinity) < (smallest.memory ?? Infinity) ? device : smallest,
+        null
+    );
+    const areAllGpusAlike = new Set(remoteCudaDevices.map((device) => `${device.name}|${device.memory}`)).size <= 1;
+    const activeDevice = isAllGpus
+        ? smallestCudaDevice
+        : selectedGpuKey === null
+          ? defaultDevice
+          : (trainingDevices.find((device) => gpuKey(device) === selectedGpuKey) ?? null);
+    const selectedGpuUnavailable = selectedGpuKey !== null && (isAllGpus ? allGpusCount === 0 : activeDevice === null);
+    const selectedGpuBusy = isAllGpus
+        ? remoteCudaDevices.some((device) => busyGpuKeys.has(gpuKey(device)))
+        : isRemoteTarget && activeDevice !== null && busyGpuKeys.has(gpuKey(activeDevice));
+    // Batch size applies per GPU, so each step covers one batch per training GPU.
+    const stepBatchSize = batchSize * trainingDeviceCount;
+    const trainingSteps = useMemo(
+        () =>
+            selectedDatasetEpisodes === undefined
+                ? undefined
+                : getEstimatedTrainingSteps(
+                      selectedDatasetEpisodes.map(({ length }) => length),
+                      stepBatchSize,
+                      maxEpochs + (isSnapflowRequested ? snapflowDistillEpochs : 0)
+                  ),
+        [selectedDatasetEpisodes, stepBatchSize, maxEpochs, isSnapflowRequested, snapflowDistillEpochs]
+    );
     const deviceType = isModalTarget ? 'cuda' : activeDevice?.type;
+    // Auto batch size is CUDA-only, and Lightning cannot tune the batch size of a distributed run.
+    const isAutoScaleBatchDisabled = deviceType !== 'cuda' || isAllGpus;
+    const effectiveAutoScaleBatchSize = autoScaleBatchSize && !isAutoScaleBatchDisabled;
 
     useEffect(() => {
         setPrecision(deviceType === 'cuda' ? 'bf16-mixed' : '32-true');
@@ -322,7 +361,12 @@ export const TrainModelDialog = ({ baseModel, close, defaultMaxEpochs = 5 }: Tra
     // What the later steps recap: the trainer that runs the job and the device it
     // trains on, plus the dataset and policy the run is about.
     const targetLabel = selectedTarget?.label ?? 'This machine (local)';
-    const summaryDevice = formatSummaryDevice(targetLabel, activeDevice, isModalTarget ? modalGpu : undefined);
+    const summaryDevice =
+        isAllGpus && activeDevice
+            ? `${targetLabel} — all ${trainingDeviceCount} GPUs (${activeDevice.name}${
+                  activeDevice.memory ? `, ${formatBytes(activeDevice.memory)} each` : ''
+              })`
+            : formatSummaryDevice(targetLabel, activeDevice, isModalTarget ? modalGpu : undefined);
     const selectedDatasetName =
         datasets.find((dataset) => dataset.id === selectedDataset?.toString())?.name ?? 'No dataset';
 
@@ -379,12 +423,28 @@ export const TrainModelDialog = ({ baseModel, close, defaultMaxEpochs = 5 }: Tra
                 }
                 const latestDevices = isOnDemandTarget ? [] : (latestHealth.devices ?? []);
                 const latestBusyGpuKeys = busyGpuKeysFor(targetRawId(selectedTarget.id), latestDevices);
-                submissionDevice =
-                    selectedGpuKey === null
-                        ? (latestDevices.find((device) => !latestBusyGpuKeys.has(gpuKey(device))) ??
-                          latestDevices[0] ??
-                          null)
-                        : (latestDevices.find((device) => gpuKey(device) === selectedGpuKey) ?? null);
+                if (isAllGpus) {
+                    const latestCudaDevices = latestDevices.filter((device) => device.type === 'cuda');
+                    if (latestHealth.capabilities?.includes('all_devices') !== true) {
+                        setSubmitError(
+                            "This trainer's image doesn't support training on all GPUs yet. " +
+                                'Choose a single GPU instead.'
+                        );
+                        return;
+                    }
+                    if (latestCudaDevices.length < 2) {
+                        setSubmitError('This trainer no longer has several CUDA GPUs. Choose a single GPU instead.');
+                        return;
+                    }
+                    submissionDevice = latestCudaDevices[0];
+                } else {
+                    submissionDevice =
+                        selectedGpuKey === null
+                            ? (latestDevices.find((device) => !latestBusyGpuKeys.has(gpuKey(device))) ??
+                              latestDevices[0] ??
+                              null)
+                            : (latestDevices.find((device) => gpuKey(device) === selectedGpuKey) ?? null);
+                }
                 if (selectedGpuKey !== null && submissionDevice === null) {
                     setSubmitError('The selected GPU is no longer available on this trainer. Choose another GPU.');
                     return;
@@ -399,9 +459,9 @@ export const TrainModelDialog = ({ baseModel, close, defaultMaxEpochs = 5 }: Tra
                 max_epochs: maxEpochs,
                 batch_size: batchSize,
                 num_workers: numWorkers === 'auto' ? ('auto' as const) : Number(numWorkers),
-                auto_scale_batch_size: autoScaleBatchSize,
+                auto_scale_batch_size: effectiveAutoScaleBatchSize,
                 precision: (precision?.toString() ?? 'bf16-mixed') as SchemaJob['payload']['precision'],
-                compile_model: compileModel,
+                compile_model: isCompileModelRequested,
                 // Empty without a mapping step (no fixed camera order, or retraining),
                 // which the training side reads as "keep the order it already has".
                 image_key_reorder_map: hasFeatureMapping ? featureMapping.imageKeyReorderMap : {},
@@ -421,7 +481,17 @@ export const TrainModelDialog = ({ baseModel, close, defaultMaxEpochs = 5 }: Tra
                 snapflow_distill_epochs: snapflowDistillEpochs,
                 augment_images: augmentImages,
                 val_split: TRAINING_VAL_SPLIT,
-                ...(submissionDevice ? { device: { type: submissionDevice.type, index: submissionDevice.index } } : {}),
+                ...(isAllGpus
+                    ? { device: { type: 'cuda' as const, index: null, all_devices: true } }
+                    : submissionDevice
+                      ? {
+                            device: {
+                                type: submissionDevice.type,
+                                index: submissionDevice.index,
+                                all_devices: false,
+                            },
+                        }
+                      : {}),
                 ...extraPayload,
             } as const;
 
@@ -462,6 +532,8 @@ export const TrainModelDialog = ({ baseModel, close, defaultMaxEpochs = 5 }: Tra
                         remoteHealth={remoteTrainerHealth ?? null}
                         localDevice={activeDevice}
                         remoteDevice={activeDevice}
+                        remoteDeviceCount={trainingDeviceCount}
+                        areRemoteDevicesAlike={!isAllGpus || areAllGpusAlike}
                         isRemoteDeviceBusy={selectedGpuBusy}
                         isCheckingRemote={isCheckingRemoteTrainer}
                     />
@@ -500,6 +572,7 @@ export const TrainModelDialog = ({ baseModel, close, defaultMaxEpochs = 5 }: Tra
                                 }}
                                 trainingDevices={trainingDevices}
                                 busyGpuKeys={isRemoteTarget ? busyGpuKeys : undefined}
+                                allGpusCount={allGpusCount}
                                 selectedGpuKey={selectedGpuKey}
                                 onSelectedGpuKeyChange={setSelectedGpuKey}
                                 selectedGpuUnavailable={selectedGpuUnavailable}
@@ -508,7 +581,13 @@ export const TrainModelDialog = ({ baseModel, close, defaultMaxEpochs = 5 }: Tra
                                 availablePolicies={availablePolicies}
                                 policiesUnavailable={policiesUnavailable}
                                 isLoadingPolicies={isLoadingPolicies}
-                                onSelectedPolicyChange={setSelectedPolicy}
+                                onSelectedPolicyChange={(policy) => {
+                                    setSelectedPolicy(policy);
+                                    // All GPUs is not offered for every policy; fall back to the default GPU.
+                                    if (selectedGpuKey === ALL_GPUS_KEY && !supportsAllGpus(policy)) {
+                                        setSelectedGpuKey(null);
+                                    }
+                                }}
                                 isPolicyDisabled={baseModel !== undefined}
                                 isModalTarget={isModalTarget}
                                 modalGpu={modalGpu}
@@ -530,16 +609,18 @@ export const TrainModelDialog = ({ baseModel, close, defaultMaxEpochs = 5 }: Tra
                                 onBatchSizeChange={setBatchSize}
                                 numWorkers={numWorkers}
                                 onNumWorkersChange={setNumWorkers}
-                                autoScaleBatchSize={autoScaleBatchSize}
+                                autoScaleBatchSize={effectiveAutoScaleBatchSize}
                                 onAutoScaleBatchSizeChange={setAutoScaleBatchSize}
                                 precision={precision}
                                 onPrecisionChange={setPrecision}
-                                compileModel={compileModel}
+                                compileModel={isCompileModelRequested}
                                 onCompileModelChange={setCompileModel}
+                                isCompileModelDisabled={isAllGpus}
                                 augmentImages={augmentImages}
                                 onAugmentImagesChange={setAugmentImages}
-                                isAutoScaleBatchDisabled={deviceType !== 'cuda'}
+                                isAutoScaleBatchDisabled={isAutoScaleBatchDisabled}
                                 deviceType={deviceType}
+                                deviceCount={trainingDeviceCount}
                                 isLoraSupported={isLoraSupported}
                                 loraEnabled={loraEnabled}
                                 onLoraEnabledChange={setLoraEnabled}

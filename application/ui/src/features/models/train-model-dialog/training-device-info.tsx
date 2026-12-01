@@ -9,6 +9,10 @@ interface TrainingDeviceInfoProps {
     remoteHealth: SchemaRemoteTrainerHealth | null;
     localDevice: SchemaDeviceInfo | null;
     remoteDevice: SchemaDeviceInfo | null;
+    /** How many such devices the job trains on together (all GPUs of the trainer). */
+    remoteDeviceCount?: number;
+    /** Whether those devices are all the same model; `remoteDevice` is then the one with the least memory. */
+    areRemoteDevicesAlike?: boolean;
     isRemoteDeviceBusy: boolean;
     isCheckingRemote: boolean;
 }
@@ -18,6 +22,8 @@ export const TrainingDeviceInfo = ({
     remoteHealth,
     localDevice,
     remoteDevice,
+    remoteDeviceCount = 1,
+    areRemoteDevicesAlike = true,
     isRemoteDeviceBusy,
     isCheckingRemote,
 }: TrainingDeviceInfoProps) => {
@@ -30,8 +36,21 @@ export const TrainingDeviceInfo = ({
                     <StatusLight variant='neutral'>Starting trainer container…</StatusLight>
                 ) : remoteDevice ? (
                     <StatusLight variant={isRemoteDeviceBusy ? 'yellow' : 'positive'}>
-                        {remoteDevice.type.toUpperCase()} {remoteDevice.index} — {remoteDevice.name},{' '}
-                        {formatBytes(remoteDevice.memory!)} VRAM
+                        {remoteDeviceCount > 1 && !areRemoteDevicesAlike ? (
+                            // A mixed set trains at the pace, and within the memory, of its weakest GPU.
+                            <>
+                                {remoteDeviceCount} mixed GPUs, smallest {formatBytes(remoteDevice.memory!)} VRAM
+                            </>
+                        ) : remoteDeviceCount > 1 ? (
+                            <>
+                                {remoteDeviceCount} × {remoteDevice.name}, {formatBytes(remoteDevice.memory!)} VRAM each
+                            </>
+                        ) : (
+                            <>
+                                {remoteDevice.type.toUpperCase()} {remoteDevice.index} — {remoteDevice.name},{' '}
+                                {formatBytes(remoteDevice.memory!)} VRAM
+                            </>
+                        )}
                     </StatusLight>
                 ) : isCheckingRemote && remoteHealth === null ? (
                     <StatusLight variant='neutral'>Checking remote trainer…</StatusLight>
