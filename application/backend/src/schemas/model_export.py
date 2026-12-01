@@ -13,9 +13,8 @@ from uuid import UUID
 
 from pydantic import BaseModel
 
+from schemas.job import ExportBackend
 from utils.filesystem import FileTree
-
-BACKENDS = frozenset({"openvino", "onnx", "torch", "executorch"})
 
 
 class ExportInfo(BaseModel):
@@ -33,7 +32,7 @@ class ExportPackage:
     @classmethod
     def for_model(cls, model_path: Path, backend: str) -> Self:
         """Resolve a package location, rejecting unknown names and symbolic links."""
-        if backend not in BACKENDS:
+        if backend not in ExportBackend:
             raise ValueError("Unknown export backend")
         return cls(FileTree(model_path.absolute()).resolve(Path("exports") / backend), backend)
 

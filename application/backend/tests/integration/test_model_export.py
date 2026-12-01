@@ -149,6 +149,24 @@ async def test_unavailable_exports_are_not_offered_or_queued(exports, monkeypatc
     assert (await exports.client.post(f"/api/models/{exports.source.id}/exports/{backend}")).status_code == 409
 
 
+@pytest.mark.parametrize("supported", [[], ["torch"], ["onnx"]])
+async def test_export_actions_follow_policy_capabilities(exports, monkeypatch, supported):
+    monkeypatch.setattr(exports.policy, "get_supported_export_backends", staticmethod(lambda: supported))
+    monkeypatch.setattr("services.model_service.find_spec", lambda _name: object())
+    detail = (await exports.client.get(f"/api/models/{exports.source.id}")).json()
+    assert {item["backend"] for item in detail["available_actions"]} == set(supported)
+    for backend in {"torch", "onnx", "executorch"} - set(supported):
+        assert (await exports.client.post(f"/api/models/{exports.source.id}/exports/{backend}")).status_code == 409
+    # Existing packages remain readable even when the policy no longer exports that format.
+    assert ExportPackage.for_model(exports.root, "openvino").is_complete
+
+
+@pytest.mark.parametrize("backend", ["unknown", "../torch", "/torch", ""])
+def test_export_package_rejects_unknown_backend_names(tmp_path, backend):
+    with pytest.raises(ValueError, match="Unknown export backend"):
+        ExportPackage.for_model(tmp_path, backend)
+
+
 async def test_concurrent_submissions_reserve_only_one_export(exports):
     results = await asyncio.gather(
         *(exports.client.post(f"/api/models/{exports.source.id}/exports/torch") for _ in range(3))
