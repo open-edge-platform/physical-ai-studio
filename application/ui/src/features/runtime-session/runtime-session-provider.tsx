@@ -188,19 +188,7 @@ const commandError = (ack: SchemaAckMessage): SchemaErrorMessage => ({
     session_alive: true,
 });
 
-/**
- * One runtime session for as long as this provider is mounted.
- *
- * Loads ``environment`` into the session and reloads it whenever it changes. Pages
- * read joints and frames from here and never open their own device sockets.
- */
-export const RuntimeSessionProvider = ({
-    project_id,
-    environment,
-    dataset_id,
-    model,
-    children,
-}: {
+interface RuntimeSessionProviderProps {
     project_id: string;
     environment: SchemaEnvironmentDraft | null;
     /** Recorded into once the environment is loaded. */
@@ -208,7 +196,29 @@ export const RuntimeSessionProvider = ({
     /** Loaded once the environment is, to run. */
     model?: SessionModelToLoad;
     children: ReactNode;
-}) => {
+}
+
+/**
+ * One runtime session for as long as this provider is mounted, for one project.
+ *
+ * Loads ``environment`` into the session and reloads it whenever it changes. Pages
+ * read joints and frames from here and never open their own device sockets.
+ *
+ * Another project opened in place gets a session of its own, from scratch: nothing of the last
+ * project's session (its model, statuses, pending commands, late messages from its socket) is
+ * seen in the new one.
+ */
+export const RuntimeSessionProvider = (props: RuntimeSessionProviderProps) => (
+    <ProjectRuntimeSession key={props.project_id} {...props} />
+);
+
+const ProjectRuntimeSession = ({
+    project_id,
+    environment,
+    dataset_id,
+    model,
+    children,
+}: RuntimeSessionProviderProps) => {
     const [state, setState] = useState<SchemaSessionState | null>(null);
     const [error, setError] = useState<SchemaErrorMessage | null>(null);
     const [statuses, setStatuses] = useState<Statuses>({});
