@@ -16,6 +16,7 @@ from exceptions import InvalidJobStateError
 from schemas.base_job import JobStatus, JobType
 from schemas.dataset_import_job import ImportStep
 from schemas.job import DatasetImportJob, RemoteTrainJobPayload, TrainingTarget, TrainJobPayloadAdapter
+from services.modal.training import require_modal_loopback
 from services.training_targets import target_key
 from training.policy_catalog import is_local_policy_available
 
@@ -154,9 +155,12 @@ class TrainingJobHandler(JobHandler):
         if (
             isinstance(job.payload, RemoteTrainJobPayload)
             and job.payload.remote_trainer_url
-            and job.payload.remote_trainer_url.startswith("aws-batch://")
+            and job.payload.remote_trainer_url.startswith(("aws-batch://", "modal://"))
         ):
-            require_aws_feature_active()
+            if job.payload.remote_trainer_url.startswith("aws-batch://"):
+                require_aws_feature_active()
+            else:
+                require_modal_loopback()
             await service.update_remote_job_state(job.id, cancel_requested=True)
             if job.payload.remote_job_id is not None or job.status == JobStatus.RUNNING:
                 signal_cancel(job.id)

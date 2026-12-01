@@ -5,6 +5,7 @@ import { act, fireEvent, screen, within } from '@testing-library/react';
 
 import { render } from '../../../test-utils/render';
 import { InferenceMode } from './inference-mode';
+import { InferenceSettingsProvider } from './inference-settings';
 
 const send = rs.fn(async () => ({ ok: true }));
 const ACT = { model_id: 'm', name: 'ACT', backend: 'torch', device: 'cpu', tasks: ['pick', 'place'] };
@@ -31,6 +32,15 @@ rs.mock('../runtime-session-provider', () => ({
     }),
 }));
 
+// The panel as the workspace holds it: under the settings provider, in a project.
+const renderPanel = () =>
+    render(
+        <InferenceSettingsProvider>
+            <InferenceMode />
+        </InferenceSettingsProvider>,
+        { route: '/projects/p/inference', path: '/projects/:project_id/inference' }
+    );
+
 const chooseRtc = async () => {
     fireEvent.click(await screen.findByRole('button', { name: /Execution/ }));
     fireEvent.click(await screen.findByRole('option', { name: 'Real-time chunking (RTC)' }));
@@ -40,11 +50,13 @@ describe('InferenceMode', () => {
     beforeEach(() => {
         model = ACT;
         send.mockClear();
+        // The settings are kept per project in session storage: each test starts from the defaults.
+        window.sessionStorage.clear();
     });
 
     it('runs an RTC export with its horizon and guidance, and measures the latency unless told', async () => {
         model = { model_id: 'p', name: 'pi05', backend: 'openvino', device: 'GPU', tasks: [], rtc: true };
-        render(<InferenceMode />);
+        renderPanel();
 
         await chooseRtc();
         expect(screen.getByRole('slider', { name: 'Guided actions (horizon)' })).toBeInTheDocument();
@@ -76,7 +88,7 @@ describe('InferenceMode', () => {
             rtc: true,
             rtc_max_horizon: 5,
         };
-        render(<InferenceMode />);
+        renderPanel();
 
         await chooseRtc();
         const horizon = screen.getByRole('slider', { name: 'Guided actions (horizon)' });
@@ -103,7 +115,7 @@ describe('InferenceMode', () => {
             rtc: true,
             rtc_max_horizon: 120,
         };
-        render(<InferenceMode />);
+        renderPanel();
 
         await chooseRtc();
         const horizon = screen.getByRole('slider', { name: 'Guided actions (horizon)' });
@@ -127,7 +139,7 @@ describe('InferenceMode', () => {
             rtc: true,
             rtc_max_horizon: 1,
         };
-        render(<InferenceMode />);
+        renderPanel();
 
         await chooseRtc();
         expect(screen.queryByRole('slider', { name: 'Guided actions (horizon)' })).not.toBeInTheDocument();
@@ -145,7 +157,7 @@ describe('InferenceMode', () => {
 
     it('runs an RTC export only with RTC, and says why the other modes are off', async () => {
         model = { model_id: 'p', name: 'pi05', backend: 'openvino', device: 'CPU', tasks: [], rtc: true };
-        render(<InferenceMode />);
+        renderPanel();
 
         const picker = await screen.findByRole('button', { name: /Execution/ });
         expect(picker).toHaveTextContent('Real-time chunking (RTC)');
@@ -171,7 +183,7 @@ describe('InferenceMode', () => {
     });
 
     it('runs an export without RTC only synchronously or asynchronously, and says why RTC is off', async () => {
-        render(<InferenceMode />);
+        renderPanel();
 
         const picker = await screen.findByRole('button', { name: /Execution/ });
         expect(picker).toHaveTextContent('Synchronous');
@@ -191,7 +203,7 @@ describe('InferenceMode', () => {
 
     it('says why a mode is off for an export loaded after the panel opened', async () => {
         model = null;
-        render(<InferenceMode />);
+        renderPanel();
         await screen.findByRole('button', { name: /Execution/ });
 
         loadModel({ model_id: 'p', name: 'pi05', backend: 'openvino', device: 'CPU', tasks: [], rtc: true });
@@ -223,7 +235,7 @@ describe('InferenceMode', () => {
             return sent[0].control.execution.mode;
         };
         model = plain;
-        render(<InferenceMode />);
+        renderPanel();
         await screen.findByRole('button', { name: /Execution/ });
 
         for (const [loaded, mode] of [
@@ -258,7 +270,7 @@ describe('InferenceMode', () => {
             rtc: true,
             rtc_verified: false,
         };
-        render(<InferenceMode />);
+        renderPanel();
 
         const picker = await screen.findByRole('button', { name: /Execution/ });
         expect(picker).toHaveTextContent('Synchronous');
@@ -281,8 +293,33 @@ describe('InferenceMode', () => {
         );
     });
 
+    it('keeps RTC as the chosen mode across a remount, as a mode switch does', async () => {
+        model = {
+            model_id: 't',
+            name: 'torch with RTC metadata',
+            backend: 'torch',
+            device: 'CPU',
+            tasks: [],
+            rtc: true,
+            rtc_verified: false,
+        };
+        const first = renderPanel();
+        await chooseRtc();
+        first.unmount();
+
+        renderPanel();
+        expect(await screen.findByRole('button', { name: /Execution/ })).toHaveTextContent('Real-time chunking');
+        fireEvent.click(screen.getByRole('button', { name: 'Play' }));
+
+        expect(send).toHaveBeenCalledWith(
+            expect.objectContaining({
+                control: expect.objectContaining({ execution: expect.objectContaining({ mode: 'rtc' }) }),
+            })
+        );
+    });
+
     it('runs a multi-task model on one of its tasks, without free text', async () => {
-        render(<InferenceMode />);
+        renderPanel();
 
         expect(screen.queryByRole('textbox', { name: 'Task' })).not.toBeInTheDocument();
         fireEvent.click(await screen.findByRole('button', { name: 'Play' }));
