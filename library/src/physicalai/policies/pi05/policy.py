@@ -1023,7 +1023,7 @@ class Pi05(PeftPolicyMixin, SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolic
         extra_args["openvino"] = OpenVINOExportParameters(
             outputs=output_names,
             compress_to_fp16=True,
-            via_onnx=True,
+            via_onnx=False,
             export_tokenizer=True,
             exporter_kwargs={},
             preprocessors_specs=[
