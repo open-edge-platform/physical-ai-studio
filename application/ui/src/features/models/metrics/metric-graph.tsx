@@ -257,6 +257,8 @@ export const MetricGraph = ({
                                             strokeWidth={2}
                                             fill={`url(#${gradientId})`}
                                             dot={false}
+                                            // Keep the active dot visible without letting it steal the marker's hover.
+                                            activeDot={{ pointerEvents: 'none' }}
                                             connectNulls
                                         />
                                     )}

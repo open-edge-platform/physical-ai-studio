@@ -126,6 +126,9 @@ test('marks the minimum validation loss and explains the saved checkpoint on hov
     await expect(center).toHaveAttribute('r', '2');
     await expect(center).toHaveCSS('fill', 'rgb(255, 255, 255)');
     await marker.hover();
+    await expect(graph.locator('.recharts-active-dot circle')).toHaveCount(1);
+    await expect(graph.locator('.recharts-active-dot circle')).toBeVisible();
+    await expect(graph.locator('.recharts-active-dot circle')).toHaveCSS('pointer-events', 'none');
     await expect(center).toHaveCSS('fill', await marker.evaluate((element) => getComputedStyle(element).fill));
     await expect(graph.getByRole('tooltip')).toContainText('Step: 197');
     await expect(graph.getByRole('tooltip')).toContainText('Loss: 0.5');
@@ -138,6 +141,10 @@ test('marks the minimum validation loss and explains the saved checkpoint on hov
     await expect(center).toHaveCSS('fill', 'rgb(255, 255, 255)');
     await expect(graph.getByRole('tooltip')).toContainText('Step: 65');
     await expect(graph.getByRole('tooltip')).not.toContainText('Checkpoint saved');
+
+    await marker.hover();
+    await expect(center).toHaveCSS('fill', await marker.evaluate((element) => getComputedStyle(element).fill));
+    await expect(graph.getByRole('tooltip')).toContainText('Checkpoint saved at this step.');
 });
 
 test('expands plots to fill a multi-column row when only one graph has a legend', async ({ page }) => {
