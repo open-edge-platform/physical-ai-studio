@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 from loguru import logger
 
 from db import get_async_db_session_ctx
-from schemas.base_job import JobStatus
+from schemas.base_job import JobStatus, JobType
 from services.event_processor import EventType
 from services.job_handlers import get_job_handler
 from services.job_service import JobService
@@ -21,7 +21,6 @@ if TYPE_CHECKING:
     from uuid import UUID
 
     from schemas import Job
-    from schemas.base_job import JobType
 
 
 def _run_job(
@@ -53,17 +52,13 @@ class Scheduler:
         asyncio.run(self._run_loop())
 
     async def _run_loop(self) -> None:
-        recovered = False
         try:
             while not self.mp_stop_event.is_set():
                 try:
-                    if not recovered:
-                        await self._recover_jobs()
-                        recovered = True
+                    await self._recover_jobs()
                     await self._reap_processes()
                     await self._schedule_jobs()
                 except Exception:
-                    recovered = False
                     logger.exception("Job scheduling failed; retrying on the next poll")
                 self.mp_stop_event.wait(0.5)
         finally:
@@ -110,26 +105,11 @@ class Scheduler:
         for resource, (process, job) in list(self.processes.items()):
             if process.is_alive():
                 continue
-            if process.pid is not None:
-                process.join()
-            async with get_async_db_session_ctx() as session:
-                service = JobService(session)
-                current_jobs = await service.get_jobs_by_ids([job.id])
-                current = current_jobs[0] if current_jobs else None
-                if current is not None:
-                    handler = get_job_handler(current.type)
-                    if handler.needs_exit_recovery(job, current) and (
-                        current.status == JobStatus.RUNNING or not self.mp_stop_event.is_set()
-                    ):
-                        current = await handler.recover(current, service)
-                    # Reconcile committed state even if the worker exited before sending its event.
-                    self.event_queue.put((EventType.JOB_UPDATE, current))
-            if current is None or current.status not in {JobStatus.PENDING, JobStatus.RUNNING}:
-                self._cancel_events.pop(job.id, None)
-            if process.pid is not None:
-                process.close()
-            del self.processes[resource]
-            await self._recover_jobs()
+            try:
+                await self._reap_process(resource, process, job)
+            except Exception:
+                # Retain only this reservation until its persisted state can be reconciled.
+                logger.exception("Failed to reap job {}; retrying on the next poll", job.id)
 
         unassigned = set(self._cancel_events.copy()) - {job.id for _, job in self.processes.values()}
         if unassigned:
@@ -139,16 +119,52 @@ class Scheduler:
             for job_id in unassigned - waiting:
                 self._cancel_events.pop(job_id, None)
 
+    async def _reap_process(self, resource: str, process: mp.Process, job: Job) -> None:
+        if process.pid is not None:
+            process.join()
+        async with get_async_db_session_ctx() as session:
+            service = JobService(session)
+            current_jobs = await service.get_jobs_by_ids([job.id])
+            current = current_jobs[0] if current_jobs else None
+            if current is not None:
+                handler = get_job_handler(current.type)
+                if handler.needs_exit_recovery(job, current) and (
+                    current.status == JobStatus.RUNNING or not self.mp_stop_event.is_set()
+                ):
+                    current = await handler.recover(current, service)
+                # Reconcile committed state even if the worker exited before sending its event.
+                self.event_queue.put((EventType.JOB_UPDATE, current))
+        if current is None or current.status not in {JobStatus.PENDING, JobStatus.RUNNING}:
+            self._cancel_events.pop(job.id, None)
+        if process.pid is not None:
+            process.close()
+        del self.processes[resource]
+        await self._recover_jobs()
+
     async def _recover_jobs(self) -> None:
         """Reconcile abandoned executions without touching any live worker's job."""
         active_ids = frozenset(job.id for _, job in self.processes.values())
         async with get_async_db_session_ctx() as session:
             service = JobService(session)
             jobs = await service.get_job_list(extra_filters={"status": JobStatus.RUNNING})
-            for job in jobs:
-                if job.id not in active_ids:
-                    updated = await get_job_handler(job.type).recover(job, service)
-                    self.event_queue.put((EventType.JOB_UPDATE, updated))
+            completed = await service.get_job_list(
+                extra_filters={"type": JobType.MODEL_EXPORT, "status": JobStatus.COMPLETED}
+            )
+            jobs = jobs + [
+                job for job in completed if job.type == JobType.MODEL_EXPORT and job.status == JobStatus.COMPLETED
+            ]
+        for job in jobs:
+            if job.id not in active_ids:
+                try:
+                    async with get_async_db_session_ctx() as session:
+                        service = JobService(session)
+                        handler = get_job_handler(job.type)
+                        if not handler.needs_exit_recovery(job, job):
+                            continue
+                        updated = await handler.recover(job, service)
+                        self.event_queue.put((EventType.JOB_UPDATE, updated))
+                except Exception:
+                    logger.exception("Failed to recover job {}; continuing with other jobs", job.id)
 
     def _shutdown_processes(self) -> None:
         for process, _ in self.processes.values():
