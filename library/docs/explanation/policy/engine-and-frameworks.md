@@ -110,20 +110,21 @@ Conflicting framework and Runtime dependencies are never installed into one inte
 
 Environments are cached by source and sync profile under `~/.cache/physicalai/isolate/<key>` (`PHYSICALAI_ISOLATE_CACHE` overrides it), a cache Studio shares with Runtime. The engine records its framework, environment name and accelerator on each environment it prepares, so `engine list` and `engine prune` see only those. A bundled project's lock must be current (`uv sync --locked`); an upstream Git project's lock is installed as is (`uv sync --frozen`). The worker reports its framework version, which must match the lock and the plugin's declared range; the host then acknowledges, and only then does training start.
 
-The LeRobot plugin ships one worker project, `env/`, built for CPU, CUDA 13.2 (`cu132`) and XPU, matching Studio's host build. Policy families with their own LeRobot extras (`smolvla`, the `pi` family, `molmoact2`) are mutually exclusive extras of that project: each trains in its own environment, every other policy uses the project without one, and all share one lock.
+The LeRobot plugin ships two worker projects under `envs/`: `envs/default/` for training (CPU, CUDA 13.2 `cu132`, and XPU, matching Studio's host build) and `envs/export/` for OpenVINO and ExecuTorch OpenVINO export. Training policy families with their own LeRobot extras (`smolvla`, the `pi` family, `molmoact2`) are mutually exclusive extras of `envs/default/`: each trains in its own environment, every other policy uses `envs/default/` without one, and all share its lock. Both export enablements (`openvino` and `executorch-openvino`) share the unified `envs/export/` environment.
 
 ```bash
-pai engine prepare lerobot --accelerator cuda   # pre-provision an environment
-pai engine prepare lerobot --policy smolvla     # a policy family's environment
-pai engine list                                 # show the engine's cached environments
-pai engine prune                                # remove those no installed engine declares
+pai engine prepare lerobot --accelerator cuda        # pre-provision a training environment
+pai engine prepare lerobot --policy smolvla          # a policy family's environment
+pai engine prepare lerobot --enablement openvino     # pre-provision the export environment
+pai engine list                                      # show the engine's cached environments
+pai engine prune                                     # remove those no installed engine declares
 ```
 
 ## Runtime packages
 
-The LeRobot engine packages the native `pretrained_model/` folder with a Runtime manifest. The plugin's Runtime adapter runs LeRobot's own preprocessor, `select_action()`, postprocessor and reset, one step at a time; executable code stays in the installed plugin, not the package.
+The LeRobot engine packages native checkpoints (`.lerobot`) and compiled bundles (`.lerobot-bundle`, via `backend="openvino"` or `backend="executorch_openvino"`) with a Runtime manifest. Native packages run LeRobot's own preprocessor, `select_action()`, postprocessor and reset through the plugin's native Runtime adapter. Direct OpenVINO bundles run in-process without PyTorch or LeRobot; ExecuTorch bundles run in an isolated worker launched through `physicalai.isolate.start()` using the cached `envs/export/` environment (or a user-managed interpreter via `isolate.ExternalInterpreter`). Executable code stays in the installed plugin, not the package.
 
-The plugin supports only policy types whose training, packaging and Runtime inference have been checked: ACT, Diffusion, SmolVLA and Pi0.5. Training, the CLI, export and the Runtime adapter reject other types before any LeRobot code runs; several LeRobot policies load remote code without a pinned revision. Policies that need a different inference loop than `select_action()` are out of scope until checked. Before LeRobot loads a checkpoint's saved processors, each step must be a registered LeRobot step or a class under `lerobot.`, and each state file a `.safetensors` file in the checkpoint.
+For native training and packaging, the plugin supports policy types whose training, packaging and native Runtime inference have been checked: ACT, Diffusion, SmolVLA and Pi0.5. Training, the CLI, native export and the native Runtime adapter reject other types before any LeRobot code runs; several LeRobot policies load remote code without a pinned revision. Bundle export accepts any valid LeRobot policy identifier after validating saved processor configs (`lerobot.*` classes and safe `.safetensors` state files) and manifest `runtime_imports`.
 
 ## Enablements
 

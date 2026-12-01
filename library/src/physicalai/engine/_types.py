@@ -69,7 +69,8 @@ class Enablement:
 
     Attributes:
         name: Enablement identifier, unique within its engine.
-        provides: Per-policy operations and formats, such as ``{"act": {"export": ("openvino",)}}``.
+        provides: Per-policy operations and formats, such as ``{"act": {"export": ("openvino",)}}``
+            or ``{"*": {"export": ("openvino",)}}`` to apply to all policies of the engine.
         upstream: Human-readable reference of the code providing the capability.
         env: Worker environment providing the capability, if it differs from the engine's.
     """
