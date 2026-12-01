@@ -49,10 +49,20 @@ def test_runtime_observations_become_gr00t_modalities() -> None:
     assert observation["task"] == "stack the cups"
 
 
+def test_a_single_camera_image_feeds_the_only_mapped_camera() -> None:
+    # Runtime's PolicySource sends a lone camera as ``images`` itself, batched and without its name.
+    spec = IoSpec(cameras={"image": "front"}, state=SPEC.state, action=SPEC.action)
+    front = np.full((1, 4, 5, 3), 9, dtype=np.uint8)
+    observation = runtime.to_gr00t_observation({"images": front, "state": np.zeros((1, 3)), "task": ["t"]}, spec)
+    np.testing.assert_array_equal(observation["video"]["image"], front)
+
+
 @pytest.mark.parametrize(
     ("inputs", "error", "match"),
     [
         ({"images": {"front": np.zeros((2, 2, 3), np.uint8)}, "state": np.zeros(3), "task": "t"}, KeyError, "wrist"),
+        # With two cameras mapped, an unnamed image cannot be placed.
+        ({"images": np.zeros((2, 2, 3), np.uint8), "state": np.zeros(3), "task": "t"}, KeyError, "front"),
         (
             {"images": {"front": np.zeros((2, 2, 3), np.uint8), "wrist": np.zeros((2, 2, 3), np.uint8)}, "task": "t"},
             KeyError,

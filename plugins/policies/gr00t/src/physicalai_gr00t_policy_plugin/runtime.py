@@ -259,7 +259,8 @@ class Gr00tResetCallback(Callback):
 def to_gr00t_observation(inputs: Mapping[str, Any], io: IoSpec) -> dict[str, Any]:
     """Convert a Runtime observation into GR00T modality arrays.
 
-    Accepted image keys are ``images`` (a camera mapping), ``images.<camera>``,
+    Accepted image keys are ``images`` (a camera mapping, or the only camera's
+    image, as Runtime's ``PolicySource`` sends a single camera), ``images.<camera>``,
     and ``observation.images.<camera>``. The state vector is ``state`` or
     ``observation.state``; the instruction is ``task``.
 
@@ -271,7 +272,7 @@ def to_gr00t_observation(inputs: Mapping[str, Any], io: IoSpec) -> dict[str, Any
         KeyError: If a mapped camera, the state, or the task is missing.
         ValueError: If the state vector is shorter than the mapping requires.
     """
-    images = _images(inputs)
+    images = _images(inputs, io)
     video = {}
     for key, camera in io.cameras.items():
         if camera not in images:
@@ -320,11 +321,13 @@ def flatten_actions(actions: Mapping[str, np.ndarray], io: IoSpec) -> np.ndarray
     return chunk[np.newaxis]
 
 
-def _images(inputs: Mapping[str, Any]) -> dict[str, Any]:
+def _images(inputs: Mapping[str, Any], io: IoSpec) -> dict[str, Any]:
     images: dict[str, Any] = {}
     nested = inputs.get("images")
     if isinstance(nested, Mapping):
         images.update({str(name): value for name, value in nested.items()})
+    elif nested is not None and len(io.cameras) == 1:
+        images[next(iter(io.cameras.values()))] = nested
     for key, value in inputs.items():
         for prefix in ("observation.images.", "images."):
             if key.startswith(prefix):
