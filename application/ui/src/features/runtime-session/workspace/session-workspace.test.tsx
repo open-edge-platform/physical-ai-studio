@@ -172,11 +172,8 @@ const played = async () => {
     return command.control;
 };
 
-/** Store ``values`` as this tab would have for project-1, each setting under its own key. */
-const storeRaw = (values: Record<string, string>) =>
-    Object.entries(values).forEach(([field, raw]) =>
-        window.sessionStorage.setItem(`physicalai:inferenceSettings:project-1:${field}`, raw)
-    );
+const storeSettings = (values: Record<string, unknown>) =>
+    window.sessionStorage.setItem('physicalai:inferenceSettings:project-1', JSON.stringify(values));
 
 beforeEach(() => {
     window.localStorage.clear();
@@ -287,7 +284,7 @@ describe('SessionWorkspace inference settings', () => {
         { name: 'off the steps', stored: { mode: 'async', hz: 7, threshold: 0.33 } },
         { name: 'of the wrong type', stored: { task: ['x'], mode: 3, hz: '15', threshold: null } },
     ])('runs the defaults in place of stored values $name', async ({ stored }) => {
-        storeRaw(Object.fromEntries(Object.entries(stored).map(([field, value]) => [field, JSON.stringify(value)])));
+        storeSettings(stored);
         renderWorkspace();
         await waitFor(async () => expect(await taskBox()).toHaveValue('Pick the cube'));
 
@@ -299,7 +296,7 @@ describe('SessionWorkspace inference settings', () => {
     });
 
     it('starts from the defaults when the stored settings are not JSON', async () => {
-        storeRaw({ task: '{not json', mode: 'async', hz: '1e', threshold: '' });
+        window.sessionStorage.setItem('physicalai:inferenceSettings:project-1', '{not json');
         renderWorkspace();
         await waitFor(async () => expect(await taskBox()).toHaveValue('Pick the cube'));
 
@@ -308,6 +305,30 @@ describe('SessionWorkspace inference settings', () => {
             hz: 30,
             execution: { mode: 'sync', request_threshold: 0.5 },
         });
+    });
+
+    it('defaults invalid fields without losing the valid task and execution settings', async () => {
+        storeSettings({ task: TYPED, taskEdited: true, mode: 'async', hz: 7, threshold: 0.2 });
+        renderWorkspace();
+        expect(await taskBox()).toHaveValue(TYPED);
+        expect(await played()).toMatchObject({
+            task: TYPED,
+            hz: 30,
+            execution: { mode: 'async', request_threshold: 0.2 },
+        });
+    });
+
+    it('persists an edited task and its ownership in one write', async () => {
+        renderWorkspace();
+        await waitFor(async () => expect(await taskBox()).toHaveValue('Pick the cube'));
+        const write = rs.spyOn(Storage.prototype, 'setItem');
+        try {
+            fireEvent.change(await taskBox(), { target: { value: TYPED } });
+            expect(write).toHaveBeenCalledTimes(1);
+            expect(JSON.parse(write.mock.calls[0][1])).toMatchObject({ task: TYPED, taskEdited: true });
+        } finally {
+            write.mockRestore();
+        }
     });
 
     it('keeps the settings of each project apart', async () => {
@@ -384,7 +405,7 @@ describe('SessionWorkspace inference settings', () => {
     });
 
     it('keeps the draft on the page over older stored values when storing fails', async () => {
-        storeRaw({ task: JSON.stringify('Stored earlier'), hz: '20' });
+        storeSettings({ task: 'Stored earlier', hz: 20 });
         const setItem = rs.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
             throw new DOMException('full', 'QuotaExceededError');
         });
@@ -461,16 +482,16 @@ describe('SessionWorkspace inference settings', () => {
 
         await waitFor(async () => expect(await taskBox()).toHaveValue('Pick the cube'));
         expect(await played()).toMatchObject({ task: 'Pick the cube', hz: 30 });
-        expect(window.sessionStorage.getItem('physicalai:inferenceSettings:project-1:task')).toBe(
-            JSON.stringify(TYPED)
-        );
-        expect(window.sessionStorage.getItem('physicalai:inferenceSettings:project-2:task')).not.toBe(
-            JSON.stringify(TYPED)
-        );
+        expect(
+            JSON.parse(window.sessionStorage.getItem('physicalai:inferenceSettings:project-1') ?? '{}')
+        ).toMatchObject({ task: TYPED });
+        expect(
+            JSON.parse(window.sessionStorage.getItem('physicalai:inferenceSettings:project-2') ?? '{}')
+        ).not.toMatchObject({ task: TYPED });
     });
 
     it('drops a stored value it could not replace, so a later workspace does not bring it back', async () => {
-        storeRaw({ task: JSON.stringify('Stored earlier') });
+        storeSettings({ task: 'Stored earlier' });
         const setItem = rs.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
             throw new DOMException('full', 'QuotaExceededError');
         });
