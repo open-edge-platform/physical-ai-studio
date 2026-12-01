@@ -90,6 +90,17 @@ physicalai engine prepare gr00t --enablement robotics-ai-suite-openvino
 
 `Gr00tTrainConfig` is a plugin-owned host-side convenience type; it is **not** NVIDIA's `FinetuneConfig`. The official class is `gr00t.configs.finetune_config.FinetuneConfig`, which upstream's launcher constructs inside the isolated GR00T worker. We do not import GR00T into the host because its Python/Torch/Transformers dependencies conflict with Runtime. For the exact official interface, use the native CLI above; its flags are forwarded unchanged. The Python settings type exposes common fields for Engine/Studio and `extra_args` for other native flags.
 
+Training runs on one GPU. `device="cuda:N"` picks it; otherwise the worker keeps the first GPU that `CUDA_VISIBLE_DEVICES` lists, because GR00T cannot run under the `DataParallel` wrapper that Transformers' `Trainer` uses when it sees several. Each checkpoint holds the fp32 weights (about 12.6 GB) and, by default, the optimizer state (about 9 GB more with the diffusion head tuned), and upstream keeps five. `save_only_model=True` (`--save-only-model`) drops the optimizer state, so that checkpoint cannot resume training; `save_total_limit` (`--save-total-limit`) caps how many are kept.
+
+For a robot that GR00T has no embodiment for, train with `NEW_EMBODIMENT` and an upstream modality config, which names the state and action groups, the action horizon, and which actions are relative. Upstream's SO-100 config is `examples/SO100/so100_config.py` in the Isaac-GR00T checkout:
+
+```bash
+physicalai train gr00t --base-model-path nvidia/GR00T-N1.7-3B --dataset-path /data/so101 \
+  --embodiment-tag NEW_EMBODIMENT --modality-config-path so100_config.py --output-dir runs/gr00t-so101
+```
+
+The checkpoint keeps that config, so export and inference need only the dataset's `meta/modality.json`.
+
 Upstream-released checkpoints package the same way; pass the dataset that defines the I/O mapping and the embodiment:
 
 ```python
@@ -110,6 +121,26 @@ from physicalai_gr00t_policy_plugin.package import LIBERO_GRIPPER
 Gr00tEngine.export_native("GR00T-N1.7-LIBERO/libero_spatial", "exports/libero_spatial",
                           dataset_path="/data/libero_demo", embodiment_tag="LIBERO_PANDA",
                           n_action_steps=8, gripper=LIBERO_GRIPPER)
+```
+
+To drive a robot or a simulator, give the package to Runtime's control loop. `PolicySource` names each camera's image after its key in `cameras`, so the keys must be the dataset's camera names:
+
+```python
+from physicalai.inference import InferenceModel
+from physicalai.runtime import AsyncExecution, PolicySource, RobotRuntime
+
+runtime = RobotRuntime(
+    robot=robot,
+    cameras={"front": front_camera, "wrist": wrist_camera},  # the dataset's camera names
+    fps=30.0,
+    action_source=PolicySource(
+        InferenceModel("exports/gr00t-native"),
+        execution=AsyncExecution(),  # predicts the next chunk while the current one plays
+        task="sort the blocks",
+    ),
+)
+with runtime:
+    runtime.run(duration_s=60)
 ```
 
 ## Datasets
@@ -184,6 +215,8 @@ With `PHYSICALAI_RUN_GR00T_ENV_TESTS=1`, `tests/test_lerobot_v3.py` also reads L
 ## Limitations
 
 - Training requires CUDA (upstream flash-attn and DeepSpeed build). XPU training is not enabled.
+- Training runs on one GPU. Upstream's multi-GPU recipe (`torchrun` with `num_gpus` above 1) is not supported yet.
+- Studio's application does not train GR00T or run GR00T packages yet: it imports only its own policies and loads only `openvino` and `torch` exports. Use the engine API, the CLI, and Runtime directly.
 - Datasets need GR00T's `meta/modality.json`, which Studio does not write yet.
 - Observations must have a single frame per modality (`delta_indices == [0]`).
 - Deployment needs the backbone repository in the Hugging Face cache: GR00T constructs the backbone before loading checkpoint weights.
