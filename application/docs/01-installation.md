@@ -4,12 +4,73 @@ This guide helps you install Physical AI Studio and confirm that the UI is ready
 
 ## Choose how to run
 
-Docker is the recommended path for most users:
+- **Ubuntu 26.04 on Intel hardware:** use the native installer below. It installs
+  Studio from PyPI, including its prebuilt web UI, and sets up Intel drivers.
+- **Containers or other supported hosts:** use [Docker](#install-with-docker-recommended).
+- **Contributing to Studio:** use the [native development setup](#alternatively-install-natively).
 
-- Docker starts both backend and UI together.
-- You open one URL and can begin setting up projects right away.
+## Native Ubuntu 26.04 installer
 
-Use our native setup if you are planning to contribute to the project and want to make changes to either the backend or UI.
+On a fresh **Ubuntu 26.04 amd64** system, download the installer, inspect it, and
+run it as your normal user. Do **not** run the script with `sudo`; it requests
+elevated privileges only for host setup.
+
+```bash
+curl -fL https://raw.githubusercontent.com/open-edge-platform/physical-ai-studio/main/scripts/install-studio.sh -o install-studio.sh
+less install-studio.sh
+bash install-studio.sh
+```
+
+If `curl` is missing, install it first with `sudo apt-get update && sudo apt-get install -y curl`.
+For a versioned installer, replace `main` in the URL with the corresponding Git tag.
+
+The installer:
+
+- Installs or reuses `uv`, uses managed Python 3.13, and installs the Studio 0.3.0
+  PyPI wheel. No Docker, source checkout, Node.js, or npm is needed.
+- Enables Ubuntu's `universe` and `multiverse` repositories. On Intel accelerator
+  hosts, adds the Kobuk Intel graphics PPA using a fingerprint-checked, scoped
+  signing key. It uses Ubuntu 26.04 packages, not packages from older releases.
+- Installs Intel GPU compute and media runtimes when an Intel GPU is detected.
+  Selects XPU PyTorch/TorchVision wheels explicitly; TorchCodec uses CPU decoding
+  wheels, so video decoding does not pull in CUDA dependencies.
+- Installs the checksum-verified Intel NPU 1.38.0 firmware/compiler/runtime bundle
+  when the installed kernel recognizes an Intel NPU. No NPU is required to use Studio.
+- Builds PyAV against Ubuntu's FFmpeg for QSV encoding, and configures `video`,
+  `render`, `dialout`, and `plugdev` group membership for cameras and robots.
+- Checks the CLI, bundled UI, PyAV encoder, XPU computation, OpenVINO device
+  discovery, and QSV encoding. It does not start Studio or install a boot service.
+
+The application environment and dependency lockfile live in
+`~/.local/share/physicalai-studio` (or `$XDG_DATA_HOME/physicalai-studio`).
+The launcher is `~/.local/bin/physicalai-studio`. Studio's application data remains
+in its separate default location, `~/.local/share/physicalai`.
+
+After any requested logout or reboot, check device access and start Studio:
+
+```bash
+bash install-studio.sh --check
+~/.local/bin/physicalai-studio serve --host 127.0.0.1
+```
+
+Open <http://localhost:7860>. Studio has no authentication; keep it bound to
+loopback unless you have configured appropriate network protection.
+
+Run `bash install-studio.sh --help` for options, including `--yes`,
+`--backend cpu`, `--skip-npu`, `--version VERSION`, and `--install-dir PATH`.
+Use the same custom install directory when running `--check`. Stop Studio before
+rerunning the installer. Reruns preserve the dependency lockfile when requirements
+are unchanged and never delete Studio's stored data or overwrite unrelated launchers.
+
+Exit code `0` means checks passed, `1` indicates an installation/software error,
+and `2` means software is installed but hardware verification failed. After driver
+or group changes, reboot and rerun `--check`; if checks still fail, inspect the
+reported device, permission, or runtime error. The installer does not replace
+the kernel, disable Secure Boot, or reboot automatically.
+
+This installer targets Intel hardware, standard USB cameras, and serial robots.
+It does not install NVIDIA drivers or RealSense-specific udev rules. RealSense
+devices can require additional model-specific setup from the camera vendor.
 
 ## Install with Docker (recommended)
 
@@ -52,7 +113,9 @@ You can now create your first project. See [our getting started guide](./03-gett
 
 ## Alternatively install natively
 
-You may choose to run the backend and UI directly on your system using your local python and node setup. This is mainly intended as a development setup, and requires installing prerequisites on your system.
+This source-based development setup runs the backend and UI separately using
+Python and Node.js. For a packaged installation without Node.js, use the
+[Ubuntu installer](#native-ubuntu-2604-installer) above.
 
 ### Prerequisites
 
