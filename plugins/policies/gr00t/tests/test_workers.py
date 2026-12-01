@@ -246,6 +246,9 @@ def test_worker_does_no_work_until_the_host_accepts_the_handshake(
         pytest.fail("the worker started before the host accepted the handshake")
 
     monkeypatch.setenv("PHYSICALAI_WORKER_PROTOCOL_FD", "2")
+    # main() may pin a GPU in os.environ; monkeypatch restores both afterwards.
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    monkeypatch.delenv("WORLD_SIZE", raising=False)
     monkeypatch.setattr(common.EventChannel, "send", lambda _self, message: sent.append(message))
     monkeypatch.setattr(common, "identity", lambda: {"framework": "gr00t", "package": "gr00t", "version": "0.1.0"})
     monkeypatch.setattr(common, "wait_for_host_acknowledgement", lambda: answer)
@@ -253,3 +256,31 @@ def test_worker_does_no_work_until_the_host_accepts_the_handshake(
 
     assert module.main(["{}"]) == status
     assert [message["type"] for message in sent] == ["hello", event]
+    # Training pins its GPU first thing, before anything can initialize CUDA.
+    assert os.environ.get("CUDA_VISIBLE_DEVICES") == ("0" if worker == "gr00t_train_worker" else None)
+
+
+@pytest.mark.parametrize(
+    ("visible", "world_size", "kept", "after"),
+    [
+        (None, None, "0", "0"),
+        ("2,3", None, "2", "2"),
+        (" GPU-a , GPU-b", None, "GPU-a", "GPU-a"),
+        ("1", None, None, "1"),
+        ("", None, None, ""),
+        ("0,1", "2", None, "0,1"),
+    ],
+    ids=["unset", "several", "uuids", "one", "none", "distributed"],
+)
+def test_training_keeps_only_the_first_visible_gpu(
+    workers: dict[str, ModuleType],
+    visible: str | None,
+    world_size: str | None,
+    kept: str | None,
+    after: str,
+) -> None:
+    """Several visible GPUs make Transformers' Trainer wrap GR00T in DataParallel, which GR00T can't run in."""
+    environ = {"CUDA_VISIBLE_DEVICES": visible, "WORLD_SIZE": world_size}
+    environ = {name: value for name, value in environ.items() if value is not None}
+    assert workers["gr00t_train_worker"].use_one_gpu(environ) == kept
+    assert environ["CUDA_VISIBLE_DEVICES"] == after

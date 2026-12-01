@@ -72,7 +72,8 @@ class Gr00tEngine(TrainingEngine):
         Args:
             interpreter: User-managed interpreter for the ``default`` environment.
             project: Isaac-GR00T checkout used by *interpreter*.
-            device: ``auto``, ``cuda``, or ``cuda:N``; GR00T fine-tuning requires CUDA.
+            device: ``auto``, ``cuda``, or ``cuda:N``; GR00T fine-tuning requires CUDA and
+                runs on one GPU: ``cuda:N``, or else the first one ``CUDA_VISIBLE_DEVICES`` lists.
         """
         self._interpreter = interpreter
         self._project = project

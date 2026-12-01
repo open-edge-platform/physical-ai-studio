@@ -7,6 +7,7 @@ The worker executes Isaac-GR00T's own ``launch_finetune.py`` with the native
 command-line flags. It adds only Physical AI policy around the native run:
 
 - remote model code is refused (upstream defaults to ``trust_remote_code``);
+- training runs on one GPU, the first visible one, as upstream's single-GPU recipe does;
 - LeRobot v3.0 datasets are read as recorded (upstream reads only v2.1);
 - training progress and cancellation flow over the host protocol descriptor;
 - an explicit backbone-source override can replace the gated default
@@ -25,7 +26,10 @@ import runpy
 import sys
 import traceback
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from collections.abc import MutableMapping
 
 # Isolated workers run without their folder on sys.path; the sibling modules live there.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -43,6 +47,8 @@ def main(argv: list[str]) -> int:
     Returns:
         Process exit status.
     """
+    if (device := use_one_gpu(os.environ)) is not None:
+        print(f"GR00T fine-tunes on one GPU: CUDA_VISIBLE_DEVICES={device}", file=sys.stderr)
     channel = common.EventChannel()
     channel.send({"type": "hello", "protocol": common.PROTOCOL_VERSION, **common.identity()})
     if channel.enabled:
@@ -78,6 +84,34 @@ def main(argv: list[str]) -> int:
     return 0
 
 
+def use_one_gpu(environ: MutableMapping[str, str]) -> str | None:
+    """Keep only the first visible GPU, unless a distributed launcher started this process.
+
+    In a single process, Transformers' ``Trainer`` spreads the model over every visible
+    GPU with ``nn.DataParallel``. GR00T does not support that: its ``device`` property
+    finds no parameters in the replicas and raises ``StopIteration``. Must run before
+    CUDA initializes.
+
+    Returns:
+        The device now in ``CUDA_VISIBLE_DEVICES``, or ``None`` if *environ* is unchanged.
+    """
+    if _distributed(environ):
+        return None
+    visible = environ.get("CUDA_VISIBLE_DEVICES")
+    if visible is None:
+        environ["CUDA_VISIBLE_DEVICES"] = "0"
+        return "0"
+    devices = [device.strip() for device in visible.split(",") if device.strip()]
+    if len(devices) <= 1:  # One device, or none: nothing to narrow.
+        return None
+    environ["CUDA_VISIBLE_DEVICES"] = devices[0]
+    return devices[0]
+
+
+def _distributed(environ: MutableMapping[str, str]) -> bool:
+    return int(environ.get("WORLD_SIZE", "1")) > 1
+
+
 def _train(argv: list[str], channel: common.EventChannel, cancel: Any) -> dict[str, str]:  # ruff: ignore[any-type]
     common.disable_remote_code()
     lerobot_v3.install()
@@ -91,6 +125,12 @@ def _train(argv: list[str], channel: common.EventChannel, cancel: Any) -> dict[s
     native_run = experiment.run
 
     def run(config: Any) -> Any:  # ruff: ignore[any-type]
+        if config.training.num_gpus > 1 and not _distributed(os.environ):
+            msg = (
+                f"num_gpus={config.training.num_gpus}: the GR00T plugin fine-tunes on one GPU. "
+                "Multi-GPU training (upstream's torchrun recipe) is not supported yet."
+            )
+            raise ValueError(msg)
         config.training.transformers_trust_remote_code = False
         if backbone:
             config.model.model_name = backbone
