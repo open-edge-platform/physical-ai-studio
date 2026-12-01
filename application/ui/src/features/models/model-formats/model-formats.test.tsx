@@ -19,6 +19,7 @@ describe('ModelFormats', () => {
     beforeEach(() => {
         server.use(
             http.get('/api/models/{model_id}', () => HttpResponse.json(getMockedModelDetail())),
+            http.get('/api/system/devices/inference', () => HttpResponse.json([])),
             http.get('/api/jobs', () => HttpResponse.json([]))
         );
     });

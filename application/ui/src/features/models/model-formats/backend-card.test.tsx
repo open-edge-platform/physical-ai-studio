@@ -24,6 +24,10 @@ const renderCard = (backendType: 'torch' | 'openvino' = 'torch', isAvailable = t
 };
 
 describe('BackendCard', () => {
+    beforeEach(() => {
+        server.use(http.get('/api/system/devices/inference', () => HttpResponse.json([])));
+    });
+
     it.each(['torch', 'openvino'] as const)(
         'groups %s actions in a menu with a backend download link',
         async (backend) => {
@@ -108,5 +112,6 @@ describe('BackendCard', () => {
     ])('hides actions when unavailable or exporting (%j)', ({ isAvailable, isExporting }) => {
         renderCard('torch', isAvailable, isExporting);
         expect(screen.queryByRole('button', { name: /Actions for/ })).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'Run' })).not.toBeInTheDocument();
     });
 });

@@ -18,6 +18,7 @@ import { fetchClient } from '../../../api/client';
 import type { components, SchemaModel } from '../../../api/openapi-spec';
 import { INFERENCE_BACKENDS, type InferenceBackendConfig } from '../inference-backends';
 import { RemoveBackendDialog } from './remove-backend-dialog';
+import { RunModelFormat } from './run-model-format';
 import { RuntimeExportDialog } from './runtime-export-dialog';
 
 import classes from './model-formats.module.css';
@@ -175,6 +176,11 @@ export const BackendCard = ({ modelDetail, backendType, model, children, isExpor
                                 <ModelFormatSize exportDetail={exportDetail} />
                                 <ModelPrecision exportDetail={isAvailable ? exportDetail : undefined} />
                             </Flex>
+                            {isAvailable && (
+                                <View marginStart='auto'>
+                                    <RunModelFormat model={model} backend={backendType} />
+                                </View>
+                            )}
                         </Flex>
                     </View>
                 )}
