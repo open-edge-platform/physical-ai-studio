@@ -24,6 +24,17 @@ def test_importing_policy_api_does_not_import_policy_classes() -> None:
     assert result.returncode == 0, result.stderr
 
 
+def test_modal_huggingface_access_defers_to_deployment_secret(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("SETTINGS_FILE", str(tmp_path / "settings.json"))
+
+    with TestClient(app) as client:
+        response = client.get("/api/policies/pi05/training-backend/modal/huggingface-access")
+
+    assert response.status_code == 200
+    assert len(response.json()["requirements"]) == 2
+    assert {requirement["status"] for requirement in response.json()["requirements"]} == {"unverified"}
+
+
 def test_huggingface_access_reports_missing_token(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setenv("SETTINGS_FILE", str(tmp_path / "settings.json"))
 
@@ -61,7 +72,7 @@ def test_huggingface_access_reports_gated_access_denied(monkeypatch, tmp_path: P
     monkeypatch.setattr("api.policies.GatedRepoError", AccessDenied)
     monkeypatch.setattr("api.policies.HfApi.auth_check", deny_access)
     with TestClient(app) as client:
-        response = client.get("/api/policies/pi05/huggingface-access")
+        response = client.get("/api/policies/pi05/training-backend/modal/huggingface-access")
 
     assert [requirement["status"] for requirement in response.json()["requirements"]] == ["denied", "denied"]
 

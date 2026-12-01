@@ -18,7 +18,9 @@ export const HuggingFaceSettingsForm = ({ huggingface }: HuggingFaceSettingsForm
     const isSet = huggingface.hf_token != null;
 
     const clearPolicyAccess = () => {
-        queryClient.removeQueries({ queryKey: ['get', '/api/policies/{policy}/huggingface-access'] });
+        queryClient.removeQueries({
+            queryKey: ['get', '/api/policies/{policy}/training-backend/{backend}/huggingface-access'],
+        });
     };
 
     const save = () => {

@@ -189,6 +189,8 @@ async def test_health_uses_deployment_progress_without_probing_gpu(sdk):
 @pytest.mark.parametrize(
     "changes",
     [
+        {"type": "unsupported"},
+        {"type": None},
         {"confirm_deployment": False},
         {"confirm_deployment": None},
         {"gpu": "H100"},
@@ -202,7 +204,8 @@ def test_api_rejects_unconfirmed_or_unsafe_deployment(monkeypatch, changes):
     service = MagicMock(create_remote_trainer=AsyncMock())
     app.dependency_overrides[get_remote_trainer_service] = lambda: service
     response = TestClient(app).post(
-        "/api/remote-trainers/providers/modal/deploy", json={"name": "Modal", "confirm_deployment": True, **changes}
+        "/api/remote-trainers/providers/deploy",
+        json={"name": "Modal", "type": "modal", "confirm_deployment": True, **changes},
     )
     assert response.status_code == 422
     service.create_remote_trainer.assert_not_awaited()
@@ -246,7 +249,7 @@ def test_api_saves_unique_connection_then_starts_background_deployment(monkeypat
     client = TestClient(app)
     payload = {"name": "New Modal", "confirm_deployment": True}
     response = client.post("/api/remote-trainers/providers/modal/deploy", json=payload)
-    second = client.post("/api/remote-trainers/providers/modal/deploy", json=payload)
+    second = client.post("/api/remote-trainers/providers/deploy", json={**payload, "type": "modal"})
     assert response.status_code == 202
     connection = response.json()["connection"]
     assert connection["connection_mode"] == "modal" and connection["function_name"] == "train"

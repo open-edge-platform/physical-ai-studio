@@ -3,9 +3,11 @@ import { Flex, Item, Key, Picker, StatusLight, Text } from '@geti-ui/ui';
 import { SchemaAvailablePolicy, SchemaDeviceInfo, SchemaProjectInput } from '../../../api/openapi-spec';
 import { InlineAlert } from '../../robots/setup-wizard/shared/inline-alert';
 import { formatBytes } from './policies';
-import { PolicyAccessAlert } from './policy-access-alert';
+import { PolicyAccessAlert, PolicyAccessBackend } from './policy-access-alert';
 import { PolicySelection } from './policy-selection';
 import { TrainingTargetOption } from './train-model-dialog';
+
+export const DEFAULT_MODAL_GPU = 'deployment-default';
 
 interface SetupStepProps {
     datasets: SchemaProjectInput['datasets'];
@@ -27,6 +29,7 @@ interface SetupStepProps {
     onSelectedPolicyChange: (policy: string) => void;
     isPolicyDisabled: boolean;
     isModalTarget?: boolean;
+    policyAccessBackend: PolicyAccessBackend;
     modalGpu?: Key | null;
     onModalGpuChange?: (value: Key | null) => void;
     activeDevice: SchemaDeviceInfo | null;
@@ -52,6 +55,7 @@ export const SetupStep = ({
     onSelectedPolicyChange,
     isPolicyDisabled,
     isModalTarget = false,
+    policyAccessBackend,
     modalGpu,
     onModalGpuChange,
     activeDevice,
@@ -94,9 +98,14 @@ export const SetupStep = ({
 
         {isModalTarget && (
             <Picker label='GPU' selectedKey={modalGpu} onSelectionChange={onModalGpuChange} width='100%'>
+                <Item key={DEFAULT_MODAL_GPU}>Deployment default</Item>
                 <Item key='A10G'>A10G · 24 GB</Item>
+                <Item key='L4'>L4 · 24 GB</Item>
+                <Item key='A100-40GB'>A100 · 40 GB</Item>
+                <Item key='L40S'>L40S · 48 GB</Item>
                 <Item key='A100-80GB'>A100 · 80 GB</Item>
                 <Item key='H100'>H100 · 80 GB</Item>
+                <Item key='H200'>H200 · 141 GB</Item>
             </Picker>
         )}
 
@@ -144,12 +153,6 @@ export const SetupStep = ({
             isDisabled={isPolicyDisabled}
             trainingDevice={activeDevice}
         />
-        <PolicyAccessAlert policy={selectedPolicy} allowMissingToken={isModalTarget} />
-        {isModalTarget && (
-            <InlineAlert variant='warning'>
-                Modal uses Studio&apos;s Hugging Face token when configured. Otherwise, it uses the deployed
-                function&apos;s HF_TOKEN secret, which Studio cannot verify.
-            </InlineAlert>
-        )}
+        <PolicyAccessAlert policy={selectedPolicy} backend={policyAccessBackend} />
     </Flex>
 );

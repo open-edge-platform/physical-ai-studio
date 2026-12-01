@@ -258,7 +258,7 @@ class ModalConnection(BaseModel):
         return value
 
 
-ModalGpu = Literal["A10G", "A100-80GB", "H100"]
+ModalGpu = Literal["A10G", "L4", "A100-40GB", "L40S", "A100-80GB", "H100", "H200"]
 
 
 class ModalDeploymentRequest(BaseModel):
@@ -270,6 +270,15 @@ class ModalDeploymentRequest(BaseModel):
     environment_name: str = Field(default="main", min_length=1, max_length=64, pattern=r"^[a-zA-Z0-9_-]+$")
     hf_secret_name: str | None = Field(default=None, min_length=1, max_length=64, pattern=r"^[a-zA-Z0-9_-]+$")
     confirm_deployment: Literal[True]
+
+
+class ModalProviderDeployment(ModalDeploymentRequest):
+    """Modal request for the shared provider deployment endpoint."""
+
+    type: Literal["modal"]
+
+
+ProviderDeployment = Annotated[ModalProviderDeployment, Field(discriminator="type")]
 
 
 TrainerConnection = Annotated[

@@ -15,6 +15,7 @@ from schemas.remote_trainer import (
     CloudProviderField,
     CloudProviderSchema,
     ModalDeploymentRequest,
+    ProviderDeployment,
     RemoteTrainer,
     RemoteTrainerCreate,
     RemoteTrainerHealth,
@@ -73,7 +74,16 @@ async def resolve_cloud_provider_configuration(
         )
 
 
-@router.post("/providers/modal/deploy", status_code=status.HTTP_202_ACCEPTED)
+@router.post("/providers/deploy", status_code=status.HTTP_202_ACCEPTED)
+async def deploy_provider(
+    deployment: ProviderDeployment,
+    remote_trainer_service: Annotated[RemoteTrainerService, Depends(get_remote_trainer_service)],
+) -> RemoteTrainer:
+    """Provision and connect a training target using the selected provider."""
+    return await _PROVIDER_DEPLOYERS[deployment.type](deployment, remote_trainer_service)
+
+
+@router.post("/providers/modal/deploy", status_code=status.HTTP_202_ACCEPTED, deprecated=True)
 async def deploy_modal_trainer(
     deployment: ModalDeploymentRequest,
     remote_trainer_service: Annotated[RemoteTrainerService, Depends(get_remote_trainer_service)],
@@ -86,6 +96,9 @@ async def deploy_modal_trainer(
     )
     start_modal_deployment(trainer.id, connection, deployment)
     return trainer
+
+
+_PROVIDER_DEPLOYERS = {"modal": deploy_modal_trainer}
 
 
 @router.get("")

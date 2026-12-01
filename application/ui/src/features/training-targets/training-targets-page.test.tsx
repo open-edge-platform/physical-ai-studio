@@ -138,7 +138,7 @@ describe('TrainingTargetsPage', () => {
                 updated = await request.json();
                 return HttpResponse.json(trainer);
             }),
-            http.post('/api/remote-trainers/providers/modal/deploy', () => {
+            http.post('/api/remote-trainers/providers/deploy', () => {
                 deployments++;
                 return HttpResponse.json(trainer, { status: 202 });
             })
@@ -188,7 +188,7 @@ describe('TrainingTargetsPage', () => {
         };
         server.use(
             http.get(REMOTE_TRAINERS_PATH, () => HttpResponse.json([])),
-            http.post('/api/remote-trainers/providers/modal/deploy', async ({ request }) => {
+            http.post('/api/remote-trainers/providers/deploy', async ({ request }) => {
                 requested = await request.json();
                 return HttpResponse.json(trainer, { status: 202 });
             }),
@@ -230,6 +230,7 @@ describe('TrainingTargetsPage', () => {
             name: 'Automatic Modal',
             environment_name: 'main',
             hf_secret_name: null,
+            type: 'modal',
             confirm_deployment: true,
         });
         expect(within(dialog).getByRole('button', { name: 'Close' })).toBeEnabled();
@@ -242,7 +243,7 @@ describe('TrainingTargetsPage', () => {
         let deployments = 0;
         server.use(
             http.get(REMOTE_TRAINERS_PATH, () => HttpResponse.json([])),
-            http.post('/api/remote-trainers/providers/modal/deploy', () => {
+            http.post('/api/remote-trainers/providers/deploy', () => {
                 deployments += 1;
                 return HttpResponse.json(
                     {
