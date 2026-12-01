@@ -129,6 +129,19 @@ class TestMain:
         assert run.call_args.args[0] == _JOB_ID
         assert run.call_args.kwargs["rank"] == 1
 
+    def test_a_failed_rank_exits_without_interpreter_shutdown(self, request_file: Path, tmp_path: Path) -> None:
+        """Shutdown can hang on NCCL while the other ranks wait, and torchrun only stops them once this one exits."""
+        argv = ["--job-id", _JOB_ID, "--request", str(request_file), "--events", str(tmp_path / "e.jsonl")]
+        with (
+            patch(f"{ENTRY}.run", side_effect=RuntimeError("CUDA out of memory")),
+            patch(f"{ENTRY}.setup_logging"),
+            patch(f"{ENTRY}.os._exit", side_effect=SystemExit) as exit_now,
+            pytest.raises(SystemExit),
+        ):
+            ddp_entry.main(argv)
+
+        exit_now.assert_called_once_with(1)
+
 
 def test_build_command_launches_this_module_under_torchrun(tmp_path: Path) -> None:
     command = build_command(_JOB_ID, tmp_path / "request.json", tmp_path / "events.jsonl", nproc=4)

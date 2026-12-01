@@ -23,8 +23,12 @@ torchrun tears rank 0 down and it may never get to write one, so the failing
 rank's own event is the only reason the launching process sees. Progress and
 completion come from rank 0 alone.
 
-Cancellation is not cooperative here: the launching process stops the whole
-process group, because ranks that stop on different steps would hang in the
+A failing rank then exits at once, skipping interpreter shutdown: that can
+block until the NCCL timeout tearing down a process group whose other ranks
+wait in a collective, and torchrun only stops them once one rank has exited.
+
+Cancellation is not cooperative here: the launching process stops torchrun
+and every rank, because ranks that stop on different steps would hang in the
 next collective call.
 
 The Hugging Face token is read from ``HF_TOKEN`` in the environment, never
@@ -183,7 +187,14 @@ def main(argv: list[str] | None = None) -> None:
     rank = int(os.environ.get("RANK", "0"))
     setup_logging()
     logger.info("DDP job {} rank {}/{} starting", args.job_id, rank, os.environ.get("WORLD_SIZE", "1"))
-    run(args.job_id, load_request(args.request), EventLog(args.events), rank=rank)
+    try:
+        run(args.job_id, load_request(args.request), EventLog(args.events), rank=rank)
+    except Exception:
+        # The failure is in the events file; see the module docstring for why not to just raise.
+        logger.exception("DDP job {} rank {} failed", args.job_id, rank)
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(1)
     logger.info("DDP job {} rank {} finished", args.job_id, rank)
 
 
