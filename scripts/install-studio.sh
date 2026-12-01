@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Copyright (C) 2026 Intel Corporation
 # SPDX-License-Identifier: Apache-2.0
-# Native Ubuntu installer. Download this file and run it as your normal user.
+# Native Ubuntu installer and sourceable system-package helpers for Docker.
 
 set -Eeuo pipefail
 
@@ -165,6 +165,66 @@ EOF
     sudo apt-get update
 }
 
+# These helpers do not detect hardware, configure repositories, install firmware,
+# or change users. Docker selects its platform and package role explicitly.
+# Callers own apt index refresh and cleanup so Docker can keep one image layer.
+system_package_list() {
+    local platform="$1" role="$2" glib media_runtime
+    case "$platform" in
+    ubuntu-26.04) glib=libglib2.0-0t64; media_runtime=libmfx-gen1.2 ;;
+    debian-13) glib=libglib2.0-0; media_runtime=libmfx-gen1 ;;
+    *) die "Unsupported package platform: $platform" ;;
+    esac
+    local packages=()
+    case "$role" in
+    python-build)
+        packages=(build-essential pkg-config git libclang-dev libusb-1.0-0-dev libgl1 "$glib")
+        ;;
+    runtime)
+        # The toolchain is also needed at runtime by torch.compile/Inductor.
+        packages=(build-essential git libegl1 libegl-mesa0 libgl1-mesa-dri libgl1 "$glib"
+            libusb-1.0-0 libvpl2 libva2 libva-drm2 libnuma1)
+        if [[ "$platform" == debian-13 ]]; then
+            # Counterparts of the custom LGPL FFmpeg builder's -dev libraries.
+            # Ubuntu's distro FFmpeg pulls its matching codec libraries itself.
+            packages+=(libvpx9 libdav1d7)
+        fi
+        ;;
+    distro-video)
+        [[ "$platform" == ubuntu-26.04 ]] || die "Distro FFmpeg is native-only; Docker uses its LGPL FFmpeg builder"
+        packages=(ffmpeg pkg-config libvpl-dev libavcodec-dev libavformat-dev libavutil-dev
+            libswscale-dev libswresample-dev libavdevice-dev libavfilter-dev v4l-utils)
+        ;;
+    intel-runtime)
+        packages=(libze-intel-gpu1 libze1 intel-opencl-icd intel-media-va-driver-non-free
+            "$media_runtime" libvpl2 clinfo vainfo)
+        if [[ "$platform" == debian-13 ]]; then
+            # Preserve the image's existing diagnostics and GPU compiler tools.
+            packages+=(libze-dev intel-metrics-discovery intel-gsc intel-ocloc libvpl-tools libva-glx2 va-driver-all)
+        fi
+        ;;
+    *) die "Unknown system package role: $role" ;;
+    esac
+    printf '%s\n' "${packages[@]}"
+}
+
+as_root() {
+    if [[ "$EUID" == 0 ]]; then
+        "$@"
+    else
+        sudo "$@"
+    fi
+}
+
+install_system_packages() {
+    local package_output
+    # Capture errors before invoking apt; process substitution hides their status.
+    package_output=$(system_package_list "$@") || return 1
+    local packages=()
+    mapfile -t packages <<< "$package_output"
+    as_root apt-get install -y --no-install-recommends "${packages[@]}"
+}
+
 install_host_packages() {
     sudo -v
     sudo apt-get update
@@ -174,20 +234,15 @@ install_host_packages() {
     sudo add-apt-repository --yes --no-update universe
     sudo add-apt-repository --yes --no-update multiverse
     sudo apt-get update
-    sudo apt-get install -y --no-install-recommends \
-        build-essential pkg-config git libclang-dev \
-        ffmpeg libavcodec-dev libavformat-dev libavutil-dev libswscale-dev \
-        libswresample-dev libavdevice-dev libavfilter-dev libvpl-dev \
-        libegl1 libegl-mesa0 libgl1-mesa-dri libgl1 libglib2.0-0t64 \
-        libusb-1.0-0 libusb-1.0-0-dev libnuma1 v4l-utils
+    install_system_packages ubuntu-26.04 python-build
+    install_system_packages ubuntu-26.04 runtime
+    install_system_packages ubuntu-26.04 distro-video
     if [[ "$HAS_GPU" == true || ( "$HAS_NPU" == true && "$SKIP_NPU" == false ) ]]; then
         install_graphics_repository
         sudo apt-get install -y --no-install-recommends libze1 linux-firmware
     fi
     if [[ "$HAS_GPU" == true ]]; then
-        sudo apt-get install -y --no-install-recommends \
-            libze-intel-gpu1 intel-opencl-icd intel-media-va-driver-non-free \
-            libmfx-gen1.2 libvpl2 vainfo clinfo
+        install_system_packages ubuntu-26.04 intel-runtime
     fi
 }
 
@@ -317,6 +372,16 @@ install_studio() {
     ln -sfn "$INSTALL_DIR/launch" "$BIN_DIR/physicalai-studio"
 }
 
+# Safe during image builds: checks compiled codecs without opening any hardware.
+verify_video_runtime() {
+    timeout 90 "$1" - <<'PY'
+import av
+
+av.Codec("h264_qsv", "w")
+print(f"PyAV {av.__version__}: h264_qsv encoder available; libraries: {av.library_versions}")
+PY
+}
+
 verify_installation() {
     local python="$INSTALL_DIR/.venv/bin/python"
     [[ -x "$python" ]] || die "No Studio installation at $INSTALL_DIR"
@@ -327,9 +392,6 @@ from importlib.metadata import distribution
 dist = distribution("physicalai-studio")
 assert any(str(p) == "webui/index.html" and dist.locate_file(p).is_file() for p in dist.files or []), "Bundled UI missing"
 print(f"Studio {dist.version}: CLI and bundled UI installed")
-import av
-av.Codec("h264_qsv", "w")
-print(f"PyAV {av.__version__}: h264_qsv encoder available")
 import torchcodec
 print(f"TorchCodec {torchcodec.__version__}: video runtime loaded")
 PY
@@ -337,6 +399,7 @@ PY
         warn "Studio's bundled UI or Python video runtime checks failed"
         return 1
     fi
+    verify_video_runtime "$python" || { warn "PyAV QSV support is missing"; return 1; }
     local failed=false node="" vendor_path vendor
     if [[ "$BACKEND" == xpu ]]; then
         if ! timeout 90 "$python" - <<'PY'

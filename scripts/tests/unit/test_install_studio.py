@@ -27,7 +27,11 @@ class InstallerTests(unittest.TestCase):
 
     def run_bash(self, code: str, *, success: bool = True) -> subprocess.CompletedProcess[str]:
         # A sudo call in a test must fail, never prompt or change the host.
-        prelude = f"source {shlex.quote(str(SCRIPT))}\nsudo() {{ echo UNEXPECTED_SUDO >&2; exit 99; }}\n"
+        prelude = (
+            f"source {shlex.quote(str(SCRIPT))}\n"
+            "sudo() { echo UNEXPECTED_SUDO >&2; exit 99; }\n"
+            "apt-get() { echo UNEXPECTED_APT >&2; exit 99; }\n"
+        )
         result = subprocess.run(
             ["bash", "-c", prelude + code],
             env={
@@ -45,6 +49,7 @@ class InstallerTests(unittest.TestCase):
         else:
             self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertNotIn("UNEXPECTED_SUDO", result.stderr)
+        self.assertNotIn("UNEXPECTED_APT", result.stderr)
         return result
 
     def test_help_requires_no_privileges(self) -> None:
@@ -155,8 +160,8 @@ class InstallerTests(unittest.TestCase):
             'mkdir -p "$INSTALL_DIR/.venv/bin"; '
             'ln -s /usr/bin/true "$INSTALL_DIR/.venv/bin/python"; '
             'ln -s /usr/bin/true "$INSTALL_DIR/.venv/bin/physicalai-studio"; '
-            'timeout() { cat >/dev/null; return 1; }; '
-            'result=0; verify_installation || result=$?; [[ $result == 1 ]]'
+            "timeout() { cat >/dev/null; return 1; }; "
+            "result=0; verify_installation || result=$?; [[ $result == 1 ]]"
         )
 
     def test_hardware_verification_failure_returns_two(self) -> None:
@@ -164,12 +169,14 @@ class InstallerTests(unittest.TestCase):
             'mkdir -p "$INSTALL_DIR/.venv/bin"; BACKEND=xpu; '
             'ln -s /usr/bin/true "$INSTALL_DIR/.venv/bin/python"; '
             'ln -s /usr/bin/true "$INSTALL_DIR/.venv/bin/physicalai-studio"; '
-            'calls=0; timeout() { cat >/dev/null; calls=$((calls + 1)); [[ $calls != 2 ]]; }; '
-            'result=0; verify_installation || result=$?; [[ $result == 2 ]]'
+            "timeout() { local probe; probe=$(cat); [[ $probe != *torch.xpu* ]]; }; "
+            "result=0; verify_installation || result=$?; [[ $result == 2 ]]"
         )
 
     def test_components_are_enabled_before_multimedia_packages(self) -> None:
-        result = self.run_bash('sudo() { printf "%s\\n" "$*"; }; install_host_packages')
+        result = self.run_bash(
+            'sudo() { printf "%s\\n" "$*"; }; as_root() { printf "%s\\n" "$*"; }; install_host_packages'
+        )
         lines = result.stdout.splitlines()
         universe = next(i for i, line in enumerate(lines) if line.endswith(" universe"))
         multimedia = next(i for i, line in enumerate(lines) if "libavcodec-dev" in line)
@@ -193,6 +200,67 @@ install_studio
 """
         )
         self.assertEqual((self.root / "args").read_text(), "<serve>\n<--host>\n<127.0.0.1>\n")
+
+    def test_sourcing_does_not_run_native_installation(self) -> None:
+        result = self.run_bash(":")
+        self.assertEqual(result.stdout, "")
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_package_platform_mappings(self) -> None:
+        for platform, glib, media in [
+            ("ubuntu-26.04", "libglib2.0-0t64", "libmfx-gen1.2"),
+            ("debian-13", "libglib2.0-0", "libmfx-gen1"),
+        ]:
+            with self.subTest(platform=platform):
+                packages = self.run_bash(f"system_package_list {platform} python-build").stdout.splitlines()
+                self.assertIn(glib, packages)
+                self.assertIn("build-essential", packages)
+                intel = self.run_bash(f"system_package_list {platform} intel-runtime").stdout.splitlines()
+                self.assertIn(media, intel)
+                self.assertIn("libze1", intel)
+                self.assertIn("intel-media-va-driver-non-free", intel)
+                self.assertNotIn("linux-firmware", intel)
+                self.assertNotIn("intel-fw-npu", intel)
+
+    def test_docker_runtime_preserves_lgpl_ffmpeg_library_dependencies(self) -> None:
+        packages = self.run_bash("system_package_list debian-13 runtime").stdout.splitlines()
+        self.assertIn("libvpx9", packages)
+        self.assertIn("libdav1d7", packages)
+        self.assertIn("libva-drm2", packages)
+        self.assertIn("libegl-mesa0", packages)
+        self.assertNotIn("ffmpeg", packages)
+        self.assertNotIn("libavcodec-dev", packages)
+
+    def test_docker_cannot_select_native_distro_ffmpeg(self) -> None:
+        result = self.run_bash("install_system_packages debian-13 distro-video", success=False)
+        self.assertIn("native-only", result.stderr)
+
+    def test_invalid_package_selection_fails_before_apt(self) -> None:
+        for selection in ["ubuntu-24.04 runtime", "debian-13 auto", "debian-13 npu"]:
+            with self.subTest(selection=selection):
+                self.run_bash(f"install_system_packages {selection}", success=False)
+
+    def test_package_installation_uses_root_wrapper(self) -> None:
+        result = self.run_bash('as_root() { printf "<%s>\\n" "$@"; }; install_system_packages debian-13 python-build')
+        args = result.stdout.splitlines()
+        self.assertEqual(args[:4], ["<apt-get>", "<install>", "<-y>", "<--no-install-recommends>"])
+        self.assertIn("<libclang-dev>", args)
+        self.assertIn("<build-essential>", args)
+
+    def test_as_root_invokes_requested_command(self) -> None:
+        # Both routes only execute printf; neither can change the host.
+        result = self.run_bash('sudo() { "$@"; }; as_root printf "%s" safe')
+        self.assertEqual(result.stdout, "safe")
+
+    def test_shared_video_probe_does_not_access_hardware(self) -> None:
+        self.run_bash(
+            'fake_python() { cat > "$HOME/probe.py"; }; timeout() { shift; "$@"; }; verify_video_runtime fake_python'
+        )
+        probe = (self.root / "probe.py").read_text()
+        self.assertIn('av.Codec("h264_qsv", "w")', probe)
+        self.assertNotIn("torch", probe)
+        self.assertNotIn("/dev/", probe)
+        self.assertNotIn("available_devices", probe)
 
 
 if __name__ == "__main__":
