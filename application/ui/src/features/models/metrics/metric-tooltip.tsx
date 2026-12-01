@@ -14,6 +14,7 @@ interface MetricTooltipProps {
     onHighlight: (name: string | undefined) => void;
     data?: MetricsEntry[];
     getX?: (entry: MetricsEntry) => number;
+    minimumEntry?: MetricsEntry;
 }
 
 type MetricTooltipContentProps = MetricTooltipProps & Partial<TooltipContentProps>;
@@ -31,6 +32,7 @@ export const MetricTooltipContent = ({
     onHighlight,
     data,
     getX,
+    minimumEntry,
 }: MetricTooltipContentProps) => {
     // Recharts only excludes hidden series when filterNull is enabled. Keep missing-value
     // rows useful while still respecting the legend's visibility controls.
@@ -92,6 +94,19 @@ export const MetricTooltipContent = ({
                         </Text>
                     );
                 })}
+                {entry && entry === minimumEntry && (
+                    <Text
+                        UNSAFE_style={{
+                            display: 'block',
+                            marginTop: 8,
+                            fontSize: 'var(--spectrum-global-dimension-font-size-50)',
+                        }}
+                    >
+                        Lowest validation loss.
+                        <br />
+                        Checkpoint saved at this step.
+                    </Text>
+                )}
             </View>
         </div>
     );

@@ -16,6 +16,14 @@
     flex: 1;
 }
 
+.checkpointCenter {
+    fill: white;
+}
+
+.checkpointMarker:hover .checkpointCenter {
+    fill: var(--metric-graph-color);
+}
+
 .legend {
     display: flex;
     flex-wrap: wrap;
