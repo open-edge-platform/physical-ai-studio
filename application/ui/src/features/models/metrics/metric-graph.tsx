@@ -8,6 +8,7 @@ import {
     Curve,
     Line,
     LineDrawShape,
+    ReferenceDot,
     ResponsiveContainer,
     XAxis,
     YAxis,
@@ -16,6 +17,7 @@ import {
 
 import { Box } from '../shared/box';
 import { MetricTooltip } from './metric-tooltip';
+import { getMinimumMetricPoint } from './minimum-metric-point';
 import { syncNearestStep } from './sync-nearest-step';
 import { hasMetricValue, type MetricLine, type MetricsEntry } from './types';
 
@@ -54,6 +56,7 @@ type MetricGraphProps = {
     // Draws one line per entry, with a legend, instead of the single `getY` area.
     lines?: MetricLine[];
     formatY?: (y: number) => string;
+    highlightMinimum?: boolean;
 };
 
 const X_AXIS_TICK_COUNT = 8;
@@ -90,6 +93,7 @@ export const MetricGraph = ({
     getX,
     lines,
     formatY,
+    highlightMinimum = false,
     color = 'var(--energy-blue)',
 }: MetricGraphProps) => {
     const gradientId = useId();
@@ -100,6 +104,7 @@ export const MetricGraph = ({
     // Train and validation rows are logged at different steps; keep only this chart's rows so the
     // tooltip snaps to a point that has values, and sync the charts by step instead of row index.
     const points = data?.filter((entry) => hasMetricValue(entry, getY, visibleLines?.length ? visibleLines : lines));
+    const minimum = highlightMinimum && !lines ? getMinimumMetricPoint(points ?? [], getY) : undefined;
 
     const toggleLine = (name: string) => {
         setHiddenLines((current) => {
@@ -255,6 +260,33 @@ export const MetricGraph = ({
                                             connectNulls
                                         />
                                     )}
+                                    {minimum && (
+                                        <ReferenceDot
+                                            x={getX(minimum.entry)}
+                                            y={minimum.value}
+                                            shape={({ cx, cy }) => (
+                                                <g className={classes.checkpointMarker}>
+                                                    <circle
+                                                        cx={cx}
+                                                        cy={cy}
+                                                        r={6}
+                                                        fill='var(--metric-graph-color)'
+                                                        stroke='var(--spectrum-global-color-gray-50)'
+                                                        strokeWidth={2}
+                                                        aria-label='Best checkpoint: lowest validation loss'
+                                                    />
+                                                    <circle
+                                                        cx={cx}
+                                                        cy={cy}
+                                                        r={2}
+                                                        className={classes.checkpointCenter}
+                                                        aria-hidden
+                                                        pointerEvents='none'
+                                                    />
+                                                </g>
+                                            )}
+                                        />
+                                    )}
                                     <MetricTooltip
                                         title={title}
                                         data={points}
@@ -264,6 +296,7 @@ export const MetricGraph = ({
                                         lines={visibleLines}
                                         highlightedLine={highlightedLine}
                                         onHighlight={setHighlightedLine}
+                                        minimumEntry={minimum?.entry}
                                     />
                                 </ComposedChart>
                             </ResponsiveContainer>
