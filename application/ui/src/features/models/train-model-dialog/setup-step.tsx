@@ -26,6 +26,9 @@ interface SetupStepProps {
     policiesUnavailable?: boolean;
     onSelectedPolicyChange: (policy: string) => void;
     isPolicyDisabled: boolean;
+    isModalTarget?: boolean;
+    modalGpu?: Key | null;
+    onModalGpuChange?: (value: Key | null) => void;
     activeDevice: SchemaDeviceInfo | null;
 }
 
@@ -48,6 +51,9 @@ export const SetupStep = ({
     policiesUnavailable,
     onSelectedPolicyChange,
     isPolicyDisabled,
+    isModalTarget = false,
+    modalGpu,
+    onModalGpuChange,
     activeDevice,
 }: SetupStepProps) => (
     <Flex direction='column' gap='size-200' width='100%'>
@@ -85,6 +91,14 @@ export const SetupStep = ({
                 </Item>
             )}
         </Picker>
+
+        {isModalTarget && (
+            <Picker label='GPU' selectedKey={modalGpu} onSelectionChange={onModalGpuChange} width='100%'>
+                <Item key='A10G'>A10G · 24 GB</Item>
+                <Item key='A100-80GB'>A100 · 80 GB</Item>
+                <Item key='H100'>H100 · 80 GB</Item>
+            </Picker>
+        )}
 
         {(trainingDevices.length > 1 || selectedGpuKey !== null) && (
             <Picker
@@ -130,6 +144,12 @@ export const SetupStep = ({
             isDisabled={isPolicyDisabled}
             trainingDevice={activeDevice}
         />
-        <PolicyAccessAlert policy={selectedPolicy} />
+        <PolicyAccessAlert policy={selectedPolicy} allowMissingToken={isModalTarget} />
+        {isModalTarget && (
+            <InlineAlert variant='warning'>
+                Modal uses Studio&apos;s Hugging Face token when configured. Otherwise, it uses the deployed
+                function&apos;s HF_TOKEN secret, which Studio cannot verify.
+            </InlineAlert>
+        )}
     </Flex>
 );

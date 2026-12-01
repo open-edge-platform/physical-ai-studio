@@ -22,6 +22,38 @@ class TestTrainer:
         # physicalai default: num_sanity_val_steps=0 (instead of Lightning's 2)
         assert trainer.num_sanity_val_steps == 0
 
+    def test_tf32_enabled_by_default(self, monkeypatch):
+        """Verify TF32 matmuls are enabled unless disabled explicitly."""
+        import torch
+
+        previous = torch.get_float32_matmul_precision()
+        monkeypatch.setattr(torch.backends.cudnn, "allow_tf32", False)
+        try:
+            torch.set_float32_matmul_precision("highest")
+            Trainer(accelerator="cpu", logger=False, enable_checkpointing=False)
+            assert torch.get_float32_matmul_precision() == "high"
+            assert torch.backends.cudnn.allow_tf32
+
+            Trainer(accelerator="cpu", logger=False, enable_checkpointing=False, allow_tf32=False)
+            assert torch.get_float32_matmul_precision() == "highest"
+            assert not torch.backends.cudnn.allow_tf32
+        finally:
+            torch.set_float32_matmul_precision(previous)
+
+    def test_tf32_opt_out_after_compiled_policy(self, monkeypatch):
+        """Keep matmul precision readable after a compiled policy enables TF32."""
+        import torch
+
+        previous = torch.get_float32_matmul_precision()
+        monkeypatch.setattr(torch.backends.cudnn, "allow_tf32", True)
+        try:
+            torch.set_float32_matmul_precision("high")  # Used by compile_model=True policies.
+            Trainer(accelerator="cpu", logger=False, enable_checkpointing=False, allow_tf32=False)
+            assert torch.get_float32_matmul_precision() == "highest"
+            assert not torch.backends.cudnn.allow_tf32
+        finally:
+            torch.set_float32_matmul_precision(previous)
+
     def test_logs_selected_cpu_device(
         self, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -151,6 +183,7 @@ class TestTrainer:
         )
 
         assert any(isinstance(cb, EarlyStopping) for cb in trainer.callbacks)
+
 
 class TestTensorBoardLogging:
     """Tests that TensorBoard logging works end to end."""

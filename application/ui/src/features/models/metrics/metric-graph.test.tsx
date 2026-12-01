@@ -90,6 +90,7 @@ describe('metric series controls', () => {
         await user.tab();
         expect(highlighted.at(-1)).toBe('Mean');
         expect(screen.getByRole('tooltip')).toHaveTextContent('Step: 65');
+        expect(screen.getByRole('tooltip')).not.toHaveTextContent('Epoch:');
     });
 
     it('excludes hidden tooltip rows without dropping missing values from visible series', () => {
@@ -111,14 +112,14 @@ describe('metric series controls', () => {
         expect(screen.queryByRole('button', { name: 'Highlight Joint' })).not.toBeInTheDocument();
     });
 
-    it('labels synchronized values with the selected sample step rather than the source label', () => {
+    it.each([0, 3])('labels synchronized values with the selected sample step and epoch %i', (epoch) => {
         render(
             <MetricTooltipContent
                 title='Action error'
                 active
                 label={99}
                 activeIndex='0'
-                data={data}
+                data={[{ ...data[0], epoch }]}
                 getX={graphProps.getX}
                 lines={lines}
                 payload={[{ name: 'Mean', value: 4, graphicalItemId: 'mean' }]}
@@ -128,5 +129,51 @@ describe('metric series controls', () => {
 
         expect(screen.getByRole('tooltip')).toHaveTextContent('Step: 65');
         expect(screen.getByRole('tooltip')).not.toHaveTextContent('Step: 99');
+        expect(screen.getByRole('tooltip')).toHaveTextContent(`Epoch: ${epoch}`);
+        expect(screen.getByText('Epoch:').compareDocumentPosition(screen.getByText('Step:'))).toBe(
+            Node.DOCUMENT_POSITION_FOLLOWING
+        );
+    });
+
+    it('omits the epoch when the selected sample has no recorded epoch', () => {
+        render(
+            <MetricTooltipContent
+                title='Loss'
+                active
+                activeIndex='0'
+                data={[{ ...data[0], epoch: null }]}
+                getX={graphProps.getX}
+                payload={[{ name: 'Loss', value: 4, graphicalItemId: 'loss' }]}
+                onHighlight={() => {}}
+            />
+        );
+
+        expect(screen.getByRole('tooltip')).toHaveTextContent('Step: 65');
+        expect(screen.getByRole('tooltip')).toHaveTextContent('Loss: 4');
+        expect(screen.getByRole('tooltip')).not.toHaveTextContent('Epoch:');
+    });
+
+    it.each(['0', '1'])('explains checkpoint selection only at the minimum sample (index %s)', (activeIndex) => {
+        const minimumEntry = { ...data[0], step: 65, val_loss: 0.2 };
+        render(
+            <MetricTooltipContent
+                title='Validation loss'
+                active
+                label={999}
+                activeIndex={activeIndex}
+                data={[minimumEntry, { ...minimumEntry, step: 131, val_loss: 0.5 }]}
+                getX={graphProps.getX}
+                minimumEntry={minimumEntry}
+                payload={[{ name: 'Loss', value: activeIndex === '0' ? 0.2 : 0.5, graphicalItemId: 'loss' }]}
+                onHighlight={() => {}}
+            />
+        );
+
+        if (activeIndex === '0') {
+            expect(screen.getByRole('tooltip')).toHaveTextContent('Lowest validation loss.');
+            expect(screen.getByRole('tooltip')).toHaveTextContent('Checkpoint saved at this step.');
+        } else {
+            expect(screen.getByRole('tooltip')).not.toHaveTextContent('Checkpoint saved');
+        }
     });
 });

@@ -143,8 +143,10 @@ export const healthDescription = (health?: SchemaRemoteTrainerHealth) => {
             return 'The SSH user cannot access the Intel GPU render device.';
         case 'intel_kernel_unavailable':
             return 'No Intel GPU render device is present. Check the Ubuntu HWE kernel and GPU firmware.';
-        default:
+        case 'invalid_devices_response':
             return 'The trainer returned an invalid device report.';
+        default:
+            return health.issues?.[0]?.detail ?? 'Studio could not determine the training target status.';
     }
 };
 

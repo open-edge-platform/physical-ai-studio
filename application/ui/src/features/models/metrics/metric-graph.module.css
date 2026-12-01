@@ -16,6 +16,14 @@
     flex: 1;
 }
 
+.checkpointCenter {
+    fill: white;
+}
+
+.checkpointMarker:hover .checkpointCenter {
+    fill: var(--metric-graph-color);
+}
+
 .legend {
     display: flex;
     flex-wrap: wrap;
@@ -56,6 +64,10 @@
     display: inline-block;
     width: 18px;
     border-top: 2px solid;
+}
+
+.tooltipLabel {
+    color: var(--spectrum-global-color-gray-700);
 }
 
 .tooltipRow {
