@@ -176,8 +176,8 @@ class TrainingWorker(ProcessWorker[None]):
         interrupted = False
         suspended = False
         error: Exception | None = None
-        keep_checkpoints = Event()
-        stop_monitor = asyncio.create_task(self._watch_keep_checkpoints(job.id, keep_checkpoints))
+        keep_checkpoints, training_finished = Event(), asyncio.Event()
+        stop_monitor = asyncio.create_task(self._watch_keep_checkpoints(job.id, keep_checkpoints, training_finished))
         dispatcher.start()
         try:
             context = TrainingContext(
@@ -220,8 +220,9 @@ class TrainingWorker(ProcessWorker[None]):
             error = e
             logger.exception(f"Training failed: {e}")
         finally:
-            stop_monitor.cancel()
-            await asyncio.gather(stop_monitor, return_exceptions=True)
+            # Let any in-flight SQLite read close before writing terminal status.
+            training_finished.set()
+            await stop_monitor
             # Stop the dispatcher and let it flush queued progress BEFORE writing
             # the terminal status. Otherwise a late RUNNING progress update can
             # land after the terminal write and revert the job (stuck at 95%).
@@ -270,9 +271,9 @@ class TrainingWorker(ProcessWorker[None]):
                 shutil.rmtree(path, ignore_errors=True)
 
     @staticmethod
-    async def _watch_keep_checkpoints(job_id: UUID, requested: Event) -> None:
+    async def _watch_keep_checkpoints(job_id: UUID, requested: Event, training_finished: asyncio.Event) -> None:
         """Relay the persisted request to training callbacks, including on reattach."""
-        while True:
+        while not training_finished.is_set():
             try:
                 async with get_async_db_session_ctx() as session:
                     if await JobService(session).keep_checkpoints_requested(job_id):
@@ -280,7 +281,10 @@ class TrainingWorker(ProcessWorker[None]):
                         return
             except Exception:
                 logger.exception("Could not read the stop request for training job {}", job_id)
-            await asyncio.sleep(1)
+            try:
+                await asyncio.wait_for(training_finished.wait(), timeout=1)
+            except TimeoutError:
+                continue
 
     async def _persist_remote_job_id(self, job: Job, payload: TrainJobPayload, remote_job_id: RemoteJobId) -> None:
         """Persist the remote job id for restart recovery."""

@@ -313,8 +313,17 @@ class TestTraining:
         snapshot = _make_snapshot(tmp_path)
         job = _make_job(payload)
 
+        read_started, read_finished = asyncio.Event(), asyncio.Event()
+
+        async def read_request(_job_id):
+            read_started.set()
+            if not keep_checkpoints:
+                await asyncio.sleep(0)  # Leave a read in flight when the backend returns.
+            read_finished.set()
+            return keep_checkpoints
+
         async def train(context):
-            await asyncio.sleep(0)  # Let the worker read the mocked persisted flag.
+            await read_started.wait()
             assert context.should_keep_checkpoints() is keep_checkpoints
             assert not context.should_stop()
 
@@ -339,13 +348,14 @@ class TestTraining:
             model_service = MockModelService.return_value
             job_service.update_job_status = AsyncMock(return_value=completed_job)
             job_service.update_job = AsyncMock(return_value=MagicMock())
-            job_service.keep_checkpoints_requested = AsyncMock(return_value=keep_checkpoints)
+            job_service.keep_checkpoints_requested = AsyncMock(side_effect=read_request)
             model_service.create_model = AsyncMock(return_value=model)
 
             await worker._train_model(job, model, snapshot, payload, base_model=None)
 
             backend.train.assert_awaited_once()
             model_service.create_model.assert_awaited_once_with(model)
+            assert read_finished.is_set()
             assert job_service.update_job_status.call_args_list[0].kwargs["status"] == JobStatus.COMPLETED
 
     @pytest.mark.anyio
