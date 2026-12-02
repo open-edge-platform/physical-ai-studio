@@ -1,22 +1,27 @@
+import { useState, type ReactNode } from 'react';
+
 import {
-    Badge,
-    Button,
-    Content,
-    ContextualHelp,
-    DialogTrigger,
+    ActionButton,
+    DialogContainer,
     Divider,
     Flex,
     Heading,
-    Icon,
+    Item,
+    Menu,
+    MenuTrigger,
     Text,
     View,
 } from '@geti-ui/ui';
-import { DownloadIcon } from '@geti-ui/ui/icons';
+import { MoreMenu } from '@geti-ui/ui/icons';
 
 import { fetchClient } from '../../../api/client';
 import type { components, SchemaModel } from '../../../api/openapi-spec';
 import { INFERENCE_BACKENDS, type InferenceBackendConfig } from '../inference-backends';
+import { RemoveBackendDialog } from './remove-backend-dialog';
+import { RunModelFormat } from './run-model-format';
 import { RuntimeExportDialog } from './runtime-export-dialog';
+
+import classes from './model-formats.module.css';
 
 type BackendExportDetail = components['schemas']['BackendExportDetail'];
 type ExportBackend = components['schemas']['physicalai__export__backends__ExportBackend'];
@@ -49,25 +54,6 @@ export const InferenceBackendLogo = ({
                     {backend.description}
                 </Text>
             </Flex>
-        </Flex>
-    );
-};
-
-export const Unavailable = ({ backend }: { backend: InferenceBackendConfig }) => {
-    return (
-        <Flex direction='column' gap='size-100' alignItems={'end'}>
-            <Badge variant={'negative'} UNSAFE_style={{ padding: 0, opacity: 0.9 }}>
-                Unavailable
-            </Badge>
-            <ContextualHelp variant='help'>
-                <Heading>Export missing</Heading>
-                <Content>
-                    <Text>
-                        This model does not include an exported model for {backend.label}. Try retraining the model to
-                        restart the model export.
-                    </Text>
-                </Content>
-            </ContextualHelp>
         </Flex>
     );
 };
@@ -121,11 +107,14 @@ interface BackendCardProps {
     modelDetail: ModelDetailResponse;
     backendType: ExportBackend;
     model: SchemaModel;
+    children?: ReactNode;
+    isExporting?: boolean;
 }
 
-export const BackendCard = ({ modelDetail, backendType, model }: BackendCardProps) => {
+export const BackendCard = ({ modelDetail, backendType, model, children, isExporting = false }: BackendCardProps) => {
+    const [dialog, setDialog] = useState<'runtime' | 'remove' | null>(null);
     const exportDetail = modelDetail.exports.find(({ type }) => type === backendType);
-    const isAvailable = exportDetail !== undefined;
+    const isAvailable = modelDetail.model.available_backends.includes(backendType);
     const backend = INFERENCE_BACKENDS[backendType];
     const downloadUrl = fetchClient.PATH('/api/models/{model_id}/exports/{backend}/download', {
         params: { path: { model_id: model.id!, backend: backendType } },
@@ -137,74 +126,73 @@ export const BackendCard = ({ modelDetail, backendType, model }: BackendCardProp
             paddingY='size-200'
             borderRadius={'medium'}
             borderWidth='thin'
-            borderColor={'gray-100'}
+            borderColor={isExporting ? 'transparent' : 'gray-100'}
+            height='100%'
+            UNSAFE_className={isExporting ? classes.exportingCard : undefined}
         >
-            <Flex direction='column' justifyContent='space-between' gap='size-200'>
-                <View paddingX='size-200'>
-                    <Flex justifyContent={'space-between'}>
+            {isExporting && (
+                <svg className={classes.exportBorder} aria-hidden='true' focusable='false'>
+                    <rect x='1' y='1' rx='8' />
+                </svg>
+            )}
+            <Flex direction='column' gap='size-200' height='100%'>
+                <View paddingX='size-200' UNSAFE_className={isExporting ? classes.exportingIdentity : undefined}>
+                    <Flex alignItems='center' justifyContent='space-between' gap='size-100'>
                         <Flex direction='column' gap='size-100' marginEnd='size-200' justifyContent='center'>
-                            <InferenceBackendLogo backend={backend} isAvailable={isAvailable} />
+                            <InferenceBackendLogo backend={backend} isAvailable={isAvailable || isExporting} />
                         </Flex>
-
-                        {isAvailable === false && <Unavailable backend={backend} />}
+                        {isAvailable && !isExporting && (
+                            <MenuTrigger>
+                                <ActionButton isQuiet aria-label={`Actions for ${backend.label}`}>
+                                    <MoreMenu />
+                                </ActionButton>
+                                <Menu
+                                    onAction={(key) => {
+                                        if (key === 'runtime' || key === 'remove') setDialog(key);
+                                    }}
+                                >
+                                    <Item key='download' href={downloadUrl} target='_blank' rel='noopener noreferrer'>
+                                        Download
+                                    </Item>
+                                    {backendType === 'openvino' ? <Item key='runtime'>Runtime export</Item> : null}
+                                    <Item key='remove'>Remove model</Item>
+                                </Menu>
+                            </MenuTrigger>
+                        )}
                     </Flex>
                 </View>
 
                 <Divider size='S' />
+                {children && <View paddingX='size-200'>{children}</View>}
 
-                <View paddingX='size-200'>
-                    <Flex gap='size-200' wrap='wrap' marginTop='size-100' width='100%'>
-                        <Flex gap='size-400' flexShrink={0}>
-                            <ModelFormatSize exportDetail={exportDetail} />
-                            <ModelPrecision exportDetail={exportDetail} />
+                {!isExporting && (
+                    <View
+                        paddingX='size-200'
+                        marginTop='auto'
+                        UNSAFE_style={isAvailable ? undefined : { opacity: 0.4 }}
+                    >
+                        <Flex gap='size-200' wrap='wrap' alignItems='end' marginTop='size-100' width='100%'>
+                            <Flex gap='size-400' flexShrink={0}>
+                                <ModelFormatSize exportDetail={exportDetail} />
+                                <ModelPrecision exportDetail={isAvailable ? exportDetail : undefined} />
+                            </Flex>
+                            {isAvailable && (
+                                <View marginStart='auto'>
+                                    <RunModelFormat model={model} backend={backendType} />
+                                </View>
+                            )}
                         </Flex>
-                        {isAvailable && (
-                            <View marginStart='auto' alignSelf={'center'} maxWidth='100%' flexShrink={0}>
-                                <Flex direction='column' gap='size-100'>
-                                    {backendType === 'openvino' && (
-                                        <DialogTrigger>
-                                            <Button
-                                                aria-label={`Download ${backend.label} runtime export`}
-                                                variant='secondary'
-                                                UNSAFE_style={{ whiteSpace: 'nowrap' }}
-                                            >
-                                                Runtime export
-                                            </Button>
-                                            {(close) => (
-                                                <RuntimeExportDialog
-                                                    close={close}
-                                                    model={model}
-                                                    backend={backendType}
-                                                />
-                                            )}
-                                        </DialogTrigger>
-                                    )}
-                                    <Button
-                                        href={downloadUrl}
-                                        aria-label={`Download ${backend.label} export`}
-                                        UNSAFE_style={{
-                                            color: 'inherit',
-                                            display: 'inline-flex',
-                                            textDecoration: 'none',
-                                            paddingInline: 'var(--spectrum-global-dimension-size-200)',
-                                            alignItems: 'center',
-                                            whiteSpace: 'nowrap',
-                                        }}
-                                        target='_blank'
-                                        rel='noopener noreferrer'
-                                        variant='secondary'
-                                    >
-                                        <Icon marginEnd='size-100'>
-                                            <DownloadIcon />
-                                        </Icon>
-                                        <span>Download</span>
-                                    </Button>
-                                </Flex>
-                            </View>
-                        )}
-                    </Flex>
-                </View>
+                    </View>
+                )}
             </Flex>
+            <DialogContainer onDismiss={() => setDialog(null)}>
+                {dialog === 'runtime' && (
+                    <RuntimeExportDialog model={model} backend={backendType} close={() => setDialog(null)} />
+                )}
+                {dialog === 'remove' && (
+                    <RemoveBackendDialog model={model} backend={backendType} close={() => setDialog(null)} />
+                )}
+            </DialogContainer>
         </View>
     );
 };
