@@ -308,7 +308,7 @@ class XR0(XR0ExportablePolicyMixin, Policy):
         >>> trainer.fit(policy, datamodule)
     """
 
-    _skip_pretrained_on_checkpoint_load = True
+    skip_pretrained_on_checkpoint_load = True
 
     def __init__(  # noqa: PLR0913
         self,

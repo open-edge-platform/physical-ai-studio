@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import inspect
 from contextlib import ExitStack
 from functools import partial
 from pathlib import Path
@@ -20,12 +21,6 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from physicalai.policies.base import Policy
-
-_CHECKPOINT_POLICY_MODULES: Final = {
-    "physicalai.policies.pi05.policy",
-    "physicalai.policies.smolvla.policy",
-    "physicalai.policies.xr0.policy",
-}
 
 _SKIP_BY_METHOD: Final[dict[str, set[int | str]]] = {
     "fit": {"self", "model", "train_dataloaders", "val_dataloaders", "datamodule"},
@@ -152,10 +147,12 @@ def _instantiate_checkpoint_policy(
     policy_class: type[Policy],
     **init_args: Any,  # noqa: ANN401
 ) -> Policy:
-    if policy_class.__module__ in _CHECKPOINT_POLICY_MODULES:
+    if policy_class.skip_pretrained_on_checkpoint_load:
         import torch  # noqa: PLC0415
 
         # Read saved constructor arguments without materializing model and optimizer weights.
+        # weights_only=True restricts deserialization to tensors and allowed safe globals.
+        # nosemgrep: trailofbits.python.pickles-in-pytorch.pickles-in-pytorch
         checkpoint = torch.load(
             checkpoint_file,
             map_location="cpu",
@@ -163,7 +160,13 @@ def _instantiate_checkpoint_policy(
             mmap=is_zipfile(checkpoint_file),
         )
         hparams = checkpoint.get("hyper_parameters", {})
-        init_args.update({key: hparams[key] for key in init_args.keys() & hparams.keys()})
+        defaults = {name: param.default for name, param in inspect.signature(policy_class.__init__).parameters.items()}
+        for key in init_args.keys() & hparams.keys():
+            if key in {"dataset_stats", "input_features", "output_features"}:
+                # Keep lazy init so Trainer.setup() builds on target device with datamodule stats.
+                continue
+            if init_args[key] == defaults.get(key):
+                init_args[key] = hparams[key]
         init_args["pretrained_name_or_path"] = None
     return policy_class(**init_args)
 

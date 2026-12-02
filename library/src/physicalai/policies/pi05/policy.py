@@ -114,7 +114,7 @@ class Pi05(PeftPolicyMixin, SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolic
         >>> action = policy.select_action(obs)
     """
 
-    _skip_pretrained_on_checkpoint_load = True
+    skip_pretrained_on_checkpoint_load = True
 
     def __init__(  # noqa: PLR0913
         self,

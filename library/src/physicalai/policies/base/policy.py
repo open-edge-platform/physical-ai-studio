@@ -34,7 +34,7 @@ class Policy(L.LightningModule, ABC):
     """
 
     # Opt in only when the checkpoint can rebuild the policy without its pretrained base.
-    _skip_pretrained_on_checkpoint_load: ClassVar[bool] = False
+    skip_pretrained_on_checkpoint_load: ClassVar[bool] = False
 
     def __init__(self, n_action_steps: int = 1) -> None:
         """Initialize the Base Lightning Module for Policies.
@@ -81,7 +81,7 @@ class Policy(L.LightningModule, ABC):
         Returns:
             The restored policy.
         """
-        if cls._skip_pretrained_on_checkpoint_load:
+        if cls.skip_pretrained_on_checkpoint_load:
             kwargs["pretrained_name_or_path"] = None
         return super().load_from_checkpoint(
             checkpoint_path,

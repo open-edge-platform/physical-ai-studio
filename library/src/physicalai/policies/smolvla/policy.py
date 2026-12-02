@@ -110,7 +110,7 @@ class SmolVLA(SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolicyMixin, Policy
         >>> action = policy.select_action(obs)
     """
 
-    _skip_pretrained_on_checkpoint_load = True
+    skip_pretrained_on_checkpoint_load = True
 
     model: Any
     _preprocessor: Any

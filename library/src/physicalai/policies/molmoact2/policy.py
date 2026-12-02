@@ -114,7 +114,7 @@ class MolmoAct2(PeftPolicyMixin, MolmoAct2ExportMixin, MolmoAct2FromHFMixin, Pol
     Tokenizer assets referenced by a Lightning checkpoint must remain available locally.
     """
 
-    _skip_pretrained_on_checkpoint_load = True
+    skip_pretrained_on_checkpoint_load = True
 
     def __init__(  # noqa: PLR0913, PLR0915
         self,

@@ -254,7 +254,12 @@ class TestDispatch:
 
     @pytest.mark.parametrize(
         ("method", "policy_name"),
-        [("fit", "Pi05"), ("validate", "SmolVLA"), ("test", "SmolVLA"), ("predict", "XR0")],
+        [
+            ("fit", "Pi05"),
+            ("validate", "SmolVLA"),
+            ("test", "MolmoAct2"),
+            ("predict", "XR0"),
+        ],
     )
     def test_dispatch_restores_checkpoint_hparams_without_loading_base(
         self,
@@ -262,11 +267,16 @@ class TestDispatch:
         method: str,
         policy_name: str,
     ) -> None:
-        """Use the saved architecture without preloading the weights Trainer will restore."""
+        """Use saved hparams while preserving explicit overrides and lazy model init."""
         policy_class = getattr(policies, policy_name)
         checkpoint = tmp_path / "policy.ckpt"
-        hparams: dict[str, object] = {"chunk_size": 17, "n_action_steps": 17}
-        if policy_name == "XR0":
+        hparams: dict[str, object] = {
+            "chunk_size": 17,
+            "n_action_steps": 17,
+            "optimizer_lr": 3e-5,
+            "dataset_stats": {"action": {"mean": [0.0], "std": [1.0], "shape": (1,)}},
+        }
+        if policy_name in {"XR0", "MolmoAct2"}:
             hparams["input_features"] = [Feature(name="state", shape=(1,), ftype=FeatureType.STATE)]
             hparams["output_features"] = [
                 Feature(
@@ -280,9 +290,15 @@ class TestDispatch:
 
         spec = _SUBCOMMAND_MODULES[method].register()
         parser = spec.parser
+        model_init_args: dict[str, object] = {"optimizer_lr": 7e-6}
+        if policy_name == "MolmoAct2":
+            model_init_args["norm_tag"] = "libero"
         cfg = parser.parse_object(
             {
-                "model": f"physicalai.policies.{policy_name}",
+                "model": {
+                    "class_path": f"physicalai.policies.{policy_name}",
+                    "init_args": model_init_args,
+                },
                 "data": {
                     "class_path": "physicalai.data.lerobot.LeRobotDataModule",
                     "init_args": {"repo_id": "lerobot/pusht"},
@@ -296,10 +312,10 @@ class TestDispatch:
             if policy_name == "XR0"
             else patch.object(policy_class, "_from_hf")
         )
+        init_method = "initialize_model" if policy_name == "MolmoAct2" else "_initialize_model"
         with (
             loader as load_base,
-            patch.object(policy_class, "_initialize_model"),
-            patch.object(policies.XR0, "_rebuild_preprocessors"),
+            patch.object(policy_class, init_method) as init_model,
             patch.object(LeRobotDataModule, "__init__", return_value=None),
             patch.object(Trainer, method) as trainer_method,
         ):
@@ -307,10 +323,15 @@ class TestDispatch:
             assert spec.dispatch(parser, cfg) == 0
 
         load_base.assert_not_called()
+        init_model.assert_not_called()
         trainer_method.assert_called_once()
         kwargs = trainer_method.call_args.kwargs
         assert kwargs["ckpt_path"] == str(checkpoint)
-        assert kwargs["model"].config.chunk_size == hparams["chunk_size"]
+        model = kwargs["model"]
+        chunk_size = model.chunk_size if policy_name == "MolmoAct2" else model.config.chunk_size
+        optimizer_lr = model.optimizer_lr if policy_name == "MolmoAct2" else model.config.optimizer_lr
+        assert chunk_size == hparams["chunk_size"]
+        assert optimizer_lr == pytest.approx(7e-6)
 
     def test_fit_dispatch_weights_from_warm_starts_without_resuming(self) -> None:
         """``--weights_from`` must load weights only, replaying --model init_args as overrides."""
