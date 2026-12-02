@@ -161,8 +161,9 @@ describe('InferenceMode', () => {
 
         const picker = await screen.findByRole('button', { name: /Execution/ });
         expect(picker).toHaveTextContent('Real-time chunking (RTC)');
+        // A graph export was checked against its manifest on load: no caveat.
         expect(
-            screen.getByText(/^This export's manifest requires RTC, so it runs only with RTC\./)
+            screen.getByText("This export's manifest lists the RTC inputs, so it runs only with RTC.")
         ).toBeInTheDocument();
         fireEvent.click(picker);
         for (const name of ['Synchronous', 'Asynchronous']) {
@@ -277,11 +278,12 @@ describe('InferenceMode', () => {
 
         const picker = await screen.findByRole('button', { name: /Execution/ });
         expect(picker).toHaveTextContent('Real-time chunking');
-        // The manifest decides, not the checkpoint: say so, and how to fix a stale one.
+        // The manifest decides, and a checkpoint cannot be checked against it: say so, and how to fix a wrong one.
         expect(
             screen.getByText(
-                "This export's manifest requires RTC, so it runs only with RTC. " +
-                    'If the manifest is stale (a checkpoint trained without RTC), re-export the model.'
+                "This export's manifest lists the RTC inputs, so it runs only with RTC. " +
+                    'For a PyTorch checkpoint Studio cannot check that the policy uses them; ' +
+                    'if it was exported with RTC by mistake, export it again without RTC.'
             )
         ).toBeInTheDocument();
         fireEvent.click(picker);

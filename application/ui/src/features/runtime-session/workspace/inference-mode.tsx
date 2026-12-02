@@ -18,10 +18,12 @@ const EXECUTION_MODES: { key: ExecutionMode; label: string; unavailable: string 
 const fitsModel = (mode: ExecutionMode, modelTakesRtc: boolean | undefined) =>
     modelTakesRtc === undefined || (mode === 'rtc') === modelTakesRtc;
 
-// The manifest decides, as in the runtime; nothing checks that the policy itself uses the guidance.
-const RTC_ONLY =
-    "This export's manifest requires RTC, so it runs only with RTC. " +
-    'If the manifest is stale (a checkpoint trained without RTC), re-export the model.';
+// The manifest decides, as in the runtime. A graph export is checked against it on load; a PyTorch checkpoint names
+// no graph inputs, so nothing checks that its policy uses the RTC inputs.
+const RTC_ONLY = "This export's manifest lists the RTC inputs, so it runs only with RTC.";
+const RTC_UNCHECKED =
+    'For a PyTorch checkpoint Studio cannot check that the policy uses them; ' +
+    'if it was exported with RTC by mistake, export it again without RTC.';
 
 // The settings the RTC trials on the reBot ran with: guide 25 of a 50-action chunk, weight 5.
 const RTC_HORIZON = 25;
@@ -131,7 +133,13 @@ export const InferenceMode = () => {
                 selectedKey={mode}
                 disabledKeys={unavailableModes}
                 onSelectionChange={(key) => key !== null && setMode(key as ExecutionMode)}
-                description={modelTakesRtc ? RTC_ONLY : undefined}
+                description={
+                    modelTakesRtc
+                        ? state?.model?.backend === 'torch'
+                            ? `${RTC_ONLY} ${RTC_UNCHECKED}`
+                            : RTC_ONLY
+                        : undefined
+                }
                 isDisabled={isRunning}
             >
                 {(item) => (
