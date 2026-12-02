@@ -17,7 +17,7 @@ from modal.exception import AuthError, InternalError, PermissionDeniedError, Ser
 from modal.exception import ConnectionError as ModalConnectionError
 from modal.exception import Error as ModalError
 
-from schemas.job import RemoteTrainJobPayload
+from schemas.job import ModalTrainingOptions, RemoteTrainJobPayload
 from services.dataset_download_service import DatasetDownloadService
 from services.modal.training import modal_resources, read_volume_file
 from services.staged_archive import cleanup_staged_archive
@@ -70,8 +70,9 @@ class ModalTrainingBackend:
                 cleanup_staged_archive(archive)
             await self._check_stop(context, None)
             context.progress(10, message="Starting Modal GPU function")
-            if isinstance(context.payload, RemoteTrainJobPayload) and context.payload.modal_gpu is not None:
-                function = function.with_options(gpu=context.payload.modal_gpu)
+            options = context.payload.backend_options if isinstance(context.payload, RemoteTrainJobPayload) else None
+            if isinstance(options, ModalTrainingOptions) and options.gpu is not None:
+                function = function.with_options(gpu=options.gpu)
             call = await asyncio.to_thread(function.spawn, str(context.job.id))
             if call is None:
                 raise RuntimeError("Modal did not return a training call")

@@ -66,7 +66,8 @@ const TrainerCell = ({ job }: { job: SchemaTrainJob }) => {
     const ProviderIcon = provider === 'aws_batch' ? AwsIcon : provider === 'modal' ? ModalIcon : undefined;
     const devices = health?.devices ?? [];
     const selected = payload.device;
-    const modalGpu = payload.training_target === 'remote' ? payload.modal_gpu : undefined;
+    const options = payload.training_target === 'remote' ? payload.backend_options : undefined;
+    const modalGpu = options?.type === 'modal' ? options.gpu : undefined;
     const gpu = devices.find(
         (device) => device.index === (selected?.index ?? 0) && (!selected || device.type === selected.type)
     );

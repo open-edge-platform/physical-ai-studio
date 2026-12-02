@@ -15,6 +15,9 @@ from schemas.remote_trainer import (
     CloudProviderField,
     CloudProviderSchema,
     ModalDeploymentRequest,
+    ModalGpuChoice,
+    ModalTrainingSchema,
+    ProviderDeployment,
     RemoteTrainer,
     RemoteTrainerCreate,
     RemoteTrainerHealth,
@@ -73,10 +76,34 @@ async def resolve_cloud_provider_configuration(
         )
 
 
-@router.post("/providers/modal/deploy", status_code=status.HTTP_202_ACCEPTED)
-async def deploy_modal_trainer(
-    deployment: ModalDeploymentRequest,
+@router.get("/providers/modal/schema")
+async def get_modal_training_schema() -> ModalTrainingSchema:
+    """List the supported per-job Modal GPU overrides without contacting Modal."""
+    return ModalTrainingSchema(
+        gpu_choices=[
+            ModalGpuChoice(value="A10G", label="A10G · 24 GB"),
+            ModalGpuChoice(value="L4", label="L4 · 24 GB"),
+            ModalGpuChoice(value="A100-40GB", label="A100 · 40 GB"),
+            ModalGpuChoice(value="L40S", label="L40S · 48 GB"),
+            ModalGpuChoice(value="A100-80GB", label="A100 · 80 GB"),
+            ModalGpuChoice(value="H100", label="H100 · 80 GB"),
+            ModalGpuChoice(value="H200", label="H200 · 141 GB"),
+        ]
+    )
+
+
+@router.post("/providers/deploy", status_code=status.HTTP_202_ACCEPTED)
+async def deploy_provider(
+    deployment: ProviderDeployment,
     remote_trainer_service: Annotated[RemoteTrainerService, Depends(get_remote_trainer_service)],
+) -> RemoteTrainer:
+    """Provision and connect a training target using the selected provider."""
+    return await _PROVIDER_DEPLOYERS[deployment.type](deployment, remote_trainer_service)
+
+
+async def _deploy_modal_trainer(
+    deployment: ModalDeploymentRequest,
+    remote_trainer_service: RemoteTrainerService,
 ) -> RemoteTrainer:
     """Create a unique trainer and deploy in the background; poll its health for progress."""
     require_modal_loopback()
@@ -86,6 +113,9 @@ async def deploy_modal_trainer(
     )
     start_modal_deployment(trainer.id, connection, deployment)
     return trainer
+
+
+_PROVIDER_DEPLOYERS = {"modal": _deploy_modal_trainer}
 
 
 @router.get("")

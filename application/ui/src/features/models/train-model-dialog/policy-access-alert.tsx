@@ -2,24 +2,24 @@ import { Flex, Link as SpectrumLink } from '@geti-ui/ui';
 import { Link } from 'react-router';
 
 import { $api } from '../../../api/client';
+import { SchemaRemoteTrainerConnectionMode } from '../../../api/openapi-spec';
 import { paths } from '../../../paths';
 import { InlineAlert } from '../../robots/setup-wizard/shared/inline-alert';
 
-type PolicyAccessAlertProps = { policy: string; allowMissingToken?: boolean };
+export type PolicyAccessBackend = SchemaRemoteTrainerConnectionMode | 'local';
+type PolicyAccessAlertProps = { policy: string; backend: PolicyAccessBackend };
 
-export const PolicyAccessAlert = ({ policy, allowMissingToken = false }: PolicyAccessAlertProps) => {
+export const PolicyAccessAlert = ({ policy, backend }: PolicyAccessAlertProps) => {
     const {
         data: policyAccess,
         isError: policyAccessCheckFailed,
         isLoading: isCheckingPolicyAccess,
-    } = $api.useQuery('get', '/api/policies/{policy}/huggingface-access', {
-        params: { path: { policy } },
+    } = $api.useQuery('get', '/api/policies/{policy}/training-backend/{backend}/huggingface-access', {
+        params: { path: { policy, backend } },
     });
 
     const failedRequirements =
-        policyAccess?.requirements.filter(
-            ({ status }) => status === 'denied' || (!allowMissingToken && status === 'missing_token')
-        ) ?? [];
+        policyAccess?.requirements.filter(({ status }) => status === 'denied' || status === 'missing_token') ?? [];
     const blocksTraining = failedRequirements.some(({ required }) => required);
 
     if (failedRequirements.length > 0) {
@@ -43,6 +43,14 @@ export const PolicyAccessAlert = ({ policy, allowMissingToken = false }: PolicyA
                     ))}
                     <Link to={paths.settings.index.pattern}>Open Settings</Link>
                 </Flex>
+            </InlineAlert>
+        );
+    }
+
+    if (policyAccess?.requirements.some(({ status }) => status === 'unverified')) {
+        return (
+            <InlineAlert variant='warning'>
+                Modal uses the deployed function&apos;s HF_TOKEN secret, which Studio cannot verify.
             </InlineAlert>
         );
     }

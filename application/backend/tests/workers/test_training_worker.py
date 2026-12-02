@@ -15,7 +15,13 @@ import pytest
 
 from schemas.base_job import JobStatus, JobType
 from schemas.dataset import Snapshot
-from schemas.job import LocalTrainJobPayload, RemoteTrainJobPayload, TrainingPrecision, TrainJobPayload
+from schemas.job import (
+    HttpJobReference,
+    LocalTrainJobPayload,
+    RemoteTrainJobPayload,
+    TrainingPrecision,
+    TrainJobPayload,
+)
 from schemas.model import Model
 from services.event_processor import EventType
 from services.snapshot_service import SnapshotService
@@ -203,7 +209,7 @@ class TestTraining:
         """Reattaching after a restart must not restart the elapsed-time clock."""
         from services.training_backends import TrainingCanceledError
 
-        payload = _make_remote_payload().model_copy(update={"remote_job_id": uuid4()})
+        payload = _make_remote_payload().model_copy(update={"remote_job_id": HttpJobReference(id=uuid4())})
         job = _make_job(payload)
         started = datetime(2026, 9, 23, 14, 0, tzinfo=UTC)
         job.start_time = started
@@ -427,7 +433,7 @@ class TestTraining:
         payload = _make_remote_payload()
         payload.cancel_requested = cancel_requested
         remote_job_id = uuid4()
-        payload.remote_job_id = remote_job_id
+        payload.remote_job_id = HttpJobReference(id=remote_job_id)
         if signal_cancel:
             worker.cancel_event.set()
         model = _make_model(tmp_path)
@@ -489,11 +495,11 @@ class TestTraining:
             remote_job_id = uuid4()
             await worker._persist_remote_job_id(job, payload, remote_job_id)
 
-            assert payload.remote_job_id == remote_job_id
+            assert payload.remote_job_id == HttpJobReference(id=remote_job_id)
             job_service.update_job_payload.assert_awaited_once()
             args, _ = job_service.update_job_payload.call_args
             assert args[0] == job.id
-            assert args[1].remote_job_id == remote_job_id
+            assert args[1].remote_job_id == HttpJobReference(id=remote_job_id)
             assert args[1].snapshot_id == snapshot_id
 
     @pytest.mark.anyio
@@ -515,7 +521,7 @@ class TestTraining:
 
             await worker._persist_remote_job_id(job, payload, remote_job_id)
 
-        assert payload.remote_job_id == remote_job_id
+        assert payload.remote_job_id.id == remote_job_id
         service.update_remote_job_state.assert_awaited_once_with(
             job.id, remote_job_id=remote_job_id, snapshot_id=payload.snapshot_id
         )

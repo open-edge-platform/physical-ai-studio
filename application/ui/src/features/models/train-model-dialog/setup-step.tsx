@@ -1,11 +1,45 @@
 import { Flex, Item, Key, Picker, StatusLight, Text } from '@geti-ui/ui';
 
+import { $api } from '../../../api/client';
 import { SchemaAvailablePolicy, SchemaDeviceInfo, SchemaProjectInput } from '../../../api/openapi-spec';
 import { InlineAlert } from '../../robots/setup-wizard/shared/inline-alert';
 import { formatBytes } from './policies';
-import { PolicyAccessAlert } from './policy-access-alert';
+import { PolicyAccessAlert, PolicyAccessBackend } from './policy-access-alert';
 import { PolicySelection } from './policy-selection';
 import { TrainingTargetOption } from './train-model-dialog';
+
+export const DEFAULT_MODAL_GPU = 'deployment-default';
+
+const ModalGpuPicker = ({
+    selectedKey,
+    onSelectionChange,
+}: {
+    selectedKey?: Key | null;
+    onSelectionChange?: (key: Key | null) => void;
+}) => {
+    const { data, isLoading, isError } = $api.useQuery('get', '/api/remote-trainers/providers/modal/schema');
+    const choices = [{ value: DEFAULT_MODAL_GPU, label: 'Deployment default' }, ...(data?.gpu_choices ?? [])];
+
+    return (
+        <>
+            <Picker
+                label='GPU'
+                selectedKey={selectedKey}
+                onSelectionChange={onSelectionChange}
+                width='100%'
+                items={choices}
+                isDisabled={isLoading}
+            >
+                {(choice) => <Item key={choice.value}>{choice.label}</Item>}
+            </Picker>
+            {isError && !data && (
+                <InlineAlert variant='warning'>
+                    Could not load Modal GPU overrides. You can still train with the deployment default.
+                </InlineAlert>
+            )}
+        </>
+    );
+};
 
 interface SetupStepProps {
     datasets: SchemaProjectInput['datasets'];
@@ -27,6 +61,7 @@ interface SetupStepProps {
     onSelectedPolicyChange: (policy: string) => void;
     isPolicyDisabled: boolean;
     isModalTarget?: boolean;
+    policyAccessBackend: PolicyAccessBackend;
     modalGpu?: Key | null;
     onModalGpuChange?: (value: Key | null) => void;
     activeDevice: SchemaDeviceInfo | null;
@@ -52,6 +87,7 @@ export const SetupStep = ({
     onSelectedPolicyChange,
     isPolicyDisabled,
     isModalTarget = false,
+    policyAccessBackend,
     modalGpu,
     onModalGpuChange,
     activeDevice,
@@ -92,13 +128,7 @@ export const SetupStep = ({
             )}
         </Picker>
 
-        {isModalTarget && (
-            <Picker label='GPU' selectedKey={modalGpu} onSelectionChange={onModalGpuChange} width='100%'>
-                <Item key='A10G'>A10G · 24 GB</Item>
-                <Item key='A100-80GB'>A100 · 80 GB</Item>
-                <Item key='H100'>H100 · 80 GB</Item>
-            </Picker>
-        )}
+        {isModalTarget && <ModalGpuPicker selectedKey={modalGpu} onSelectionChange={onModalGpuChange} />}
 
         {(trainingDevices.length > 1 || selectedGpuKey !== null) && (
             <Picker
@@ -144,12 +174,6 @@ export const SetupStep = ({
             isDisabled={isPolicyDisabled}
             trainingDevice={activeDevice}
         />
-        <PolicyAccessAlert policy={selectedPolicy} allowMissingToken={isModalTarget} />
-        {isModalTarget && (
-            <InlineAlert variant='warning'>
-                Modal uses Studio&apos;s Hugging Face token when configured. Otherwise, it uses the deployed
-                function&apos;s HF_TOKEN secret, which Studio cannot verify.
-            </InlineAlert>
-        )}
+        <PolicyAccessAlert policy={selectedPolicy} backend={policyAccessBackend} />
     </Flex>
 );
