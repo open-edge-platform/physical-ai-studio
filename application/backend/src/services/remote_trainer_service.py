@@ -645,6 +645,7 @@ class RemoteTrainerService:
         connection: ModalConnection,
         signal_cancel: Callable[[UUID], None] | None,
     ) -> None:
+        from schemas.job import ModalJobReference
         from services.job_service import JobService
 
         job_service = JobService(self.session)
@@ -664,9 +665,9 @@ class RemoteTrainerService:
                 await self.session.rollback()
                 jobs = []
             for job in jobs:
-                call_id = getattr(job.payload, "remote_job_id", None)
-                if isinstance(call_id, str) and call_id.startswith("fc-"):
-                    call_ids.append(call_id)
+                reference = getattr(job.payload, "remote_job_id", None)
+                if isinstance(reference, ModalJobReference):
+                    call_ids.append(reference.id)
                 if job.status not in {JobStatus.PENDING, JobStatus.RUNNING}:
                     continue
                 try:

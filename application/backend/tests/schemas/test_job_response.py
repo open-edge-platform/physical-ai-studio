@@ -34,7 +34,7 @@ def test_public_snapshot_preserves_storage_and_matches_http(status: JobStatus, m
     restored = TrainJob.model_validate_json(stored)
     snapshot = job_response(restored).model_dump(mode="json")
     assert "authentication_issue" not in snapshot["payload"]
-    assert snapshot["payload"]["modal_gpu"] == modal_gpu
+    assert snapshot["payload"]["backend_options"] == ({"type": "modal", "gpu": modal_gpu} if modal_gpu else None)
     assert snapshot["issues"] == (
         [operational_authentication_issue(issue).model_dump()]
         if status in {JobStatus.PENDING, JobStatus.RUNNING}
