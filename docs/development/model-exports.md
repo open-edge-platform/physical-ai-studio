@@ -45,7 +45,10 @@ weights, not activations, and never modifies the original package.
 Both operations share the existing job scheduler's local execution slot, process isolation,
 logs, cancellation, and recovery. Each job builds in `<models_dir>/export_jobs/<job_id>/`,
 outside the model's downloadable directory. Publication commits the job's completion decision
-before renaming the complete package into place. If the process exits between those actions,
+before renaming the complete package into place. When re-exporting an original alongside retained
+model formats, publication leaves those formats in place, copies the new original artifacts, and
+writes its manifest last. Staging remains complete until publication succeeds, and failure cleanup
+never deletes retained formats. If the process exits between completion and publication,
 the scheduler finishes publication using the recorded job ID. A persisted cancellation request
 competes with completion on the same job row, so losing a process signal cannot publish canceled work.
 

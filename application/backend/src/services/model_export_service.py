@@ -116,7 +116,7 @@ class ModelExportService:
 
     @staticmethod
     def publish(model: Model, job_id: UUID, backend: str, variant: VariantId = "original") -> None:
-        """Publish an already-committed job's complete package with one rename."""
+        """Publish an already-committed package without moving retained variants into job staging."""
         staging = ModelExportService.staging(job_id)
         destination = ExportPackage.for_model(Path(model.path), backend, variant)
         if destination.is_complete:
@@ -131,7 +131,22 @@ class ModelExportService:
             tuple(FileTree(destination.directory).files())
             variants = destination.directory / "variants"
             if variant == "original" and variants.is_dir():
-                variants.rename(staging / "variants")
+                # Retained packages must survive even if publication and recovery both fail.
+                for child in destination.directory.iterdir():
+                    if child == variants:
+                        continue
+                    if child.is_dir():
+                        shutil.rmtree(child)
+                    else:
+                        child.unlink()
+                # Keep staging complete for recovery; publish the manifest only after every artifact.
+                files = ExportPackage(staging, backend).files
+                for path in sorted(files, key=lambda path: path == staging / "manifest.json"):
+                    target = destination.directory / path.relative_to(staging)
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(path, target)
+                shutil.rmtree(staging)
+                return
             shutil.rmtree(destination.directory)
         destination.directory.parent.mkdir(parents=True, exist_ok=True)
         staging.rename(destination.directory)

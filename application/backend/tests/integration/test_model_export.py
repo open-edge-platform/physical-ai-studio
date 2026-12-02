@@ -4,8 +4,10 @@
 import asyncio
 import json
 import multiprocessing as mp
+import shutil
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
@@ -422,6 +424,71 @@ async def test_retrying_an_incomplete_original_preserves_existing_variants(expor
     await worker(job).run_loop()
     assert ExportPackage(exports.target, "torch").info.job_id == job.id
     assert {path.name: path.read_bytes() for path in variant.iterdir()} == before
+
+
+@pytest.mark.parametrize("phase", ["cleanup", "artifact", "manifest"])
+@pytest.mark.parametrize("recovery_succeeds", [False, True])
+async def test_publication_failures_never_discard_retained_variants(exports, monkeypatch, phase, recovery_succeeds):
+    variant = exports.target / "variants/int8"
+    variant.mkdir(parents=True)
+    (variant / "model.pt").write_bytes(b"compressed weights")
+    (variant / "manifest.json").write_text(json.dumps({"model": {"artifacts": {"torch": "model.pt"}}}))
+    before = {path.name: path.read_bytes() for path in variant.iterdir()}
+    incomplete = exports.target / "incomplete"
+    incomplete.mkdir()
+    (incomplete / "partial.pt").write_bytes(b"partial weights")
+    job = await submit(exports)
+    staging = ModelExportService.staging(job.id)
+
+    def assert_retained():
+        assert {path.name: path.read_bytes() for path in variant.iterdir()} == before
+        assert ModelService.resolve_export(exports.source, "torch", "int8") == variant
+
+    copy, remove = shutil.copy2, shutil.rmtree
+
+    def fail_copy(source, target, *args, **kwargs):
+        if Path(source) == staging / ("manifest.json" if phase == "manifest" else "model.pt"):
+            assert not (exports.target / "manifest.json").exists()
+            raise OSError("publication interrupted")
+        return copy(source, target, *args, **kwargs)
+
+    def fail_remove(path, *args, **kwargs):
+        if Path(path) == incomplete:
+            raise OSError("publication interrupted")
+        return remove(path, *args, **kwargs)
+
+    async def recover():
+        async with exports.sessions() as session:
+            service = JobService(session)
+            completed = await service.get_job_by_id(job.id)
+            assert completed.status == JobStatus.COMPLETED
+            return await get_job_handler(job.type).recover(completed, service)
+
+    with monkeypatch.context() as patcher:
+        if phase == "cleanup":
+            patcher.setattr(shutil, "rmtree", fail_remove)
+        else:
+            patcher.setattr(shutil, "copy2", fail_copy)
+        await worker(job).run_loop()
+        assert_retained()
+        assert ExportPackage(staging, "torch").is_complete
+        assert not ExportPackage(exports.target, "torch").is_complete
+        if not recovery_succeeds:
+            failed = await recover()
+            assert failed.status == JobStatus.FAILED
+            assert "publication interrupted" in failed.message
+            assert_retained()
+            assert not staging.exists()
+    if recovery_succeeds:
+        await recover()
+        ModelExportService.publish(exports.source, job.id, "torch")  # Publication stays idempotent.
+        assert ExportPackage(exports.target, "torch").info.job_id == job.id
+    else:
+        retry = await submit(exports)
+        await worker(retry).run_loop()
+        assert ExportPackage(exports.target, "torch").info.job_id == retry.id
+    assert_retained()
+    assert not staging.exists()
 
 
 @pytest.mark.parametrize("winner", ["delete", "export"])
