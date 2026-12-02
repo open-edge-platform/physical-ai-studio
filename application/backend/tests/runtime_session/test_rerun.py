@@ -348,6 +348,45 @@ async def test_model_control_captures_maps_only_when_requested(callback_observer
     assert control.attention is None
 
 
+async def test_session_set_vision_maps_blocks_live_toggle_and_source_switch_on_static_backend(store: Store) -> None:
+    import asyncio
+
+    from exceptions import RuntimeSessionCommandError
+    from runtime_session.session import RuntimeSession
+
+    session = object.__new__(RuntimeSession)
+    session._lock = asyncio.Lock()
+    session._emit = MagicMock()
+    session.state = MagicMock(return_value=SessionState(session_id="s1"))
+    model = MagicMock(
+        wraps=_FarModel(),
+        inputs=_FarModel.inputs,
+        introspection=IntrospectionCapabilities(
+            sources=["attention", "activation"], num_layers=2, num_heads=2, supports_live_toggle=False
+        ),
+        vision_map_options=VisionMapOptions(source="attention", layers=[0, 1], head="auto"),
+        on_attention=None,
+    )
+    control = ModelControl(store, model, ModelControlConfig(vision_maps=model.vision_map_options))
+    session._model = MagicMock(require=MagicMock(return_value=model))
+    session._control = MagicMock(value=control)
+
+    # Layer/head tweaks are allowed live without recompiling.
+    await session.set_vision_maps(VisionMapOptions(source="attention", layers=[1, 1], head=0))
+    assert model.vision_map_options == VisionMapOptions(source="attention", layers=[1, 1], head=0)
+
+    # Toggling off or switching source during playback requires recompilation, so it must be refused.
+    with pytest.raises(RuntimeSessionCommandError, match="Stop playback"):
+        await session.set_vision_maps(None)
+    with pytest.raises(RuntimeSessionCommandError, match="Stop playback"):
+        await session.set_vision_maps(VisionMapOptions(source="activation"))
+
+    # Unsupported source is always rejected.
+    model.introspection = IntrospectionCapabilities(sources=["activation"], supports_live_toggle=True)
+    with pytest.raises(ValueError, match="does not support"):
+        await session.set_vision_maps(VisionMapOptions(source="attention"))
+
+
 @pytest.mark.parametrize("grace_remaining", [0, 0.5])
 async def test_slow_sync_inference_aligns_predictions_to_the_actual_control_step(
     callback_observer, store: Store, grace_remaining: float
@@ -526,7 +565,7 @@ async def test_real_sdk_accepts_blueprint_images_and_prediction_columns(store: S
             observer.control_events(30, 0).emit_inference(InferenceEvent("sdk", time.time(), 0.02, 3, np.zeros((3, 2))))
             observer.control_events(30, 0).emit_attention(
                 AttentionSnapshot(
-                    vision_maps={"wrist": [[1.0, 0.0], [0.0, 1.0]]},
+                    vision_maps={"wrist": [[1.0, 0.0], [0.0, 1.0]], "empty": []},
                     modality_shares={"camera:wrist": 0.7, "state": 0.3},
                 )
             )

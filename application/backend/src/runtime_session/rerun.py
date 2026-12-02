@@ -312,9 +312,10 @@ class RerunObserver(ThreadWorker[None]):
         for camera, grid in event.snapshot.vision_maps.items():
             if (spec := cameras.get(camera)) is None:
                 continue
-            heat = cv2.resize(
-                np.asarray(grid, dtype=np.float32), (spec.width, spec.height), interpolation=cv2.INTER_CUBIC
-            )
+            arr = np.asarray(grid, dtype=np.float32)
+            if arr.ndim != 2 or arr.size == 0:
+                continue
+            heat = cv2.resize(arr, (spec.width, spec.height), interpolation=cv2.INTER_CUBIC)
             colored = cv2.applyColorMap(np.clip(heat * 255, 0, 255).astype(np.uint8), cv2.COLORMAP_TURBO)
             _, jpeg = cv2.imencode(".jpg", colored, [cv2.IMWRITE_JPEG_QUALITY, 80])
             rr.log(

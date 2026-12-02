@@ -360,9 +360,11 @@ class RuntimeSession:
                 raise ValueError("The loaded model does not support the requested vision map")
             control = self._control.value
             if isinstance(control, ModelControl):
-                if not model.introspection.supports_live_toggle and (
-                    (model.vision_map_options is None) != (options is None)
-                ):
+                current_mode = (
+                    (True, model.vision_map_options.source) if model.vision_map_options is not None else (False, None)
+                )
+                desired_mode = (True, options.source) if options is not None else (False, None)
+                if not model.introspection.supports_live_toggle and current_mode != desired_mode:
                     raise RuntimeSessionCommandError(
                         "Stop playback before toggling vision overlays on this backend.",
                         error_code="invalid_session_command",

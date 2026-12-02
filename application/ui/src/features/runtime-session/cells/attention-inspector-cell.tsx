@@ -138,6 +138,13 @@ export const AttentionInspectorCell = () => {
 
     const [history, setHistory] = useState<HistoryPoint[]>([]);
     const [galleryCamera, setGalleryCamera] = useState<string | null>(null);
+    const [draftLayers, setDraftLayers] = useState<{ start: number; end: number } | null>(null);
+    const optLayerStart = options?.layers?.[0];
+    const optLayerEnd = options?.layers?.[1];
+
+    useEffect(() => {
+        setDraftLayers(null);
+    }, [optLayerStart, optLayerEnd]);
 
     useEffect(() => {
         const shares = snapshot?.modality_shares;
@@ -376,8 +383,19 @@ export const AttentionInspectorCell = () => {
                         minValue={0}
                         maxValue={maxLayer}
                         step={1}
-                        value={{ start: Math.min(firstLayer, maxLayer), end: Math.min(lastLayer, maxLayer) }}
-                        onChange={({ start, end }) => applyOptions({ ...options, layers: [start, end] })}
+                        value={
+                            draftLayers ?? {
+                                start: Math.min(firstLayer, maxLayer),
+                                end: Math.min(lastLayer, maxLayer),
+                            }
+                        }
+                        onChange={setDraftLayers}
+                        onChangeEnd={({ start, end }) => {
+                            setDraftLayers(null);
+                            if (start !== firstLayer || end !== lastLayer) {
+                                applyOptions({ ...options, layers: [start, end] });
+                            }
+                        }}
                         width='100%'
                     />
                 )}
