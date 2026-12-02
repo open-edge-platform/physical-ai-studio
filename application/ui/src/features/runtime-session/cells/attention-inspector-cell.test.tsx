@@ -112,4 +112,25 @@ describe('AttentionInspectorCell', () => {
             vision_maps: expect.objectContaining({ layers: [15, 15], head: 3 }),
         });
     });
+
+    it('shows info popups for include self, map source, and head mode', async () => {
+        const user = userEvent.setup();
+        render(<AttentionInspectorCell />);
+
+        const includeSelfInfo = screen.getByRole('button', { name: /include self information/i });
+        const mapSourceInfo = screen.getByRole('button', { name: /map source information/i });
+        const headModeInfo = screen.getByRole('button', { name: /head mode information/i });
+
+        await user.click(includeSelfInfo);
+        expect(screen.getByText(/own action tokens/i)).toBeInTheDocument();
+        await user.keyboard('{Escape}');
+
+        await user.click(mapSourceInfo);
+        expect(screen.getByText(/action-prediction layers attend to/i)).toBeInTheDocument();
+        await user.keyboard('{Escape}');
+
+        await user.click(headModeInfo);
+        expect(screen.getByText(/single-patch attention sinks/i)).toBeInTheDocument();
+        await user.keyboard('{Escape}');
+    });
 });
