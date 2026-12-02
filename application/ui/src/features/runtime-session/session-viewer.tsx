@@ -20,10 +20,13 @@ import { useSimulationDialog } from '../simulation/simulation-dialog';
 import { SimulationNotRunning } from '../simulation/simulation-not-running';
 import { useRobotSimulation } from '../simulation/use-robot-simulation';
 import { useSimulation } from '../simulation/use-simulation';
+import { AttentionInspectorCell } from './cells/attention-inspector-cell';
 import { CameraCell } from './cells/camera-cell';
 import { RobotCell } from './cells/robot-cell';
 import { failureOf, useRuntimeSession } from './runtime-session-provider';
 import { usePartControls } from './workspace/part-controls';
+
+const INSPECTOR_PANEL_ID = 'attention-inspector';
 
 const components = {
     // The workspace's side bar has the Teleoperate switch.
@@ -31,10 +34,11 @@ const components = {
         <RobotCell follower_id={props.params.robot_id} showTeleop={false} />
     ),
     camera: (props: IDockviewPanelProps<{ camera_id: string }>) => <CameraCell camera_id={props.params.camera_id} />,
+    inspector: () => <AttentionInspectorCell />,
 } satisfies IDockviewReactProps['components'];
 
-/** One panel per camera and one for the follower, keeping panels that are still part of the environment. */
-const buildPanels = (api: DockviewApi, environment: SchemaSessionEnvironment) => {
+/** One panel per camera, one for the follower, and the Attention Inspector when enabled. */
+const buildPanels = (api: DockviewApi, environment: SchemaSessionEnvironment, showInspector: boolean) => {
     const panels = new Set<string>();
 
     environment.cameras.forEach((camera) => {
@@ -61,22 +65,39 @@ const buildPanels = (api: DockviewApi, environment: SchemaSessionEnvironment) =>
         });
     }
 
+    if (showInspector) {
+        panels.add(INSPECTOR_PANEL_ID);
+        if (!api.panels.some((panel) => panel.id === INSPECTOR_PANEL_ID)) {
+            api.addPanel({
+                id: INSPECTOR_PANEL_ID,
+                title: 'Attention Inspector',
+                component: 'inspector',
+                position: {
+                    direction: 'below',
+                    referencePanel: environment.cameras[0]?.camera_id ?? environment.robot_id,
+                },
+            });
+        }
+    }
+
     api.panels.filter((panel) => !panels.has(panel.id)).forEach((panel) => api.removePanel(panel));
 };
 
 const SessionDock = ({ environment }: { environment: SchemaSessionEnvironment }) => {
+    const { state } = useRuntimeSession();
+    const showInspector = state?.model?.vision_maps != null;
     const api = useRef<DockviewApi>(null);
 
     const onReady = (event: DockviewReadyEvent) => {
         api.current = event.api;
-        buildPanels(event.api, environment);
+        buildPanels(event.api, environment, showInspector);
     };
 
     useEffect(() => {
         if (api.current) {
-            buildPanels(api.current, environment);
+            buildPanels(api.current, environment, showInspector);
         }
-    }, [environment]);
+    }, [environment, showInspector]);
 
     return (
         <View flex backgroundColor={'gray-200'} height={'100%'} minHeight={0} position={'relative'}>

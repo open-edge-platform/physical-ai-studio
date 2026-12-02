@@ -19,14 +19,28 @@ from typing import TYPE_CHECKING, Any, Self
 import numpy as np
 
 from runtime_session.bus import Bus, publish_status, until_serving
+<<<<<<< HEAD
 from schemas.model_export import VariantId
 from schemas.runtime_session import CommandDone, SessionModel
 from services.model_service import ModelService
+=======
+from schemas.runtime_session import (
+    AttentionSnapshot,
+    CommandDone,
+    IntrospectionCapabilities,
+    SessionModel,
+    VisionMapOptions,
+)
+>>>>>>> 3849845e (feat(runtime): add live model attention inspector for Torch and OpenVINO exports)
 from workers import model_worker as model_rpc
 from workers.model_worker import ActionChunk, InferRequest, ModelWorker
 
 if TYPE_CHECKING:
+<<<<<<< HEAD
     from pathlib import Path
+=======
+    from collections.abc import Callable
+>>>>>>> 3849845e (feat(runtime): add live model attention inspector for Torch and OpenVINO exports)
 
     from runtime_session.store import FeatureSpec, Store
     from schemas.model import Model
@@ -114,7 +128,11 @@ class ProcessModel:
             store_name=store.name,
             spec=store.spec,
             images=self.inputs.images,
+            policy_name=model.policy,
         )
+        self.introspection = IntrospectionCapabilities()
+        self.on_attention: Callable[[AttentionSnapshot], None] | None = None
+        self.vision_map_options: VisionMapOptions | None = None
         self._session_id = session_id
         self._bus: Bus | None = None
         self._stack: AsyncExitStack | None = None
@@ -128,6 +146,8 @@ class ProcessModel:
             device=self.device,
             tasks=list(self.inputs.tasks),
             variant=self.variant,
+            introspection=self.introspection,
+            vision_maps=self.vision_map_options,
         )
 
     async def __aenter__(self) -> Self:
@@ -143,6 +163,9 @@ class ProcessModel:
             try:
                 await stack.enter_async_context(self._worker)
                 await until_serving(bus, model_rpc.READY, model_rpc.Empty(), CommandDone, within=_READY_S)
+                self.introspection = await bus.request(
+                    model_rpc.CAPABILITIES, model_rpc.Empty(), IntrospectionCapabilities, timeout=_READY_S
+                )
             except Exception as error:
                 publish_status(bus, COMPONENT, "failed", str(error))
                 raise
@@ -170,9 +193,13 @@ class ProcessModel:
         """
         task = observation.get(model_rpc.TASK)
         request = InferRequest(
-            state=np.asarray(observation[model_rpc.STATE])[0].tolist(), task=task[0] if task else None
+            state=np.asarray(observation[model_rpc.STATE])[0].tolist(),
+            task=task[0] if task else None,
+            vision_maps=self.vision_map_options,
         )
         chunk = self._loaded_bus().request_sync(model_rpc.INFER, request, ActionChunk, timeout=_INFER_S)
+        if chunk.attention is not None and (sink := self.on_attention) is not None:
+            sink(chunk.attention)
         return np.asarray(chunk.actions, dtype=np.float32)
 
     def reset(self) -> None:

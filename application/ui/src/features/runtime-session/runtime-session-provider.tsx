@@ -17,6 +17,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { fetchClient } from '../../api/client';
 import {
     SchemaAckMessage,
+    SchemaAttentionSnapshot,
     SchemaDiscardEpisodeCommand,
     SchemaEnvironmentDraft,
     SchemaEnvironmentOutput,
@@ -30,6 +31,7 @@ import {
     SchemaSaveEpisodeCommand,
     SchemaSessionState,
     SchemaSetControlCommand,
+    SchemaSetVisionMapsCommand,
     SchemaStartAutopilotRecordingCommand,
     SchemaStartEpisodeCommand,
     SchemaStateMessage,
@@ -41,6 +43,7 @@ import {
 } from '../../api/openapi-spec';
 import { toTeleoperator } from '../robots/environment-form/provider';
 import { JointsState } from '../robots/use-robot-observations';
+import { loadOverlayPrefs, OverlayPrefs, saveOverlayPrefs } from './attention-colormap';
 
 /** Session errors go away by themselves; the parts panel keeps showing what is still failed. */
 export const ERROR_TOAST = { timeout: 10_000 };
@@ -53,6 +56,7 @@ type Command =
     | Omit<SchemaUnloadEnvironmentCommand, 'request_id'>
     | Omit<SchemaReloadEnvironmentCommand, 'request_id'>
     | Omit<SchemaSetControlCommand, 'request_id'>
+    | Omit<SchemaSetVisionMapsCommand, 'request_id'>
     | Omit<SchemaLoadDatasetCommand, 'request_id'>
     | Omit<SchemaUnloadDatasetCommand, 'request_id'>
     | Omit<SchemaLoadModelCommand, 'request_id'>
@@ -148,6 +152,9 @@ interface RuntimeSessionContextValue {
     loading: SessionPartName | null;
     isLoading: boolean;
     observations: Channel<SchemaObservationMessage>;
+    attention: Channel<SchemaAttentionSnapshot>;
+    overlayPrefs: OverlayPrefs;
+    updateOverlayPrefs: (patch: Partial<OverlayPrefs>) => void;
     frame: (key: string) => Channel<Blob>;
     send: (command: Command) => Promise<SchemaAckMessage>;
     /** Load what the page asked for again, after it was refused (a device a closing session still held, say). */
@@ -228,6 +235,15 @@ const ProjectRuntimeSession = ({
     const [attempt, setAttempt] = useState(0);
     const retry = useCallback(() => setAttempt((previous) => previous + 1), []);
     const observations = useRef(new Channel<SchemaObservationMessage>()).current;
+    const attention = useRef(new Channel<SchemaAttentionSnapshot>()).current;
+    const [overlayPrefs, setOverlayPrefs] = useState<OverlayPrefs>(loadOverlayPrefs);
+    const updateOverlayPrefs = useCallback((patch: Partial<OverlayPrefs>) => {
+        setOverlayPrefs((previous) => {
+            const next = { ...previous, ...patch };
+            saveOverlayPrefs(next);
+            return next;
+        });
+    }, []);
     const frames = useRef(new Map<string, Channel<Blob>>()).current;
     const pending = useRef(new Map<string, (ack: SchemaAckMessage) => void>()).current;
     const sessionClosed = useRef(false);
@@ -265,11 +281,13 @@ const ProjectRuntimeSession = ({
                 })
             );
             pending.clear();
+            if (attention.value !== undefined) attention.publish({});
         },
         onMessage: (event: MessageEvent) => {
             if (event.data instanceof Blob) {
                 void parseObservation(event.data).then(({ observation, frames: jpegs }) => {
                     observations.publish(observation);
+                    if (observation.attention != null) attention.publish(observation.attention);
                     jpegs.forEach((jpeg, key) => frame(key).publish(jpeg));
                 });
                 return;
@@ -390,11 +408,28 @@ const ProjectRuntimeSession = ({
             loading,
             isLoading: loading !== null,
             observations,
+            attention,
+            overlayPrefs,
+            updateOverlayPrefs,
             frame,
             send,
             retry,
         }),
-        [draft, environmentLoad, state, error, statuses, loading, observations, frame, send, retry]
+        [
+            draft,
+            environmentLoad,
+            state,
+            error,
+            statuses,
+            loading,
+            observations,
+            attention,
+            overlayPrefs,
+            updateOverlayPrefs,
+            frame,
+            send,
+            retry,
+        ]
     );
 
     return <RuntimeSessionContext.Provider value={value}>{children}</RuntimeSessionContext.Provider>;

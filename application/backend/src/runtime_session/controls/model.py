@@ -16,7 +16,7 @@ if TYPE_CHECKING:
     from runtime_session.model import ProcessModel
     from runtime_session.rerun import RerunObserver, _ModelEvents
     from runtime_session.store import Store
-    from schemas.runtime_session import ModelControlConfig
+    from schemas.runtime_session import AttentionSnapshot, ModelControlConfig, VisionMapOptions
 
 
 @dataclass
@@ -54,6 +54,8 @@ class ModelControl(Control):
             raise ValueError("The loaded model does not fit the follower")
         if model.inputs.tasks and config.task not in model.inputs.tasks:
             raise ValueError(f"Pick one of the model's tasks: {', '.join(model.inputs.tasks)}")
+        if config.vision_maps is not None and config.vision_maps.source not in model.introspection.sources:
+            raise ValueError("The loaded model does not support the requested vision map")
         super().__init__(store, config, name="ModelControl", hz=config.hz)
         execution = (
             AsyncExecution(request_threshold=config.execution.request_threshold)
@@ -66,6 +68,9 @@ class ModelControl(Control):
         self.step = 0
         self.grace_s = config.grace_s
         self.started_at = 0.0
+        self._model = model
+        self._initial_vision_options = config.vision_maps
+        self.attention: AttentionSnapshot | None = None
         self._observer = observer
         self._events: _ModelEvents | None = None
 
@@ -73,10 +78,28 @@ class ModelControl(Control):
         self.started_at = time.monotonic()
         self._events = self._observer.control_events(self.hz, self.grace_s) if self._observer is not None else None
         session_id = self._observer.session_id if self._observer is not None else ""
+        if self._initial_vision_options is not None:
+            self._model.vision_map_options = self._initial_vision_options
+        self._model.on_attention = self._publish_attention
         self.source.connect(bus=cast("Any", self._events), session_id=session_id)
 
     def on_stop(self) -> None:
         self.source.disconnect()
+        self._model.on_attention = None
+        self.attention = None
+
+    def set_vision_maps(self, options: VisionMapOptions | None) -> None:
+        """Update introspection options live without interrupting playback."""
+        self._model.vision_map_options = options
+        if options is None:
+            self.attention = None
+
+    def _publish_attention(self, snapshot: AttentionSnapshot) -> None:
+        if self._model.vision_map_options is None:
+            return
+        self.attention = snapshot
+        if self._events is not None:
+            self._events.emit_attention(snapshot)
 
     def on_tick(self) -> None:
         started = time.monotonic()

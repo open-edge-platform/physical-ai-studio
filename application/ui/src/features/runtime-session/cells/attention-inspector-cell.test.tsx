@@ -1,0 +1,115 @@
+import { rs } from '@rstest/core';
+import { screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+
+import { SchemaAttentionSnapshot, SchemaVisionMapOptions } from '../../../api/openapi-spec';
+import { render } from '../../../test-utils/render';
+import { AttentionInspectorCell } from './attention-inspector-cell';
+
+const send = rs.fn(async (_command: unknown) => ({ ok: true }));
+const updateOverlayPrefs = rs.fn();
+
+let visionMaps: SchemaVisionMapOptions | null = null;
+let snapshot: SchemaAttentionSnapshot = {};
+
+rs.mock('../runtime-session-provider', () => ({
+    ERROR_TOAST: {},
+    useRuntimeSession: () => ({
+        state: {
+            control: { type: 'model' },
+            model: {
+                model_id: 'm1',
+                name: 'Pi0.5',
+                backend: 'torch',
+                device: 'cuda',
+                tasks: [],
+                introspection: {
+                    sources: ['attention', 'activation'],
+                    num_layers: 18,
+                    num_heads: 8,
+                    default_layers: [14, 16],
+                    supports_modality: true,
+                    supports_tokens: true,
+                    supports_live_toggle: true,
+                },
+                vision_maps: visionMaps,
+            },
+        },
+        attention: {
+            value: snapshot,
+            subscribe: () => () => undefined,
+        },
+        overlayPrefs: { opacity: 0.55, colormap: 'turbo', hiddenCameras: {} },
+        updateOverlayPrefs,
+        send,
+    }),
+}));
+
+describe('AttentionInspectorCell', () => {
+    beforeEach(() => {
+        send.mockClear();
+        updateOverlayPrefs.mockClear();
+        visionMaps = {
+            source: 'attention',
+            layers: [14, 16],
+            head: 'auto',
+            include_self: false,
+            include_head_gallery: false,
+        };
+        snapshot = {
+            modality_shares: { 'camera:top': 0.45, 'camera:wrist': 0.25, state: 0.18, prompt: 0.12 },
+            token_attention: [
+                { text: 'pick', weight: 0.2, share: 0.15 },
+                { text: 'red', weight: 1.0, share: 0.55 },
+                { text: 'cup', weight: 0.5, share: 0.3 },
+            ],
+            selected_heads: { top: { layer: 15, head: 3, score: 0.42 } },
+            head_gallery: {
+                top: [
+                    {
+                        layer: 15,
+                        head: 3,
+                        score: 0.42,
+                        grid: [
+                            [0.1, 0.9],
+                            [0.2, 0.3],
+                        ],
+                    },
+                ],
+            },
+        };
+    });
+
+    it('renders modality shares, prompt words, auto-selected head, and pins it live', async () => {
+        const user = userEvent.setup();
+        render(<AttentionInspectorCell />);
+
+        expect(screen.getByRole('img', { name: 'Attention modality breakdown' })).toBeInTheDocument();
+        expect(screen.getByText('red')).toBeInTheDocument();
+        expect(screen.getByText('Auto: L15·H3')).toBeInTheDocument();
+
+        await user.click(screen.getByRole('button', { name: 'Pin auto-selected head' }));
+        expect(send).toHaveBeenCalledWith({
+            command: 'set_vision_maps',
+            vision_maps: expect.objectContaining({ layers: [15, 15], head: 3 }),
+        });
+    });
+
+    it('toggles head explorer and lets the user click a head thumbnail to select it', async () => {
+        visionMaps = {
+            source: 'attention',
+            layers: [14, 16],
+            head: 'auto',
+            include_self: false,
+            include_head_gallery: true,
+        };
+        const user = userEvent.setup();
+        render(<AttentionInspectorCell />);
+
+        await user.click(screen.getByRole('button', { name: 'Select layer 15 head 3' }));
+        expect(send).toHaveBeenCalledWith({
+            command: 'set_vision_maps',
+            vision_maps: expect.objectContaining({ layers: [15, 15], head: 3 }),
+        });
+    });
+});

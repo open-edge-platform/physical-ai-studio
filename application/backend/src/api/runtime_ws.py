@@ -41,6 +41,7 @@ from runtime_session.session import RuntimeSession
 from runtime_session.store import ACTION, STATE, Sample
 from schemas.runtime_session import (
     AckMessage,
+    AttentionSnapshot,
     ObservationFrame,
     ObservationMessage,
     RuntimeSessionCommand,
@@ -214,10 +215,12 @@ async def _sample_store(websocket: WebSocket, session: RuntimeSession, hz: float
 
     rate = Rate(hz, name=f"session-sampler-{session.id}")
     sent: dict[str, float] = {}
+    sent_attention: AttentionSnapshot | None = None
     while True:
         store = session.store
         if store is None:
             sent.clear()
+            sent_attention = None
         else:
             state, action = store.read(STATE), store.read(ACTION)
             joints_at = max((sample.timestamp for sample in (state, action) if sample is not None), default=None)
@@ -226,7 +229,9 @@ async def _sample_store(websocket: WebSocket, session: RuntimeSession, hz: float
                 for key in store.spec.observations
                 if (frame := store.read_observation(key)) is not None and frame.timestamp != sent.get(key)
             }
-            if frames or (joints_at is not None and joints_at != sent.get(STATE)):
+            attention = session.attention
+            attention_changed = attention is not sent_attention
+            if attention_changed or frames or (joints_at is not None and joints_at != sent.get(STATE)):
                 jpegs = await asyncio.gather(
                     *(asyncio.to_thread(encode_jpeg_rgb, frame.value) for frame in frames.values())
                 )
@@ -234,12 +239,14 @@ async def _sample_store(websocket: WebSocket, session: RuntimeSession, hz: float
                     timestamp=max([joints_at or 0.0, *(frame.timestamp for frame in frames.values())]),
                     state=_named(state),
                     action=_named(action),
+                    attention=(attention or AttentionSnapshot()) if attention_changed else None,
                     frames=[
                         ObservationFrame(key=key, timestamp=frame.timestamp, size=len(jpeg))
                         for (key, frame), jpeg in zip(frames.items(), jpegs, strict=True)
                     ],
                 )
                 await websocket.send_bytes(observation_message(header, jpegs))
+                sent_attention = attention
                 if joints_at is not None:
                     sent[STATE] = joints_at
                 sent.update((key, frame.timestamp) for key, frame in frames.items())
