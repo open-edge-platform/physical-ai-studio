@@ -224,10 +224,10 @@ class XR0(XR0ExportablePolicyMixin, Policy):
     Lightning wrapper for training and inference with :class:`XR0Model`.
 
     Args:
-        pretrained_name_or_path: Optional local path or HuggingFace repo id of a
-            pretrained XR0 checkpoint (e.g.
-            ``"XiaomiRobotics/Xiaomi-Robotics-0-LIBERO"``). When given, the
-            weights are loaded into the model once it is built.
+        pretrained_name_or_path: Local path or HuggingFace repo id of a
+            pretrained XR0 checkpoint, loaded into the model once it is built.
+            Defaults to ``"XiaomiRobotics/Xiaomi-Robotics-0-Pretrain"``; pass
+            ``None`` to train from random initialization.
         input_features: Optional explicit observation feature schema
             (``list[Feature]``). When omitted, it is traced back from the
             training dataset in :meth:`setup`. Must be given together with
@@ -308,9 +308,11 @@ class XR0(XR0ExportablePolicyMixin, Policy):
         >>> trainer.fit(policy, datamodule)
     """
 
+    skip_pretrained_on_checkpoint_load = True
+
     def __init__(  # noqa: PLR0913
         self,
-        pretrained_name_or_path: str | Path | None = None,
+        pretrained_name_or_path: str | Path | None = "XiaomiRobotics/Xiaomi-Robotics-0-Pretrain",
         vlm_model_id: str = "Qwen/Qwen3-VL-4B-Instruct",
         vlm_attn_implementation: Literal["eager", "sdpa", "flash_attention_2"] = "sdpa",
         dtype: Literal["bfloat16", "float16", "float32"] = "float32",

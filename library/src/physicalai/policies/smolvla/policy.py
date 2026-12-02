@@ -53,11 +53,12 @@ class SmolVLA(SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolicyMixin, Policy
     Lightning wrapper for training and inference with SmolVLA model.
 
     Uses dual-path initialization:
-    - **Lazy path**: `SmolVLA()` + `trainer.fit()` - model built in setup()
+    - **Lazy path**: `SmolVLA(pretrained_name_or_path=None)` + `trainer.fit()` - model built in setup()
     - **Eager path**: `SmolVLA.load_from_checkpoint()` - model built immediately
 
     Args:
         pretrained_name_or_path: HuggingFace repo ID or local path for pretrained weights and config.
+            Default: "lerobot/smolvla_base". Pass ``None`` to train from random initialization.
         dtype : Precision used for model weights. Can be either "bfloat16" or "float32". Default: "bfloat16".
         n_obs_steps: Number of observation steps to use. Default: 1.
         chunk_size: Size of action chunks for prediction. Default: 50.
@@ -110,13 +111,15 @@ class SmolVLA(SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolicyMixin, Policy
         >>> action = policy.select_action(obs)
     """
 
+    skip_pretrained_on_checkpoint_load = True
+
     model: Any
     _preprocessor: Any
 
     def __init__(  # noqa: PLR0913
         self,
         # Pretrained model id
-        pretrained_name_or_path: str | Path | None = None,
+        pretrained_name_or_path: str | Path | None = "lerobot/smolvla_base",
         dtype: Literal["bfloat16", "float32"] = "bfloat16",
         # Input / output structure.
         n_obs_steps: int = 1,
@@ -181,7 +184,7 @@ class SmolVLA(SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolicyMixin, Policy
 
         weights_file = None
         if pretrained_name_or_path is not None:
-            self.config, dataset_stats, weights_file = self._from_hf(
+            self.config, pretrained_stats, weights_file = self._from_hf(
                 pretrained_name_or_path,
                 dtype=dtype,
                 tokenizer_max_length=tokenizer_max_length,
@@ -208,6 +211,8 @@ class SmolVLA(SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolicyMixin, Policy
                 scheduler_decay_steps=scheduler_decay_steps,
                 scheduler_decay_lr=scheduler_decay_lr,
             )
+            if dataset_stats is None:
+                dataset_stats = pretrained_stats
         else:
             # Create config from explicit args (policy-level config)
             self.config = SmolVLAConfig(
