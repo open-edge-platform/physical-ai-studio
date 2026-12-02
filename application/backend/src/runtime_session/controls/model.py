@@ -224,7 +224,7 @@ def _execution(model: ProcessModel, config: ModelControlConfig) -> tuple[Executi
         execution_horizon=rtc_horizon(model, config),
         fps=config.hz,
         max_guidance_weight=settings.max_guidance_weight,
-        queue_threshold=None,  # the horizon plus the measured delay
-        initial_latency_s=settings.initial_latency_s,
+        # The horizon plus the delay RTC measures itself, from each observation to its chunk's delivery.
+        queue_threshold=None,
     )
     return execution, _RTCQueue()

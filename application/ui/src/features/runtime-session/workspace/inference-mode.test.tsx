@@ -54,13 +54,13 @@ describe('InferenceMode', () => {
         window.sessionStorage.clear();
     });
 
-    it('runs an RTC export with its horizon and guidance, and measures the latency unless told', async () => {
+    it('runs an RTC export with its horizon and guidance, and leaves the latency for RTC to measure', async () => {
         model = { model_id: 'p', name: 'pi05', backend: 'openvino', device: 'GPU', tasks: [], rtc: true };
         renderPanel();
 
         await chooseRtc();
         expect(screen.getByRole('slider', { name: 'Guided actions (horizon)' })).toBeInTheDocument();
-        expect(screen.getByRole('slider', { name: 'Expected inference latency' })).toBeInTheDocument();
+        expect(screen.queryByRole('slider', { name: 'Expected inference latency' })).not.toBeInTheDocument();
         expect(screen.queryByRole('slider', { name: 'Request the next chunk at' })).not.toBeInTheDocument();
         fireEvent.click(screen.getByRole('button', { name: 'Play' }));
 
@@ -71,11 +71,11 @@ describe('InferenceMode', () => {
                         mode: 'rtc',
                         execution_horizon: 25,
                         max_guidance_weight: 5,
-                        initial_latency_s: null,
                     }),
                 }),
             })
         );
+        expect(JSON.stringify(send.mock.calls)).not.toContain('latency');
     });
 
     it('keeps the horizon within half the chunk of a short-chunk export', async () => {

@@ -43,8 +43,6 @@ export const InferenceMode = () => {
     const maxHorizon = Math.min(state?.model?.rtc_max_horizon ?? RTC_HORIZON, API_MAX_HORIZON);
     const [horizon, setHorizon] = useState(Math.min(RTC_HORIZON, maxHorizon));
     const [guidance, setGuidance] = useState(RTC_GUIDANCE);
-    // In ms; 0 lets RTC measure the delay on the first inferences instead.
-    const [latencyMs, setLatencyMs] = useState(0);
     // Unknown until a model is loaded, or when its RTC metadata could not be checked against the graph (torch);
     // otherwise the export decides which modes it can run in.
     const rtcUnverified = state?.model?.rtc_verified === false;
@@ -95,13 +93,13 @@ export const InferenceMode = () => {
             type: 'model',
             task: selectedTask,
             hz,
-            // Each mode reads its own settings: the threshold for sync and async, the rest for RTC.
+            // Each mode reads its own settings: the threshold for sync and async, the rest for RTC, which measures
+            // its inference delay itself.
             execution: {
                 mode,
                 request_threshold: threshold,
                 execution_horizon: Math.min(horizon, maxHorizon),
                 max_guidance_weight: guidance,
-                initial_latency_s: latencyMs > 0 ? latencyMs / 1000 : null,
             },
             // The follower eases onto the model's actions, which may start far from where it is.
             grace_s: 3,
@@ -182,17 +180,6 @@ export const InferenceMode = () => {
                         step={0.5}
                         value={guidance}
                         onChange={setGuidance}
-                        isDisabled={isRunning}
-                    />
-                    <Slider
-                        label='Expected inference latency'
-                        width='100%'
-                        minValue={0}
-                        maxValue={1000}
-                        step={10}
-                        value={latencyMs}
-                        onChange={setLatencyMs}
-                        getValueLabel={(value) => (value > 0 ? `${value} ms` : 'Measure')}
                         isDisabled={isRunning}
                     />
                 </>

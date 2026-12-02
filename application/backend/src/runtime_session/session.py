@@ -1200,7 +1200,7 @@ def _describe_control(config: ControlConfig) -> str:
     execution = fields.pop("execution", {})
     if execution:
         # Only the settings the mode uses: the threshold for sync and async, the guidance for rtc.
-        rtc = {"execution_horizon", "max_guidance_weight", "initial_latency_s"}
+        rtc = {"execution_horizon", "max_guidance_weight"}
         unused = {"request_threshold"} if execution["mode"] == "rtc" else rtc
         fields.update({name: value for name, value in execution.items() if name not in unused})
     return ", ".join(f"{name}={value!r}" for name, value in fields.items())

@@ -3,10 +3,10 @@
 Module-level so the spawned child can import it.
 
 Files in the export steer the oracle from the test process: ``broken`` fails the load, ``plain_graph`` and
-``torch_graph`` load a plain graph that names its inputs or names none (torch), ``slow`` makes each
-inference take 0.5 s, ``fail`` makes each inference raise, ``record`` appends what each inference received and
-returned to ``received.jsonl``, and ``gate_<n>`` holds inference ``n`` (counted from 1) until ``release_<n>``
-exists, after writing ``entered_<n>``.
+``torch_graph`` load a plain graph that names its inputs or names none (torch), ``slow`` makes each inference
+take 0.5 s (or as many seconds as the file says), ``fail`` makes each inference raise, ``record`` appends what
+each inference received and returned to ``received.jsonl``, and ``gate_<n>`` holds inference ``n`` (counted from
+1) until ``release_<n>`` exists, after writing ``entered_<n>``.
 """
 
 from __future__ import annotations
@@ -96,8 +96,9 @@ class FakeModelWorker(ModelWorker):
     def open_model(self) -> Oracle:  # type: ignore[override]
         if (self.export_dir / "broken").exists():
             raise RuntimeError("the export does not load")
-        # A "slow" file in the export makes each inference take 0.5 s, as a real model's does.
-        delay_s = 0.5 if (self.export_dir / "slow").exists() else 0.0
+        # A "slow" file in the export makes each inference take 0.5 s, or the seconds it holds, as a real model's does.
+        slow = self.export_dir / "slow"
+        delay_s = float(slow.read_text().strip() or 0.5) if slow.exists() else 0.0
         if (self.export_dir / "plain_graph").exists():
             # A plain graph under a stale manifest that lists RTC inputs: its adapter says what it takes.
             oracle = Oracle(list(self.images), delay_s=delay_s, export_dir=self.export_dir)

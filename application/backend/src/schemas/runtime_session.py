@@ -76,12 +76,6 @@ class ExecutionConfig(BaseModel):
     max_guidance_weight: float = Field(
         default=5.0, ge=0, le=100, description="RTC: how strongly the new chunk is pulled towards the queued actions"
     )
-    initial_latency_s: float | None = Field(
-        default=None,
-        gt=0,
-        le=10,
-        description="RTC: seed for the inference delay estimate; empty measures it on the first inferences",
-    )
 
 
 class ModelControlConfig(BaseModel):

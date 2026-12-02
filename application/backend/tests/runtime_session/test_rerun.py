@@ -334,18 +334,20 @@ class _SlowRtcModel:
 async def test_rtc_predictions_start_at_the_action_the_queue_plays_next(callback_observer, store: Store) -> None:
     observer = callback_observer
     store.write(STATE, [1, 2], timestamp=time.monotonic())
-    execution = ExecutionConfig(mode="rtc", execution_horizon=2, initial_latency_s=0.15)
+    # RTC measures the 3-tick delay on the warmup, so it asks for each refill early enough to keep playing.
+    execution = ExecutionConfig(mode="rtc", execution_horizon=2)
     config = ModelControlConfig(hz=20, grace_s=0, execution=execution)
     async with ModelControl(store, _SlowRtcModel(), config, observer=observer):  # type: ignore[arg-type]
         async with asyncio.timeout(10):
             while sum(isinstance(item, _Prediction) for item in observer._events) < 4:  # noqa: ASYNC110
                 await asyncio.sleep(0.02)
     chunks = [item.event.chunk for item in observer._events if isinstance(item, _Prediction)]
-    # The warmup chunk is installed whole; a refill loses the actions played while it was inferred.
+    # The warmup chunk is installed whole; a refill loses the actions played since its observation was taken,
+    # the 3 ticks its inference took at least.
     assert len(chunks[0]) == 10
     for chunk in chunks[1:]:
         dropped = 10 - len(chunk)
-        assert dropped >= 1
+        assert dropped >= 3
         # Chunk n holds n + i at row i: the plot starts at the first row the queue kept.
         n = chunk[-1][0] - 9
         assert chunk[0][0] == n + dropped

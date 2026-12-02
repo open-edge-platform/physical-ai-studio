@@ -251,9 +251,10 @@ async def test_rtc_sends_the_guided_tail_and_settings_across_to_the_model(
     model = _model(tmp_path, rtc_chunk=CHUNK)
     export = Path(model.path) / "exports" / "torch"
     (export / "record").touch()
+    # Each inference takes 0.06 s: at 50 Hz, at least 3 actions play between an observation and its chunk.
+    (export / "slow").write_text("0.06")
     await session.load_model(model, "torch", "cpu")
-    # 0.06 s at 50 Hz is a delay of 3 actions until the first steady measurement.
-    execution = ExecutionConfig(mode="rtc", execution_horizon=4, max_guidance_weight=3.5, initial_latency_s=0.06)
+    execution = ExecutionConfig(mode="rtc", execution_horizon=4, max_guidance_weight=3.5)
     await session.set_control(ModelControlConfig(task="pick", hz=50, execution=execution, grace_s=0))
     await _until(lambda: len(_received(export)) >= 5)
     await session.set_control(None)
@@ -263,7 +264,6 @@ async def test_rtc_sends_the_guided_tail_and_settings_across_to_the_model(
     assert (first["inference_delay"], first["execution_horizon"]) == (0, 1)
     assert first["max_guidance_weight"] == pytest.approx(1e-8)
     assert not np.any(first["prev_chunk_left_over"])
-    assert received[1]["rtc"]["inference_delay"] == 3  # the seeded latency, not 0
     for previous, row in itertools.pairwise(received):
         rtc = row["rtc"]
         tail = np.asarray(rtc["prev_chunk_left_over"], dtype=np.float32)
@@ -275,7 +275,8 @@ async def test_rtc_sends_the_guided_tail_and_settings_across_to_the_model(
         assert not np.any(tail[left:])
         assert rtc["max_guidance_weight"] == pytest.approx(3.5)
         assert rtc["execution_horizon"] == min(4, left)
-        assert 0 <= rtc["inference_delay"] <= rtc["execution_horizon"]
+        # RTC measures the delay itself, from the warmup on: never 0 as an unmeasured one would be.
+        assert min(3, rtc["execution_horizon"]) <= rtc["inference_delay"] <= rtc["execution_horizon"]
 
 
 async def _stop_mid_inference(session: RuntimeSession, tmp_path: Path, gated: int) -> tuple[Path, Any, float]:
