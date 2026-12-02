@@ -1,0 +1,129 @@
+.root {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 12px 14px;
+    height: 100%;
+    overflow-y: auto;
+    box-sizing: border-box;
+}
+
+.section {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.sectionHeader {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.stackedBar {
+    display: flex;
+    height: 22px;
+    border-radius: 6px;
+    overflow: hidden;
+    background: var(--spectrum-global-color-gray-200);
+    font-size: 11px;
+    font-weight: 600;
+}
+
+.segment {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    padding: 0 4px;
+    color: #0b0e14;
+    transition: width 150ms ease;
+}
+
+.legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    font-size: 12px;
+    color: var(--spectrum-global-color-gray-700);
+}
+
+.legendItem {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+}
+
+.swatch {
+    width: 9px;
+    height: 9px;
+    border-radius: 2px;
+    display: inline-block;
+}
+
+.timeline {
+    width: 100%;
+    height: 44px;
+    border-radius: 6px;
+    background: var(--spectrum-global-color-gray-200);
+    display: block;
+}
+
+.words {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    align-items: center;
+}
+
+.word {
+    padding: 2px 7px;
+    border-radius: 5px;
+    font-size: 13px;
+    border: 1px solid var(--spectrum-global-color-gray-300);
+    transition: background-color 150ms ease;
+}
+
+.controlsGrid {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    align-items: flex-end;
+}
+
+.galleryGrid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(76px, 1fr));
+    gap: 8px;
+}
+
+.galleryCard {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    padding: 4px;
+    border-radius: 6px;
+    border: 1px solid var(--spectrum-global-color-gray-300);
+    background: var(--spectrum-global-color-gray-200);
+    cursor: pointer;
+    text-align: left;
+}
+
+.galleryCard:hover {
+    border-color: var(--spectrum-global-color-blue-500);
+}
+
+.galleryCardActive {
+    border-color: var(--spectrum-global-color-blue-600);
+    box-shadow: 0 0 0 1px var(--spectrum-global-color-blue-600);
+}
+
+.galleryLabel {
+    font-size: 11px;
+    color: var(--spectrum-global-color-gray-800);
+    display: flex;
+    justify-content: space-between;
+}

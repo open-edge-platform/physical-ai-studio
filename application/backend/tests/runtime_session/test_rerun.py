@@ -23,7 +23,16 @@ from runtime_session.rerun import _BACKGROUND_SERVERS, RerunObserver, _listening
 from runtime_session.rerun import _background_server as background_server
 from runtime_session.session import RuntimeSession
 from runtime_session.store import STATE, FeatureSpec, ImageSpec, Store
-from schemas.runtime_session import ExecutionConfig, ModelControlConfig, SessionState, StateMessage, TeleopControlConfig
+from schemas.runtime_session import (
+    AttentionSnapshot,
+    ExecutionConfig,
+    IntrospectionCapabilities,
+    ModelControlConfig,
+    SessionState,
+    StateMessage,
+    TeleopControlConfig,
+    VisionMapOptions,
+)
 from settings import RerunSettings
 
 from .fixtures import make_environment
@@ -307,6 +316,38 @@ async def test_model_control_emits_predictions_ticks_and_queue_depth(
     assert "robot/actions" in _paths(log)
 
 
+@pytest.mark.parametrize("options", [None, VisionMapOptions(source="activation")])
+async def test_model_control_captures_maps_only_when_requested(callback_observer, store: Store, options) -> None:
+    model = MagicMock(
+        wraps=_FarModel(),
+        inputs=_FarModel.inputs,
+        introspection=IntrospectionCapabilities(sources=["activation"]),
+        vision_map_options=None,
+        on_attention=None,
+    )
+    config = ModelControlConfig(vision_maps=options)
+    control = ModelControl(store, model, config, observer=callback_observer)
+    control.on_start()
+    assert model.vision_map_options == options
+    snap = AttentionSnapshot(vision_maps={"wrist": [[0.0, 1.0]]}, modality_shares={"camera:wrist": 1.0})
+    model.on_attention(snap)
+    if options is None:
+        assert control.attention is None
+    else:
+        assert control.attention == snap
+    # Live toggle works without stopping ModelControl.
+    live = VisionMapOptions(source="activation")
+    control.set_vision_maps(live)
+    assert model.vision_map_options == live
+    model.on_attention(snap)
+    assert control.attention == snap
+    control.set_vision_maps(None)
+    assert control.attention is None
+    control.on_stop()
+    assert model.on_attention is None
+    assert control.attention is None
+
+
 @pytest.mark.parametrize("grace_remaining", [0, 0.5])
 async def test_slow_sync_inference_aligns_predictions_to_the_actual_control_step(
     callback_observer, store: Store, grace_remaining: float
@@ -483,7 +524,18 @@ async def test_real_sdk_accepts_blueprint_images_and_prediction_columns(store: S
             observer.control_events(30, 0).emit_tick(_tick())
             observer.control_events(30, 0).emit_inference(InferenceEvent("sdk", time.time(), 0.01, 0, np.zeros((3, 2))))
             observer.control_events(30, 0).emit_inference(InferenceEvent("sdk", time.time(), 0.02, 3, np.zeros((3, 2))))
-            observer._drain_events()
+            observer.control_events(30, 0).emit_attention(
+                AttentionSnapshot(
+                    vision_maps={"wrist": [[1.0, 0.0], [0.0, 1.0]]},
+                    modality_shares={"camera:wrist": 0.7, "state": 0.3},
+                )
+            )
+            with patch("rerun.log", wraps=rr.log) as log:
+                observer._drain_events()
+            paths = _paths(log)
+            assert "camera/wrist/vision_map" in paths
+            assert "attention/modality/camera/wrist" in paths
+            assert "attention/modality/state" in paths
         finally:
             rr.set_strict_mode(False)
         assert stream.read(flush=True)

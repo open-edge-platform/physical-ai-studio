@@ -14,18 +14,20 @@ GIL for long stretches, which would stall the API process's event loop.
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from multiprocessing import shared_memory
 from typing import TYPE_CHECKING, Any, Protocol
 
 import numpy as np
+from loguru import logger
 from physicalai.inference.preprocessors.observation_history import ObservationWindow
 from pydantic import BaseModel
 
 from runtime_session.bus import Bus
 from runtime_session.store import FeatureSpec, Store
-from schemas.runtime_session import CommandDone
+from schemas.runtime_session import AttentionSnapshot, CommandDone, IntrospectionCapabilities, VisionMapOptions
 from workers.base import ProcessWorker
+from workers.vision_maps import VisionMaps, attach, capabilities_of
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Mapping
@@ -36,6 +38,7 @@ if TYPE_CHECKING:
 INFER = "rpc/model/infer"
 RESET = "rpc/model/reset"
 READY = "rpc/model/ready"
+CAPABILITIES = "rpc/model/capabilities"
 
 # The model input names physicalai.inference expects.
 STATE = "state"
@@ -50,6 +53,8 @@ class InferRequest(BaseModel):
     state: list[float] | list[list[float]]
     task: str | None = None
     history_images: str | None = None
+    vision_maps: VisionMapOptions | None = None
+    """How to make the vision maps for this inference; ``None`` for none."""
 
 
 def history_image_layout(
@@ -68,6 +73,8 @@ def history_image_layout(
 class ActionChunk(BaseModel):
     actions: list[list[float]]
     """``(chunk_size, action_dim)``."""
+    attention: AttentionSnapshot | None = None
+    """Per-chunk introspection snapshot (heatmaps, modality shares, prompt words), if requested."""
 
 
 class Predictor(Protocol):
@@ -87,22 +94,60 @@ class Inference:
     """Model input name to the store camera it reads, such as ``images.gripper`` to ``gripper``."""
     observation_history: ObservationHistorySpec | None = None
     history_prefix: str = ""
+    policy_name: str = ""
+    backend: str = "torch"
+    vision: VisionMaps | None = field(default=None, init=False)
+    _hook_mode: tuple[bool, bool] | None = field(default=None, init=False)
+    """``(enabled, attention_hooked)`` currently installed on ``model``; avoids re-hooking on layer/head tweaks."""
+    _capture_failed: bool = field(default=False, init=False)
+
+    def capabilities(self, _request: Empty | None = None) -> IntrospectionCapabilities:
+        return capabilities_of(
+            self.model, policy_name=self.policy_name, backend=self.backend, has_images=bool(self.images)
+        )
+
+    def set_vision_options(self, options: VisionMapOptions | None) -> None:
+        """Install taps only when enable/source mode changes; layer/head edits never re-hook or recompile."""
+        desired: tuple[bool, bool] | None = (True, options.source == "attention") if options is not None else None
+        if desired == self._hook_mode:
+            return
+        if self.vision is not None:
+            self.vision.cleanup.close()
+            self.vision = None
+        self._hook_mode = desired
+        self._capture_failed = False
+        if desired is not None:
+            self.vision = attach(self.model, attention=desired[1], policy_name=self.policy_name)
 
     def infer(self, request: InferRequest) -> ActionChunk:
         if self.observation_history is not None:
             observation: dict[str, Any] = self._history_input(request)
-            return ActionChunk(actions=np.asarray(self.model.predict_action_chunk(observation)).tolist())
-        if request.history_images is not None or np.asarray(request.state).ndim != 1:
-            raise ValueError("Unexpected observation history request")
-        observation = {STATE: np.array([request.state], dtype=np.float32)}
-        for name, camera in self.images.items():
-            frame = self.store.read_observation(camera)
-            if frame is None:
-                raise RuntimeError(f"Camera {camera!r} has no frame yet")
-            observation[name] = frame.value[np.newaxis]
-        if request.task is not None:
-            observation[TASK] = [request.task]
-        return ActionChunk(actions=np.asarray(self.model.predict_action_chunk(observation)).tolist())
+        else:
+            if request.history_images is not None or np.asarray(request.state).ndim != 1:
+                raise ValueError("Unexpected observation history request")
+            observation = {STATE: np.array([request.state], dtype=np.float32)}
+            for name, camera in self.images.items():
+                frame = self.store.read_observation(camera)
+                if frame is None:
+                    raise RuntimeError(f"Camera {camera!r} has no frame yet")
+                observation[name] = frame.value[np.newaxis]
+            if request.task is not None:
+                observation[TASK] = [request.task]
+        self.set_vision_options(request.vision_maps)
+        actions = np.asarray(self.model.predict_action_chunk(observation)).tolist()
+        if self.vision is None or self._capture_failed or request.vision_maps is None:
+            return ActionChunk(actions=actions)
+        try:
+            cameras = {camera: self.store.spec.observations[camera] for camera in self.images.values()}
+            snapshot = self.vision.drain(cameras, request.vision_maps)
+            has_data = bool(snapshot.vision_maps or snapshot.modality_shares or snapshot.token_attention)
+            return ActionChunk(actions=actions, attention=snapshot if has_data else None)
+        except Exception:
+            logger.exception("Could not render vision maps; disabling capture until toggled")
+            self.vision.cleanup.close()
+            self.vision = None
+            self._capture_failed = True
+            return ActionChunk(actions=actions)
 
     def _history_input(self, request: InferRequest) -> dict[str, Any]:
         history = self.observation_history
@@ -145,6 +190,7 @@ class Inference:
         return observation
 
     def reset(self, _request: Empty) -> CommandDone:
+        self.set_vision_options(None)
         self.model.reset()
         return CommandDone()
 
@@ -163,6 +209,7 @@ class ModelWorker(ProcessWorker[Inference]):
         store_name: str,
         spec: FeatureSpec,
         images: Mapping[str, str],
+        policy_name: str = "",
         observation_history: ObservationHistorySpec | None = None,
         history_prefix: str = "",
     ) -> None:
@@ -179,6 +226,7 @@ class ModelWorker(ProcessWorker[Inference]):
         self.store_name = store_name
         self.spec = spec
         self.images = dict(images)
+        self.policy_name = policy_name
         self.observation_history = observation_history
         self.history_prefix = history_prefix
 
@@ -194,12 +242,22 @@ class ModelWorker(ProcessWorker[Inference]):
         try:
             with Bus.join(self.session_id) as bus:
                 inference = Inference(
-                    self.open_model(), store, self.images, self.observation_history, self.history_prefix
+                    self.open_model(),
+                    store,
+                    self.images,
+                    self.observation_history,
+                    self.history_prefix,
+                    policy_name=self.policy_name,
+                    backend=self.backend,
                 )
                 bus.serve(INFER, InferRequest, inference.infer)
                 bus.serve(RESET, Empty, inference.reset)
                 bus.serve(READY, Empty, lambda _request: CommandDone())
-                yield inference
+                bus.serve(CAPABILITIES, Empty, inference.capabilities)
+                try:
+                    yield inference
+                finally:
+                    inference.set_vision_options(None)
         finally:
             store.close()
 

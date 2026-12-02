@@ -24,9 +24,22 @@ export const CameraAlignmentButton = ({ projectId, camera }: { projectId: string
 export const CameraAlignmentView = ({
     projectId,
     camera,
+    overlay,
     ...view
-}: { projectId: string; camera: string } & Omit<ComponentProps<typeof CameraView>, 'overlay'>) => {
+}: { projectId: string; camera: string } & ComponentProps<typeof CameraView>) => {
     const alignment = useCameraAlignment(projectId, cameraKey(camera));
-    const shown = alignment.visible && alignment.settings.reference !== null;
-    return <CameraView {...view} overlay={shown ? <AlignmentOverlay settings={alignment.settings} /> : null} />;
+    const alignmentOverlay =
+        alignment.visible && alignment.settings.reference !== null ? (
+            <AlignmentOverlay settings={alignment.settings} />
+        ) : null;
+    const combinedOverlay =
+        alignmentOverlay && overlay ? (
+            <>
+                {alignmentOverlay}
+                {overlay}
+            </>
+        ) : (
+            (alignmentOverlay ?? overlay ?? null)
+        );
+    return <CameraView {...view} overlay={combinedOverlay} />;
 };

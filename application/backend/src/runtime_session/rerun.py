@@ -3,6 +3,7 @@
 Each model run owns a recording and a thread that dispatches events to Runtime's
 RerunCallback. Actions are targets, not the robot worker's interpolated commands;
 images are the latest store frames, not necessarily those used by an inference.
+Vision maps come from the inference's own frames, laid over the latest ones.
 """
 
 from __future__ import annotations
@@ -29,7 +30,7 @@ if TYPE_CHECKING:
     from rerun import RecordingStream
 
     from runtime_session.store import Store
-    from schemas.runtime_session import ErrorMessage, StateMessage
+    from schemas.runtime_session import AttentionSnapshot, ErrorMessage, StateMessage
 
 _SPAWN_LOCK = threading.RLock()
 _BACKGROUND_SERVERS: dict[int, _BackgroundServer] = {}
@@ -93,6 +94,13 @@ class _Prediction:
     step: int
 
 
+@dataclass(frozen=True)
+class _Attention:
+    snapshot: AttentionSnapshot
+    step: int
+    timestamp: float
+
+
 @dataclass
 class _ModelEvents:
     observer: RerunObserver
@@ -116,6 +124,9 @@ class _ModelEvents:
 
     def emit_metrics(self, event: MetricsEvent) -> None:
         self.observer._events.append(event)
+
+    def emit_attention(self, snapshot: AttentionSnapshot) -> None:
+        self.observer._events.append(_Attention(snapshot, self.step, time.time()))
 
     def emit_tick(self, event: TickEvent) -> None:
         self.step = event.step + 1
@@ -161,7 +172,9 @@ class RerunObserver(ThreadWorker[None]):
         self._lock = threading.Lock()
         self._store: Store | None = None
         self._next_images = 0.0
-        self._events: deque[_Prediction | MetricsEvent | TickEvent | StateMessage | ErrorMessage] = deque(maxlen=64)
+        self._events: deque[_Prediction | _Attention | MetricsEvent | TickEvent | StateMessage | ErrorMessage] = deque(
+            maxlen=64
+        )
         self._recording: RecordingStream
         self._callback: _SessionRerunCallback
 
@@ -281,5 +294,33 @@ class RerunObserver(ThreadWorker[None]):
                 self._callback.on_metrics(event)
             elif isinstance(event, _Prediction):
                 self._callback.on_prediction(event)
+            elif isinstance(event, _Attention):
+                self._log_attention(event)
             else:
                 rr.log("runtime/session", rr.TextLog(event.model_dump_json()))
+
+    def _log_attention(self, event: _Attention) -> None:
+        """Log camera heatmaps (Turbo colormap) and modality attention scalars."""
+        import cv2
+        import numpy as np
+        import rerun as rr
+
+        with self._lock:
+            cameras = dict(self._store.spec.observations) if self._store is not None else {}
+        rr.set_time("step", sequence=event.step)
+        rr.set_time("wall", timestamp=event.timestamp)
+        for camera, grid in event.snapshot.vision_maps.items():
+            if (spec := cameras.get(camera)) is None:
+                continue
+            heat = cv2.resize(
+                np.asarray(grid, dtype=np.float32), (spec.width, spec.height), interpolation=cv2.INTER_CUBIC
+            )
+            colored = cv2.applyColorMap(np.clip(heat * 255, 0, 255).astype(np.uint8), cv2.COLORMAP_TURBO)
+            _, jpeg = cv2.imencode(".jpg", colored, [cv2.IMWRITE_JPEG_QUALITY, 80])
+            rr.log(
+                f"camera/{camera}/vision_map",
+                rr.EncodedImage(contents=jpeg.tobytes(), media_type="image/jpeg", opacity=0.55, draw_order=1.0),
+            )
+        for name, share in event.snapshot.modality_shares.items():
+            path = name.replace(":", "/")
+            rr.log(f"attention/modality/{path}", rr.Scalars(share))

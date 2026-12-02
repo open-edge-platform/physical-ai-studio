@@ -12,7 +12,7 @@ from __future__ import annotations
 from typing import Annotated, Any, Literal
 from uuid import UUID  # noqa: TC003 - pydantic resolves annotations at runtime
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, NonNegativeInt, model_validator
 
 from schemas.base import UTCDatetime
 from schemas.environment import CameraEnvironmentConfiguration, RobotEnvironmentConfiguration
@@ -52,6 +52,74 @@ class ExecutionConfig(BaseModel):
     )
 
 
+VisionMapSource = Literal["attention", "activation"]
+
+
+class VisionMapOptions(BaseModel):
+    """The vision map captured during an opt-in model run."""
+
+    source: VisionMapSource = "attention"
+    layers: list[NonNegativeInt] | None = Field(default=None, min_length=2, max_length=2)
+    head: Literal["mean", "auto"] | NonNegativeInt = "auto"
+    include_self: bool = False
+    """Include action self-attention in modality shares rather than normalizing over prefix tokens only."""
+    include_head_gallery: bool = False
+    """Also emit coarse per-(layer, head) thumbnails for manual head discovery."""
+
+    @model_validator(mode="after")
+    def validate_layer_order(self) -> VisionMapOptions:
+        if self.layers is not None and self.layers[0] > self.layers[1]:
+            raise ValueError("The first attention layer comes after the last")
+        return self
+
+
+class IntrospectionCapabilities(BaseModel):
+    """What live attention / vision introspection the loaded model supports."""
+
+    sources: list[VisionMapSource] = Field(default_factory=list)
+    num_layers: int = 0
+    num_heads: int = 0
+    default_layers: list[NonNegativeInt] | None = Field(default=None, min_length=2, max_length=2)
+    supports_modality: bool = False
+    supports_tokens: bool = False
+    supports_live_toggle: bool = True
+
+
+class TokenAttention(BaseModel):
+    """Attention weight for one word in the prompt."""
+
+    text: str
+    weight: float
+    share: float
+
+
+class SelectedHead(BaseModel):
+    """The attention layer and head chosen by auto-selection."""
+
+    layer: int
+    head: int
+    score: float
+
+
+class HeadThumbnail(BaseModel):
+    """Coarse per-(layer, head) attention map for manual head exploration."""
+
+    layer: int
+    head: int
+    score: float
+    grid: list[list[float]]
+
+
+class AttentionSnapshot(BaseModel):
+    """Structured per-chunk model introspection payload."""
+
+    vision_maps: dict[str, list[list[float]]] = Field(default_factory=dict)
+    modality_shares: dict[str, float] = Field(default_factory=dict)
+    token_attention: list[TokenAttention] = Field(default_factory=list)
+    selected_heads: dict[str, SelectedHead] = Field(default_factory=dict)
+    head_gallery: dict[str, list[HeadThumbnail]] = Field(default_factory=dict)
+
+
 class ModelControlConfig(BaseModel):
     """Drive the follower with the loaded model."""
 
@@ -60,6 +128,8 @@ class ModelControlConfig(BaseModel):
     """What the model is asked to do, for a policy that takes a task."""
     hz: float = Field(30, gt=0, le=500, description="How often an action is taken from the model's queue")
     execution: ExecutionConfig = ExecutionConfig()
+    vision_maps: VisionMapOptions | None = None
+    """Only capture overlays when explicitly requested for this run."""
     grace_s: float = Field(
         3,
         ge=0,
@@ -224,11 +294,20 @@ class SetControlCommand(BaseModel):
     control: ControlConfig | None
 
 
+class SetVisionMapsCommand(BaseModel):
+    """Update live attention / vision introspection options without stopping the control."""
+
+    command: Literal["set_vision_maps"] = "set_vision_maps"
+    request_id: str
+    vision_maps: VisionMapOptions | None
+
+
 RuntimeSessionCommand = Annotated[
     LoadEnvironmentCommand
     | UnloadEnvironmentCommand
     | ReloadEnvironmentCommand
     | SetControlCommand
+    | SetVisionMapsCommand
     | LoadDatasetCommand
     | UnloadDatasetCommand
     | LoadModelCommand
@@ -303,6 +382,9 @@ class SessionModel(BaseModel):
     tasks: list[str] = []
     """The tasks the model takes, when it only knows a fixed set; empty if it takes any text."""
     variant: VariantId = "original"
+    introspection: IntrospectionCapabilities = Field(default_factory=IntrospectionCapabilities)
+    vision_maps: VisionMapOptions | None = None
+    """Current live introspection options on the loaded model."""
 
 
 AutopilotRecordingPhase = Literal[
@@ -419,6 +501,8 @@ class ObservationMessage(BaseModel):
     state: dict[str, float] | None
     action: dict[str, float] | None
     frames: list[ObservationFrame]
+    attention: AttentionSnapshot | None = None
+    """New introspection snapshot (heatmaps, modality shares, prompt words); empty snapshot clears overlays."""
 
 
 RuntimeSessionServerMessage = Annotated[

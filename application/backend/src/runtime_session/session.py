@@ -57,6 +57,7 @@ from runtime_session.bus import (
 )
 from runtime_session.controls import build_control
 from runtime_session.controls.base import CHANGED as CONTROL_CHANGED
+from runtime_session.controls.model import ModelControl
 from runtime_session.dataset import COMPONENT as DATASET
 from runtime_session.dataset import Recording, dataset_spec
 from runtime_session.environment import COMPONENT as ENVIRONMENT
@@ -82,6 +83,7 @@ from schemas.runtime_session import (
     SessionEnvironment,
     SessionState,
     SetControlCommand,
+    SetVisionMapsCommand,
     StartAutopilotRecordingCommand,
     StartEpisodeCommand,
     StateMessage,
@@ -115,7 +117,7 @@ if TYPE_CHECKING:
     from schemas.dataset import Dataset
     from schemas.environment import EnvironmentWithRelations
     from schemas.model import Model
-    from schemas.runtime_session import ControlConfig, EnvironmentDraft
+    from schemas.runtime_session import AttentionSnapshot, ControlConfig, EnvironmentDraft, VisionMapOptions
     from services.camera_claims import CameraClaimRegistry
     from workers.base import ThreadWorker
 
@@ -275,6 +277,7 @@ class RuntimeSession:
             "unload_environment": (UnloadEnvironmentCommand, lambda _command: self.unload_environment()),
             "reload_environment": (ReloadEnvironmentCommand, lambda _command: self.reload_environment()),
             "set_control": (SetControlCommand, lambda command: self.set_control(command.control)),
+            "set_vision_maps": (SetVisionMapsCommand, lambda command: self.set_vision_maps(command.vision_maps)),
             "start_autopilot_recording": (StartAutopilotRecordingCommand, self.start_autopilot_recording),
             "stop_autopilot_recording": (
                 StopAutopilotRecordingCommand,
@@ -339,6 +342,35 @@ class RuntimeSession:
     @property
     def store(self) -> Store | None:
         return self._store
+
+    @property
+    def attention(self) -> AttentionSnapshot | None:
+        control = self._control.value
+        return control.attention if isinstance(control, ModelControl) else None
+
+    async def set_vision_maps(self, options: VisionMapOptions | None) -> None:
+        """Update the loaded model's live introspection options without stopping playback.
+
+        Raises:
+            RuntimeSessionCommandError: No model is loaded, or the model does not support the requested mode.
+        """
+        async with self._lock:
+            model = self._model.require("Load a model first.")
+            if options is not None and options.source not in model.introspection.sources:
+                raise ValueError("The loaded model does not support the requested vision map")
+            control = self._control.value
+            if isinstance(control, ModelControl):
+                if not model.introspection.supports_live_toggle and (
+                    (model.vision_map_options is None) != (options is None)
+                ):
+                    raise RuntimeSessionCommandError(
+                        "Stop playback before toggling vision overlays on this backend.",
+                        error_code="invalid_session_command",
+                    )
+                control.set_vision_maps(options)
+            else:
+                model.vision_map_options = options
+        self._emit(StateMessage(data=self.state()))
 
     @property
     def leader(self) -> Robot | None:
