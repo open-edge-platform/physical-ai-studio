@@ -18,7 +18,6 @@ if TYPE_CHECKING:
     from physicalai.engine import Run
 
 _POLICY_NAME_RE = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
-_RESET_CALLBACK = "physicalai_lerobot_policy_plugin.runtime.LeRobotResetCallback"
 
 
 def package_lerobot_checkpoint(source: Run | str | Path, output_dir: Path) -> Path:
@@ -215,7 +214,6 @@ def _write_manifest(package_root: Path, policy_name: str, artifact_name: str) ->
         artifact_name: Directory name claimed by the LeRobot adapter suffix.
     """
     from physicalai.inference.manifest import (  # ruff: ignore[import-outside-top-level]
-        ComponentSpec,
         Manifest,
         MetadataSpec,
         ModelSpec,
@@ -227,7 +225,6 @@ def _write_manifest(package_root: Path, policy_name: str, artifact_name: str) ->
         policy=PolicySpec(name=policy_name, source=PolicySource()),
         model=ModelSpec(
             artifacts={"lerobot": artifact_name},
-            callbacks=[ComponentSpec(class_path=_RESET_CALLBACK, init_args={})],
         ),
         metadata=MetadataSpec(created_by="physicalai-lerobot-policy-plugin"),
     )

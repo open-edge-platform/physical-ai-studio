@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import numpy as np
 import torch
@@ -17,9 +17,6 @@ from physicalai.inference.adapters.registry import adapter_registry
 from physicalai.inference.callbacks.base import Callback
 
 from .policy_support import require_supported_policy, validate_processor_configs
-
-if TYPE_CHECKING:
-    from physicalai.inference.model import InferenceModel
 
 _IMAGE_RANK_2 = 2
 _IMAGE_RANK_3 = 3
@@ -330,27 +327,4 @@ def _task_batch(value: object) -> object:
 
 
 class LeRobotResetCallback(Callback):
-    """Forward Runtime episode resets to LeRobot's stateful model and processors."""
-
-    def __init__(self) -> None:
-        """Create a callback that binds to the loaded LeRobot adapter."""
-        self._adapter: LeRobotRuntimeAdapter | None = None
-
-    def on_load(self, model: InferenceModel) -> None:
-        """Bind the callback to its loaded LeRobot adapter.
-
-        Args:
-            model: Runtime model after its adapter has loaded.
-
-        Raises:
-            TypeError: If the manifest callback is attached to another backend.
-        """
-        if model.backend != "lerobot" or not isinstance(model.adapter, LeRobotRuntimeAdapter):
-            msg = "LeRobot reset callback requires the lerobot Runtime adapter."
-            raise TypeError(msg)
-        self._adapter = model.adapter
-
-    def on_reset(self) -> None:
-        """Reset LeRobot state when Runtime starts a new episode."""
-        if self._adapter is not None:
-            self._adapter.reset()
+    """Compatibility callback for packages exported before Runtime reset adapters directly."""
