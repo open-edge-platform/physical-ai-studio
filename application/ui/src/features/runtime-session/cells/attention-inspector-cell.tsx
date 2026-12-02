@@ -3,6 +3,8 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'reac
 import {
     ActionButton,
     Checkbox,
+    Content,
+    ContextualHelp,
     Divider,
     Flex,
     Heading,
@@ -222,12 +224,24 @@ export const AttentionInspectorCell = () => {
                         <Heading level={5} margin={0}>
                             Attention focus
                         </Heading>
-                        <Checkbox
-                            isSelected={Boolean(options.include_self)}
-                            onChange={(include_self) => applyOptions({ ...options, include_self })}
-                        >
-                            Include self
-                        </Checkbox>
+                        <Flex alignItems='center' gap='size-50'>
+                            <Checkbox
+                                isSelected={Boolean(options.include_self)}
+                                onChange={(include_self) => applyOptions({ ...options, include_self })}
+                            >
+                                Include self
+                            </Checkbox>
+                            <ContextualHelp variant='info' aria-label='Include self information'>
+                                <Heading>Include self</Heading>
+                                <Content>
+                                    <Text>
+                                        Include attention the model pays to its own action tokens in the breakdown. When
+                                        off, percentages are normalized across inputs (cameras, state, prompt) only.
+                                        Does not affect the camera heatmap or robot actions.
+                                    </Text>
+                                </Content>
+                            </ContextualHelp>
+                        </Flex>
                     </div>
                     {entries.length > 0 ? (
                         <>
@@ -327,6 +341,18 @@ export const AttentionInspectorCell = () => {
                                     applyOptions({ ...options, source: key });
                                 }
                             }}
+                            contextualHelp={
+                                <ContextualHelp variant='info'>
+                                    <Heading>Map source</Heading>
+                                    <Content>
+                                        <Text>
+                                            Action expert attention shows which image patches the action-prediction
+                                            layers attend to. Vision encoder activation shows where the vision encoder
+                                            produces strong visual features.
+                                        </Text>
+                                    </Content>
+                                </ContextualHelp>
+                            }
                         >
                             {sources.map((source) => (
                                 <Item key={source}>{SOURCE_LABELS[source]}</Item>
@@ -342,6 +368,18 @@ export const AttentionInspectorCell = () => {
                                 if (key === 'auto' || key === 'mean') applyOptions({ ...options, head: key });
                                 else if (key === 'one') applyOptions({ ...options, head: 0 });
                             }}
+                            contextualHelp={
+                                <ContextualHelp variant='info'>
+                                    <Heading>Head mode</Heading>
+                                    <Content>
+                                        <Text>
+                                            Auto selects and blends the most spatially focused heads while filtering out
+                                            single-patch attention sinks. Average of all heads averages across every
+                                            head in the selected layers. Single head inspects one head index.
+                                        </Text>
+                                    </Content>
+                                </ContextualHelp>
+                            }
                         >
                             <Item key='auto'>Auto (sink-safe focus)</Item>
                             <Item key='mean'>Average of all heads</Item>
