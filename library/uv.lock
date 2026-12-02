@@ -3550,8 +3550,8 @@ wheels = [
 
 [[package]]
 name = "physicalai"
-version = "0.4.1.dev41+gf6d4e29"
-source = { git = "https://github.com/maxxgx/physicalai.git?rev=f6d4e29966dcc071bc35e10a66e750eb5137781a#f6d4e29966dcc071bc35e10a66e750eb5137781a" }
+version = "0.4.1.dev52+gf11ab2d"
+source = { git = "https://github.com/maxxgx/physicalai.git?rev=f11ab2d07e3d0ce35d7283e05173cdafbebb3b06#f11ab2d07e3d0ce35d7283e05173cdafbebb3b06" }
 dependencies = [
     { name = "huggingface-hub" },
     { name = "jsonargparse", extra = ["shtab", "signatures"] },
@@ -3592,7 +3592,7 @@ requires-dist = [
     { name = "diffusers", specifier = ">=0.38.0" },
     { name = "lerobot", extras = ["dataset"], specifier = ">=0.7,<0.8" },
     { name = "lerobot", extras = ["training"], marker = "extra == 'train'" },
-    { name = "physicalai", git = "https://github.com/maxxgx/physicalai.git?rev=f6d4e29966dcc071bc35e10a66e750eb5137781a" },
+    { name = "physicalai", git = "https://github.com/maxxgx/physicalai.git?rev=f11ab2d07e3d0ce35d7283e05173cdafbebb3b06" },
     { name = "physicalai-train", marker = "extra == 'train'", editable = "." },
     { name = "pytest", marker = "extra == 'tests'", specifier = ">=9.0.3" },
 ]
@@ -3788,7 +3788,7 @@ requires-dist = [
     { name = "peft", marker = "extra == 'cosmos3'", specifier = ">=0.13.0,<1.0.0" },
     { name = "peft", marker = "extra == 'molmoact2'", specifier = ">=0.13.0,<1.0.0" },
     { name = "peft", marker = "extra == 'rldx1'", specifier = ">=0.13.0,<1.0.0" },
-    { name = "physicalai", git = "https://github.com/maxxgx/physicalai.git?rev=f6d4e29966dcc071bc35e10a66e750eb5137781a" },
+    { name = "physicalai", git = "https://github.com/maxxgx/physicalai.git?rev=f11ab2d07e3d0ce35d7283e05173cdafbebb3b06" },
     { name = "physicalai-lerobot-policy-plugin", extras = ["train"], marker = "extra == 'lerobot'", editable = "../plugins/policies/lerobot" },
     { name = "physicalai-train", extras = ["cosmos3"], marker = "extra == 'policies'" },
     { name = "physicalai-train", extras = ["diffusion"], marker = "extra == 'policies'" },

@@ -253,14 +253,11 @@ explicit = false
 # PyTorch sources configuration
 [tool.uv.sources]
 # TESTING ONLY: tests Studio's RTC mode against openvinotoolkit/physicalai#524, which removes the RTC jumps at chunk
-# switches and measures the delay itself. The rev is #524's head (alfieroddan/physicalai, branch ar/rtc-500), fetched
-# through the maxxgx fork: that fork has the release tags, so the build is versioned 0.4.1.dev, not 0.1.dev. #524 sits
-# on Runtime main c2535de3, so it has `physicalai.isolate` with its cache API and external interpreters
-# (openvinotoolkit/physicalai#479, openvinotoolkit/physicalai#490) and the task_index preprocessor
-# (openvinotoolkit/physicalai#477), but not main's 9cc1c875 (RuntimeAdapter.reset(), openvinotoolkit/physicalai#507) or
-# ExecutionModeError (openvinotoolkit/physicalai#497). Move to a Runtime release or an openvinotoolkit commit that
+# switches and measures the delay itself. The rev merges #524's head (f6d4e299) into Runtime main 341fae10e, so it also
+# has RuntimeAdapter.reset() (openvinotoolkit/physicalai#507) and ExecutionModeError (openvinotoolkit/physicalai#497).
+# It is branch test/rtc-524-on-main on the maxxgx fork. Move to a Runtime release or an openvinotoolkit commit that
 # includes #524 before this merges.
-physicalai = { git = "https://github.com/maxxgx/physicalai.git", rev = "f6d4e29966dcc071bc35e10a66e750eb5137781a" }
+physicalai = { git = "https://github.com/maxxgx/physicalai.git", rev = "f11ab2d07e3d0ce35d7283e05173cdafbebb3b06" }
 physicalai-lerobot-policy-plugin = { path = "../plugins/policies/lerobot", editable = true }
 torchcodec = [
     { index = "pytorch-cpu", extra = "cpu" },
