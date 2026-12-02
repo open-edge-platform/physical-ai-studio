@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import multiprocessing as mp
 import queue
 from contextlib import asynccontextmanager
@@ -304,15 +305,21 @@ class TestTraining:
             assert job_service.update_job_status.call_args_list[0].kwargs["status"] == JobStatus.CANCELED
 
     @pytest.mark.anyio
-    async def test_successful_training_creates_model(self, worker, event_queue, tmp_path):
-        """A successful backend run completes the job and persists the model."""
+    @pytest.mark.parametrize("keep_checkpoints", [False, True])
+    async def test_successful_training_creates_model(self, worker, tmp_path, keep_checkpoints):
+        """A successful backend run persists the model, including after a keep request."""
         payload = _make_payload(compile_model=True)
         model = _make_model(tmp_path)
         snapshot = _make_snapshot(tmp_path)
         job = _make_job(payload)
 
+        async def train(context):
+            await asyncio.sleep(0)  # Let the worker read the mocked persisted flag.
+            assert context.should_keep_checkpoints() is keep_checkpoints
+            assert not context.should_stop()
+
         backend = MagicMock()
-        backend.train = AsyncMock()
+        backend.train = AsyncMock(side_effect=train)
 
         dispatcher = MagicMock()
         dispatcher.is_alive = MagicMock(return_value=False)
@@ -332,6 +339,7 @@ class TestTraining:
             model_service = MockModelService.return_value
             job_service.update_job_status = AsyncMock(return_value=completed_job)
             job_service.update_job = AsyncMock(return_value=MagicMock())
+            job_service.keep_checkpoints_requested = AsyncMock(return_value=keep_checkpoints)
             model_service.create_model = AsyncMock(return_value=model)
 
             await worker._train_model(job, model, snapshot, payload, base_model=None)
@@ -475,33 +483,11 @@ class TestTraining:
         assert context.on_authentication_issue is not None
 
     @pytest.mark.anyio
-    async def test_persist_remote_job_id_updates_payload(self, worker, tmp_path):
-        """The persist callback retains the snapshot identity with the remote job id."""
-        payload = _make_payload(compile_model=False)
-        snapshot_id = uuid4()
-        payload.snapshot_id = snapshot_id
-        job = _make_job(payload)
-
-        with patch(f"{MODULE}.JobService") as MockJobService:
-            job_service = MockJobService.return_value
-            job_service.update_job_payload = AsyncMock(return_value=MagicMock())
-
-            remote_job_id = uuid4()
-            await worker._persist_remote_job_id(job, payload, remote_job_id)
-
-            assert payload.remote_job_id == remote_job_id
-            job_service.update_job_payload.assert_awaited_once()
-            args, _ = job_service.update_job_payload.call_args
-            assert args[0] == job.id
-            assert args[1].remote_job_id == remote_job_id
-            assert args[1].snapshot_id == snapshot_id
-
-    @pytest.mark.anyio
     @pytest.mark.parametrize(
         ("trainer_url", "remote_job_id"),
-        [("aws-batch://trainer", uuid4()), ("modal://trainer", "fc-test")],
+        [("https://trainer", uuid4()), ("aws-batch://trainer", uuid4()), ("modal://trainer", "fc-test")],
     )
-    async def test_persist_cloud_job_id_does_not_overwrite_cancellation(self, worker, trainer_url, remote_job_id):
+    async def test_persist_remote_job_id_does_not_overwrite_stop_requests(self, worker, trainer_url, remote_job_id):
         payload = _make_remote_payload()
         payload.remote_trainer_url = trainer_url
         payload.snapshot_id = uuid4()

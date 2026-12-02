@@ -118,7 +118,7 @@ def test_dispatch_starts_different_gpus_without_waiting_for_same_gpu(manager, sa
     assert manager.store.get(ids[1]).message == "Waiting for CUDA 0 to become available"
 
 
-def _fake_isolated_job(job_id, request, updates, stop) -> None:
+def _fake_isolated_job(job_id, request, updates, stop, keep) -> None:
     updates.put(("progress", 40, str(os.getpid()), None))
     updates.put(("completed", "/tmp/trained.zip"))
 
@@ -130,7 +130,9 @@ def test_parallel_jobs_run_in_separate_processes(manager, sample_request: Submit
     monkeypatch.setattr(queue_worker, "_train_in_process", _fake_isolated_job)
     reported = []
     archive = asyncio.run(
-        manager._run_isolated("job-1", sample_request, lambda *args: reported.append(args), lambda: False)
+        manager._run_isolated(
+            "job-1", sample_request, lambda *args: reported.append(args), lambda: False, lambda: False
+        )
     )
 
     assert str(archive) == "/tmp/trained.zip"
@@ -206,6 +208,23 @@ def test_run_job_completes_and_records_artifact(manager, sample_request: SubmitJ
     assert manager.store.get_artifact(job_id) == str(archive)
 
 
+def test_stop_and_keep_leaves_a_completed_artifact(manager, sample_request: SubmitJobRequest, tmp_path: Path) -> None:
+    job_id = manager.store.create(sample_request)
+    manager.request_stop_and_keep(job_id)
+    archive = tmp_path / "model.zip"
+
+    def train(_job_id, _request, *, should_stop, should_keep_checkpoints, report):
+        assert not should_stop()
+        assert should_keep_checkpoints()
+        return archive
+
+    manager._runner.run = train
+    asyncio.run(manager._run_job(job_id))
+
+    assert manager.store.get(job_id).status == TrainerJobStatus.COMPLETED
+    assert manager.store.get_artifact(job_id) == str(archive)
+
+
 def test_run_job_failure_marks_failed(manager, sample_request: SubmitJobRequest) -> None:
     job_id = manager.store.create(sample_request)
     manager._runner.run = MagicMock(side_effect=RuntimeError("boom"))
@@ -247,7 +266,7 @@ def test_run_job_canceled_error_marks_canceled_without_failure(
 def test_run_job_reports_progress_to_store(manager, sample_request: SubmitJobRequest, tmp_path: Path) -> None:
     job_id = manager.store.create(sample_request)
 
-    def _run(job_id_arg, request, *, should_stop, report):
+    def _run(job_id_arg, request, *, should_stop, should_keep_checkpoints, report):
         report(40, "training", {"train/loss_step": 0.3})
         return tmp_path / "model.zip"
 

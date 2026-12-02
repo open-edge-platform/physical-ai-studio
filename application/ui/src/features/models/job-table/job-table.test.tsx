@@ -564,8 +564,17 @@ describe('TrainingRow', () => {
         const onInterrupt = rs.fn();
         renderTrainingRow({ status }, { onInterrupt });
         await user.click(screen.getByRole('button', { name: 'Stop' }));
+        await user.click(screen.getByRole('button', { name: status === 'running' ? 'Stop and discard' : 'Stop' }));
+        expect(onInterrupt).toHaveBeenCalledExactlyOnceWith(false);
+    });
+
+    it('can stop a running job and keep its checkpoints', async () => {
+        const user = userEvent.setup();
+        const onInterrupt = rs.fn();
+        renderTrainingRow({ status: 'running' }, { onInterrupt });
         await user.click(screen.getByRole('button', { name: 'Stop' }));
-        expect(onInterrupt).toHaveBeenCalledOnce();
+        await user.click(screen.getByRole('button', { name: 'Stop and keep checkpoints' }));
+        expect(onInterrupt).toHaveBeenCalledExactlyOnceWith(true);
     });
 
     it('warns that stopping an unreachable remote job may not stop the remote work', async () => {

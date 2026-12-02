@@ -64,9 +64,10 @@ async def interrupt_job(
     job_id: UUID,
     job_service: Annotated[JobService, Depends(get_job_service)],
     scheduler: Annotated[Scheduler, Depends(get_scheduler)],
+    keep_checkpoints: bool = False,
 ) -> None:
-    """Request interruption using the job type's supported cancellation policy."""
-    updated = await job_service.interrupt_job(job_id, scheduler.cancel_job)
+    """Stop a job, optionally publishing a running training job's checkpoint and metrics."""
+    updated = await job_service.interrupt_job(job_id, scheduler.cancel_job, keep_checkpoints=keep_checkpoints)
     if updated is not None:
         scheduler.event_queue.put((EventType.JOB_UPDATE, updated))
 

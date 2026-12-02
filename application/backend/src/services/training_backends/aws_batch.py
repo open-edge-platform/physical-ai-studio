@@ -23,6 +23,7 @@ from services.training_backends.base import TrainingCanceledError, TrainingSuspe
 from services.training_backends.local import build_spec, resolve_hf_token
 from settings import get_settings
 from trainer.batch.status import BatchJobStatus
+from trainer.batch.storage import STOP_AND_KEEP_KEY
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -217,6 +218,7 @@ class AwsBatchTrainingBackend:
         last_phase: tuple[str, str] | None = None
         extra_info: dict[str, Any] = {}
         progress = max(10, context.job.progress or 0)
+        keep_requested = False
         while True:
             await self._check_stop(context, job_id)
             try:
@@ -263,7 +265,18 @@ class AwsBatchTrainingBackend:
                 if status and status.status in {"failed", "canceled"}:
                     raise RuntimeError(status.message or "AWS Batch training failed")
                 return
+            if not keep_requested and context.should_keep_checkpoints():
+                try:
+                    await self._with_authentication(
+                        context, lambda: self._request_stop_and_keep(prefix), phase="requesting early stop"
+                    )
+                    keep_requested = True
+                except (BotoCoreError, ClientError) as error:
+                    logger.warning("Could not request an early stop; will retry: {}", error)
             await asyncio.sleep(5)
+
+    def _request_stop_and_keep(self, prefix: str) -> None:
+        self._client("s3").put_object(Bucket=self._connection.bucket, Key=f"{prefix}/{STOP_AND_KEEP_KEY}", Body=b"1")
 
     def _starting_task(self, job: dict[str, Any]) -> dict[str, Any]:
         task_arn = job.get("container", {}).get("taskArn")

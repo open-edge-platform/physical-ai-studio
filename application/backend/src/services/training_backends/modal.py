@@ -27,6 +27,7 @@ from services.training_backends.base import TrainingCanceledError, TrainingSuspe
 from services.training_backends.local import build_spec, resolve_hf_token
 from settings import get_settings
 from trainer.batch.status import BatchJobStatus
+from trainer.batch.storage import STOP_AND_KEEP_KEY
 from training.log_format import render_progress_log
 
 if TYPE_CHECKING:
@@ -186,6 +187,7 @@ class ModalTrainingBackend:
 
         progress = max(10, context.job.progress or 0)
         last_progress_log = None
+        keep_requested = False
         while True:
             await self._check_stop(context, call)
             try:
@@ -215,12 +217,20 @@ class ModalTrainingBackend:
                     if code != 0:
                         raise RuntimeError(f"Modal trainer exited with code {code}; see Modal application logs")
                     return
+                if not keep_requested and context.should_keep_checkpoints():
+                    await asyncio.to_thread(self._request_stop_and_keep, volume, prefix)
+                    keep_requested = True
             except _CONNECTION_ERRORS as error:
                 logger.warning("Modal monitoring unavailable for {}: {}", context.remote_job_id, error)
                 context.progress(
                     progress, message="Modal connection unavailable; remote job may still run — reconnecting"
                 )
             await asyncio.sleep(5)
+
+    @staticmethod
+    def _request_stop_and_keep(volume: modal.Volume, prefix: str) -> None:
+        with volume.batch_upload(force=True) as batch:
+            batch.put_file(io.BytesIO(b"1"), f"/{prefix}/{STOP_AND_KEEP_KEY}")
 
     @staticmethod
     def _download(context: TrainingContext, volume: modal.Volume, remote_path: str, archive: Path) -> None:

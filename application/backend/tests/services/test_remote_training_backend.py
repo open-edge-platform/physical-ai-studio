@@ -64,7 +64,9 @@ class _FakeResponse:
         chunks: list[bytes] | None = None,
         lines: list[str] | None = None,
         headers: dict | None = None,
+        status_code: int = 200,
     ) -> None:
+        self.status_code = status_code
         self._json = json_data
         self._chunks = chunks or []
         self._lines = lines or []
@@ -116,6 +118,7 @@ class _Controller:
         self.posted_bodies: list[dict | None] = []
         self.put_urls: list[str] = []
         self.cancelled = False
+        self.stop_and_keep_status = 202
         self.deleted_urls: list[str] = []
         self.event_stream_opens = 0
         # Payload served by GET /devices; tests override as needed.
@@ -153,6 +156,8 @@ class _FakeClient:
         if url.endswith("/cancel"):
             self._c.cancelled = True
             return _FakeResponse(json_data={})
+        if url.endswith("/stop-and-keep"):
+            return _FakeResponse(status_code=self._c.stop_and_keep_status)
         return _FakeResponse(json_data={"remote_job_id": str(self._c.remote_job_id)})
 
     async def put(self, url: str, content: object = None, headers: dict | None = None) -> _FakeResponse:
@@ -334,6 +339,27 @@ class TestRemoteTrainingBackend:
         assert SNAPSHOT_UPLOAD_PROGRESS + round(50 * span / 100) in reported
         # Progress reached 100% before the worker marks completion.
         assert max(reported) == 100
+
+    @pytest.mark.anyio
+    @pytest.mark.parametrize("status_code", [202, 404])
+    async def test_stop_and_keep_never_discards_remote_artifacts(self, tmp_path, status_code):
+        settings = _settings()
+        context = _context(tmp_path)
+        context.should_keep_checkpoints = lambda: True
+        controller = _Controller(states=[{"status": "completed", "progress": 100}])
+        controller.stop_and_keep_status = status_code
+        safe_zip = MagicMock()
+
+        with (
+            patch(f"{REMOTE}.get_settings", return_value=settings),
+            patch(f"{REMOTE}.httpx.AsyncClient", lambda **kw: _FakeClient(controller, **kw)),
+            patch("services.training_backends.artifacts.SafeZipArchive", return_value=safe_zip),
+        ):
+            await _backend(settings).train(context)
+
+        assert sum(url.endswith("/stop-and-keep") for url in controller.posted_urls) == 1
+        assert not controller.cancelled
+        safe_zip.extract_to.assert_called_once()
 
     @pytest.mark.anyio
     async def test_submit_excludes_local_run_options_from_trainer_payload(self, tmp_path):

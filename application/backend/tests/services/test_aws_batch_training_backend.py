@@ -346,6 +346,27 @@ async def test_progress_survives_missing_status_and_retry(context, aws, monkeypa
 
 
 @pytest.mark.asyncio
+async def test_stop_and_keep_writes_marker_and_downloads_artifact(context, aws, monkeypatch) -> None:
+    batch, s3 = aws
+    context.remote_job_id = uuid4()
+    context.should_keep_checkpoints = lambda: True
+    backend = await get_training_backend(context.payload)
+    monkeypatch.setattr(
+        backend, "_poll", MagicMock(side_effect=[({"status": "RUNNING"}, None), ({"status": "SUCCEEDED"}, None)])
+    )
+    monkeypatch.setattr(f"{MODULE}.asyncio.sleep", AsyncMock())
+    download = MagicMock()
+    monkeypatch.setattr(backend, "_download", download)
+    monkeypatch.setattr(f"{MODULE}.extract_training_artifact", MagicMock())
+
+    await backend.train(context)
+
+    s3.put_object.assert_called_once_with(Bucket="jobs-bucket", Key=f"jobs/{context.job.id}/stop-and-keep", Body=b"1")
+    batch.terminate_job.assert_not_called()
+    download.assert_called_once()
+
+
+@pytest.mark.asyncio
 async def test_runner_failure_is_reported(context, aws) -> None:
     batch, s3 = aws
     context.remote_job_id = uuid4()

@@ -55,6 +55,7 @@ class LocalTrainingBackend:
             cache_dir=context.cache_dir,
             report=self._reporter(context),
             should_stop=context.should_stop,
+            should_keep_checkpoints=context.should_keep_checkpoints,
         )
 
     @staticmethod

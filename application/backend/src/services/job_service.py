@@ -4,7 +4,7 @@ from collections.abc import Callable
 from enum import Enum, auto
 from uuid import UUID
 
-from sqlalchemy import func, update
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -28,7 +28,7 @@ from schemas.job import (
     TrainJobPayload,
     TrainJobRequestAdapter,
 )
-from services.job_handlers import get_job_handler
+from services.job_handlers import check_cloud_stop_policy, get_job_handler
 from services.remote_trainer_service import RemoteTrainerService
 from services.training_targets import get_training_target_handler
 
@@ -147,9 +147,30 @@ class JobService:
         """Cancel unclaimed jobs unless a persisted remote execution needs worker cancellation."""
         return await self.cancel_pending_job(job_id, JobType.TRAINING)
 
-    async def interrupt_job(self, job_id: UUID, signal_cancel: Callable[[UUID], None]) -> Job | None:
+    async def keep_checkpoints_requested(self, job_id: UUID) -> bool:
+        """Read the worker control flag, independent of streamed progress updates."""
+        return bool(
+            await self.session.scalar(
+                select(func.json_extract(JobDB.payload, "$.keep_checkpoints_requested")).where(JobDB.id == str(job_id))
+            )
+        )
+
+    async def interrupt_job(
+        self, job_id: UUID, signal_cancel: Callable[[UUID], None], *, keep_checkpoints: bool = False
+    ) -> Job | None:
         """Request interruption through the job's policy, never fake worker cancellation."""
         job = await self.get_job_by_id(job_id)
+        if keep_checkpoints:
+            check_cloud_stop_policy(job.payload)
+            updated = await self.repo.update_job_if_status(
+                job_id,
+                JobType.TRAINING,
+                JobStatus.RUNNING,
+                {"payload": func.json_set(JobDB.payload, "$.keep_checkpoints_requested", func.json("true"))},
+            )
+            if updated is None:
+                raise InvalidJobStateError("Checkpoints can only be kept when stopping a running training job")
+            return updated
         if job.status == JobStatus.CANCELED:
             return job
         if job.status in {JobStatus.COMPLETED, JobStatus.FAILED}:

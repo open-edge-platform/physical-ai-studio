@@ -379,6 +379,13 @@ async def cancel_job(job_id: ResolvedJob) -> CancelResponse:
     return CancelResponse(remote_job_id=final.remote_job_id, status=final.status)
 
 
+@router.post("/{job_id}/stop-and-keep", status_code=status.HTTP_202_ACCEPTED)
+async def stop_and_keep_job(job_id: ResolvedJob) -> None:
+    """Stop fit cooperatively and finish publishing the trained model."""
+    if job_id.state.status not in _TERMINAL:
+        job_id.manager.request_stop_and_keep(job_id.id)
+
+
 def _remove_path(path: Path) -> None:
     """Best-effort removal of a file or directory, ignoring missing paths."""
     if path.is_dir():

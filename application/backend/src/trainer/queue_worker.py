@@ -25,13 +25,14 @@ from trainer.settings import get_settings
 from trainer.store import JobStore
 
 
-def _train_in_process(job_id: str, request: SubmitJobRequest, updates: Any, stop: Any) -> None:
+def _train_in_process(job_id: str, request: SubmitJobRequest, updates: Any, stop: Any, keep: Any) -> None:
     """Run one job in an isolated process; communicate progress over a queue."""
     try:
         archive = TrainerRunner().run(
             job_id,
             request,
             should_stop=stop.is_set,
+            should_keep_checkpoints=keep.is_set,
             report=lambda progress, message, info: updates.put(("progress", progress, message, info)),
         )
         updates.put(("completed", str(archive)))
@@ -52,6 +53,7 @@ class QueueManager:
         self._runner = TrainerRunner()
         self._max_concurrent_jobs = settings.max_concurrent_jobs
         self._cancel_requested: set[str] = set()
+        self._keep_requested: set[str] = set()
         self._active: dict[str, asyncio.Task] = {}
         self._active_devices: dict[str, tuple[str, int] | None] = {}
         self._stopped = asyncio.Event()
@@ -84,6 +86,11 @@ class QueueManager:
         if state is not None and state.status in {TrainerJobStatus.QUEUED, TrainerJobStatus.AWAITING_DATASET}:
             self.store.update(job_id, status=TrainerJobStatus.CANCELED, message="Canceled before start")
             self.store.discard_secret(job_id)
+            self._keep_requested.discard(job_id)
+
+    def request_stop_and_keep(self, job_id: str) -> None:
+        """Stop after training has made progress, even if the job is still queued."""
+        self._keep_requested.add(job_id)
 
     def _next_runnable(self) -> tuple[str, tuple[str, int] | None] | None:
         # Scan the small queue; index by device if queued job counts grow.
@@ -156,12 +163,22 @@ class QueueManager:
             def _should_stop() -> bool:
                 return job_id in self._cancel_requested or self._stopped.is_set()
 
+            def _should_keep_checkpoints() -> bool:
+                return job_id in self._keep_requested
+
             if self._max_concurrent_jobs == 1:
                 archive_path = await asyncio.to_thread(
-                    self._runner.run, job_id, request, should_stop=_should_stop, report=_report
+                    self._runner.run,
+                    job_id,
+                    request,
+                    should_stop=_should_stop,
+                    should_keep_checkpoints=_should_keep_checkpoints,
+                    report=_report,
                 )
             else:
-                archive_path = await self._run_isolated(job_id, request, _report, _should_stop)
+                archive_path = await self._run_isolated(
+                    job_id, request, _report, _should_stop, _should_keep_checkpoints
+                )
             if job_id in self._cancel_requested:
                 self.store.update(job_id, status=TrainerJobStatus.CANCELED, message="Canceled")
             else:
@@ -181,20 +198,26 @@ class QueueManager:
             self.store.update(job_id, status=status, message=f"Training failed: {exc}")
         finally:
             self._cancel_requested.discard(job_id)
+            self._keep_requested.discard(job_id)
             self._active.pop(job_id, None)
             self._active_devices.pop(job_id, None)
             self._cleanup_if_not_completed(job_id)
 
-    async def _run_isolated(self, job_id: str, request: SubmitJobRequest, report: Any, should_stop: Any) -> Path:
+    async def _run_isolated(
+        self, job_id: str, request: SubmitJobRequest, report: Any, should_stop: Any, should_keep_checkpoints: Any
+    ) -> Path:
         context = mp.get_context("spawn")
         updates = context.Queue()
         stop = context.Event()
-        process = context.Process(target=_train_in_process, args=(job_id, request, updates, stop))
+        keep = context.Event()
+        process = context.Process(target=_train_in_process, args=(job_id, request, updates, stop, keep))
         process.start()
         try:
             while True:
                 if should_stop():
                     stop.set()
+                if should_keep_checkpoints():
+                    keep.set()
                 try:
                     message = await asyncio.to_thread(updates.get, True, 0.2)
                 except Empty:

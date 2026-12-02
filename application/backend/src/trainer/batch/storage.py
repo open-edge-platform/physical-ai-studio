@@ -22,6 +22,9 @@ if TYPE_CHECKING:
     from trainer.batch.status import BatchJobStatus
 
 
+STOP_AND_KEEP_KEY = "stop-and-keep"
+
+
 class JobStorage(Protocol):
     """Provider-specific access to one job's files."""
 
@@ -35,6 +38,8 @@ class JobStorage(Protocol):
 
     def put_metrics(self, path: Path) -> None: ...
 
+    def keep_checkpoints_requested(self) -> bool: ...
+
 
 class LocalDirJobStorage:
     """Job storage rooted at a local directory."""
@@ -42,6 +47,9 @@ class LocalDirJobStorage:
     def __init__(self, root: Path, settings: BatchSettings) -> None:
         self._root = root
         self._settings = settings
+
+    def keep_checkpoints_requested(self) -> bool:
+        return (self._root / STOP_AND_KEEP_KEY).is_file()
 
     def fetch_spec(self) -> TrainingJobSpec:
         return TrainingJobSpec.model_validate_json((self._root / self._settings.spec_key).read_text())

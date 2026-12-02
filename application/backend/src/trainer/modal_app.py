@@ -37,6 +37,7 @@ def train(job_id: str) -> int:
 
     from trainer.batch import BatchSettings, LocalDirJobStorage, run
     from trainer.batch.status import BatchJobStatus
+    from trainer.batch.storage import STOP_AND_KEEP_KEY
     from trainer.settings import get_settings
 
     job_id = str(UUID(job_id))
@@ -45,6 +46,14 @@ def train(job_id: str) -> int:
     settings = BatchSettings(PHYSICALAI_BATCH_BUCKET="modal", PHYSICALAI_BATCH_JOB_PREFIX=f"jobs/{job_id}")
 
     class VolumeJobStorage(LocalDirJobStorage):
+        def keep_checkpoints_requested(self) -> bool:
+            # Read the committed Volume directly, without reloading the mounted dataset.
+            try:
+                next(iter(volume.read_file(f"jobs/{job_id}/{STOP_AND_KEEP_KEY}")), None)
+            except (FileNotFoundError, modal.exception.NotFoundError):
+                return False
+            return True
+
         def put_status(self, status: BatchJobStatus) -> None:
             super().put_status(status)
             # Commit metrics and artifacts before publishing their corresponding status.

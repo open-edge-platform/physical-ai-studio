@@ -223,7 +223,7 @@ export const TrainingRow = ({
     onViewLogs,
 }: {
     trainJob: SchemaTrainJob;
-    onInterrupt: () => void;
+    onInterrupt: (keepCheckpoints: boolean) => void;
     onViewLogs: () => void;
 }) => {
     const loss = trainJob.extra_info && (trainJob.extra_info['train/loss_step'] as number | undefined);
@@ -277,21 +277,30 @@ export const TrainingRow = ({
                     <DialogTrigger>
                         <Button variant='secondary'>Stop</Button>
                         <AlertDialog
-                            onPrimaryAction={onInterrupt}
+                            onPrimaryAction={() => onInterrupt(false)}
                             title='Stop training?'
                             variant='destructive'
-                            primaryActionLabel='Stop'
+                            primaryActionLabel={trainJob.status === 'running' ? 'Stop and discard' : 'Stop'}
+                            secondaryActionLabel={
+                                trainJob.status === 'running' ? 'Stop and keep checkpoints' : undefined
+                            }
+                            onSecondaryAction={() => onInterrupt(true)}
                             cancelLabel='Cancel'
                         >
                             Stop training for {trainJob.payload.model_name}?
                             <br />
                             <br />
-                            {trainJob.status === 'pending' &&
-                            (trainJob.payload.training_target !== 'remote' || !trainJob.payload.remote_job_id)
-                                ? 'This job will not start.'
-                                : trainJob.payload.training_target === 'remote'
-                                  ? 'Studio will request cancellation; unreachable remote work may continue.'
-                                  : 'Your checkpoint will be saved at the current step. You cannot resume.'}
+                            {trainJob.status === 'running' ? (
+                                <>
+                                    Keep checkpoints to save a model and its training metrics, or discard the results.
+                                    {trainJob.payload.training_target === 'remote' &&
+                                        ' Unreachable remote work may continue until Studio can reconnect.'}
+                                </>
+                            ) : trainJob.payload.training_target === 'remote' && trainJob.payload.remote_job_id ? (
+                                'Studio will request cancellation; unreachable remote work may continue.'
+                            ) : (
+                                'This job will not start.'
+                            )}
                         </AlertDialog>
                     </DialogTrigger>
                 )}

@@ -80,7 +80,9 @@ To train remotely, follow [Remote Training](./07-remote-training.md) to provisio
 After you start training, you can see its progress in the Models screen. Click the job to see a live view of its loss curve.
 You may also view the training logs.
 
-If a training job takes too long, you can interrupt it. This stores a checkpoint of the current model and exports the model to deployable formats.
+To end a running job early, select **Stop**. Choose **Stop and discard** to cancel without creating a trained model, or **Stop and keep checkpoints** to finish saving the checkpoint, training metrics, and selected export formats. Once saving finishes, the model appears under trained models and can be run or evaluated.
+
+For remote training, the trainer must also support stopping and keeping checkpoints. Update the remote trainer or cloud runner before using this option; older versions can continue training to completion.
 
 ## Model formats
 
