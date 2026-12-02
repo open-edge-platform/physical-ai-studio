@@ -1,7 +1,10 @@
+import { useState } from 'react';
+
 import {
     ActionButton,
     AlertDialog,
     Button,
+    Checkbox,
     DialogTrigger,
     Flex,
     Item,
@@ -226,6 +229,7 @@ export const TrainingRow = ({
     onInterrupt: (keepCheckpoints: boolean) => void;
     onViewLogs: () => void;
 }) => {
+    const [keepWeights, setKeepWeights] = useState(true);
     const loss = trainJob.extra_info && (trainJob.extra_info['train/loss_step'] as number | undefined);
 
     const { data: dataset } = useDatasetQuery(trainJob.payload.dataset_id);
@@ -274,28 +278,30 @@ export const TrainingRow = ({
             <TrainerCell job={trainJob} />
             <div onClick={(e) => e.stopPropagation()}>
                 {(trainJob.status === 'running' || trainJob.status === 'pending') && (
-                    <DialogTrigger>
+                    <DialogTrigger onOpenChange={(isOpen) => isOpen && setKeepWeights(true)}>
                         <Button variant='secondary'>Stop</Button>
                         <AlertDialog
-                            onPrimaryAction={() => onInterrupt(false)}
+                            onPrimaryAction={() => onInterrupt(trainJob.status === 'running' && keepWeights)}
                             title='Stop training?'
                             variant='destructive'
-                            primaryActionLabel={trainJob.status === 'running' ? 'Stop and discard' : 'Stop'}
-                            secondaryActionLabel={
-                                trainJob.status === 'running' ? 'Stop and keep checkpoints' : undefined
-                            }
-                            onSecondaryAction={() => onInterrupt(true)}
+                            primaryActionLabel='Stop'
                             cancelLabel='Cancel'
                         >
                             Stop training for {trainJob.payload.model_name}?
                             <br />
                             <br />
                             {trainJob.status === 'running' ? (
-                                <>
-                                    Keep checkpoints to save a model and its training metrics, or discard the results.
-                                    {trainJob.payload.training_target === 'remote' &&
-                                        ' Unreachable remote work may continue until Studio can reconnect.'}
-                                </>
+                                <Flex direction='column' gap='size-100'>
+                                    <Checkbox isSelected={keepWeights} onChange={setKeepWeights}>
+                                        Keep model weights
+                                    </Checkbox>
+                                    <Text>
+                                        Keep the model and its training metrics, or uncheck to discard the results.
+                                    </Text>
+                                    {trainJob.payload.training_target === 'remote' && (
+                                        <Text>Unreachable remote work may continue until Studio can reconnect.</Text>
+                                    )}
+                                </Flex>
                             ) : trainJob.payload.training_target === 'remote' && trainJob.payload.remote_job_id ? (
                                 'Studio will request cancellation; unreachable remote work may continue.'
                             ) : (
