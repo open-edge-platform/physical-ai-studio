@@ -2,16 +2,19 @@ import { Button, Content, ContextualHelp, Flex, Heading, Text } from '@geti-ui/u
 import { createSearchParams, useNavigate } from 'react-router';
 
 import { $api } from '../../../api/client';
-import type { components, SchemaModel } from '../../../api/openapi-spec';
+import { SchemaModel, SchemaModelExportAction } from '../../../api/openapi-spec';
 import { paths } from '../../../paths';
 import { getDefaultInferenceDevice } from '../backend-selection/backend-selection';
+import { ModelFormatId } from './model-format-selection';
 
 export const RunModelFormat = ({
     model,
     backend,
+    formatId,
 }: {
     model: SchemaModel;
-    backend: components['schemas']['physicalai__export__backends__ExportBackend'];
+    backend: SchemaModelExportAction['backend'];
+    formatId: ModelFormatId;
 }) => {
     const navigate = useNavigate();
     const runnable = backend === 'openvino' || backend === 'torch';
@@ -29,7 +32,6 @@ export const RunModelFormat = ({
           : !isPending && !device
             ? 'No compatible inference device is available.'
             : null;
-
     return (
         <Flex gap='size-100' alignItems='center'>
             <Button
@@ -43,7 +45,7 @@ export const RunModelFormat = ({
                             model_id: model.id,
                             backend,
                         }),
-                        search: createSearchParams({ device: device.device }).toString(),
+                        search: createSearchParams({ device: device.device, variant: formatId }).toString(),
                     });
                 }}
             >
