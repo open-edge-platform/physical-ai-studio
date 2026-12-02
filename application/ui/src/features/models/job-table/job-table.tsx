@@ -13,9 +13,11 @@ import {
     MenuTrigger,
     ProgressBar,
     Text,
+    Tooltip,
+    TooltipTrigger,
     View,
 } from '@geti-ui/ui';
-import { MoreMenu } from '@geti-ui/ui/icons';
+import { InfoOutline, MoreMenu } from '@geti-ui/ui/icons';
 import { useQueryClient } from '@tanstack/react-query';
 
 import { $api } from '../../../api/client';
@@ -292,12 +294,20 @@ export const TrainingRow = ({
                             <br />
                             {trainJob.status === 'running' ? (
                                 <Flex direction='column' gap='size-100'>
-                                    <Checkbox isSelected={keepWeights} onChange={setKeepWeights}>
-                                        Keep model weights
-                                    </Checkbox>
-                                    <Text>
-                                        Keep the model and its training metrics, or uncheck to discard the results.
-                                    </Text>
+                                    <Flex alignItems='center' gap='size-50'>
+                                        <Checkbox isSelected={keepWeights} onChange={setKeepWeights}>
+                                            Keep model weights
+                                        </Checkbox>
+                                        <TooltipTrigger delay={300}>
+                                            <ActionButton isQuiet aria-label='About keeping model weights'>
+                                                <InfoOutline />
+                                            </ActionButton>
+                                            <Tooltip>
+                                                Keep the model and its training metrics, or uncheck to discard the
+                                                results.
+                                            </Tooltip>
+                                        </TooltipTrigger>
+                                    </Flex>
                                     {trainJob.payload.training_target === 'remote' && (
                                         <Text>Unreachable remote work may continue until Studio can reconnect.</Text>
                                     )}
