@@ -26,6 +26,10 @@ for (const variant of ['int8', 'original'] as const) {
                 expect(params.variant).toBe(variant);
                 removed = true;
                 detail.exports[0].variants = [getMockedExportVariant({ id: variant === 'int8' ? 'original' : 'int8' })];
+                if (variant === 'original') {
+                    detail.exports[0].file_count = 0;
+                    detail.exports[0].size_bytes = 0;
+                }
                 detail.available_actions = variant === 'int8' ? [{ backend: 'openvino', operation: 'int8_sym' }] : [];
                 return new HttpResponse(null, { status: 204 });
             })
@@ -40,7 +44,9 @@ for (const variant of ['int8', 'original'] as const) {
         await expect(page.getByRole('menuitem', { name: /Remove (export|backend)/ })).toHaveCount(0);
         await page.getByRole('menuitem', { name: 'Remove model format' }).click();
         const dialog = page.getByRole('dialog');
-        await expect(dialog).toContainText('training checkpoint, training history, and other backends are kept');
+        await expect(dialog).toContainText(
+            'Your original model weights, training history, and other model formats will be kept.'
+        );
         expect(removed).toBe(false);
         await dialog.getByRole('button', { name: 'Cancel' }).click();
         await expect(card).toBeVisible();

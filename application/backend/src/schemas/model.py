@@ -39,7 +39,7 @@ class Model(BaseIDModel):
 
     def export_packages(self) -> dict[tuple[str, VariantId], Path]:
         """Return complete, published exports only, including variant-only backends."""
-        packages = {}
+        packages: dict[tuple[str, VariantId], Path] = {}
         for backend in ExportBackend:
             for variant in VARIANT_IDS:
                 try:
