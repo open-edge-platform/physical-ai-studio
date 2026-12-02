@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import socket
+import threading
 import time
 from contextlib import ExitStack
 from dataclasses import replace
@@ -309,8 +310,11 @@ async def test_model_control_emits_predictions_ticks_and_queue_depth(
     assert "robot/actions" in _paths(log)
 
 
-class _SlowRtcModel:
-    """An RTC export of 10-action chunks whose inference takes 3 ticks at 20 Hz, so each refill drops a few."""
+class _GatedRtcModel:
+    """An RTC export of 10-action chunks; inference 2 (the first refill) waits at a gate until the test opens it.
+
+    Chunk ``n`` holds ``n + i`` at row ``i``, so a test can tell which rows of which chunk it is shown.
+    """
 
     inputs = ModelInputs(state_size=2, images={}, rtc_chunk=(10, 2))
     # An RTC export whose adapter names no inputs, as ProcessModel shows it to the runtime.
@@ -319,12 +323,22 @@ class _SlowRtcModel:
     model = MagicMock()
     backend = "fake"
     last_error = None
-    calls = 0
+
+    def __init__(self) -> None:
+        self.calls = 0
+        self.entered = threading.Event()
+        self.release = threading.Event()
+
+    @staticmethod
+    def chunk(n: int) -> np.ndarray:
+        return np.full((10, 2), float(n), dtype=np.float32) + np.arange(10, dtype=np.float32)[:, None]
 
     def __call__(self, inputs: dict) -> dict:
         self.calls += 1
-        time.sleep(0.15)
-        return {"action": np.full((10, 2), float(self.calls), dtype=np.float32) + np.arange(10)[:, None]}
+        if self.calls == 2:
+            self.entered.set()
+            self.release.wait(10)
+        return {"action": self.chunk(self.calls)}
 
     def predict_action_chunk(self, observation: dict) -> np.ndarray:
         return self(observation)["action"]
@@ -333,26 +347,40 @@ class _SlowRtcModel:
         pass
 
 
-async def test_rtc_predictions_start_at_the_action_the_queue_plays_next(callback_observer, store: Store) -> None:
+@pytest.mark.parametrize("played_while_inferring", [0, 1])
+async def test_rtc_predictions_start_at_the_action_the_queue_plays_next(
+    callback_observer, store: Store, played_while_inferring: int
+) -> None:
+    """The control is ticked by hand, so exactly the actions the test plays are dropped from the refill."""
     observer = callback_observer
     store.write(STATE, [1, 2], timestamp=time.monotonic())
-    # RTC measures the 3-tick delay on the warmup, so it asks for each refill early enough to keep playing.
-    execution = ExecutionConfig(mode="rtc", execution_horizon=2)
-    config = ModelControlConfig(hz=20, grace_s=0, execution=execution)
-    async with ModelControl(store, _SlowRtcModel(), config, observer=observer):  # type: ignore[arg-type]
-        async with asyncio.timeout(10):
-            while sum(isinstance(item, _Prediction) for item in observer._events) < 4:  # noqa: ASYNC110
-                await asyncio.sleep(0.02)
-    chunks = [item.event.chunk for item in observer._events if isinstance(item, _Prediction)]
-    # The warmup chunk is installed whole; a refill loses the actions played since its observation was taken,
-    # the 3 ticks its inference took at least.
-    assert len(chunks[0]) == 10
-    for chunk in chunks[1:]:
-        dropped = 10 - len(chunk)
-        assert dropped >= 3
-        # Chunk n holds n + i at row i: the plot starts at the first row the queue kept.
-        n = chunk[-1][0] - 9
-        assert chunk[0][0] == n + dropped
+    model = _GatedRtcModel()
+    config = ModelControlConfig(hz=20, grace_s=0, execution=ExecutionConfig(mode="rtc", execution_horizon=2))
+    control = ModelControl(store, model, config, observer=observer)  # type: ignore[arg-type]
+    execution, queue = control.source._execution, control._queue
+    control.on_start()
+    try:
+        control.on_tick()  # warms up: chunk 1 is installed whole, and its first action played
+        # Play until the queue drops below RTC's threshold: that tick publishes its observation, anchored before
+        # its own action is played, so the refill drops that action and every one played after it.
+        for _ in range(10):
+            requests = queue.remaining < execution.queue_threshold
+            control.on_tick()
+            if requests:
+                break
+        assert await asyncio.to_thread(model.entered.wait, 5), "the refill never started"
+        for _ in range(played_while_inferring):
+            control.on_tick()
+        model.release.set()
+        async with asyncio.timeout(5):
+            while sum(isinstance(item, _Prediction) for item in observer._events) < 2:  # noqa: ASYNC110
+                await asyncio.sleep(0.01)
+    finally:
+        model.release.set()
+        control.on_stop()
+    first, refill = [item.event.chunk for item in observer._events if isinstance(item, _Prediction)][:2]
+    np.testing.assert_array_equal(first, model.chunk(1))
+    np.testing.assert_array_equal(refill, model.chunk(2)[1 + played_while_inferring :])
 
 
 @pytest.mark.parametrize("grace_remaining", [0, 0.5])

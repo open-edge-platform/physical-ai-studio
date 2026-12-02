@@ -24,7 +24,7 @@ from schemas.model_export import VariantId
 from schemas.runtime_session import CommandDone, SessionModel
 from services.model_service import ModelService
 from workers import model_worker as model_rpc
-from workers.model_worker import RTC_INPUTS, ActionChunk, InferRequest, ModelReady, ModelWorker, RtcInputs
+from workers.model_worker import RTC_INPUTS, ActionChunk, InferRequest, InputFeature, ModelReady, ModelWorker, RtcInputs
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -59,13 +59,6 @@ class ModelInputs:
     """Each RTC input's dtype, as the export declares it, when it takes RTC inputs."""
     feature_names: tuple[str, ...] = ()
     """The names of the manifest's input features, in order."""
-
-
-@dataclass(frozen=True)
-class InputFeature:
-    """One of the manifest's input features, by name: what the runtime's mode check reads of it."""
-
-    name: str
 
 
 @dataclass(frozen=True)
@@ -206,6 +199,7 @@ class ProcessModel:
             images=self.inputs.images,
             rtc_chunk=self.inputs.rtc_chunk,
             rtc_dtypes=self.inputs.rtc_dtypes or None,
+            feature_names=self.inputs.feature_names,
         )
         self._session_id = session_id
         self._bus: Bus | None = None

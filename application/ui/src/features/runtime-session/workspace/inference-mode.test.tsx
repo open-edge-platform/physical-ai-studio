@@ -161,7 +161,9 @@ describe('InferenceMode', () => {
 
         const picker = await screen.findByRole('button', { name: /Execution/ });
         expect(picker).toHaveTextContent('Real-time chunking (RTC)');
-        expect(screen.getByText('This model was exported with RTC, so it runs only with RTC.')).toBeInTheDocument();
+        expect(
+            screen.getByText(/^This export's manifest requires RTC, so it runs only with RTC\./)
+        ).toBeInTheDocument();
         fireEvent.click(picker);
         for (const name of ['Synchronous', 'Asynchronous']) {
             const option = await screen.findByRole('option', { name: new RegExp(`^${name}`) });
@@ -205,6 +207,8 @@ describe('InferenceMode', () => {
         model = null;
         renderPanel();
         await screen.findByRole('button', { name: /Execution/ });
+        // Nothing loaded (an export the worker refused never is): nothing to play.
+        expect(screen.getByRole('button', { name: 'Play' })).toBeDisabled();
 
         loadModel({ model_id: 'p', name: 'pi05', backend: 'openvino', device: 'CPU', tasks: [], rtc: true });
         fireEvent.click(screen.getByRole('button', { name: /Execution/ }));
@@ -273,7 +277,13 @@ describe('InferenceMode', () => {
 
         const picker = await screen.findByRole('button', { name: /Execution/ });
         expect(picker).toHaveTextContent('Real-time chunking');
-        expect(screen.getByText('This model was exported with RTC, so it runs only with RTC.')).toBeInTheDocument();
+        // The manifest decides, not the checkpoint: say so, and how to fix a stale one.
+        expect(
+            screen.getByText(
+                "This export's manifest requires RTC, so it runs only with RTC. " +
+                    'If the manifest is stale (a checkpoint trained without RTC), re-export the model.'
+            )
+        ).toBeInTheDocument();
         fireEvent.click(picker);
         for (const name of ['Synchronous', 'Asynchronous']) {
             const option = await screen.findByRole('option', { name: new RegExp(`^${name}`) });

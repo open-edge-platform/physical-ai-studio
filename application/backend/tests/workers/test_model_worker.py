@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Any, cast
 import numpy as np
 import pytest
 
-from workers.model_worker import RTC_INPUTS, Inference, InferRequest, RtcInputs, graph_inputs
+from workers.model_worker import RTC_INPUTS, Inference, InferRequest, RtcInputs, check_graph, graph_inputs
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -201,3 +201,24 @@ def test_the_worker_reports_the_graph_s_input_names_where_its_adapter_names_them
     # Where the adapter names none (torch) or there is no adapter, the manifest decides.
     assert graph_inputs(cast("Any", SimpleNamespace(adapter=SimpleNamespace(input_names=[])))) is None
     assert graph_inputs(cast("Any", SimpleNamespace())) is None
+
+
+def test_a_graph_that_disagrees_with_its_manifest_is_refused_before_it_serves(tmp_path: Path) -> None:
+    from physicalai.inference.adapters.onnx import ONNXAdapter
+    from physicalai.runtime import ExecutionModeError
+
+    plain, rtc = ONNXAdapter(), ONNXAdapter()
+    plain.load(_tiny_rtc_onnx(tmp_path / "plain.onnx", rtc=False))
+    rtc.load(_tiny_rtc_onnx(tmp_path / "rtc.onnx"))
+    rtc_manifest = ("state", *RTC_INPUTS)
+    check_graph(cast("Any", SimpleNamespace(adapter=rtc)), rtc_manifest)
+    check_graph(cast("Any", SimpleNamespace(adapter=plain)), ("state",))
+    with pytest.raises(
+        ExecutionModeError, match=r"export is broken, so Studio cannot run it: .* takes none of the RTC"
+    ):
+        check_graph(cast("Any", SimpleNamespace(adapter=plain)), rtc_manifest)
+    with pytest.raises(ExecutionModeError, match=r"export is broken, so Studio cannot run it: its manifest lists none"):
+        check_graph(cast("Any", SimpleNamespace(adapter=rtc)), ("state",))
+    # Where the adapter names no inputs (torch), the manifest decides and nothing is refused.
+    check_graph(cast("Any", SimpleNamespace(adapter=SimpleNamespace(input_names=[]))), rtc_manifest)
+    check_graph(cast("Any", SimpleNamespace()), rtc_manifest)

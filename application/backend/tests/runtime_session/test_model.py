@@ -251,8 +251,6 @@ async def test_rtc_sends_the_guided_tail_and_settings_across_to_the_model(
     model = _model(tmp_path, rtc_chunk=CHUNK)
     export = Path(model.path) / "exports" / "torch"
     (export / "record").touch()
-    # Each inference takes 0.06 s: at 50 Hz, at least 3 actions play between an observation and its chunk.
-    (export / "slow").write_text("0.06")
     await session.load_model(model, "torch", "cpu")
     execution = ExecutionConfig(mode="rtc", execution_horizon=4, max_guidance_weight=3.5)
     await session.set_control(ModelControlConfig(task="pick", hz=50, execution=execution, grace_s=0))
@@ -275,8 +273,38 @@ async def test_rtc_sends_the_guided_tail_and_settings_across_to_the_model(
         assert not np.any(tail[left:])
         assert rtc["max_guidance_weight"] == pytest.approx(3.5)
         assert rtc["execution_horizon"] == min(4, left)
-        # RTC measures the delay itself, from the warmup on: never 0 as an unmeasured one would be.
-        assert min(3, rtc["execution_horizon"]) <= rtc["inference_delay"] <= rtc["execution_horizon"]
+        assert 0 <= rtc["inference_delay"] <= rtc["execution_horizon"]
+
+
+async def _delays_sent(session: RuntimeSession, tmp_path: Path, latency_s: float) -> list[int]:
+    """The ``inference_delay`` of each guided inference, when every inference takes ``latency_s``, at 20 Hz."""
+    model = _model(tmp_path, rtc_chunk=CHUNK)
+    export = Path(model.path) / "exports" / "torch"
+    (export / "record").touch()
+    if latency_s:
+        (export / "slow").write_text(str(latency_s))
+    await session.load_model(model, "torch", "cpu")
+    # A horizon of 5, which a delay of a few ticks stays below, so the delay is not clamped to it.
+    execution = ExecutionConfig(mode="rtc", execution_horizon=5)
+    await session.set_control(ModelControlConfig(task="pick", hz=20, execution=execution, grace_s=0))
+    await _until(lambda: len(_received(export)) >= 4, within=20)
+    await session.set_control(None)
+    await session.unload_model()
+    rows = _received(export)[1:]  # after the warmup, which sends no delay
+    assert all(row["rtc"]["execution_horizon"] == 5 for row in rows)
+    return [row["rtc"]["inference_delay"] for row in rows]
+
+
+async def test_rtc_sends_the_delay_it_measures(new_session, fake_cameras, fake_model_worker, tmp_path) -> None:
+    """RTC times each request from its observation to its chunk, and the delay it sends follows that time."""
+    session: RuntimeSession = await new_session()
+    await session.load_environment(make_environment())
+    fast = await _delays_sent(session, tmp_path, 0.0)
+    slow = await _delays_sent(session, tmp_path, 0.1)
+    # 0.1 s at 20 Hz is more than 2 ticks, so at least 3; a quick model is a tick or two. Each allows 0.1 s of
+    # overhead (the worker's IPC), and both stay below the horizon.
+    assert all(1 <= delay <= 2 for delay in fast), fast
+    assert all(3 <= delay <= 4 for delay in slow), slow
 
 
 async def _stop_mid_inference(session: RuntimeSession, tmp_path: Path, gated: int) -> tuple[Path, Any, float]:
@@ -374,24 +402,28 @@ async def test_a_failed_inference_reports_the_models_own_error(
     assert NO_FRAME in (status.error or "")
 
 
-@pytest.mark.parametrize("mode", ["sync", "async", "rtc"])
-async def test_a_graph_that_disagrees_with_its_manifest_is_refused_as_a_broken_export_in_every_mode(
-    new_session, fake_cameras, fake_model_worker, tmp_path, mode
+@pytest.mark.parametrize(
+    ("graph", "takes"),
+    [
+        ("plain_graph", "none of the RTC inputs"),
+        ("partial_graph", "the RTC inputs prev_chunk_left_over, inference_delay"),
+    ],
+)
+async def test_a_graph_that_disagrees_with_its_manifest_never_loads(
+    new_session, fake_cameras, fake_model_worker, tmp_path, graph, takes
 ) -> None:
-    """A plain graph under a manifest that lists the RTC inputs: the manifest decides, and the graph contradicts it."""
+    """The runtime would refuse it in every mode, so the worker refuses it before serving inference, in its words."""
     session: RuntimeSession = await new_session()
     await session.load_environment(make_environment())
     model = _model(tmp_path, rtc_chunk=CHUNK)
     export = Path(model.path) / "exports" / "torch"
-    (export / "plain_graph").touch()
+    (export / graph).touch()
     (export / "record").touch()
-    await session.load_model(model, "torch", "cpu")
-    assert session.state().model.rtc is True  # what the manifest says
-    with pytest.raises(ValueError) as refused:
-        await session.set_control(ModelControlConfig(execution=ExecutionConfig(mode=mode, execution_horizon=5)))
-    assert str(refused.value) == BROKEN_EXPORT.format(execution=_EXECUTION[mode])
-    assert session.state().control is None
-    assert _received(export) == []  # refused before the model ran
+    with pytest.raises(WorkerStartupError) as refused:
+        await session.load_model(model, "torch", "cpu")
+    assert BROKEN_EXPORT.format(takes=takes) in str(refused.value)
+    assert session.state().model is None  # nothing to play: the UI offers Play only for a loaded model
+    assert _received(export) == []
 
 
 # physicalai.runtime's own words (check_export_mode, openvinotoolkit/physicalai#497).
@@ -406,9 +438,9 @@ RTC_EXPORT_IN_SYNC = (
     "or export it without RTC to use SyncExecution or AsyncExecution."
 )
 BROKEN_EXPORT = (
-    "This model's export is broken, so {execution} cannot run it: its manifest lists the RTC inputs "
+    "This model's export is broken, so Studio cannot run it: its manifest lists the RTC inputs "
     "prev_chunk_left_over, inference_delay, max_guidance_weight, execution_horizon in its input features, but its "
-    "graph takes none of the RTC inputs. Export the model again."
+    "graph takes {takes}. Export the model again."
 )
 _EXECUTION = {"sync": "SyncExecution", "async": "AsyncExecution", "rtc": "RTCExecution"}
 
@@ -445,14 +477,14 @@ async def test_sync_and_async_refuse_an_rtc_export_rather_than_fill_its_rtc_inpu
     [
         (CHUNK, None, RTC_INPUTS),
         (None, None, ()),
-        (CHUNK, "plain_graph", ()),
+        (None, "plain_graph", ()),
         (CHUNK, "torch_graph", None),
         (None, "torch_graph", None),
     ],
     ids=[
         "rtc-export",
         "plain-export",
-        "plain-graph-under-stale-rtc-manifest",
+        "plain-graph-plain-manifest",
         "torch-graph-under-rtc-manifest",
         "torch-graph-plain-manifest",
     ],
@@ -485,7 +517,8 @@ async def test_the_loaded_model_shows_the_runtime_its_manifest_and_its_graph(
 async def test_a_torch_checkpoint_with_an_rtc_manifest_runs_only_with_rtc(
     new_session, fake_cameras, fake_model_worker, tmp_path, mode
 ) -> None:
-    """A torch adapter names no inputs, so the manifest decides: it lists the RTC inputs, so it is an RTC export."""
+    """A torch adapter names no inputs, so the manifest decides: it lists the RTC inputs, so it is an RTC export,
+    even where the checkpoint's policy takes no RTC inputs (a stale manifest; re-export to fix it)."""
     session: RuntimeSession = await new_session()
     await session.load_environment(make_environment())
     model = _model(tmp_path, rtc_chunk=CHUNK)
@@ -508,56 +541,29 @@ async def test_a_torch_checkpoint_with_an_rtc_manifest_runs_only_with_rtc(
     await session.set_control(None)
     received = _received(export)
     assert received
-    assert all(row["rtc"] is not None for row in received)  # fed the RTC inputs every time
+    # Studio followed the manifest, not the policy: the RTC inputs went with every inference, and the policy, which
+    # takes none, ignored them.
+    assert all(row["rtc"] is not None for row in received)
 
 
-@pytest.mark.parametrize(
-    ("rtc_chunk", "graph", "mode"),
-    [
-        (CHUNK, None, "sync"),
-        (CHUNK, None, "async"),
-        (None, None, "rtc"),
-        (CHUNK, "plain_graph", "sync"),
-        (CHUNK, "plain_graph", "rtc"),
-        (CHUNK, "torch_graph", "async"),
-    ],
-    ids=["rtc-export-sync", "rtc-export-async", "plain-export-rtc", "broken-sync", "broken-rtc", "torch-rtc-async"],
-)
+@pytest.mark.parametrize(("rtc_chunk", "mode"), [(CHUNK, "sync"), (None, "rtc")], ids=["rtc-export", "plain-export"])
 async def test_the_refusal_reads_as_the_runtimes_own(
-    new_session, fake_cameras, fake_model_worker, tmp_path, rtc_chunk, graph, mode: str
+    new_session, fake_cameras, fake_model_worker, tmp_path, rtc_chunk, mode: str
 ) -> None:
-    """Studio refuses first, in the runtime's words; the runtime refuses too (#497), and must say the same about the
-    loaded model, which it sees through ``ProcessModel.input_features`` and ``ProcessModel.adapter``."""
+    """Studio asks the runtime's own check ahead of time, so the runtime's refusal in ``start()`` reads the same."""
     from physicalai import runtime
 
     session: RuntimeSession = await new_session()
     await session.load_environment(make_environment())
-    model = _model(tmp_path, rtc_chunk=rtc_chunk)
-    if graph is not None:
-        (Path(model.path) / "exports" / "torch" / graph).touch()
-    await session.load_model(model, "torch", "cpu")
+    await session.load_model(_model(tmp_path, rtc_chunk=rtc_chunk), "torch", "cpu")
     if mode == "rtc":
         execution, queue = runtime.RTCExecution(chunk_size=CHUNK, execution_horizon=2), runtime.RTCActionQueue()
     else:
-        execution = runtime.SyncExecution() if mode == "sync" else runtime.AsyncExecution()
-        queue = runtime.ChunkedActionQueue()
+        execution, queue = runtime.SyncExecution(), runtime.ChunkedActionQueue()
     with pytest.raises(runtime.ExecutionModeError) as refused:
         execution.start(session._model.value, queue)
-    studio = mode_mismatch(session._model.value, mode)
-    assert studio is not None
-    assert str(refused.value) == studio
+    assert str(refused.value) == mode_mismatch(session._model.value, mode)
     await session.unload_model()
-
-
-def test_a_model_whose_manifest_lists_some_rtc_inputs_is_refused_in_the_runtimes_words() -> None:
-    """Studio's loader refuses such a manifest first; the pre-check still reads as the runtime would."""
-    from physicalai import runtime
-
-    partial = _FarModel()
-    partial.input_features = [InputFeature(name) for name in ("state", *RTC_INPUTS[:2])]
-    with pytest.raises(runtime.ExecutionModeError) as refused:
-        runtime.SyncExecution().start(partial, runtime.ChunkedActionQueue())  # type: ignore[arg-type]
-    assert mode_mismatch(partial, "sync") == str(refused.value)  # type: ignore[arg-type]
 
 
 async def _recording(session: RuntimeSession, dataset: Dataset) -> None:

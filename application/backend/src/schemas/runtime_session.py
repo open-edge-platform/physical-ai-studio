@@ -12,7 +12,7 @@ from __future__ import annotations
 from typing import Annotated, Any, Literal
 from uuid import UUID  # noqa: TC003 - pydantic resolves annotations at runtime
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from schemas.base import UTCDatetime
 from schemas.environment import CameraEnvironmentConfiguration, RobotEnvironmentConfiguration
@@ -44,6 +44,22 @@ class TeleopControlConfig(BaseModel):
 
 class ExecutionConfig(BaseModel):
     """How a model's action chunks are requested, as ``physicalai.runtime`` runs them."""
+
+    @model_validator(mode="before")
+    @classmethod
+    def _refuse_a_latency_seed(cls, data: Any) -> Any:
+        """Refuse ``initial_latency_s``, which RTC no longer takes, rather than drop it without a word.
+
+        Older clients send it as ``null`` (measure the delay), which is what RTC now always does, so that passes.
+
+        Raises:
+            ValueError: ``initial_latency_s`` is set.
+        """
+        if isinstance(data, dict) and data.get("initial_latency_s") is not None:
+            raise ValueError(
+                "initial_latency_s was removed; RTC measures the delay itself. Leave it out, or send null."
+            )
+        return data
 
     mode: Literal["sync", "async", "rtc"] = Field(
         default="sync",

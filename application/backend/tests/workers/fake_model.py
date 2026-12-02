@@ -3,7 +3,8 @@
 Module-level so the spawned child can import it.
 
 Files in the export steer the oracle from the test process: ``broken`` fails the load, ``plain_graph`` and
-``torch_graph`` load a plain graph that names its inputs or names none (torch), ``slow`` makes each inference
+``torch_graph`` load a plain graph that names its inputs or names none (torch), ``partial_graph`` a graph that
+names only two of the RTC inputs, ``slow`` makes each inference
 take 0.5 s (or as many seconds as the file says), ``fail`` makes each inference raise, ``record`` appends what
 each inference received and returned to ``received.jsonl``, and ``gate_<n>`` holds inference ``n`` (counted from
 1) until ``release_<n>`` exists, after writing ``entered_<n>``.
@@ -76,7 +77,7 @@ class Oracle:
             assert self.export_dir is not None
             chunk += np.float32(n / 1000)
             rtc = None
-            if self.rtc:
+            if all(key in observation for key in RTC_INPUTS):  # sent, whether or not the policy uses them
                 rtc = {
                     "prev_chunk_left_over": np.asarray(observation[PREV_CHUNK_LEFT_OVER])[0].tolist(),
                     "inference_delay": int(observation[INFERENCE_DELAY]),
@@ -104,10 +105,15 @@ class FakeModelWorker(ModelWorker):
             oracle = Oracle(list(self.images), delay_s=delay_s, export_dir=self.export_dir)
             oracle.adapter = SimpleNamespace(input_names=["state", *self.images])  # type: ignore[attr-defined]
             return oracle
+        if (self.export_dir / "partial_graph").exists():
+            oracle = Oracle(list(self.images), delay_s=delay_s, export_dir=self.export_dir)
+            names = ["state", *self.images, *RTC_INPUTS[:2]]
+            oracle.adapter = SimpleNamespace(input_names=names)  # type: ignore[attr-defined]
+            return oracle
         if (self.export_dir / "torch_graph").exists():
-            # A torch checkpoint whose adapter names no inputs: it takes what its manifest lists.
-            rtc = self.rtc_chunk is not None
-            return Oracle(list(self.images), rtc=rtc, delay_s=delay_s, export_dir=self.export_dir)
+            # A plain torch checkpoint whose adapter names no inputs, under a manifest that may list RTC inputs: its
+            # policy takes no RTC inputs whatever the manifest says, and ignores them when sent.
+            return Oracle(list(self.images), delay_s=delay_s, export_dir=self.export_dir)
         rtc = self.rtc_chunk is not None
         oracle = Oracle(list(self.images), rtc=rtc, delay_s=delay_s, export_dir=self.export_dir)
         # As the OpenVINO and ONNX adapters do: the graph names its inputs.

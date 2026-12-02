@@ -31,7 +31,7 @@ from schemas.runtime_session import CommandDone
 from workers.base import ProcessWorker
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Mapping
+    from collections.abc import AsyncIterator, Mapping, Sequence
     from pathlib import Path
 
 INFER = "rpc/model/infer"
@@ -143,6 +143,38 @@ class Inference:
         }
 
 
+@dataclass(frozen=True)
+class InputFeature:
+    """One of the manifest's input features, by name: what the runtime's mode check reads of it."""
+
+    name: str
+
+
+@dataclass(frozen=True)
+class _ManifestAndGraph:
+    """What ``check_export_mode`` reads of a model: the manifest's input features and the graph's adapter."""
+
+    input_features: list[InputFeature]
+    adapter: object
+
+
+def check_graph(model: Predictor, feature_names: Sequence[str]) -> None:
+    """Refuse an export whose graph takes other RTC inputs than its manifest lists, before it serves inference.
+
+    The runtime refuses such an export in every mode (openvinotoolkit/physicalai#497); this is its own check, asked
+    with the mode the manifest names, so only a broken export (or a manifest that lists some RTC inputs) fails it.
+    Where the adapter names no inputs (torch) the manifest decides, and nothing is refused here.
+
+    Raises:
+        ExecutionModeError: The graph disagrees with the manifest, or the manifest lists only some RTC inputs.
+    """
+    from physicalai.runtime.execution.base import check_export_mode
+
+    view = _ManifestAndGraph([InputFeature(name) for name in feature_names], getattr(model, "adapter", None))
+    if feature_names:
+        check_export_mode(view, "Studio", rtc=any(name in RTC_INPUTS for name in feature_names))
+
+
 def graph_inputs(model: Predictor) -> list[str] | None:
     """The input names the loaded graph takes, as its adapter reports them; ``None`` where it names none (torch)."""
     names = getattr(getattr(model, "adapter", None), "input_names", None)
@@ -173,6 +205,7 @@ class ModelWorker(ProcessWorker[Inference]):
         images: Mapping[str, str],
         rtc_chunk: tuple[int, int] | None = None,
         rtc_dtypes: Mapping[str, str] | None = None,
+        feature_names: Sequence[str] = (),
     ) -> None:
         identity = (
             f"{export_dir.parents[3].name}-{export_dir.name}"
@@ -189,6 +222,7 @@ class ModelWorker(ProcessWorker[Inference]):
         self.images = dict(images)
         self.rtc_chunk = rtc_chunk
         self.rtc_dtypes = dict(rtc_dtypes or RTC_DTYPES)
+        self.feature_names = tuple(feature_names)
 
     def open_model(self) -> Predictor:
         """Runs in the child. Tests replace this to infer without a real export."""
@@ -202,8 +236,9 @@ class ModelWorker(ProcessWorker[Inference]):
         try:
             with Bus.join(self.session_id) as bus:
                 model = self.open_model()
-                # The manifest decides whether the export takes the RTC inputs, as in physicalai.runtime; an export
-                # whose graph disagrees loads, and the mode check refuses it in every mode.
+                # The manifest decides whether the export takes the RTC inputs, as in physicalai.runtime. One whose
+                # graph disagrees would be refused in every mode, so it never serves inference or reports ready.
+                check_graph(model, self.feature_names)
                 inference = Inference(model, store, self.images, self.rtc_chunk, self.rtc_dtypes)
                 bus.serve(INFER, InferRequest, inference.infer)
                 bus.serve(RESET, Empty, inference.reset)

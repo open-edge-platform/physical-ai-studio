@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any, cast
 from physicalai.runtime import (
     AsyncExecution,
     ChunkedActionQueue,
+    ExecutionModeError,
     LerpSmoother,
     PolicySource,
     RTCActionQueue,
@@ -14,10 +15,10 @@ from physicalai.runtime import (
     SyncExecution,
 )
 from physicalai.runtime.events import TickEvent
+from physicalai.runtime.execution.base import check_export_mode
 
 from runtime_session.controls.base import Control
 from runtime_session.store import ACTION, STATE
-from workers.model_worker import RTC_INPUTS
 
 if TYPE_CHECKING:
     import numpy as np
@@ -162,55 +163,22 @@ _EXECUTIONS = {"sync": "SyncExecution", "async": "AsyncExecution", "rtc": "RTCEx
 def mode_mismatch(model: ProcessModel, mode: str) -> str | None:
     """Why the loaded ``model`` cannot run in ``mode``, or ``None`` if it can.
 
-    The verdict and the text are those of ``physicalai.runtime``'s ``check_export_mode``, which every execution's
-    ``start()`` raises as ``ExecutionModeError`` (openvinotoolkit/physicalai#497), so the UI reads the same whichever
-    of the two refuses first. The manifest's input features decide; a graph whose adapter names its inputs must take
-    the same RTC inputs, or the export is broken and runs in no mode. Where the manifest lists no input features the
-    runtime only warns, and so nothing is refused here.
+    ``physicalai.runtime``'s own check, which every execution's ``start()`` runs (openvinotoolkit/physicalai#497),
+    asked ahead of time through the ``ProcessModel`` proxy: the same verdict and the same words, whichever of the two
+    refuses first. The manifest's input features decide.
     """
-    execution = _EXECUTIONS[mode]
-    names = {feature.name for feature in model.input_features}
-    if not names:
-        return None
-    rtc_inputs = [name for name in RTC_INPUTS if name in names]
-    if graph := model.adapter.input_names:  # empty (torch): the manifest decides
-        graph_rtc_inputs = [name for name in RTC_INPUTS if name in graph]
-        if graph_rtc_inputs != rtc_inputs:
-            return (
-                f"This model's export is broken, so {execution} cannot run it: its manifest lists"
-                f" {_rtc_listing(rtc_inputs)} in its input features, but its graph takes"
-                f" {_rtc_listing(graph_rtc_inputs)}. Export the model again."
-            )
-    if rtc_inputs and len(rtc_inputs) < len(RTC_INPUTS):
-        return (
-            f"This model's manifest lists only some of the real-time chunking (RTC) inputs ({', '.join(rtc_inputs)})"
-            f" in its input features, so {execution} cannot run it: an RTC export lists all of"
-            f" {', '.join(RTC_INPUTS)}, and an export without RTC lists none. Export the model again."
-        )
-    if mode == "rtc" and not rtc_inputs:
-        return (
-            "This model was exported without real-time chunking (RTC), so RTCExecution cannot run it: its manifest"
-            f" lists none of the RTC inputs ({', '.join(RTC_INPUTS)}). Export it with RTC enabled, or run it with"
-            " SyncExecution or AsyncExecution."
-        )
-    if mode != "rtc" and rtc_inputs:
-        return (
-            f"This model was exported with real-time chunking (RTC), so {execution} cannot run it: its manifest lists"
-            f" the RTC inputs ({', '.join(rtc_inputs)}). Run it with RTCExecution, or export it without RTC to use"
-            " SyncExecution or AsyncExecution."
-        )
+    try:
+        check_export_mode(model, _EXECUTIONS[mode], rtc=mode == "rtc")
+    except ExecutionModeError as refusal:
+        return str(refusal)
     return None
-
-
-def _rtc_listing(names: list[str]) -> str:
-    return f"the RTC inputs {', '.join(names)}" if names else "none of the RTC inputs"
 
 
 def check_execution(model: ProcessModel, config: ModelControlConfig) -> None:
     """Refuse an execution mode the loaded export cannot run, before anything is stopped for it.
 
-    An RTC export runs only with ``rtc``, an export without RTC inputs only with ``sync`` or ``async``, and an export
-    whose graph does not take the RTC inputs its manifest lists in no mode.
+    An RTC export runs only with ``rtc``, and an export without RTC inputs only with ``sync`` or ``async``. (An export
+    whose graph does not take the RTC inputs its manifest lists never loads: the model worker refuses it.)
 
     Raises:
         ValueError: The mode does not match the export (see ``mode_mismatch``), or the RTC horizon is more than

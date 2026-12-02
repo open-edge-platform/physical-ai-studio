@@ -18,6 +18,11 @@ const EXECUTION_MODES: { key: ExecutionMode; label: string; unavailable: string 
 const fitsModel = (mode: ExecutionMode, modelTakesRtc: boolean | undefined) =>
     modelTakesRtc === undefined || (mode === 'rtc') === modelTakesRtc;
 
+// The manifest decides, as in the runtime; nothing checks that the policy itself uses the guidance.
+const RTC_ONLY =
+    "This export's manifest requires RTC, so it runs only with RTC. " +
+    'If the manifest is stale (a checkpoint trained without RTC), re-export the model.';
+
 // The settings the RTC trials on the reBot ran with: guide 25 of a 50-action chunk, weight 5.
 const RTC_HORIZON = 25;
 const RTC_GUIDANCE = 5;
@@ -126,7 +131,7 @@ export const InferenceMode = () => {
                 selectedKey={mode}
                 disabledKeys={unavailableModes}
                 onSelectionChange={(key) => key !== null && setMode(key as ExecutionMode)}
-                description={modelTakesRtc ? 'This model was exported with RTC, so it runs only with RTC.' : undefined}
+                description={modelTakesRtc ? RTC_ONLY : undefined}
                 isDisabled={isRunning}
             >
                 {(item) => (
