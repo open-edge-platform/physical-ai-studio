@@ -118,7 +118,7 @@ class _Controller:
         self.posted_bodies: list[dict | None] = []
         self.put_urls: list[str] = []
         self.cancelled = False
-        self.stop_and_keep_status = 202
+        self.health_response: dict = {}
         self.deleted_urls: list[str] = []
         self.event_stream_opens = 0
         # Payload served by GET /devices; tests override as needed.
@@ -154,10 +154,8 @@ class _FakeClient:
         self._c.posted_urls.append(url)
         self._c.posted_bodies.append(json)
         if url.endswith("/cancel"):
-            self._c.cancelled = True
+            self._c.cancelled = not (self._c.health_response.get("supports_keep_checkpoints") and json)
             return _FakeResponse(json_data={})
-        if url.endswith("/stop-and-keep"):
-            return _FakeResponse(status_code=self._c.stop_and_keep_status)
         return _FakeResponse(json_data={"remote_job_id": str(self._c.remote_job_id)})
 
     async def put(self, url: str, content: object = None, headers: dict | None = None) -> _FakeResponse:
@@ -185,6 +183,8 @@ class _FakeClient:
     async def get(self, url: str) -> _FakeResponse:
         # /health is the proxy probe; /devices reports trainer hardware; job state
         # arrives via SSE, with GET /jobs/{id} as the reconnect poll fallback.
+        if url.endswith("/health"):
+            return _FakeResponse(json_data=self._c.health_response)
         if url.endswith("/devices"):
             return _FakeResponse(json_data=self._c.devices_response)
         if url.endswith(f"/jobs/{self._c.remote_job_id}"):
@@ -341,13 +341,13 @@ class TestRemoteTrainingBackend:
         assert max(reported) == 100
 
     @pytest.mark.anyio
-    @pytest.mark.parametrize("status_code", [202, 404])
-    async def test_stop_and_keep_never_discards_remote_artifacts(self, tmp_path, status_code):
+    @pytest.mark.parametrize("health_response", [{"supports_keep_checkpoints": True}, {}])
+    async def test_stop_and_keep_never_discards_remote_artifacts(self, tmp_path, health_response):
         settings = _settings()
         context = _context(tmp_path)
         context.should_keep_checkpoints = lambda: True
         controller = _Controller(states=[{"status": "completed", "progress": 100}])
-        controller.stop_and_keep_status = status_code
+        controller.health_response = health_response
         safe_zip = MagicMock()
 
         with (
@@ -357,7 +357,12 @@ class TestRemoteTrainingBackend:
         ):
             await _backend(settings).train(context)
 
-        assert sum(url.endswith("/stop-and-keep") for url in controller.posted_urls) == 1
+        cancel_bodies = [
+            body
+            for url, body in zip(controller.posted_urls, controller.posted_bodies, strict=True)
+            if url.endswith("/cancel")
+        ]
+        assert cancel_bodies == ([{"keep_checkpoints": True}] if health_response else [])
         assert not controller.cancelled
         safe_zip.extract_to.assert_called_once()
 

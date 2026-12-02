@@ -462,14 +462,19 @@ class RemoteTrainingBackend:
         self._next_keep_request = time.monotonic() + 5
         try:
             async with await self._client() as client:
-                result = await client.post(f"{self._base_url}/jobs/{remote_job_id}/stop-and-keep")
-                if result.status_code in {404, 405}:
-                    # Older trainers only support destructive cancellation. Never fall back to it.
-                    self._log.warning("Trainer does not support stopping and keeping checkpoints; training continues")
-                else:
+                health = await client.get(f"{self._base_url}/health")
+                health.raise_for_status()
+                capabilities = health.json()
+                # Older trainers ignore the body on /cancel and discard checkpoints.
+                if isinstance(capabilities, dict) and capabilities.get("supports_keep_checkpoints") is True:
+                    result = await client.post(
+                        f"{self._base_url}/jobs/{remote_job_id}/cancel", json={"keep_checkpoints": True}
+                    )
                     result.raise_for_status()
+                else:
+                    self._log.warning("Trainer does not support stopping and keeping checkpoints; training continues")
             self._keep_request_done = True
-        except httpx.HTTPError as error:
+        except (httpx.HTTPError, ValueError) as error:
             self._log.warning("Could not request an early stop; will retry: {}", error)
 
     async def _poll_state(self, context: TrainingContext, remote_job_id: uuid.UUID) -> tuple[bool, bool]:
