@@ -677,7 +677,15 @@ class TestToExecutorch:
         mocks = self._mock_executorch_modules()
 
         with (
-            patch.dict("sys.modules", {**mocks["modules"], "transformers": None}),
+            patch.dict(
+                "sys.modules",
+                {
+                    **mocks["modules"],
+                    "transformers": None,
+                    "transformers.exporters": None,
+                    "transformers.exporters.utils": None,
+                },
+            ),
             patch("torch.export.export", return_value=MagicMock()),
         ):
             result = wrapper.to_executorch(tmp_path / "model.pte")
