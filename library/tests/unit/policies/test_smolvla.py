@@ -1192,7 +1192,10 @@ class TestNoiseInput:
         assert sample[NOISE].shape == (1, 20, 32)
         assert sample[NOISE].dtype == torch.float32
 
-    @pytest.mark.parametrize(("backend", "expected"), [("onnx", [[20, 32]]), ("openvino", [[20, 32]]), ("torch", [])])
+    @pytest.mark.parametrize(
+        ("backend", "expected"),
+        [("onnx", [[20, 32]]), ("openvino", [[20, 32]]), ("executorch", [[20, 32]]), ("torch", [])],
+    )
     def test_manifest_draws_the_noise_for_graph_exports(self, backend: str, expected: list) -> None:
         """Graph exports get the noise from the runtime; eager torch samples it itself."""
         from physicalai.policies.smolvla import SmolVLA
@@ -1201,6 +1204,19 @@ class TestNoiseInput:
         noise = [spec.model_dump() for spec in args[backend].preprocessors_specs if spec.type == "noise"]
 
         assert [spec["shape"] for spec in noise] == expected
+
+    def test_executorch_export_is_supported_with_portable_delegate(self) -> None:
+        from physicalai.export import ExportBackend
+        from physicalai.policies.smolvla import SmolVLA
+
+        assert ExportBackend.EXECUTORCH in SmolVLA.get_supported_export_backends()
+
+        args = SmolVLA.extra_export_args.fget(self._stub(rtc=False))  # type: ignore[attr-defined]
+        export_args = args["executorch"]
+
+        assert export_args.delegate == "portable"
+        assert export_args.preprocessors_specs[-1].type == "hf_tokenizer"
+        assert export_args.preprocessors_specs[-1].revision == "7b375e1b73b11138ff12fe22c8f2822d8fe03467"
 
     def test_zero_start_noise_stays_in_the_graph(self) -> None:
         """With ``use_random_input_noise=False`` eager inference starts from zeros; exports must too."""

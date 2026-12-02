@@ -37,8 +37,8 @@ dependencies = [
     "gym-pusht>=0.1.5,<=0.1.8",
     "pymunk>=6.6.0,<7.0.0",
     "onnx",
-    "openvino>=2026.4",
-    "openvino_tokenizers>=2026.4",
+    "openvino>=2026.5",
+    "openvino_tokenizers>=2026.5",
     "onnxscript",
     "peft>=0.20.0,<1.0.0",
     "jsonargparse[signatures]>=4.50,<5", # This could be extra
@@ -209,7 +209,7 @@ dev = [
 [tool.uv]
 exclude-newer = "7 days"
 # FIXME: lightning: disable cutoff so the CVE-2026-58659 fix (2.6.6) resolves despite being <7 days old
-# FIXME: openvino*: disable cutoff so 2026.4.0 required by physicalai resolves despite being <7 days old
+# FIXME: openvino*: disable cutoff so 2026.5.0 resolves despite being <7 days old
 # FIXME: pynokhwa: disable cutoff so 0.1.4 required by physicalai resolves despite being <7 days old
 # Allow the explicitly selected Physical AI release before the default cutoff.
 exclude-newer-package = { physicalai = false, pyrealsense2 = "1 days", markupsafe = false, lightning = false, openvino = false, openvino-tokenizers = false, pynokhwa = false, executorch = false }
@@ -255,7 +255,7 @@ explicit = false
 # Runtime main, for `physicalai.isolate` with its cache API and external interpreters (openvinotoolkit/physicalai#479,
 # openvinotoolkit/physicalai#490) and the task_index preprocessor (openvinotoolkit/physicalai#477);
 # move to the PyPI release once one includes them.
-physicalai = { git = "https://github.com/openvinotoolkit/physicalai.git", rev = "c2535de38a38950f4ad0f4b73178ba53429efa16" }
+physicalai = { git = "https://github.com/openvinotoolkit/physicalai.git", rev = "9cc1c8754ee9fa53db0f3851f6ebf74ac4cd8449" }
 physicalai-lerobot-policy-plugin = { path = "../plugins/policies/lerobot", editable = true }
 torchcodec = [
     { index = "pytorch-cpu", extra = "cpu" },
