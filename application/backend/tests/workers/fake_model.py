@@ -105,8 +105,9 @@ class FakeModelWorker(ModelWorker):
             oracle.adapter = SimpleNamespace(input_names=["state", *self.images])  # type: ignore[attr-defined]
             return oracle
         if (self.export_dir / "torch_graph").exists():
-            # A plain torch checkpoint whose adapter names no inputs, under a manifest that may list RTC inputs.
-            return Oracle(list(self.images), delay_s=delay_s, export_dir=self.export_dir)
+            # A torch checkpoint whose adapter names no inputs: it takes what its manifest lists.
+            rtc = self.rtc_chunk is not None
+            return Oracle(list(self.images), rtc=rtc, delay_s=delay_s, export_dir=self.export_dir)
         rtc = self.rtc_chunk is not None
         oracle = Oracle(list(self.images), rtc=rtc, delay_s=delay_s, export_dir=self.export_dir)
         # As the OpenVINO and ONNX adapters do: the graph names its inputs.

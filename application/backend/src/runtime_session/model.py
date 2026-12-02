@@ -14,11 +14,10 @@ from __future__ import annotations
 import asyncio
 import json
 from contextlib import AsyncExitStack
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Self
 
 import numpy as np
-from loguru import logger
 
 from runtime_session.bus import Bus, publish_status, until_serving
 from schemas.model_export import VariantId
@@ -58,6 +57,23 @@ class ModelInputs:
     """``prev_chunk_left_over``'s shape, ``(chunk_size, action_dim)``, when the export takes RTC inputs."""
     rtc_dtypes: dict[str, str] = field(default_factory=dict)
     """Each RTC input's dtype, as the export declares it, when it takes RTC inputs."""
+    feature_names: tuple[str, ...] = ()
+    """The names of the manifest's input features, in order."""
+
+
+@dataclass(frozen=True)
+class InputFeature:
+    """One of the manifest's input features, by name: what the runtime's mode check reads of it."""
+
+    name: str
+
+
+@dataclass(frozen=True)
+class GraphInputs:
+    """The loaded graph's input names, as its adapter in the worker reports them: what the runtime's mode check
+    reads of ``InferenceModel.adapter``. Empty where the adapter names none (torch): the manifest then decides."""
+
+    input_names: list[str] = field(default_factory=list)
 
 
 def model_inputs(export_dir: Path, spec: FeatureSpec) -> ModelInputs:
@@ -91,7 +107,8 @@ def model_inputs(export_dir: Path, spec: FeatureSpec) -> ModelInputs:
     tasks = next(
         (spec["tasks"] for spec in manifest["model"].get("preprocessors", []) if spec["type"] == "task_index"), ()
     )
-    return ModelInputs(state_size, images, tuple(tasks), rtc_chunk, rtc_dtypes)
+    names = tuple(feature["name"] for feature in features)
+    return ModelInputs(state_size, images, tuple(tasks), rtc_chunk, rtc_dtypes, names)
 
 
 _REEXPORT = "re-export the policy with RTC enabled, or export it without RTC inputs to run it synchronously"
@@ -194,8 +211,8 @@ class ProcessModel:
         self._bus: Bus | None = None
         self._stack: AsyncExitStack | None = None
         self._started = False
-        self.rtc_verified = True
-        """Whether the loaded graph confirmed the manifest's RTC inputs; ``False`` when the adapter names none."""
+        self.adapter = GraphInputs()
+        """The loaded graph's input names, once the worker reports them."""
         self.last_error: Exception | None = None
         """Why the last inference failed, or ``None`` once one succeeds. ``RTCExecution`` reports a failed warmup
         or too many failed refills in its own words; ``ModelControl`` reports this instead, as Sync and Async do."""
@@ -208,22 +225,19 @@ class ProcessModel:
             device=self.device,
             tasks=list(self.inputs.tasks),
             rtc=self.inputs.rtc_chunk is not None,
-            rtc_verified=self.rtc_verified,
             rtc_max_horizon=self.inputs.rtc_chunk[0] // 2 if self.inputs.rtc_chunk is not None else None,
             variant=self.variant,
         )
 
     @property
-    def rtc_inputs(self) -> tuple[str, ...] | None:
-        """The RTC inputs the loaded graph takes: all four for an RTC export, none otherwise, ``None`` if unknown.
+    def input_features(self) -> list[InputFeature]:
+        """The manifest's input features, as ``InferenceModel.input_features`` lists them in the worker.
 
-        What ``InferenceModel.rtc_inputs`` reports in the worker, so ``physicalai.runtime``'s executions, which
-        check it in ``start()``, see the export through this proxy too. Unknown when only the manifest lists RTC
-        inputs and the adapter names no graph inputs (torch): then no mode is refused.
+        ``physicalai.runtime``'s executions decide in ``start()`` from these whether the export takes the RTC inputs
+        (openvinotoolkit/physicalai#497), so they refuse a mismatched mode through this proxy as they would for a local
+        model.
         """
-        if not self.rtc_verified:
-            return None
-        return RTC_INPUTS if self.inputs.rtc_chunk is not None else ()
+        return [InputFeature(name) for name in self.inputs.feature_names]
 
     @property
     def chunk_size(self) -> int:
@@ -246,11 +260,7 @@ class ProcessModel:
             except Exception as error:
                 publish_status(bus, COMPONENT, "failed", str(error))
                 raise
-            self.rtc_verified = ready.rtc_verified
-            if not ready.rtc and self.inputs.rtc_chunk is not None:
-                # A plain graph under a manifest that lists RTC inputs: offer it as the plain export it is.
-                logger.warning("Model {!r}: its manifest lists RTC inputs its graph does not take", self.model.name)
-                self.inputs = replace(self.inputs, rtc_chunk=None, rtc_dtypes={})
+            self.adapter = GraphInputs(ready.graph_inputs or [])
             watch = asyncio.create_task(self._report_death(bus))
             stack.callback(watch.cancel)
             publish_status(bus, COMPONENT, "running")

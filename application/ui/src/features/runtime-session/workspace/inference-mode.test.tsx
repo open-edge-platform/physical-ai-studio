@@ -260,7 +260,7 @@ describe('InferenceMode', () => {
         }
     });
 
-    it('offers every mode, and says so, when the export could not be checked', async () => {
+    it('runs a torch checkpoint whose manifest lists the RTC inputs only with RTC', async () => {
         model = {
             model_id: 't',
             name: 'torch with RTC metadata',
@@ -268,20 +268,17 @@ describe('InferenceMode', () => {
             device: 'CPU',
             tasks: [],
             rtc: true,
-            rtc_verified: false,
         };
         renderPanel();
 
         const picker = await screen.findByRole('button', { name: /Execution/ });
-        expect(picker).toHaveTextContent('Synchronous');
-        expect(
-            screen.getByText('Could not check whether this model takes RTC inputs, so every mode is offered.')
-        ).toBeInTheDocument();
+        expect(picker).toHaveTextContent('Real-time chunking');
+        expect(screen.getByText('This model was exported with RTC, so it runs only with RTC.')).toBeInTheDocument();
         fireEvent.click(picker);
-        for (const name of ['Synchronous', 'Asynchronous', 'Real-time chunking']) {
+        for (const name of ['Synchronous', 'Asynchronous']) {
             const option = await screen.findByRole('option', { name: new RegExp(`^${name}`) });
-            expect(option).not.toHaveAttribute('aria-disabled', 'true');
-            expect(option).not.toHaveTextContent('Needs a model');
+            expect(option).toHaveAttribute('aria-disabled', 'true');
+            expect(option).toHaveTextContent('Needs a model exported without RTC');
         }
         fireEvent.click(screen.getByRole('option', { name: /^Real-time chunking/ }));
         fireEvent.click(screen.getByRole('button', { name: 'Play' }));
@@ -293,27 +290,19 @@ describe('InferenceMode', () => {
         );
     });
 
-    it('keeps RTC as the chosen mode across a remount, as a mode switch does', async () => {
-        model = {
-            model_id: 't',
-            name: 'torch with RTC metadata',
-            backend: 'torch',
-            device: 'CPU',
-            tasks: [],
-            rtc: true,
-            rtc_verified: false,
-        };
+    it('keeps the chosen mode across a remount, as a mode switch does', async () => {
         const first = renderPanel();
-        await chooseRtc();
+        fireEvent.click(await screen.findByRole('button', { name: /Execution/ }));
+        fireEvent.click(await screen.findByRole('option', { name: /^Asynchronous/ }));
         first.unmount();
 
         renderPanel();
-        expect(await screen.findByRole('button', { name: /Execution/ })).toHaveTextContent('Real-time chunking');
+        expect(await screen.findByRole('button', { name: /Execution/ })).toHaveTextContent('Asynchronous');
         fireEvent.click(screen.getByRole('button', { name: 'Play' }));
 
         expect(send).toHaveBeenCalledWith(
             expect.objectContaining({
-                control: expect.objectContaining({ execution: expect.objectContaining({ mode: 'rtc' }) }),
+                control: expect.objectContaining({ execution: expect.objectContaining({ mode: 'async' }) }),
             })
         );
     });

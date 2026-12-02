@@ -19,7 +19,7 @@ from physicalai.runtime.callbacks.system_monitor import SystemStats, SystemStats
 from physicalai.runtime.events import InferenceEvent, MetricsEvent, TickEvent
 
 from runtime_session.controls.model import ModelControl, _Observation
-from runtime_session.model import ModelInputs
+from runtime_session.model import GraphInputs, InputFeature, ModelInputs
 from runtime_session.rerun import _BACKGROUND_SERVERS, RerunObserver, _listening, _Prediction
 from runtime_session.rerun import _background_server as background_server
 from runtime_session.session import RuntimeSession
@@ -313,7 +313,9 @@ class _SlowRtcModel:
     """An RTC export of 10-action chunks whose inference takes 3 ticks at 20 Hz, so each refill drops a few."""
 
     inputs = ModelInputs(state_size=2, images={}, rtc_chunk=(10, 2))
-    rtc_inputs = RTC_INPUTS  # an RTC export, as ProcessModel reports it
+    # An RTC export whose adapter names no inputs, as ProcessModel shows it to the runtime.
+    input_features = [InputFeature(name) for name in ("state", *RTC_INPUTS)]
+    adapter = GraphInputs()
     model = MagicMock()
     backend = "fake"
     last_error = None

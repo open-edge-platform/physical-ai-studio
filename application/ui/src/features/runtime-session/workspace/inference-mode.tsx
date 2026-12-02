@@ -43,10 +43,8 @@ export const InferenceMode = () => {
     const maxHorizon = Math.min(state?.model?.rtc_max_horizon ?? RTC_HORIZON, API_MAX_HORIZON);
     const [horizon, setHorizon] = useState(Math.min(RTC_HORIZON, maxHorizon));
     const [guidance, setGuidance] = useState(RTC_GUIDANCE);
-    // Unknown until a model is loaded, or when its RTC metadata could not be checked against the graph (torch);
-    // otherwise the export decides which modes it can run in.
-    const rtcUnverified = state?.model?.rtc_verified === false;
-    const modelTakesRtc = state?.model == null || rtcUnverified ? undefined : state.model.rtc === true;
+    // Unknown until a model is loaded; then its manifest decides which modes it can run in, as in the runtime.
+    const modelTakesRtc = state?.model == null ? undefined : state.model.rtc === true;
     // New item objects whenever the export changes: the Picker caches what it rendered for an item object.
     const modeItems = useMemo(
         () => EXECUTION_MODES.map((item) => ({ ...item, isUnavailable: !fitsModel(item.key, modelTakesRtc) })),
@@ -128,13 +126,7 @@ export const InferenceMode = () => {
                 selectedKey={mode}
                 disabledKeys={unavailableModes}
                 onSelectionChange={(key) => key !== null && setMode(key as ExecutionMode)}
-                description={
-                    rtcUnverified
-                        ? 'Could not check whether this model takes RTC inputs, so every mode is offered.'
-                        : modelTakesRtc
-                          ? 'This model was exported with RTC, so it runs only with RTC.'
-                          : undefined
-                }
+                description={modelTakesRtc ? 'This model was exported with RTC, so it runs only with RTC.' : undefined}
                 isDisabled={isRunning}
             >
                 {(item) => (

@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Any, cast
 import numpy as np
 import pytest
 
-from workers.model_worker import RTC_INPUTS, Inference, InferRequest, RtcInputs, check_graph
+from workers.model_worker import RTC_INPUTS, Inference, InferRequest, RtcInputs, graph_inputs
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -62,16 +62,6 @@ def test_an_rtc_export_run_without_rtc_inputs_is_refused_not_filled_in() -> None
     with pytest.raises(ValueError, match=r"exported with real-time chunking \(RTC\), so it runs only with RTC"):
         inference.infer(_request())
     assert model.observation == {}
-
-
-def test_an_unverified_rtc_manifest_feeds_rtc_inputs_only_when_sent() -> None:
-    """A graph that names no inputs (torch) under an RTC manifest: nothing is refused, nothing is filled in."""
-    model = _Recorder()
-    inference = Inference(model, cast("Any", None), {}, (4, 2), rtc_required=False)
-    inference.infer(_request())
-    assert not set(RTC_INPUTS) & set(model.observation)
-    inference.infer(_request(_first_chunk((4, 2))))
-    assert set(RTC_INPUTS) <= set(model.observation)
 
 
 def test_a_plain_export_refuses_rtc_inputs() -> None:
@@ -199,18 +189,15 @@ def test_the_worker_sends_rank_zero_arrays_of_the_declared_dtypes() -> None:
         assert sent.ndim == (3 if name == "prev_chunk_left_over" else 0)
 
 
-def test_a_graph_with_none_or_all_rtc_inputs_says_so_and_a_partial_one_is_refused(tmp_path: Path) -> None:
+def test_the_worker_reports_the_graph_s_input_names_where_its_adapter_names_them(tmp_path: Path) -> None:
     from physicalai.inference.adapters.onnx import ONNXAdapter
 
     plain, rtc = ONNXAdapter(), ONNXAdapter()
     plain.load(_tiny_rtc_onnx(tmp_path / "plain.onnx", rtc=False))
     rtc.load(_tiny_rtc_onnx(tmp_path / "rtc.onnx"))
-    # A stale manifest that lists RTC inputs on a plain graph: the export runs as a plain one.
-    assert check_graph(cast("Any", SimpleNamespace(adapter=plain)), (10, 2)) is False
-    assert check_graph(cast("Any", SimpleNamespace(adapter=rtc)), (10, 2)) is True
-    assert check_graph(cast("Any", SimpleNamespace(adapter=plain)), None) is False
-    partial = SimpleNamespace(adapter=SimpleNamespace(input_names=["state", "prev_chunk_left_over", "inference_delay"]))
-    with pytest.raises(ValueError, match="does not take max_guidance_weight, execution_horizon"):
-        check_graph(cast("Any", partial), (10, 2))
-    # Where the adapter does not say, the manifest is taken at its word.
-    assert check_graph(cast("Any", SimpleNamespace()), (10, 2)) is True
+    # The runtime's mode check compares these with the manifest's RTC inputs.
+    assert not set(RTC_INPUTS) & set(graph_inputs(cast("Any", SimpleNamespace(adapter=plain))) or ())
+    assert set(RTC_INPUTS) <= set(graph_inputs(cast("Any", SimpleNamespace(adapter=rtc))) or ())
+    # Where the adapter names none (torch) or there is no adapter, the manifest decides.
+    assert graph_inputs(cast("Any", SimpleNamespace(adapter=SimpleNamespace(input_names=[])))) is None
+    assert graph_inputs(cast("Any", SimpleNamespace())) is None

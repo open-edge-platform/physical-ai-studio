@@ -48,16 +48,16 @@ class ExecutionConfig(BaseModel):
     mode: Literal["sync", "async", "rtc"] = Field(
         default="sync",
         description=(
-            "sync, async or rtc (real-time chunking). An RTC export runs only with rtc: send mode rtc for it, "
-            "since the default sync is refused. An export without RTC inputs runs only with sync or async. When "
-            "the export cannot be checked (a torch checkpoint with RTC metadata), every mode is accepted"
+            "sync, async or rtc (real-time chunking). An RTC export (its manifest lists the RTC inputs) runs only "
+            "with rtc: send mode rtc for it, since the default sync is refused. An export without RTC inputs runs "
+            "only with sync or async"
         ),
     )
     """``sync`` infers in the control's tick and waits; ``async`` infers alongside, while the queue plays;
     ``rtc`` (real-time chunking) infers alongside and guides each new chunk to continue the actions still queued.
     ``rtc`` needs an export made with RTC inputs, and such an export runs only with ``rtc``: give the mode
-    explicitly for it, since the default ``sync`` is refused. When the export cannot be checked (a torch
-    checkpoint with RTC metadata), every mode is accepted."""
+    explicitly for it, since the default ``sync`` is refused. The manifest decides, as in ``physicalai.runtime``;
+    an export whose graph takes other RTC inputs than its manifest lists runs in no mode."""
     request_threshold: float = Field(
         default=0.5,
         ge=0,
@@ -330,10 +330,8 @@ class SessionModel(BaseModel):
     """The tasks the model takes, when it only knows a fixed set; empty if it takes any text."""
     variant: VariantId = "original"
     rtc: bool = False
-    """The loaded export takes RTC inputs, so it can run with ``rtc`` execution."""
-    rtc_verified: bool = True
-    """``rtc`` was checked against the loaded graph. ``False`` when only the manifest says so (a torch checkpoint
-    names no graph inputs): every execution mode is then offered."""
+    """The export's manifest lists the RTC inputs, so it runs only with ``rtc`` execution; without them, only with
+    ``sync`` or ``async``. An export whose graph disagrees with its manifest runs in no mode."""
     rtc_max_horizon: int | None = None
     """The longest RTC horizon the export's chunk has room for (half of it), when it takes RTC inputs."""
 

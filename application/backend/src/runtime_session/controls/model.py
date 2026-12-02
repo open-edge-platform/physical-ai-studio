@@ -159,44 +159,74 @@ class _RTCQueue(RTCActionQueue):
 _EXECUTIONS = {"sync": "SyncExecution", "async": "AsyncExecution", "rtc": "RTCExecution"}
 
 
-def mode_mismatch(rtc_export: bool, mode: str) -> str | None:
-    """Why an export with (or without) RTC inputs cannot run in ``mode``, or ``None`` if it can.
+def mode_mismatch(model: ProcessModel, mode: str) -> str | None:
+    """Why the loaded ``model`` cannot run in ``mode``, or ``None`` if it can.
 
-    The text is the one ``physicalai.runtime`` raises as ``ExecutionModeError`` from ``start()`` for the same
-    mismatch (openvinotoolkit/physicalai#497), so the UI reads the same whichever of the two refuses first.
+    The verdict and the text are those of ``physicalai.runtime``'s ``check_export_mode``, which every execution's
+    ``start()`` raises as ``ExecutionModeError`` (openvinotoolkit/physicalai#497), so the UI reads the same whichever
+    of the two refuses first. The manifest's input features decide; a graph whose adapter names its inputs must take
+    the same RTC inputs, or the export is broken and runs in no mode. Where the manifest lists no input features the
+    runtime only warns, and so nothing is refused here.
     """
-    if rtc_export and mode != "rtc":
+    execution = _EXECUTIONS[mode]
+    names = {feature.name for feature in model.input_features}
+    if not names:
+        return None
+    rtc_inputs = [name for name in RTC_INPUTS if name in names]
+    if graph := model.adapter.input_names:  # empty (torch): the manifest decides
+        graph_rtc_inputs = [name for name in RTC_INPUTS if name in graph]
+        if graph_rtc_inputs != rtc_inputs:
+            return (
+                f"This model's export is broken, so {execution} cannot run it: its manifest lists"
+                f" {_rtc_listing(rtc_inputs)} in its input features, but its graph takes"
+                f" {_rtc_listing(graph_rtc_inputs)}. Export the model again."
+            )
+    if rtc_inputs and len(rtc_inputs) < len(RTC_INPUTS):
         return (
-            f"This model was exported with real-time chunking (RTC), so {_EXECUTIONS[mode]} cannot run it: its graph "
-            f"takes the RTC inputs ({', '.join(RTC_INPUTS)}). Run it with RTCExecution, or export it without RTC to "
-            "use SyncExecution or AsyncExecution."
+            f"This model's manifest lists only some of the real-time chunking (RTC) inputs ({', '.join(rtc_inputs)})"
+            f" in its input features, so {execution} cannot run it: an RTC export lists all of"
+            f" {', '.join(RTC_INPUTS)}, and an export without RTC lists none. Export the model again."
         )
-    if not rtc_export and mode == "rtc":
+    if mode == "rtc" and not rtc_inputs:
         return (
-            "This model was exported without real-time chunking (RTC), so RTCExecution cannot run it: its graph takes "
-            f"none of the RTC inputs ({', '.join(RTC_INPUTS)}). Export it with RTC enabled, or run it with "
-            "SyncExecution or AsyncExecution."
+            "This model was exported without real-time chunking (RTC), so RTCExecution cannot run it: its manifest"
+            f" lists none of the RTC inputs ({', '.join(RTC_INPUTS)}). Export it with RTC enabled, or run it with"
+            " SyncExecution or AsyncExecution."
+        )
+    if mode != "rtc" and rtc_inputs:
+        return (
+            f"This model was exported with real-time chunking (RTC), so {execution} cannot run it: its manifest lists"
+            f" the RTC inputs ({', '.join(rtc_inputs)}). Run it with RTCExecution, or export it without RTC to use"
+            " SyncExecution or AsyncExecution."
         )
     return None
+
+
+def _rtc_listing(names: list[str]) -> str:
+    return f"the RTC inputs {', '.join(names)}" if names else "none of the RTC inputs"
 
 
 def check_execution(model: ProcessModel, config: ModelControlConfig) -> None:
     """Refuse an execution mode the loaded export cannot run, before anything is stopped for it.
 
-    An RTC export runs only with ``rtc``, and an export without RTC inputs only with ``sync`` or ``async``.
+    An RTC export runs only with ``rtc``, an export without RTC inputs only with ``sync`` or ``async``, and an export
+    whose graph does not take the RTC inputs its manifest lists in no mode.
 
     Raises:
         ValueError: The mode does not match the export (see ``mode_mismatch``), or the RTC horizon is more than
             the export's chunk has room for.
     """
     settings = config.execution
-    # Unknown (an RTC manifest on a graph that names no inputs, such as torch): no mode is refused.
-    rtc_inputs = model.rtc_inputs
-    if rtc_inputs is not None and (mismatch := mode_mismatch(bool(rtc_inputs), settings.mode)) is not None:
+    if (mismatch := mode_mismatch(model, settings.mode)) is not None:
         raise ValueError(mismatch)
     if settings.mode != "rtc":
         return
-    chunk_size = cast("tuple[int, int]", model.inputs.rtc_chunk)[0]
+    if model.inputs.rtc_chunk is None:  # a manifest without input features, which the runtime would only warn about
+        raise ValueError(
+            "This model's manifest lists no input features, so RTCExecution cannot size the RTC inputs for it. Export "
+            "it again with RTC enabled."
+        )
+    chunk_size = model.inputs.rtc_chunk[0]
     if settings.execution_horizon is not None and settings.execution_horizon > chunk_size // 2:
         raise ValueError(f"The RTC horizon is at most half the chunk: {settings.execution_horizon} > {chunk_size // 2}")
 

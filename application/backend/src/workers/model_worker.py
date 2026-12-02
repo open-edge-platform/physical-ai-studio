@@ -100,9 +100,6 @@ class Inference:
     """``prev_chunk_left_over``'s shape when the export takes RTC inputs."""
     rtc_dtypes: Mapping[str, str] = field(default_factory=lambda: dict(RTC_DTYPES))
     """Each RTC input's dtype, as the export declares it."""
-    rtc_required: bool = True
-    """The graph is known to take the RTC inputs. ``False`` when only the manifest says so (an adapter that names
-    no inputs, such as torch): the RTC inputs are fed when sent, and nothing is refused when they are not."""
 
     def infer(self, request: InferRequest) -> ActionChunk:
         observation: dict[str, Any] = {STATE: np.array([request.state], dtype=np.float32)}
@@ -130,8 +127,6 @@ class Inference:
                 )
             return {}
         if rtc is None:
-            if not self.rtc_required:
-                return {}
             raise ValueError(
                 "This model was exported with real-time chunking (RTC), so it runs only with RTC execution: run it "
                 "with RTC, or export it without RTC to use sync or async execution"
@@ -148,35 +143,18 @@ class Inference:
         }
 
 
-def check_graph(model: Predictor, rtc_chunk: tuple[int, int] | None) -> bool:
-    """Whether the loaded graph takes RTC's inputs, where its adapter says; else what the manifest says.
-
-    A graph with none of them runs as a plain export even under a stale manifest that lists them.
-
-    Raises:
-        ValueError: The graph takes some RTC inputs but not all, which nothing can feed.
-    """
+def graph_inputs(model: Predictor) -> list[str] | None:
+    """The input names the loaded graph takes, as its adapter reports them; ``None`` where it names none (torch)."""
     names = getattr(getattr(model, "adapter", None), "input_names", None)
-    if not names:
-        return rtc_chunk is not None
-    takes = [name for name in RTC_INPUTS if name in names]
-    if takes and len(takes) < len(RTC_INPUTS):
-        missing = [name for name in RTC_INPUTS if name not in names]
-        raise ValueError(
-            f"The export's graph takes some RTC inputs but does not take {', '.join(missing)}: "
-            "re-export the policy with RTC enabled, or without RTC"
-        )
-    return bool(takes) and rtc_chunk is not None
+    return [str(name) for name in names] if isinstance(names, list | tuple) and names else None
 
 
 class ModelReady(CommandDone):
     """The worker's answer once its model is loaded."""
 
-    rtc: bool = False
-    """The worker feeds RTC's inputs when sent. ``False`` for a plain graph, even under a manifest that lists them."""
-    rtc_verified: bool = True
-    """``rtc`` comes from the graph. ``False`` when only the manifest says the export takes RTC inputs, because the
-    adapter names no inputs (torch): whether the policy uses them could not be checked."""
+    graph_inputs: list[str] | None = None
+    """The loaded graph's input names, ``None`` when its adapter names none (torch). ``physicalai.runtime``'s mode
+    check compares them with the manifest's RTC inputs, so the parent reports them to it as the adapter would."""
 
 
 class ModelWorker(ProcessWorker[Inference]):
@@ -224,13 +202,12 @@ class ModelWorker(ProcessWorker[Inference]):
         try:
             with Bus.join(self.session_id) as bus:
                 model = self.open_model()
-                rtc_chunk = self.rtc_chunk if check_graph(model, self.rtc_chunk) else None
-                # Without graph input names, an RTC manifest sizes the RTC inputs but proves nothing.
-                verified = rtc_chunk is None or bool(getattr(getattr(model, "adapter", None), "input_names", None))
-                inference = Inference(model, store, self.images, rtc_chunk, self.rtc_dtypes, rtc_required=verified)
+                # The manifest decides whether the export takes the RTC inputs, as in physicalai.runtime; an export
+                # whose graph disagrees loads, and the mode check refuses it in every mode.
+                inference = Inference(model, store, self.images, self.rtc_chunk, self.rtc_dtypes)
                 bus.serve(INFER, InferRequest, inference.infer)
                 bus.serve(RESET, Empty, inference.reset)
-                ready = ModelReady(rtc=rtc_chunk is not None, rtc_verified=verified)
+                ready = ModelReady(graph_inputs=graph_inputs(model))
                 bus.serve(READY, Empty, lambda _request: ready)
                 yield inference
         finally:
