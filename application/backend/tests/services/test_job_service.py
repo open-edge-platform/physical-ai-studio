@@ -260,6 +260,10 @@ async def test_only_one_pending_train_job_transition_wins(first: JobStatus) -> N
             assert status == first.value
             assert bool(start_time) == (first is JobStatus.RUNNING)
             assert bool(end_time) == (first is JobStatus.CANCELED)
+            if first is JobStatus.RUNNING:
+                await service.mark_training_started(job_id, snapshot_id=None)
+                result = await session.execute(text("SELECT start_time FROM jobs WHERE id = :id"), {"id": str(job_id)})
+                assert result.scalar_one() == start_time
     finally:
         await engine.dispose()
 

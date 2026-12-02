@@ -13,8 +13,55 @@ from schemas.hardware import DeviceType
 from schemas.remote_trainer import ModalGpu
 from training.job import PEFT_POLICIES, SNAPFLOW_POLICIES
 
-RemoteJobId = UUID | Annotated[str, Field(pattern=r"^fc-[a-zA-Z0-9]+$", max_length=128)]
-RemoteJobIdAdapter: TypeAdapter[RemoteJobId] = TypeAdapter(RemoteJobId)
+ModalCallId = Annotated[str, Field(pattern=r"^fc-[a-zA-Z0-9]+$", max_length=128)]
+RemoteJobId = UUID | ModalCallId
+
+
+class HttpJobReference(BaseModel):
+    """An HTTP trainer job, whether accessed directly or through SSH."""
+
+    type: Literal["http"] = "http"
+    id: UUID
+
+
+class AwsJobReference(BaseModel):
+    """An AWS Batch job."""
+
+    type: Literal["aws_batch"] = "aws_batch"
+    id: UUID
+
+
+class ModalJobReference(BaseModel):
+    """A Modal function call."""
+
+    type: Literal["modal"] = "modal"
+    id: ModalCallId
+
+
+RemoteJobReference = Annotated[HttpJobReference | AwsJobReference | ModalJobReference, Field(discriminator="type")]
+_REMOTE_JOB_REFERENCE_ADAPTER: TypeAdapter[RemoteJobReference] = TypeAdapter(RemoteJobReference)
+
+
+def remote_job_reference(job_id: object, url: object) -> RemoteJobReference:
+    """Restore provider identity from the pinned URL for legacy scalar IDs."""
+    if isinstance(job_id, dict):
+        return _REMOTE_JOB_REFERENCE_ADAPTER.validate_python(job_id)
+    pinned_url = url if isinstance(url, str) else ""
+    if pinned_url.startswith("modal://") or (not pinned_url and str(job_id).startswith("fc-")):
+        return ModalJobReference(id=str(job_id))
+    parsed = UUID(str(job_id))
+    return AwsJobReference(id=parsed) if pinned_url.startswith("aws-batch://") else HttpJobReference(id=parsed)
+
+
+class ModalTrainingOptions(BaseModel):
+    """Optional per-job overrides for the deployed Modal function."""
+
+    model_config = ConfigDict(extra="forbid")
+    type: Literal["modal"]
+    gpu: ModalGpu | None = None
+
+
+RemoteTrainingOptions = Annotated[ModalTrainingOptions, Field(discriminator="type")]
 
 
 class ExportBackend(StrEnum):
@@ -257,7 +304,7 @@ class TrainJobPayloadBase(BaseModel):
     # Set by the worker for every target (not just remote ones): a snapshot is
     # taken up front so a job's model has stable provenance, and a remote/SSH
     # run additionally needs its remote job id to reattach after a restart.
-    remote_job_id: RemoteJobId | None = Field(
+    remote_job_id: RemoteJobReference | None = Field(
         default=None, description="Remote trainer job id, set when a remote run is in flight (for restart reattach)"
     )
     snapshot_id: UUID | None = Field(
@@ -280,9 +327,13 @@ class TrainJobPayloadBase(BaseModel):
     def serialize_snapshot_id(self, snapshot_id: UUID | None, _info: Any) -> str | None:
         return str(snapshot_id) if snapshot_id else None
 
-    @field_serializer("remote_job_id")
-    def serialize_remote_job_id(self, remote_job_id: RemoteJobId | None, _info: Any) -> str | None:
-        return str(remote_job_id) if remote_job_id else None
+    @model_validator(mode="before")
+    @classmethod
+    def restore_remote_job_reference(cls, value: Any) -> Any:
+        if isinstance(value, dict) and isinstance(value.get("remote_job_id"), (str, UUID)):
+            reference = remote_job_reference(value["remote_job_id"], value.get("remote_trainer_url"))
+            return {**value, "remote_job_id": reference}
+        return value
 
 
 class LocalTrainJobPayload(TrainJobPayloadBase):
@@ -302,9 +353,21 @@ class RemoteTrainJobPayload(TrainJobPayloadBase):
 
     training_target: Literal[TrainingTarget.REMOTE] = TrainingTarget.REMOTE
     remote_trainer_id: UUID = Field(..., description="Configured remote trainer selected for a remote run")
-    modal_gpu: ModalGpu | None = Field(
-        default=None, description="NVIDIA GPU for this Modal job; null uses the deployed function's default GPU"
-    )
+    backend_options: RemoteTrainingOptions | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def restore_legacy_backend_options(cls, value: Any) -> Any:
+        if not isinstance(value, dict) or "modal_gpu" not in value:
+            return value
+        result = dict(value)
+        gpu = result.pop("modal_gpu")
+        if gpu is not None:
+            if result.get("backend_options") is not None:
+                raise ValueError("Specify backend_options or modal_gpu, not both")
+            result["backend_options"] = {"type": "modal", "gpu": gpu}
+        return result
+
     remote_trainer_url: str | None = Field(
         default=None,
         description="Resolved remote trainer URL pinned when the job is submitted for restart recovery",

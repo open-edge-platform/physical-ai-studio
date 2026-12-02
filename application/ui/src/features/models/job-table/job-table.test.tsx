@@ -258,7 +258,7 @@ describe('TrainingRow', () => {
                 training_target: 'remote',
                 remote_trainer_id: remoteTrainer.id,
                 remote_trainer_name: 'Modal',
-                modal_gpu: modalGpu,
+                backend_options: { type: 'modal', gpu: modalGpu },
                 device: { type: 'cuda', index: 0 },
             },
         });
@@ -277,7 +277,7 @@ describe('TrainingRow', () => {
                 training_target: 'remote',
                 remote_trainer_id: remoteTrainer.id,
                 remote_trainer_name: 'Modal',
-                modal_gpu: modalGpu,
+                backend_options: modalGpu,
             },
         });
 
@@ -611,7 +611,7 @@ describe('TrainingRow', () => {
             payload: getMockedTrainJobPayload({
                 training_target: 'remote',
                 remote_trainer_id: remoteTrainer.id,
-                remote_job_id: '86cf47a8-7b18-4236-98b4-2980eafcfd2b',
+                remote_job_id: { type: 'http', id: '86cf47a8-7b18-4236-98b4-2980eafcfd2b' },
             }),
         });
         await user.click(screen.getByRole('button', { name: 'Stop' }));

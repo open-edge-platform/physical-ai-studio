@@ -24,6 +24,7 @@ from schemas.job import (
     TrainJobPayload,
     TrainJobPayloadAdapter,
     TrainJobRequestAdapter,
+    remote_job_reference,
 )
 from schemas.model import DORA_PROPERTY, LORA_PROPERTY, SNAPFLOW_PROPERTY
 from services import DatasetService, ModelService
@@ -182,7 +183,7 @@ class TrainingWorker(ProcessWorker[None]):
                 cache_dir=settings.cache_dir / str(job.id),
                 progress=dispatcher.report,
                 should_stop=self._should_interrupt,
-                remote_job_id=payload.remote_job_id,
+                remote_job_id=payload.remote_job_id.id if payload.remote_job_id else None,
                 on_remote_job_id=lambda remote_job_id: self._persist_remote_job_id(job, payload, remote_job_id),
                 should_suspend=self.should_stop,
                 should_cancel_job=lambda: (
@@ -280,7 +281,8 @@ class TrainingWorker(ProcessWorker[None]):
 
     async def _persist_remote_job_id(self, job: Job, payload: TrainJobPayload, remote_job_id: RemoteJobId) -> None:
         """Persist the remote job id for restart recovery."""
-        payload.remote_job_id = remote_job_id
+        url = payload.remote_trainer_url if isinstance(payload, RemoteTrainJobPayload) else None
+        payload.remote_job_id = remote_job_reference(remote_job_id, url)
         async with get_async_db_session_ctx() as session:
             service = JobService(session, RemoteTrainerService(session))
             await service.update_remote_job_state(job.id, remote_job_id=remote_job_id, snapshot_id=payload.snapshot_id)

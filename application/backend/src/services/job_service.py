@@ -27,6 +27,7 @@ from schemas.job import (
     TrainJob,
     TrainJobPayload,
     TrainJobRequestAdapter,
+    remote_job_reference,
 )
 from services.job_handlers import check_cloud_stop_policy, get_job_handler
 from services.remote_trainer_service import RemoteTrainerService
@@ -126,7 +127,8 @@ class JobService:
         if cancel_requested is not None:
             values.extend(["$.cancel_requested", func.json(json.dumps(cancel_requested))])
         if remote_job_id is not None:
-            values.extend(["$.remote_job_id", str(remote_job_id)])
+            reference = remote_job_reference(remote_job_id, job.payload.remote_trainer_url)
+            values.extend(["$.remote_job_id", func.json(reference.model_dump_json())])
         if snapshot_id is not None:
             values.extend(["$.snapshot_id", str(snapshot_id)])
         if not values:

@@ -15,7 +15,13 @@ import pytest
 
 from schemas.base_job import JobStatus, JobType
 from schemas.dataset import Snapshot
-from schemas.job import LocalTrainJobPayload, RemoteTrainJobPayload, TrainingPrecision, TrainJobPayload
+from schemas.job import (
+    HttpJobReference,
+    LocalTrainJobPayload,
+    RemoteTrainJobPayload,
+    TrainingPrecision,
+    TrainJobPayload,
+)
 from schemas.model import Model
 from services.event_processor import EventType
 from services.snapshot_service import SnapshotService
@@ -416,7 +422,7 @@ class TestTraining:
         payload = _make_remote_payload()
         payload.cancel_requested = cancel_requested
         remote_job_id = uuid4()
-        payload.remote_job_id = remote_job_id
+        payload.remote_job_id = HttpJobReference(id=remote_job_id)
         if signal_cancel:
             worker.cancel_event.set()
         model = _make_model(tmp_path)
@@ -482,7 +488,7 @@ class TestTraining:
 
             await worker._persist_remote_job_id(job, payload, remote_job_id)
 
-        assert payload.remote_job_id == remote_job_id
+        assert payload.remote_job_id.id == remote_job_id
         service.update_remote_job_state.assert_awaited_once_with(
             job.id, remote_job_id=remote_job_id, snapshot_id=payload.snapshot_id
         )

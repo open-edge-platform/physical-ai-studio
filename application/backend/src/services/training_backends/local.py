@@ -83,7 +83,7 @@ def resolve_hf_token() -> SecretStr | None:
     Shared by the local backend (set directly into `RunOptions`), the
     remote/SSH backends (sent to the trainer at job submission time; see
     `services.training_backends.remote.RemoteTrainingBackend.submit_job`), and
-    `api.policies.check_huggingface_access`, so every caller resolves the same
+    `api.policies.check_training_backend_huggingface_access`, so every caller resolves the same
     token the same way.
     """
     hf_token = get_settings().huggingface.hf_token

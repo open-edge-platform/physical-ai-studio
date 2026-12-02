@@ -16,7 +16,13 @@ from physicalai.data.archive_safety import ZipBombDetectedError
 from pydantic import SecretStr, ValidationError
 
 from exceptions import InvalidResourceError
-from schemas.job import RemoteJobIdAdapter, RemoteTrainJobPayload, TrainingDevice, TrainJobPayloadAdapter
+from schemas.job import (
+    ModalJobReference,
+    ModalTrainingOptions,
+    RemoteTrainJobPayload,
+    TrainingDevice,
+    TrainJobPayloadAdapter,
+)
 from schemas.remote_trainer import ModalConnection, RemoteTrainer
 from services.modal.training import modal_connection_from_url, modal_trainer_url, probe_modal
 from services.remote_trainer_service import RemoteTrainerService
@@ -164,8 +170,8 @@ async def test_gpu_override_is_rejected_for_non_modal_target(context):
     service = RemoteTrainerService(MagicMock())
     service.get_remote_trainer = AsyncMock(return_value=trainer)
     service.get_policy_catalog = AsyncMock()
-    context.payload.modal_gpu = "H100"
-    with pytest.raises(InvalidResourceError, match="only supported on Modal"):
+    context.payload.backend_options = ModalTrainingOptions(type="modal", gpu="H100")
+    with pytest.raises(InvalidResourceError, match="must match the selected training target"):
         await RemoteTrainingTargetHandler(service).prepare(context.payload)
     service.get_policy_catalog.assert_not_awaited()
 
@@ -180,13 +186,14 @@ def test_old_policy_lists_are_ignored():
 
 def test_ids_and_resources_round_trip(connection, context):
     assert modal_connection_from_url(modal_trainer_url(connection)) == connection
-    context.payload.remote_job_id = CALL_ID
-    restored = TrainJobPayloadAdapter.validate_json(context.payload.model_dump_json())
-    assert restored.remote_job_id == CALL_ID
-    assert TrainingService._reattachable_remote_job_id(MagicMock(payload=restored)) == CALL_ID
+    reference = ModalJobReference(id=CALL_ID)
+    restored = TrainJobPayloadAdapter.validate_python({**context.payload.model_dump(), "remote_job_id": CALL_ID})
+    assert restored.remote_job_id == reference
+    assert restored.model_dump(mode="json")["remote_job_id"] == {"type": "modal", "id": CALL_ID}
+    assert TrainingService._reattachable_remote_job_id(MagicMock(payload=restored)) == reference
     for invalid in ["arbitrary", "fc-../bad"]:
         with pytest.raises(ValidationError):
-            RemoteJobIdAdapter.validate_python(invalid)
+            ModalJobReference(id=invalid)
     for invalid in ["https://example.test", "modal://trainer", "modal://trainer?connection=invalid"]:
         with pytest.raises(ValueError):
             modal_connection_from_url(invalid)
@@ -313,10 +320,10 @@ async def test_stop_and_keep_writes_marker_and_downloads_artifact(context, resou
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("gpu", ["A10G", "A100-80GB", "H100"])
+@pytest.mark.parametrize("gpu", ["A10G", "L4", "A100-40GB", "L40S", "A100-80GB", "H100", "H200"])
 async def test_per_job_gpu_uses_dynamic_function_and_is_persisted(context, resources, connection, gpu):
     function, _, call, _ = resources
-    context.payload.modal_gpu = gpu
+    context.payload.backend_options = ModalTrainingOptions(type="modal", gpu=gpu)
     overridden = function.with_options.return_value
     overridden.spawn.return_value = call
     await ModalTrainingBackend(connection).train(context)
@@ -324,7 +331,7 @@ async def test_per_job_gpu_uses_dynamic_function_and_is_persisted(context, resou
     function.spawn.assert_not_called()
     overridden.spawn.assert_called_once_with(str(context.job.id))
     restored = TrainJobPayloadAdapter.validate_json(context.payload.model_dump_json())
-    assert restored.modal_gpu == gpu
+    assert restored.backend_options == ModalTrainingOptions(type="modal", gpu=gpu)
     assert context.remote_job_id == CALL_ID
 
 
@@ -344,7 +351,7 @@ async def test_studio_hf_token_uses_runtime_secret(
     monkeypatch.setattr(modal.Secret, "objects", manager)
     make_secret = MagicMock(wraps=modal.Secret.from_dict)
     monkeypatch.setattr(modal.Secret, "from_dict", make_secret)
-    context.payload.modal_gpu = gpu
+    context.payload.backend_options = ModalTrainingOptions(type="modal", gpu=gpu) if gpu else None
     configured = function.with_options.return_value
     target = configured.with_options.return_value if gpu else configured
     target.spawn.return_value = call
@@ -395,9 +402,13 @@ async def test_unnamed_deployment_secret_is_not_silently_removed(context, resour
     volume.batch_upload.assert_not_called()
 
 
-def test_invalid_gpu_is_rejected(context):
+@pytest.mark.parametrize(
+    "options",
+    [{"type": "modal", "gpu": "unrestricted-gpu"}, {"type": "unknown", "gpu": "H100"}, {"gpu": "H100"}],
+)
+def test_invalid_backend_options_are_rejected(context, options):
     with pytest.raises(ValidationError):
-        RemoteTrainJobPayload.model_validate({**context.payload.model_dump(), "modal_gpu": "unrestricted-gpu"})
+        RemoteTrainJobPayload.model_validate({**context.payload.model_dump(), "backend_options": options})
 
 
 @pytest.mark.asyncio
@@ -406,7 +417,7 @@ async def test_reattach_does_not_upload_or_spawn(context, resources, connection,
     resolver = MagicMock(side_effect=AssertionError("Reattachment must not resolve or forward new credentials"))
     monkeypatch.setattr(f"{MODULE}.resolve_hf_token", resolver)
     context.remote_job_id = CALL_ID
-    context.payload.modal_gpu = "H100"
+    context.payload.backend_options = ModalTrainingOptions(type="modal", gpu="H100")
     context.snapshot = None
     await ModalTrainingBackend(connection).train(context)
     modal.FunctionCall.from_id.assert_called_once_with(CALL_ID)

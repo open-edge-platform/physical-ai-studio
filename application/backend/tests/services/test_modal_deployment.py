@@ -5,6 +5,7 @@ import asyncio
 import os
 from pathlib import Path
 from types import SimpleNamespace
+from typing import get_args
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
@@ -14,17 +15,31 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from api.dependencies import get_remote_trainer_service
-from api.remote_trainers import deploy_modal_trainer, router
+from api.remote_trainers import deploy_provider, router
 from exceptions import InvalidResourceError, ResourceInUseError
 from schemas.remote_trainer import (
     ModalConnection,
     ModalDeploymentRequest,
+    ModalGpu,
+    ModalProviderDeployment,
     RemoteTrainer,
     RemoteTrainerCreate,
     RemoteTrainerUpdate,
 )
 from services.modal import deployment
 from services.remote_trainer_service import RemoteTrainerService
+
+
+def test_modal_training_schema_lists_every_valid_gpu_override() -> None:
+    app = FastAPI()
+    app.include_router(router)
+    with TestClient(app) as client:
+        response = client.get("/api/remote-trainers/providers/modal/schema")
+
+    assert response.status_code == 200
+    choices = response.json()["gpu_choices"]
+    assert tuple(choice["value"] for choice in choices) == get_args(ModalGpu)
+    assert all(choice["label"] for choice in choices)
 
 
 @pytest.fixture
@@ -189,6 +204,8 @@ async def test_health_uses_deployment_progress_without_probing_gpu(sdk):
 @pytest.mark.parametrize(
     "changes",
     [
+        {"type": "unsupported"},
+        {"type": None},
         {"confirm_deployment": False},
         {"confirm_deployment": None},
         {"gpu": "H100"},
@@ -202,7 +219,8 @@ def test_api_rejects_unconfirmed_or_unsafe_deployment(monkeypatch, changes):
     service = MagicMock(create_remote_trainer=AsyncMock())
     app.dependency_overrides[get_remote_trainer_service] = lambda: service
     response = TestClient(app).post(
-        "/api/remote-trainers/providers/modal/deploy", json={"name": "Modal", "confirm_deployment": True, **changes}
+        "/api/remote-trainers/providers/deploy",
+        json={"name": "Modal", "type": "modal", "confirm_deployment": True, **changes},
     )
     assert response.status_code == 422
     service.create_remote_trainer.assert_not_awaited()
@@ -220,7 +238,7 @@ async def test_network_exposed_backend_blocks_modal_mutations(monkeypatch):
     monkeypatch.setattr("api.remote_trainers.start_modal_deployment", launch)
 
     with pytest.raises(InvalidResourceError, match="loopback"):
-        await deploy_modal_trainer(ModalDeploymentRequest(name="Modal", confirm_deployment=True), service)
+        await deploy_provider(ModalProviderDeployment(type="modal", name="Modal", confirm_deployment=True), service)
     with pytest.raises(InvalidResourceError, match="loopback"):
         await service.create_remote_trainer(RemoteTrainerCreate(name="Modal", connection=trainer.connection))
     with pytest.raises(InvalidResourceError, match="loopback"):
@@ -244,9 +262,9 @@ def test_api_saves_unique_connection_then_starts_background_deployment(monkeypat
     launch = MagicMock()
     monkeypatch.setattr("api.remote_trainers.start_modal_deployment", launch)
     client = TestClient(app)
-    payload = {"name": "New Modal", "confirm_deployment": True}
-    response = client.post("/api/remote-trainers/providers/modal/deploy", json=payload)
-    second = client.post("/api/remote-trainers/providers/modal/deploy", json=payload)
+    payload = {"name": "New Modal", "type": "modal", "confirm_deployment": True}
+    response = client.post("/api/remote-trainers/providers/deploy", json=payload)
+    second = client.post("/api/remote-trainers/providers/deploy", json=payload)
     assert response.status_code == 202
     connection = response.json()["connection"]
     assert connection["connection_mode"] == "modal" and connection["function_name"] == "train"

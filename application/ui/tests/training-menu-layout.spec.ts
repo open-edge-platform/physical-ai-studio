@@ -33,7 +33,9 @@ for (const policy of policies) {
                     policies.map(({ id, name }) => ({ id, name, description: `${name} policy`, min_vram: null }))
                 )
             ),
-            http.get('/api/policies/{policy}/huggingface-access', () => HttpResponse.json({ requirements: [] })),
+            http.get('/api/policies/{policy}/training-backend/{backend}/huggingface-access', () =>
+                HttpResponse.json({ requirements: [] })
+            ),
             http.get('/api/dataset/{dataset_id}/episodes', () =>
                 HttpResponse.json([getMockedEpisode({ episode_index: 0, length: 100 })])
             ),

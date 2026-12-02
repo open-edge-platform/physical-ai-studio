@@ -347,7 +347,7 @@ async def test_killed_remote_worker_reattaches_without_resubmitting(migrated_db,
             await interrupt_job(job.id, service, scheduler)
             recovered = await service.get_job_by_id(job.id)
             assert recovered.status == JobStatus.PENDING
-            assert recovered.payload.remote_job_id == remote_job_id
+            assert recovered.payload.remote_job_id.id == remote_job_id
         recovered_update = await asyncio.wait_for(updates.get(), timeout=5)
         assert recovered_update.id == job.id
         assert recovered_update.status == JobStatus.PENDING
@@ -364,7 +364,7 @@ async def test_killed_remote_worker_reattaches_without_resubmitting(migrated_db,
             final = await JobService(session).get_job_by_id(job.id)
             assert final.status == JobStatus.CANCELED
             assert final.start_time == started
-            assert final.payload.remote_job_id == remote_job_id
+            assert final.payload.remote_job_id.id == remote_job_id
         assert [(method, path) for method, path in requests if method != "GET"] == [
             ("POST", f"/jobs/{remote_job_id}/cancel")
         ]
