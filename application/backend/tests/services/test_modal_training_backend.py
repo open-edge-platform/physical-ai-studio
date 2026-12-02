@@ -295,6 +295,31 @@ async def test_submit_persist_and_download(context, resources, connection, local
 
 
 @pytest.mark.asyncio
+async def test_stop_and_keep_writes_marker_and_downloads_artifact(context, resources, connection, monkeypatch):
+    _, volume, call, files = resources
+    context.remote_job_id = CALL_ID
+    context.should_keep_checkpoints = lambda: True
+    call.get.side_effect = TimeoutError
+    status_key = f"jobs/{context.job.id}/status.json"
+    completed = files[status_key]
+    files[status_key] = (
+        BatchJobStatus(status="running", progress=50, updated_at=datetime.now(UTC)).model_dump_json().encode()
+    )
+    uploader = volume.batch_upload.return_value.__enter__.return_value
+    uploader.put_file.side_effect = lambda *_: files.update({status_key: completed})
+    monkeypatch.setattr(f"{MODULE}.asyncio.sleep", AsyncMock())
+
+    await ModalTrainingBackend(connection).train(context)
+
+    uploader.put_file.assert_called_once()
+    marker, key = uploader.put_file.call_args.args
+    assert marker.getvalue() == b"1"
+    assert key == f"/jobs/{context.job.id}/stop-and-keep"
+    call.cancel.assert_not_called()
+    assert (context.output_dir / "model.ckpt").read_text() == "trained"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("gpu", ["A10G", "L4", "A100-40GB", "L40S", "A100-80GB", "H100", "H200"])
 async def test_per_job_gpu_uses_dynamic_function_and_is_persisted(context, resources, connection, gpu):
     function, _, call, _ = resources

@@ -62,6 +62,7 @@ def test_health_reports_image_compatibility_metadata(monkeypatch) -> None:
     assert result.model_dump() == {
         "status": "healthy",
         "protocol_version": 3,
+        "supports_keep_checkpoints": True,
         "device_type": "cuda",
         "build_revision": "a" * 40,
         "build_date": "2026-07-14T08:00:00Z",
@@ -106,6 +107,7 @@ def test_health_endpoint_serializes_by_field_name_not_env_alias(monkeypatch) -> 
     assert response.json() == {
         "status": "healthy",
         "protocol_version": 1,
+        "supports_keep_checkpoints": True,
         "device_type": "xpu",
         "build_revision": "a" * 40,
         "build_date": "2026-07-14T08:00:00Z",

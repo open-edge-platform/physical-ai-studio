@@ -171,8 +171,7 @@ async def test_last_model_removal_cleans_backend_directory(optimization, order):
 async def test_removal_rejects_active_or_unpublished_export_jobs(optimization, status):
     job = await submit(optimization)
     async with optimization.sessions() as session:
-        job = await JobService(session).get_job_by_id(job.id)
-        await JobService(session).update_job(job, {"status": status})
+        await JobService(session).update_job_status(job.id, status)
     if status == JobStatus.COMPLETED:
         ModelExportService.staging(job.id).mkdir(parents=True)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:

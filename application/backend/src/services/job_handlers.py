@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypeGuard
 
 from loguru import logger
 from sqlalchemy import func, or_
@@ -153,17 +153,10 @@ class TrainingJobHandler(JobHandler):
         ]
 
     async def interrupt(self, job: Job, service: JobService, signal_cancel: Callable[[UUID], None]) -> Job | None:
-        if (
-            isinstance(job.payload, RemoteTrainJobPayload)
-            and job.payload.remote_trainer_url
-            and job.payload.remote_trainer_url.startswith(("aws-batch://", "modal://"))
-        ):
-            if job.payload.remote_trainer_url.startswith("aws-batch://"):
-                require_aws_feature_active()
-            else:
-                require_modal_loopback()
+        payload = job.payload
+        if check_cloud_stop_policy(payload):
             await service.update_remote_job_state(job.id, cancel_requested=True)
-            if job.payload.remote_job_id is not None or job.status == JobStatus.RUNNING:
+            if payload.remote_job_id is not None or job.status == JobStatus.RUNNING:
                 signal_cancel(job.id)
                 return None
         return await super().interrupt(job, service, signal_cancel)
@@ -172,6 +165,18 @@ class TrainingJobHandler(JobHandler):
         from services.training_service import TrainingService
 
         return await TrainingService.recover_orphan_job(job, service)
+
+
+def check_cloud_stop_policy(payload: object) -> TypeGuard[RemoteTrainJobPayload]:
+    """Check access restrictions and identify cloud jobs that need a persisted stop request."""
+    if isinstance(payload, RemoteTrainJobPayload) and (url := payload.remote_trainer_url):
+        if url.startswith("aws-batch://"):
+            require_aws_feature_active()
+            return True
+        if url.startswith("modal://"):
+            require_modal_loopback()
+            return True
+    return False
 
 
 _IMPORT_RUNNABLE_STEPS = (ImportStep.QUEUED_FOR_DETECTION, ImportStep.QUEUED_FOR_IMPORT)
