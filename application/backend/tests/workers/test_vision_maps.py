@@ -76,7 +76,7 @@ def test_capture_is_not_installed_until_requested_and_does_not_rehook_on_layer_o
     model = Mock()
     model.predict_action_chunk.return_value = np.zeros((2, 1))
     inference = Inference(model, Mock(), {}, policy_name="pi05", backend="torch")
-    maps = VisionMaps(probe=probe_for("pi05"), attention_hooked=True)
+    maps = VisionMaps(probe=probe_for("pi05"))
     remove = Mock()
     maps.cleanup.callback(remove)
     off = InferRequest(state=[0.0])
@@ -96,7 +96,7 @@ def test_capture_is_not_installed_until_requested_and_does_not_rehook_on_layer_o
 
 def _expert_attention(probe_name: str = "pi05") -> VisionMaps:
     """Two 4x4 cameras then 3 text keys; layer 1 head 0 focuses cleanly around (1, 2), head 1 spreads thin."""
-    maps = VisionMaps(probe=probe_for(probe_name), attention_hooked=True)
+    maps = VisionMaps(probe=probe_for(probe_name))
     maps.outputs.append(np.ones((2, 16, 8)))
     weights = np.full((2, 2, 35), 0.005, dtype=np.float32)
     # Coherent 2x2 patch blob centered on (1, 2) in layer 1 head 0.
@@ -130,7 +130,7 @@ def test_attention_maps_follow_the_chosen_layers_and_head(options: VisionMapOpti
 
 
 def test_auto_head_rejects_single_patch_sink_in_favor_of_coherent_blob() -> None:
-    maps = VisionMaps(probe=probe_for("pi05"), attention_hooked=True)
+    maps = VisionMaps(probe=probe_for("pi05"))
     maps.outputs.append(np.ones((1, 64, 8)))  # 8x8 grid
     weights = np.full((1, 2, 64), 0.0005, dtype=np.float32)
     # Head 0: lone single-patch attention sink (0.45 mass in 1 pixel).
@@ -175,7 +175,7 @@ def test_pi05_modality_shares_and_prompt_word_attention_split_task_from_state() 
             # Force fallback token scan in _split_pi05_prompt_spans.
             return {}
 
-    maps = VisionMaps(probe=probe_for("pi05"), attention_hooked=True)
+    maps = VisionMaps(probe=probe_for("pi05"))
     maps.outputs.append(np.ones((2, 4, 8)))  # two 2x2 cameras -> 8 image tokens
     maps.data.text.raw_text = "Task: pick red cup, State: 120 84;\nAction: "
     maps.data.text.token_ids = list(range(13))
@@ -416,7 +416,7 @@ def test_openvino_sdpa_graph_exposes_attention_and_modality(tmp_path: Path) -> N
 
 
 def test_smolvla_interleaved_key_lengths_and_connector_pixel_shuffle() -> None:
-    maps = VisionMaps(probe=probe_for("smolvla"), attention_hooked=True)
+    maps = VisionMaps(probe=probe_for("smolvla"))
     # Raw SigLIP output has 1024 patches (32x32); SmolVLM2 connector pixel-shuffles to 64 (8x8).
     maps.outputs.append(np.ones((2, 1024, 16), dtype=np.float32))
     maps.data.extra["connector_tokens"] = 64
@@ -438,6 +438,11 @@ def test_smolvla_interleaved_key_lengths_and_connector_pixel_shuffle() -> None:
     # layer 1 has cross-attention (K=132 = 128 img + 3 lang + 1 state).
     w0 = np.full((1, 2, 182), 0.001, dtype=np.float32)
     w1 = np.full((1, 2, 132), 0.001, dtype=np.float32)
+    # Place peak at bottom-right row 7, col 3 of the 8x8 padded grid (rows 0..1 are top padding for 4:3).
+    for dr in (-1, 0):
+        for dc in (-1, 0, 1):
+            w0[:, 0, (7 + dr) * 8 + (3 + dc)] = 0.08
+    w0[:, 0, 7 * 8 + 3] = 0.25
     w0[:, :, 129] = 0.2  # "cup"
     w1[:, :, 128] = 0.05  # "red"
     maps.attention = {0: w0, 1: w1}
@@ -446,9 +451,209 @@ def test_smolvla_interleaved_key_lengths_and_connector_pixel_shuffle() -> None:
         {"top": ImageSpec(30, 40), "wrist": ImageSpec(40, 40)},
         VisionMapOptions(source="attention", layers=[0, 1], head="auto"),
     )
-    # SmolVLA uses top-left padding: 4:3 frame keeps top 6 of 8 rows.
-    assert np.asarray(snap.vision_maps["top"]).shape == (6, 8)
+    # SmolVLA pads top & left edges, so the 4:3 real image sits in the bottom 6 of 8 rows (rows 2..7 -> row 5).
+    top = np.asarray(snap.vision_maps["top"])
+    assert top.shape == (6, 8)
+    assert np.unravel_index(top.argmax(), top.shape) == (5, 3)
     assert np.asarray(snap.vision_maps["wrist"]).shape == (8, 8)
     assert [t.text for t in snap.token_attention] == ["red", "cup"]  # "Ċ" newline glyph stripped
     assert "state" in snap.modality_shares
     assert "prompt" in snap.modality_shares
+
+
+def test_act_probe_keeps_config_across_multiple_drains() -> None:
+    class _ActWithEnv(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.config = SimpleNamespace(robot_state_feature=True, env_state_feature=True)
+            self.backbone = nn.Conv2d(3, 4, 4, stride=4)
+            layer = nn.Module()
+            layer.multihead_attn = nn.MultiheadAttention(embed_dim=8, num_heads=2, batch_first=False)
+            self.decoder = nn.Module()
+            self.decoder.layers = nn.ModuleList([layer])
+
+        def forward(self, img: torch.Tensor) -> torch.Tensor:
+            feat = self.backbone(img)
+            src = torch.randn(7, 1, 8)  # [latent, state, env_state, 4 img tokens]
+            tgt = torch.randn(3, 1, 8)
+            out, _ = self.decoder.layers[0].multihead_attn(tgt, src, src)
+            return out + feat.mean()
+
+    policy = _ActWithEnv().eval()
+    maps = VisionMaps()
+    assert hook_torch(policy, maps, attention=True, policy_name="act")
+    opts = VisionMapOptions(source="attention", layers=[0, 0], head="mean")
+    for _ in range(2):
+        with torch.no_grad():
+            policy(torch.randn(1, 3, 8, 8))
+        snap = maps.drain({"top": ImageSpec(40, 40)}, opts)
+        assert "env_state" in snap.modality_shares
+        assert "task" not in snap.modality_shares
+    maps.cleanup.close()
+
+
+def test_pi05_empty_cameras_and_state_word_in_task_prompt() -> None:
+    class _Tok:
+        all_special_ids = [0]
+
+        def __init__(self) -> None:
+            self._vocab = {
+                0: "<bos>",
+                1: "▁Task",
+                2: ":",
+                3: "▁check",
+                4: "▁State",
+                5: "▁cup",
+                6: ",",
+                7: "▁State",
+                8: ":",
+                9: "▁120",
+                10: ";",
+                11: "Action",
+            }
+
+        def convert_ids_to_tokens(self, ids: list[int]) -> list[str]:
+            return [self._vocab[i] for i in ids]
+
+        def decode(self, ids: list[int]) -> str:
+            return "".join(self._vocab[i].replace("▁", " ") for i in ids)
+
+    maps = VisionMaps(probe=probe_for("pi05"))
+    # 1 real camera (4 tokens) + 1 empty camera slot (4 tokens) = 8 vision tokens before prompt.
+    maps.outputs.append(np.ones((2, 4, 8)))
+    maps.data.persistent["empty_cameras"] = 1
+    maps.data.text.raw_text = "check State cup"  # Torch raw_text without formatted "State:" wrapper
+    maps.data.text.token_ids = list(range(12))
+    maps.data.text.mask = [True] * 12
+    maps.data.text.tokenizer = _Tok()
+
+    # Keys: 4 real cam + 4 empty cam + 12 prompt + 4 actions = 24
+    w = np.zeros((1, 2, 24), dtype=np.float32)
+    w[:, :, 0:4] = 0.05  # top camera = 0.20
+    w[:, :, 8 + 5] = 0.30  # "cup" in prompt (after empty camera slot)
+    w[:, :, 8 + 9] = 0.40  # discretized state bin "120"
+    w[:, :, 20:24] = 0.025  # action self
+    maps.attention = {0: w}
+
+    snap = maps.drain({"top": ImageSpec(40, 40)}, VisionMapOptions(layers=[0, 0], head="mean"))
+    assert snap.modality_shares["state"] > 0.35
+    assert snap.modality_shares["prompt"] > 0.25
+    words = {t.text: t.weight for t in snap.token_attention}
+    assert words["cup"] == 1.0
+    assert "State" in words  # user's word "State" stayed in prompt instead of triggering split
+
+
+def test_sdpa_probe_recovers_after_module_exception_and_ov_skips_dit_post_layernorm(tmp_path: Path) -> None:
+    class _FlakyBlock(nn.Module):
+        num_heads = 2
+        fail = False
+
+        def forward(self, q: torch.Tensor, k: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
+            if self.fail:
+                raise RuntimeError("boom")
+            return torch.nn.functional.scaled_dot_product_attention(q, k, v)
+
+    class _Xr0Policy(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.vision_model = nn.Module()
+            self.vision_model.post_layernorm = nn.LayerNorm(4)
+            self.dit = nn.Module()
+            layer = nn.Module()
+            layer.post_layernorm = nn.LayerNorm(4)
+            layer.attn = _FlakyBlock()
+            self.dit.layers = nn.ModuleList([layer])
+
+        def forward(self, patches: torch.Tensor, actions: torch.Tensor) -> torch.Tensor:
+            p = self.vision_model.post_layernorm(patches)
+            _ = self.dit.layers[0].post_layernorm(actions)
+            # Unrelated vision self-attention outside dit.layers.0.attn.
+            q_v = p.view(1, 2, 4, 2)
+            _ = torch.nn.functional.scaled_dot_product_attention(q_v, q_v, q_v)
+            q = actions.view(1, 2, 2, 2)
+            k = p.view(1, 2, 4, 2)
+            return self.dit.layers[0].attn(q, k, k)
+
+    policy = _Xr0Policy().eval()
+    maps = VisionMaps()
+    assert hook_torch(policy, maps, attention=True, policy_name="xr0")
+    policy.dit.layers[0].attn.fail = True
+    with pytest.raises(RuntimeError, match="boom"):
+        policy(torch.randn(1, 4, 4), torch.randn(1, 2, 4))
+    # Subsequent unrelated SDPA call must not pollute data.attention after the failed forward.
+    maps.data.clear()
+    _ = torch.nn.functional.scaled_dot_product_attention(
+        torch.randn(1, 2, 5, 2), torch.randn(1, 2, 5, 2), torch.randn(1, 2, 5, 2)
+    )
+    assert not maps.attention
+    policy.dit.layers[0].attn.fail = False
+    policy(torch.randn(1, 4, 4), torch.randn(1, 2, 4))
+    snap = maps.drain({"top": ImageSpec(40, 40)}, VisionMapOptions(source="attention", layers=[0, 0], head="auto"))
+    assert np.asarray(snap.vision_maps["top"]).shape == (2, 2)
+    maps.cleanup.close()
+
+    # OpenVINO export of the same structure must tap only vision_model.post_layernorm, not dit.layers.0.post_layernorm.
+    xml = tmp_path / "xr0_dit.xml"
+    p_in, a_in = torch.randn(1, 4, 4), torch.randn(1, 2, 4)
+    ov.save_model(ov.convert_model(policy, example_input=(p_in, a_in)), xml)
+    adapter = SimpleNamespace(device="CPU", config={}, compiled_model=ov.Core().compile_model(str(xml), "CPU"))
+    fake_model = SimpleNamespace(policy_name="xr0", adapter=adapter, preprocessors=[], _get_model_path=lambda: xml)
+    vm = attach(fake_model, attention=False, policy_name="xr0")
+    assert vm is not None
+    adapter.compiled_model([p_in.numpy(), a_in.numpy()])
+    assert len(vm.outputs) == 1
+    vm.cleanup.close()
+
+
+def test_smolvla_torch_hook_captures_expert_attention_and_resets_counter_on_drain() -> None:
+    class _FakeVlmWithExpert(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.num_vlm_layers = 4
+            self.num_expert_layers = 2
+            self.lm_expert = nn.Module()
+            self.lm_expert.layers = nn.ModuleList([nn.Module(), nn.Module()])
+            for layer in self.lm_expert.layers:
+                layer.self_attn = SimpleNamespace(num_heads=2)
+
+        def get_attention_interface(self):
+            def eager(_mask, _bsz, _hd, q, _k, _v):
+                return q.reshape(q.shape[0], q.shape[1], -1)
+
+            return eager
+
+    class _FakeSmolVla(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.vision_model = nn.Module()
+            self.vision_model.post_layernorm = nn.Identity()
+            self.vlm_with_expert = _FakeVlmWithExpert()
+
+        def forward(self, *, fail_midway: bool = False) -> None:
+            _ = self.vision_model.post_layernorm(torch.ones(1, 4, 4))
+            attn = self.vlm_with_expert.get_attention_interface()
+            # Prefix self-attn (K == Q): must be ignored.
+            attn(None, 1, 2, torch.randn(1, 5, 2, 2), torch.randn(1, 5, 2, 2), torch.randn(1, 5, 2, 2))
+            # Suffix layer 0 (K > Q): captured as layer 0.
+            attn(None, 1, 2, torch.randn(1, 2, 2, 2), torch.randn(1, 5, 2, 2), torch.randn(1, 5, 2, 2))
+            if fail_midway:
+                raise RuntimeError("interrupted")
+            # Suffix layer 1 (K > Q): captured as layer 1.
+            attn(None, 1, 2, torch.randn(1, 2, 2, 2), torch.randn(1, 5, 2, 2), torch.randn(1, 5, 2, 2))
+
+    policy = _FakeSmolVla().eval()
+    model = SimpleNamespace(policy_name="smolvla", adapter=SimpleNamespace(_policy=policy))
+    caps = capabilities_of(model, policy_name="smolvla", backend="torch", has_images=True)
+    assert caps.num_layers == 2
+    assert caps.num_heads == 2
+
+    maps = VisionMaps()
+    assert hook_torch(policy, maps, attention=True, policy_name="smolvla")
+    with pytest.raises(RuntimeError, match="interrupted"):
+        policy(fail_midway=True)
+    assert sorted(maps.attention) == [0]
+    maps.drain({"top": ImageSpec(40, 40)}, None)
+    # After drain resets the counter, a clean forward maps back to layers [0, 1].
+    policy(fail_midway=False)
+    assert sorted(maps.attention) == [0, 1]
+    maps.cleanup.close()
