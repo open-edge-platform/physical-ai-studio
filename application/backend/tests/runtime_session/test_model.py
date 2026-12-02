@@ -11,10 +11,11 @@ from uuid import uuid4
 
 import numpy as np
 import pytest
+from loguru import logger
 
-from exceptions import RuntimeSessionCommandError
+from exceptions import ResourceInUseError, RuntimeSessionCommandError
 from runtime_session.controls.model import ModelControl
-from runtime_session.model import ModelInputs, model_inputs
+from runtime_session.model import ModelInputs, ProcessModel, model_inputs
 from runtime_session.session import RuntimeSession
 from runtime_session.store import ACTION, STATE, FeatureSpec, ImageSpec, Store
 from schemas.model import Model
@@ -34,10 +35,17 @@ def _export(
     features += [{"init_args": {"ftype": "VISUAL", "shape": [3, 120, 160], "name": name}} for name in cameras]
     features.append({"init_args": {"ftype": "LANGUAGE", "shape": [48], "name": "task"}})
     path.mkdir(parents=True)
-    manifest: dict = {"model": {"input_features": features, "preprocessors": [{"type": "to_float_tensor"}]}}
+    manifest: dict = {
+        "model": {
+            "artifacts": {"torch": "model.pt"},
+            "input_features": features,
+            "preprocessors": [{"type": "to_float_tensor"}],
+        }
+    }
     if tasks is not None:
         manifest["model"]["preprocessors"].append({"type": "task_index", "tasks": tasks})
     (path / "manifest.json").write_text(json.dumps(manifest))
+    (path / "model.pt").touch()
     return path
 
 
@@ -108,6 +116,70 @@ async def test_the_model_drives_the_follower(new_session, fake_cameras, fake_mod
     await session.unload_model()
     assert session.state().model is None
     assert session.state().control is None
+
+
+async def test_each_run_logs_its_task_and_settings(new_session, fake_cameras, fake_model_worker, tmp_path) -> None:
+    session: RuntimeSession = await new_session()
+    await session.load_environment(make_environment())
+    await session.load_model(_model(tmp_path), "torch", "cpu")
+    messages: list[str] = []
+    sink_id = logger.add(lambda message: messages.append(message.record["message"]), level="INFO")
+    try:
+        execution = ExecutionConfig(mode="async", request_threshold=0.2)
+        await session.set_control(ModelControlConfig(task="Put the red cube in the bucket", hz=15, execution=execution))
+        # Another task mid-run restarts the control, and is logged too.
+        await session.set_control(ModelControlConfig(task="Sort the bucket", hz=15, execution=execution))
+    finally:
+        logger.remove(sink_id)
+        await session.stop()
+
+    runs = [message for message in messages if "switched to model control" in message]
+    assert runs == [
+        f"Session {session.id} switched to model control: task='Put the red cube in the bucket', hz=15.0,"
+        " grace_s=3, mode='async', request_threshold=0.2",
+        f"Session {session.id} switched to model control: task='Sort the bucket', hz=15.0,"
+        " grace_s=3, mode='async', request_threshold=0.2",
+    ]
+
+
+async def test_export_is_leased_during_startup_loaded_lifetime_and_teardown(
+    new_session, fake_cameras, tmp_path, monkeypatch
+) -> None:
+    session = await new_session()
+    await session.load_environment(make_environment())
+    model = _model(tmp_path)
+    entering, finish_load = asyncio.Event(), asyncio.Event()
+    leaving, finish_unload = asyncio.Event(), asyncio.Event()
+
+    async def enter(candidate):
+        entering.set()
+        await finish_load.wait()
+        return candidate
+
+    async def exit_model(candidate, *args):
+        leaving.set()
+        await finish_unload.wait()
+
+    monkeypatch.setattr(ProcessModel, "__aenter__", enter)
+    monkeypatch.setattr(ProcessModel, "__aexit__", exit_model)
+    loading = asyncio.create_task(session.load_model(model, "torch", "cpu"))
+    await entering.wait()
+    assert session.state().model is None
+    with pytest.raises(ResourceInUseError), session._registry.deleting_model_export(model.id, "torch"):
+        pass
+    finish_load.set()
+    await loading
+    with pytest.raises(ResourceInUseError), session._registry.deleting_model_export(model.id, "torch"):
+        pass
+    unloading = asyncio.create_task(session.unload_model())
+    await leaving.wait()
+    assert session.state().model is None
+    with pytest.raises(ResourceInUseError), session._registry.deleting_model_export(model.id, "torch"):
+        pass
+    finish_unload.set()
+    await unloading
+    with session._registry.deleting_model_export(model.id, "torch"):
+        pass
 
 
 async def test_a_model_needs_an_environment_it_fits(new_session, fake_cameras, fake_model_worker, tmp_path) -> None:

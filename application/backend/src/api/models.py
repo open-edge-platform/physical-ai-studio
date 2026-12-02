@@ -15,6 +15,7 @@ from starlette import status
 from starlette.background import BackgroundTask
 
 from api.dependencies import (
+    AsyncSessionDep,
     EnvironmentServiceDep,
     get_dataset_service,
     get_job_service,
@@ -24,16 +25,21 @@ from api.dependencies import (
     get_robot_catalog_service,
     get_robot_client_factory,
     get_robot_manager_service,
+    get_runtime_session_registry,
 )
 from api.robot_simulation import resolve_export_cameras
 from api.utils import safe_archive_name
 from exceptions import ResourceNotFoundError, ResourceType
 from internal_datasets.utils import get_internal_read_dataset
 from robots.robot_client_factory import RobotClientFactory
+from runtime_session.registry import RuntimeSessionRegistry
 from schemas import Model, ModelDetailResponse
-from schemas.job import TrainJob
+from schemas.job import ModelExportJob, TrainJob
+from schemas.job_response import JobResponse
+from schemas.model import ModelExportAction
 from services import DatasetService, JobService, ModelDownloadService, ModelMetricsService, ModelService
 from services.environment_service import EnvironmentService
+from services.model_export_service import ModelExportService
 from services.runtime_export import (
     RUNTIME_FPS,
     build_runtime_config,
@@ -119,7 +125,28 @@ async def get_model_by_id(
         exports=exports,
         training_summary=training_summary,
         hparams=hparams,
+        available_actions=ModelService.get_export_actions(model),
     )
+
+
+@router.post("/{model_id}/exports/{backend}", status_code=status.HTTP_202_ACCEPTED, response_model=JobResponse)
+async def export_model_backend(model_id: UUID, backend: ExportBackend, session: AsyncSessionDep) -> ModelExportJob:
+    """Export the stored checkpoint to a missing supported backend."""
+    return await ModelExportService(session).submit(
+        model_id, ModelExportAction.model_validate({"backend": backend.value})
+    )
+
+
+@router.delete("/{model_id}/exports/{backend}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_model_backend(
+    model_id: UUID,
+    backend: ExportBackend,
+    session: AsyncSessionDep,
+    registry: Annotated[RuntimeSessionRegistry, Depends(get_runtime_session_registry)],
+) -> None:
+    """Remove a backend export without removing the checkpoint or training history."""
+    with registry.deleting_model_export(model_id, backend.value):
+        await ModelService(session).delete_export(model_id, backend.value)
 
 
 class ModelNameUpdate(BaseModel):
