@@ -607,6 +607,7 @@ class ExportablePolicyMixin:
                 implement ``sample_input`` property.
             ImportError: If the required ``executorch`` package (or selected delegate
                 dependencies) is not installed.
+            ModuleNotFoundError: If a dependency of the Transformers export helper is missing.
             ValueError: If an unsupported delegate is specified, or if ``input_sample``
                 contains non-tensor entries.
         """
