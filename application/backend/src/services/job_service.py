@@ -4,7 +4,7 @@ from collections.abc import Callable
 from enum import Enum, auto
 from uuid import UUID
 
-from sqlalchemy import func, update
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -27,8 +27,9 @@ from schemas.job import (
     TrainJob,
     TrainJobPayload,
     TrainJobRequestAdapter,
+    remote_job_reference,
 )
-from services.job_handlers import get_job_handler
+from services.job_handlers import check_cloud_stop_policy, get_job_handler
 from services.remote_trainer_service import RemoteTrainerService
 from services.training_targets import get_training_target_handler
 
@@ -126,7 +127,8 @@ class JobService:
         if cancel_requested is not None:
             values.extend(["$.cancel_requested", func.json(json.dumps(cancel_requested))])
         if remote_job_id is not None:
-            values.extend(["$.remote_job_id", str(remote_job_id)])
+            reference = remote_job_reference(remote_job_id, job.payload.remote_trainer_url)
+            values.extend(["$.remote_job_id", func.json(reference.model_dump_json())])
         if snapshot_id is not None:
             values.extend(["$.snapshot_id", str(snapshot_id)])
         if not values:
@@ -147,9 +149,30 @@ class JobService:
         """Cancel unclaimed jobs unless a persisted remote execution needs worker cancellation."""
         return await self.cancel_pending_job(job_id, JobType.TRAINING)
 
-    async def interrupt_job(self, job_id: UUID, signal_cancel: Callable[[UUID], None]) -> Job | None:
+    async def keep_checkpoints_requested(self, job_id: UUID) -> bool:
+        """Read the worker control flag, independent of streamed progress updates."""
+        return bool(
+            await self.session.scalar(
+                select(func.json_extract(JobDB.payload, "$.keep_checkpoints_requested")).where(JobDB.id == str(job_id))
+            )
+        )
+
+    async def interrupt_job(
+        self, job_id: UUID, signal_cancel: Callable[[UUID], None], *, keep_checkpoints: bool = False
+    ) -> Job | None:
         """Request interruption through the job's policy, never fake worker cancellation."""
         job = await self.get_job_by_id(job_id)
+        if keep_checkpoints:
+            check_cloud_stop_policy(job.payload)
+            updated = await self.repo.update_job_if_status(
+                job_id,
+                JobType.TRAINING,
+                JobStatus.RUNNING,
+                {"payload": func.json_set(JobDB.payload, "$.keep_checkpoints_requested", func.json("true"))},
+            )
+            if updated is None:
+                raise InvalidJobStateError("Checkpoints can only be kept when stopping a running training job")
+            return updated
         if job.status == JobStatus.CANCELED:
             return job
         if job.status in {JobStatus.COMPLETED, JobStatus.FAILED}:
@@ -213,8 +236,21 @@ class JobService:
         self.session.expire_all()
         return await self.get_job_by_id(job_id)
 
-    async def update_job(self, job: Job, update: dict) -> Job:
-        return await self.repo.update(job, update)
+    async def mark_training_started(self, job_id: UUID, *, snapshot_id: UUID | None) -> None:
+        """Record training startup without overwriting concurrent requests in the payload."""
+        values: dict = {
+            "status": JobStatus.RUNNING,
+            "message": "Training started",
+            "start_time": func.coalesce(JobDB.start_time, datetime.datetime.now(tz=datetime.UTC)),
+        }
+        if snapshot_id is not None:
+            values["payload"] = func.json_set(JobDB.payload, "$.snapshot_id", str(snapshot_id))
+        result = await self.session.execute(
+            update(JobDB).where(JobDB.id == str(job_id)).values(**values).returning(JobDB.id)
+        )
+        if result.scalar_one_or_none() is None:
+            raise ResourceNotFoundError(ResourceType.JOB, resource_id=job_id)
+        await self.session.commit()
 
     async def delete_job(self, job_id: UUID) -> None:
         job: Job | None = await self.repo.get_by_id(job_id)

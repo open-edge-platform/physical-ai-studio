@@ -10,7 +10,7 @@ from api.dependencies import get_event_processor_ws, get_job_service, get_model_
 from core.scheduler import Scheduler
 from core.security import require_aws_feature_active
 from schemas import Job
-from schemas.job import RemoteTrainJobPayload, TrainJob, TrainJobRequest
+from schemas.job import HttpJobReference, RemoteTrainJobPayload, TrainJob, TrainJobRequest
 from schemas.job_response import JobResponse, job_response
 from schemas.operational_issue import OperationalIssue
 from services import JobService, ModelMetricsService
@@ -64,9 +64,10 @@ async def interrupt_job(
     job_id: UUID,
     job_service: Annotated[JobService, Depends(get_job_service)],
     scheduler: Annotated[Scheduler, Depends(get_scheduler)],
+    keep_checkpoints: bool = False,
 ) -> None:
-    """Request interruption using the job type's supported cancellation policy."""
-    updated = await job_service.interrupt_job(job_id, scheduler.cancel_job)
+    """Stop a job, optionally publishing a running training job's checkpoint and metrics."""
+    updated = await job_service.interrupt_job(job_id, scheduler.cancel_job, keep_checkpoints=keep_checkpoints)
     if updated is not None:
         scheduler.event_queue.put((EventType.JOB_UPDATE, updated))
 
@@ -107,10 +108,12 @@ async def get_model_job_metrics(
         and isinstance(job.payload, RemoteTrainJobPayload)
         and job.payload.remote_trainer_url is not None
         and job.payload.remote_trainer_url.startswith(("http://", "https://"))
-        and job.payload.remote_job_id is not None
+        and isinstance(job.payload.remote_job_id, HttpJobReference)
     ):
         return EventSourceResponse(
-            model_metrics_service.tail_remote_csv_file(job.payload.remote_trainer_url, str(job.payload.remote_job_id))
+            model_metrics_service.tail_remote_csv_file(
+                job.payload.remote_trainer_url, str(job.payload.remote_job_id.id)
+            )
         )
     return EventSourceResponse(model_metrics_service.empty_metrics_stream())
 

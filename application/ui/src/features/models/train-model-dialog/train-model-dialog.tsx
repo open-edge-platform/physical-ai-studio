@@ -7,8 +7,8 @@ import { getApiErrorMessage } from '../../../api/errors';
 import {
     SchemaDeviceInfo,
     SchemaTrainJob as SchemaJob,
+    SchemaModalTrainingOptions,
     SchemaModel,
-    SchemaRemoteTrainJobRequest,
 } from '../../../api/openapi-spec';
 import { isOperationalIssue, issueToasts, showIssueError } from '../../../components/notification/issue-toasts';
 import { useProject } from '../../projects/use-project';
@@ -21,7 +21,7 @@ import { supportsSnapflow } from '../shared/snapflow';
 import { ExportStep } from './export-step';
 import { FeatureMappingStep } from './feature-mapping-step';
 import { formatBytes } from './policies';
-import { SetupStep } from './setup-step';
+import { DEFAULT_MODAL_GPU, SetupStep } from './setup-step';
 import { TrainingDeviceInfo } from './training-device-info';
 import { MIN_EPOCHS_FOR_SNAPFLOW, TrainingParameters } from './training-parameters';
 import { getEstimatedTrainingSteps, TRAINING_VAL_SPLIT } from './training-steps';
@@ -62,9 +62,8 @@ const DEFAULT_SNAPFLOW_DISTILL_EPOCHS = 3;
 /** Strip the `trainer:` prefix off a training-target option id. */
 const targetRawId = (id: string): string => id.split(':', 2)[1] ?? id;
 
-const DEFAULT_MODAL_GPU = 'A10G';
-
 const formatSummaryDevice = (target: string, device: SchemaDeviceInfo | null, modalGpu?: Key): string => {
+    if (modalGpu === DEFAULT_MODAL_GPU) return `${target} — Deployment default GPU`;
     if (modalGpu !== undefined) return `${target} — NVIDIA ${modalGpu}`;
     if (!device) return target;
     const memory = device.memory ? `, ${formatBytes(device.memory)}` : '';
@@ -225,8 +224,8 @@ export const TrainModelDialog = ({ baseModel, close, defaultMaxEpochs = 5 }: Tra
         data: policyAccess,
         isLoading: isCheckingPolicyAccess,
         isError: policyAccessCheckFailed,
-    } = $api.useQuery('get', '/api/policies/{policy}/huggingface-access', {
-        params: { path: { policy: selectedPolicy } },
+    } = $api.useQuery('get', '/api/policies/{policy}/training-backend/{backend}/huggingface-access', {
+        params: { path: { policy: selectedPolicy, backend: targetConnectionMode ?? 'local' } },
     });
     // A denied Studio token also blocks Modal: it takes precedence over the deployed secret.
     // Don't require a Studio token for Modal, since the deployed function can supply its own.
@@ -236,8 +235,7 @@ export const TrainModelDialog = ({ baseModel, close, defaultMaxEpochs = 5 }: Tra
         isCheckingPolicyAccess ||
         (!isModalTarget && policyAccessCheckFailed && hasRequiredHuggingFaceDependency) ||
         policyAccess?.requirements.some(
-            ({ required, status }) =>
-                required && (status === 'denied' || (!isModalTarget && status === 'missing_token'))
+            ({ required, status }) => required && (status === 'denied' || status === 'missing_token')
         ) === true;
     const remoteDevices = isOnDemandTarget ? [] : (remoteTrainerHealth?.devices ?? []);
     const busyGpuKeys = busyGpuKeysFor(targetRawId(selectedTarget?.id ?? ''), remoteDevices);
@@ -434,7 +432,14 @@ export const TrainModelDialog = ({ baseModel, close, defaultMaxEpochs = 5 }: Tra
                       ...commonPayload,
                       training_target: 'remote',
                       remote_trainer_id: targetRawId(selectedTarget.id),
-                      ...(isModalTarget ? { modal_gpu: modalGpu as SchemaRemoteTrainJobRequest['modal_gpu'] } : {}),
+                      ...(isModalTarget && modalGpu !== DEFAULT_MODAL_GPU
+                          ? {
+                                backend_options: {
+                                    type: 'modal' as const,
+                                    gpu: modalGpu as SchemaModalTrainingOptions['gpu'],
+                                },
+                            }
+                          : {}),
                   }
                 : { ...commonPayload, training_target: 'local' };
 
@@ -511,6 +516,7 @@ export const TrainModelDialog = ({ baseModel, close, defaultMaxEpochs = 5 }: Tra
                                 onSelectedPolicyChange={setSelectedPolicy}
                                 isPolicyDisabled={baseModel !== undefined}
                                 isModalTarget={isModalTarget}
+                                policyAccessBackend={targetConnectionMode ?? 'local'}
                                 modalGpu={modalGpu}
                                 onModalGpuChange={setSelectedModalGpu}
                                 activeDevice={activeDevice}

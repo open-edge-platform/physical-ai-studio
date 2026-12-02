@@ -4,8 +4,10 @@
 import asyncio
 import json
 import multiprocessing as mp
+import shutil
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
@@ -118,7 +120,10 @@ def worker(job):
 async def test_missing_backend_export_preserves_original_and_model_identity(exports):
     before = {path.name: path.read_bytes() for path in exports.original.iterdir()}
     detail = (await exports.client.get(f"/api/models/{exports.source.id}")).json()
-    assert {item["backend"] for item in detail["available_actions"]} == {"torch", "onnx"}
+    assert {item["backend"] for item in detail["available_actions"] if item["operation"] == "export"} == {
+        "torch",
+        "onnx",
+    }
     response = await exports.client.post(f"/api/models/{exports.source.id}/exports/torch")
     assert response.status_code == 202
     assert response.json()["type"] == "model_export"
@@ -133,7 +138,7 @@ async def test_missing_backend_export_preserves_original_and_model_identity(expo
     detail = (await exports.client.get(f"/api/models/{exports.source.id}")).json()
     assert detail["model"]["id"] == str(exports.source.id)
     assert {item["type"] for item in detail["exports"]} == {"torch", "openvino"}
-    assert {item["backend"] for item in detail["available_actions"]} == {"onnx"}
+    assert {item["backend"] for item in detail["available_actions"] if item["operation"] == "export"} == {"onnx"}
     assert (await exports.client.post(f"/api/models/{exports.source.id}/exports/torch")).status_code == 409
 
 
@@ -150,7 +155,9 @@ async def test_unavailable_exports_are_not_offered_or_queued(exports, monkeypatc
         backend = "executorch"
     else:
         backend = "openvino"
-    assert backend not in {action.backend for action in ModelService.get_export_actions(exports.source)}
+    assert backend not in {
+        action.backend for action in ModelService.get_export_actions(exports.source) if action.operation == "export"
+    }
     assert (await exports.client.post(f"/api/models/{exports.source.id}/exports/{backend}")).status_code == 409
 
 
@@ -159,7 +166,7 @@ async def test_export_actions_follow_policy_capabilities(exports, monkeypatch, s
     monkeypatch.setattr(exports.policy, "get_supported_export_backends", staticmethod(lambda: supported))
     monkeypatch.setattr("services.model_service.find_spec", lambda _name: object())
     detail = (await exports.client.get(f"/api/models/{exports.source.id}")).json()
-    assert {item["backend"] for item in detail["available_actions"]} == set(supported)
+    assert {item["backend"] for item in detail["available_actions"] if item["operation"] == "export"} == set(supported)
     for backend in {"torch", "onnx", "executorch"} - set(supported):
         assert (await exports.client.post(f"/api/models/{exports.source.id}/exports/{backend}")).status_code == 409
     # Existing packages remain readable even when the policy no longer exports that format.
@@ -322,7 +329,7 @@ async def test_distilled_checkpoint_symlinks_are_rejected(exports, tmp_path):
     outside = tmp_path / "outside.ckpt"
     outside.write_bytes(b"untrusted weights")
     (exports.root / "snapflow-model.ckpt").symlink_to(outside)
-    assert ModelService.get_export_actions(exports.source) == []
+    assert all(action.operation != "export" for action in ModelService.get_export_actions(exports.source))
     assert (await exports.client.post(f"/api/models/{exports.source.id}/exports/torch")).status_code == 409
     job = ModelExportJob(
         project_id=exports.source.project_id,
@@ -405,6 +412,83 @@ async def test_canceled_retry_leaves_incomplete_output_untouched(exports):
     await process.run_loop()
     assert partial.read_bytes() == b"partial weights"
     assert (await submit(exports)).id != job.id
+
+
+async def test_retrying_an_incomplete_original_preserves_existing_variants(exports):
+    variant = exports.target / "variants/int8"
+    variant.mkdir(parents=True)
+    (variant / "model.pt").write_bytes(b"compressed weights")
+    (variant / "manifest.json").write_text(json.dumps({"model": {"artifacts": {"torch": "model.pt"}}}))
+    before = {path.name: path.read_bytes() for path in variant.iterdir()}
+    job = await submit(exports)
+    await worker(job).run_loop()
+    assert ExportPackage(exports.target, "torch").info.job_id == job.id
+    assert {path.name: path.read_bytes() for path in variant.iterdir()} == before
+
+
+@pytest.mark.parametrize("phase", ["cleanup", "artifact", "manifest"])
+@pytest.mark.parametrize("recovery_succeeds", [False, True])
+async def test_publication_failures_never_discard_retained_variants(exports, monkeypatch, phase, recovery_succeeds):
+    variant = exports.target / "variants/int8"
+    variant.mkdir(parents=True)
+    (variant / "model.pt").write_bytes(b"compressed weights")
+    (variant / "manifest.json").write_text(json.dumps({"model": {"artifacts": {"torch": "model.pt"}}}))
+    before = {path.name: path.read_bytes() for path in variant.iterdir()}
+    incomplete = exports.target / "incomplete"
+    incomplete.mkdir()
+    (incomplete / "partial.pt").write_bytes(b"partial weights")
+    job = await submit(exports)
+    staging = ModelExportService.staging(job.id)
+
+    def assert_retained():
+        assert {path.name: path.read_bytes() for path in variant.iterdir()} == before
+        assert ModelService.resolve_export(exports.source, "torch", "int8") == variant
+
+    copy, remove = shutil.copy2, shutil.rmtree
+
+    def fail_copy(source, target, *args, **kwargs):
+        if Path(source) == staging / ("manifest.json" if phase == "manifest" else "model.pt"):
+            assert not (exports.target / "manifest.json").exists()
+            raise OSError("publication interrupted")
+        return copy(source, target, *args, **kwargs)
+
+    def fail_remove(path, *args, **kwargs):
+        if Path(path) == incomplete:
+            raise OSError("publication interrupted")
+        return remove(path, *args, **kwargs)
+
+    async def recover():
+        async with exports.sessions() as session:
+            service = JobService(session)
+            completed = await service.get_job_by_id(job.id)
+            assert completed.status == JobStatus.COMPLETED
+            return await get_job_handler(job.type).recover(completed, service)
+
+    with monkeypatch.context() as patcher:
+        if phase == "cleanup":
+            patcher.setattr(shutil, "rmtree", fail_remove)
+        else:
+            patcher.setattr(shutil, "copy2", fail_copy)
+        await worker(job).run_loop()
+        assert_retained()
+        assert ExportPackage(staging, "torch").is_complete
+        assert not ExportPackage(exports.target, "torch").is_complete
+        if not recovery_succeeds:
+            failed = await recover()
+            assert failed.status == JobStatus.FAILED
+            assert "publication interrupted" in failed.message
+            assert_retained()
+            assert not staging.exists()
+    if recovery_succeeds:
+        await recover()
+        ModelExportService.publish(exports.source, job.id, "torch")  # Publication stays idempotent.
+        assert ExportPackage(exports.target, "torch").info.job_id == job.id
+    else:
+        retry = await submit(exports)
+        await worker(retry).run_loop()
+        assert ExportPackage(exports.target, "torch").info.job_id == retry.id
+    assert_retained()
+    assert not staging.exists()
 
 
 @pytest.mark.parametrize("winner", ["delete", "export"])

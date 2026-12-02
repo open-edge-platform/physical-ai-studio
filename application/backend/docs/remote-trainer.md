@@ -377,7 +377,7 @@ docker volume rm physicalai-trainer-data
 | GET    | `/jobs/{id}/events`   | SSE stream of state changes.          |
 | GET    | `/jobs/{id}/metrics`  | SSE stream of training metrics.       |
 | GET    | `/jobs/{id}/artifact` | Download the model archive.           |
-| POST   | `/jobs/{id}/cancel`   | Cancel a queued or running job.       |
+| POST   | `/jobs/{id}/cancel`   | Cancel a queued or running job. To stop early and publish checkpoints, send `{"keep_checkpoints": true}` only if `/health` reports `supports_keep_checkpoints: true`. |
 | DELETE | `/jobs/{id}`          | Remove a terminal job and artifacts.  |
 | GET    | `/devices`            | Trainer compute devices.              |
 | GET    | `/health`             | Liveness and image/protocol metadata. |

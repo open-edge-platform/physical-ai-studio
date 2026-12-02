@@ -12,6 +12,7 @@ from schemas.base_job import JobStatus, JobType
 from schemas.dataset_import_job import DatasetImportJobPayload, ImportStep
 from schemas.job import (
     DatasetImportJob,
+    HttpJobReference,
     LocalTrainJobPayload,
     ModelExportJob,
     ModelExportJobPayload,
@@ -53,7 +54,7 @@ async def test_missing_local_policy_does_not_block_other_jobs_or_remote_reattach
     available = _training_job()
     remote = _training_job(trainer_id=uuid4())
     remote.payload.policy = "remote_only_policy"
-    remote.payload.remote_job_id = uuid4()
+    remote.payload.remote_job_id = HttpJobReference(id=uuid4())
     services[0].get_pending_jobs.return_value = [missing, available, remote]
     with patch.object(scheduler, "_start_job") as start:
         await scheduler._schedule_jobs()

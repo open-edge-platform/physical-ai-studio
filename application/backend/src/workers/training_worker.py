@@ -3,8 +3,10 @@
 
 from __future__ import annotations
 
-import datetime
+import asyncio
+import shutil
 from pathlib import Path
+from threading import Event
 from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
 
@@ -22,6 +24,7 @@ from schemas.job import (
     TrainJobPayload,
     TrainJobPayloadAdapter,
     TrainJobRequestAdapter,
+    remote_job_reference,
 )
 from schemas.model import DORA_PROPERTY, LORA_PROPERTY, SNAPFLOW_PROPERTY
 from services import DatasetService, ModelService
@@ -157,14 +160,7 @@ class TrainingWorker(ProcessWorker[None]):
     ) -> None:
         settings = get_settings()
         async with get_async_db_session_ctx() as session:
-            await JobService(session, RemoteTrainerService(session)).update_job(
-                job=job,
-                update={
-                    "status": JobStatus.RUNNING,
-                    "message": "Training started",
-                    "start_time": job.start_time or datetime.datetime.now(tz=datetime.UTC),
-                },
-            )
+            await JobService(session).mark_training_started(job.id, snapshot_id=payload.snapshot_id)
         dispatcher = TrainingTrackingDispatcher(
             job_id=job.id,
             event_queue=self.queue,
@@ -173,6 +169,8 @@ class TrainingWorker(ProcessWorker[None]):
         interrupted = False
         suspended = False
         error: Exception | None = None
+        keep_checkpoints, training_finished = Event(), asyncio.Event()
+        stop_monitor = asyncio.create_task(self._watch_keep_checkpoints(job.id, keep_checkpoints, training_finished))
         dispatcher.start()
         try:
             context = TrainingContext(
@@ -185,13 +183,14 @@ class TrainingWorker(ProcessWorker[None]):
                 cache_dir=settings.cache_dir / str(job.id),
                 progress=dispatcher.report,
                 should_stop=self._should_interrupt,
-                remote_job_id=payload.remote_job_id,
+                remote_job_id=payload.remote_job_id.id if payload.remote_job_id else None,
                 on_remote_job_id=lambda remote_job_id: self._persist_remote_job_id(job, payload, remote_job_id),
                 should_suspend=self.should_stop,
                 should_cancel_job=lambda: (
                     self.cancel_event.is_set() or bool(getattr(payload, "cancel_requested", False))
                 ),
                 on_authentication_issue=lambda issue: self._report_authentication_issue(job.id, payload, issue),
+                should_keep_checkpoints=keep_checkpoints.is_set,
             )
 
             # A reattached remote job still needs its backend to cancel the remote execution.
@@ -214,6 +213,9 @@ class TrainingWorker(ProcessWorker[None]):
             error = e
             logger.exception(f"Training failed: {e}")
         finally:
+            # Let any in-flight SQLite read close before writing terminal status.
+            training_finished.set()
+            await stop_monitor
             # Stop the dispatcher and let it flush queued progress BEFORE writing
             # the terminal status. Otherwise a late RUNNING progress update can
             # land after the terminal write and revert the job (stuck at 95%).
@@ -238,7 +240,7 @@ class TrainingWorker(ProcessWorker[None]):
                     job_id=job.id, status=JobStatus.FAILED, message=f"Training failed: {error}"
                 )
         elif interrupted:
-            logger.info("Training canceled")
+            self._discard_local_artifacts(payload.training_target, settings.cache_dir / str(job.id), Path(model.path))
             async with get_async_db_session_ctx() as session:
                 job = await JobService(session, RemoteTrainerService(session)).update_job_status(
                     job_id=job.id, status=JobStatus.CANCELED, message="Training canceled"
@@ -246,28 +248,44 @@ class TrainingWorker(ProcessWorker[None]):
         else:
             async with get_async_db_session_ctx() as session:
                 job = await JobService(session, RemoteTrainerService(session)).update_job_status(
-                    job_id=job.id, status=JobStatus.COMPLETED, message="Training finished"
+                    job_id=job.id,
+                    status=JobStatus.COMPLETED,
+                    message="Training finished; checkpoints kept" if keep_checkpoints.is_set() else "Training finished",
                 )
                 model = await ModelService(session).create_model(model)
             self.queue.put((EventType.MODEL_UPDATE, model))
 
         self.queue.put((EventType.JOB_UPDATE, job))
 
+    @staticmethod
+    def _discard_local_artifacts(target: TrainingTarget, cache_dir: Path, output_dir: Path) -> None:
+        if target is TrainingTarget.LOCAL:
+            for path in (cache_dir, output_dir):
+                shutil.rmtree(path, ignore_errors=True)
+
+    @staticmethod
+    async def _watch_keep_checkpoints(job_id: UUID, requested: Event, training_finished: asyncio.Event) -> None:
+        """Relay the persisted request to training callbacks, including on reattach."""
+        while not training_finished.is_set():
+            try:
+                async with get_async_db_session_ctx() as session:
+                    if await JobService(session).keep_checkpoints_requested(job_id):
+                        requested.set()
+                        return
+            except Exception:
+                logger.exception("Could not read the stop request for training job {}", job_id)
+            try:
+                await asyncio.wait_for(training_finished.wait(), timeout=1)
+            except TimeoutError:
+                continue
+
     async def _persist_remote_job_id(self, job: Job, payload: TrainJobPayload, remote_job_id: RemoteJobId) -> None:
         """Persist the remote job id for restart recovery."""
-        payload.remote_job_id = remote_job_id
+        url = payload.remote_trainer_url if isinstance(payload, RemoteTrainJobPayload) else None
+        payload.remote_job_id = remote_job_reference(remote_job_id, url)
         async with get_async_db_session_ctx() as session:
             service = JobService(session, RemoteTrainerService(session))
-            if (
-                isinstance(payload, RemoteTrainJobPayload)
-                and payload.remote_trainer_url
-                and payload.remote_trainer_url.startswith(("aws-batch://", "modal://"))
-            ):
-                await service.update_remote_job_state(
-                    job.id, remote_job_id=remote_job_id, snapshot_id=payload.snapshot_id
-                )
-            else:
-                await service.update_job_payload(job.id, payload)
+            await service.update_remote_job_state(job.id, remote_job_id=remote_job_id, snapshot_id=payload.snapshot_id)
         logger.info("Persisted remote job id {} for restart recovery", remote_job_id)
 
     async def _report_authentication_issue(

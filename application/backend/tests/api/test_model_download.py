@@ -190,6 +190,28 @@ def test_openvino_export_download_is_weights_only_without_recipe(tmp_path: Path)
         assert "runtime.yaml" not in names
 
 
+def test_export_download_selects_int8_without_sibling_files(tmp_path: Path) -> None:
+    model = _make_model(tmp_path)
+    for variant, directory in (
+        ("original", tmp_path / "exports/openvino"),
+        ("int8", tmp_path / "exports/openvino/variants/int8"),
+    ):
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / "model.xml").write_text(variant)
+        (directory / "model.bin").write_bytes(b"weights")
+        (directory / "manifest.json").write_text('{"model":{"artifacts":{"openvino":"model.xml"}}}')
+    _override_model_service(model)
+    app.dependency_overrides[get_environment_service] = lambda: MagicMock()
+    try:
+        response = TestClient(app).get(f"/api/models/{model.id}/exports/openvino/download?variant=int8")
+    finally:
+        app.dependency_overrides.clear()
+    assert response.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+        assert archive.read("model.xml") == b"int8"
+        assert set(archive.namelist()) == {"manifest.json", "model.xml", "model.bin"}
+
+
 def test_openvino_export_download_with_recipe_includes_yaml_and_exports(tmp_path, mocker) -> None:
     model_dir = tmp_path / "model"
     _make_openvino_export(model_dir)

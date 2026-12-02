@@ -15,18 +15,21 @@ import asyncio
 import json
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, field, replace
-from pathlib import Path
 from typing import TYPE_CHECKING, Any, Self
 
 import numpy as np
 from loguru import logger
 
 from runtime_session.bus import Bus, publish_status, until_serving
+from schemas.model_export import VariantId
 from schemas.runtime_session import CommandDone, SessionModel
+from services.model_service import ModelService
 from workers import model_worker as model_rpc
 from workers.model_worker import RTC_INPUTS, ActionChunk, InferRequest, ModelReady, ModelWorker, RtcInputs
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from runtime_session.store import FeatureSpec, Store
     from schemas.model import Model
 
@@ -164,10 +167,14 @@ class ProcessModel:
     that dies is reported ``failed``.
     """
 
-    def __init__(self, model: Model, session_id: str, store: Store, *, backend: str, device: str) -> None:
+    def __init__(
+        self, model: Model, session_id: str, store: Store, *, backend: str, device: str, variant: VariantId = "original"
+    ) -> None:
         if backend not in model.available_backends:
             raise ValueError(f"Model {model.name!r} has no {backend} export; it has {model.available_backends}")
-        export_dir = Path(model.path) / "exports" / backend
+        export_dir = ModelService.resolve_export(model, backend, variant)
+        self.export_dir = export_dir
+        self.variant = variant
         self.model = model
         self.backend = backend
         self.device = device
@@ -203,6 +210,7 @@ class ProcessModel:
             rtc=self.inputs.rtc_chunk is not None,
             rtc_verified=self.rtc_verified,
             rtc_max_horizon=self.inputs.rtc_chunk[0] // 2 if self.inputs.rtc_chunk is not None else None,
+            variant=self.variant,
         )
 
     @property

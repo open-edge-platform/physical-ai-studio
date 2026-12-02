@@ -29,6 +29,7 @@ from sse_starlette.sse import EventSourceResponse, ServerSentEvent
 
 from trainer.archive import validate_and_extract
 from trainer.schemas import (
+    CancelRequest,
     CancelResponse,
     DatasetTransfer,
     JobState,
@@ -369,10 +370,13 @@ async def get_artifact(job_id: ResolvedJob) -> FileResponse:
 
 
 @router.post("/{job_id}/cancel", response_model=CancelResponse)
-async def cancel_job(job_id: ResolvedJob) -> CancelResponse:
-    """Request cancellation of a queued or running job."""
+async def cancel_job(job_id: ResolvedJob, options: CancelRequest | None = None) -> CancelResponse:
+    """Stop a queued or running job, optionally publishing its checkpoints."""
     if job_id.state.status not in _TERMINAL:
-        job_id.manager.request_cancel(job_id.id)
+        if options is not None and options.keep_checkpoints:
+            job_id.manager.request_stop_and_keep(job_id.id)
+        else:
+            job_id.manager.request_cancel(job_id.id)
     final = job_id.manager.store.get(job_id.id)
     if final is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job not found")

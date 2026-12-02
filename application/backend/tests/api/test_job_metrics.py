@@ -32,7 +32,7 @@ async def test_remote_metrics_select_the_trainer_transport(url: str, tmp_path: P
     await get_model_job_metrics(uuid4(), jobs, metrics)
 
     if url.startswith(("http://", "https://")):
-        metrics.tail_remote_csv_file.assert_called_once_with(url, str(payload.remote_job_id))
+        metrics.tail_remote_csv_file.assert_called_once_with(url, str(payload.remote_job_id.id))
         metrics.empty_metrics_stream.assert_not_called()
         response.assert_called_once_with(metrics.tail_remote_csv_file.return_value)
     else:

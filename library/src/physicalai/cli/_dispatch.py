@@ -6,7 +6,12 @@
 
 from __future__ import annotations
 
+import inspect
+from contextlib import ExitStack
+from functools import partial
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, cast
+from zipfile import is_zipfile
 
 from jsonargparse import ActionConfigFile, ArgumentParser, Namespace
 
@@ -14,6 +19,8 @@ from physicalai.cli._logging import configure_console_logging  # noqa: PLC2701
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+
+    from physicalai.policies.base import Policy
 
 _SKIP_BY_METHOD: Final[dict[str, set[int | str]]] = {
     "fit": {"self", "model", "train_dataloaders", "val_dataloaders", "datamodule"},
@@ -87,24 +94,81 @@ def _dispatch(method_name: str) -> Callable[[ArgumentParser, Namespace], int]:
         # for some jsonargparse versions, so this must run first.
         weights_from = getattr(cfg, "weights_from", None)
         model_init_args = _model_init_args(cfg) if weights_from else {}
+        if weights_from and cfg.get("model.init_args.pretrained_name_or_path") is not None:
+            # The checkpoint replaces the weights, so skip loading the pretrained base first.
+            cfg["model.init_args.pretrained_name_or_path"] = None
 
-        cfg_init = cast("Namespace", parser.instantiate(cfg))
-        model = cfg_init.model
-        if weights_from:
-            model = type(model).load_from_checkpoint(weights_from, map_location="cpu", **model_init_args)
+        checkpoint = cfg.get(f"{method_name}.ckpt_path")
+        # shortcut: only read hparams for local files; named or remote checkpoints are still resolved by Trainer.
+        with ExitStack() as stack:
+            if (
+                not weights_from
+                and checkpoint
+                and checkpoint not in {"best", "last", "hpc"}
+                and (checkpoint_file := Path(checkpoint)).is_file()
+            ):
+                from torch.serialization import safe_globals  # noqa: PLC0415
 
-        trainer = cfg_init.trainer
-        method_ns = getattr(cfg_init, method_name, None)
-        # Drop unset options so Trainer's own defaults win over jsonargparse Nones.
-        method_args = (
-            {key: value for key, value in vars(method_ns).items() if value is not None}
-            if isinstance(method_ns, Namespace)
-            else {}
-        )
-        getattr(trainer, method_name)(model=model, datamodule=cfg_init.data, **method_args)
+                from physicalai.data.observation import Feature, FeatureType, NormalizationParameters  # noqa: PLC0415
+                from physicalai.policies.base import Policy  # noqa: PLC0415
+
+                # XR0 checkpoints include typed feature schemas alongside the weights.
+                stack.enter_context(safe_globals([Feature, FeatureType, NormalizationParameters]))
+                cfg_init = cast(
+                    "Namespace",
+                    parser.instantiate(
+                        cfg,
+                        instantiators=[(partial(_instantiate_checkpoint_policy, checkpoint_file), Policy, True)],
+                    ),
+                )
+            else:
+                cfg_init = cast("Namespace", parser.instantiate(cfg))
+
+            model = cfg_init.model
+            if weights_from:
+                model = type(model).load_from_checkpoint(weights_from, map_location="cpu", **model_init_args)
+
+            trainer = cfg_init.trainer
+            method_ns = getattr(cfg_init, method_name, None)
+            # Drop unset options so Trainer's own defaults win over jsonargparse Nones.
+            method_args = (
+                {key: value for key, value in vars(method_ns).items() if value is not None}
+                if isinstance(method_ns, Namespace)
+                else {}
+            )
+            getattr(trainer, method_name)(model=model, datamodule=cfg_init.data, **method_args)
         return 0
 
     return _run
+
+
+def _instantiate_checkpoint_policy(
+    checkpoint_file: Path,
+    policy_class: type[Policy],
+    **init_args: Any,  # noqa: ANN401
+) -> Policy:
+    if policy_class.skip_pretrained_on_checkpoint_load:
+        import torch  # noqa: PLC0415
+
+        # Read saved constructor arguments without materializing model and optimizer weights.
+        # weights_only=True restricts deserialization to tensors and allowed safe globals.
+        # nosemgrep: trailofbits.python.pickles-in-pytorch.pickles-in-pytorch
+        checkpoint = torch.load(
+            checkpoint_file,
+            map_location="cpu",
+            weights_only=True,
+            mmap=is_zipfile(checkpoint_file),
+        )
+        hparams = checkpoint.get("hyper_parameters", {})
+        defaults = {name: param.default for name, param in inspect.signature(policy_class.__init__).parameters.items()}
+        for key in init_args.keys() & hparams.keys():
+            if key in {"dataset_stats", "input_features", "output_features"}:
+                # Keep lazy init so Trainer.setup() builds on target device with datamodule stats.
+                continue
+            if init_args[key] == defaults.get(key):
+                init_args[key] = hparams[key]
+        init_args["pretrained_name_or_path"] = None
+    return policy_class(**init_args)
 
 
 def _model_init_args(cfg: Namespace) -> dict[str, Any]:

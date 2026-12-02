@@ -120,7 +120,8 @@ const mockProjectWithRemoteTrainer = (datasets = [testDataset, otherDataset]) =>
                 },
             })
         ),
-        http.get('/api/policies/{policy}/huggingface-access', ({ params }) => {
+        http.get('/api/remote-trainers/providers/modal/schema', () => HttpResponse.json({ gpu_choices: [] })),
+        http.get('/api/policies/{policy}/training-backend/{backend}/huggingface-access', ({ params }) => {
             const policy = params.policy;
             return HttpResponse.json({
                 requirements:
@@ -545,7 +546,7 @@ describe('TrainModelDialog', () => {
         const user = userEvent.setup();
         mockProjectWithRemoteTrainer();
         server.use(
-            http.get('/api/policies/{policy}/huggingface-access', () =>
+            http.get('/api/policies/{policy}/training-backend/{backend}/huggingface-access', () =>
                 HttpResponse.json({
                     requirements: [
                         {
@@ -575,7 +576,7 @@ describe('TrainModelDialog', () => {
         const user = userEvent.setup();
         mockProjectWithRemoteTrainer();
         server.use(
-            http.get('/api/policies/{policy}/huggingface-access', () =>
+            http.get('/api/policies/{policy}/training-backend/{backend}/huggingface-access', () =>
                 HttpResponse.json(
                     { detail: [{ loc: ['path', 'policy'], msg: 'boom', type: 'value_error' }] },
                     { status: 500 }
@@ -592,7 +593,7 @@ describe('TrainModelDialog', () => {
         expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled();
     });
 
-    it.each(['missing_token', 'denied'] as const)('checks Pi0.5 Hugging Face access on Modal (%s)', async (status) => {
+    it.each(['unverified', 'denied'] as const)('checks Pi0.5 Hugging Face access on Modal (%s)', async (status) => {
         const user = userEvent.setup();
         mockProjectWithRemoteTrainer([testDataset]);
         const modalTrainer = getMockedRemoteTrainer({
@@ -611,15 +612,15 @@ describe('TrainModelDialog', () => {
         server.use(
             http.get('/api/remote-trainers', () => HttpResponse.json([modalTrainer])),
             http.get('/api/remote-trainers/{remote_trainer_id}/health', () => HttpResponse.json(healthyRemoteTrainer)),
-            http.get('/api/policies/{policy}/huggingface-access', ({ params }) => {
-                if (params.policy === 'pi05') pi05AccessChecks++;
+            http.get('/api/policies/{policy}/training-backend/{backend}/huggingface-access', ({ params }) => {
+                if (params.policy === 'pi05' && params.backend === 'modal') pi05AccessChecks++;
                 return HttpResponse.json({
                     requirements:
                         params.policy === 'pi05'
                             ? [
                                   {
                                       repository: 'google/paligemma-3b-pt-224',
-                                      status,
+                                      status: params.backend === 'modal' ? status : 'missing_token',
                                       required: true,
                                       access_url: 'https://huggingface.co/google/paligemma-3b-pt-224',
                                   },
@@ -632,12 +633,12 @@ describe('TrainModelDialog', () => {
         await user.click(await screen.findByRole('button', { name: /this machine \(local\)/i }));
         await user.click(await screen.findByRole('option', { name: modalTrainer.name }));
         await user.click(await screen.findByLabelText('Select Pi0.5 policy'));
-        expect(await screen.findByText(/uses the deployed function's HF_TOKEN secret/i)).toBeInTheDocument();
         if (status === 'denied') {
             expect(await screen.findByText(/does not have access to this policy/i)).toBeInTheDocument();
             expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled();
             return;
         }
+        expect(await screen.findByText(/uses the deployed function's HF_TOKEN secret/i)).toBeInTheDocument();
         await waitFor(() => expect(screen.getByRole('button', { name: 'Next' })).toBeEnabled());
         await user.click(screen.getByRole('button', { name: 'Next' }));
         expect(screen.queryByText(/uses the deployed function's HF_TOKEN secret/i)).not.toBeInTheDocument();
@@ -1407,6 +1408,10 @@ describe('TrainModelDialog', () => {
         ['modal', 'xpu', 'H100'],
         ['modal', 'cpu', 'A100-80GB'],
         ['modal', 'cpu', 'A10G'],
+        ['modal', 'cpu', 'L4'],
+        ['modal', 'cpu', 'A100-40GB'],
+        ['modal', 'cpu', 'L40S'],
+        ['modal', 'cpu', 'H200'],
     ] as const)(
         'submits %s training from a %s host with %s GPU override and no physical device selection',
         async (mode, localDeviceType, gpu) => {
@@ -1455,6 +1460,11 @@ describe('TrainModelDialog', () => {
                     })
                 ),
                 http.get('/api/remote-trainers', () => HttpResponse.json([batchTrainer])),
+                http.get('/api/remote-trainers/providers/modal/schema', () =>
+                    gpu === null
+                        ? HttpResponse.error()
+                        : HttpResponse.json({ gpu_choices: [{ value: gpu, label: `${gpu} from Studio` }] })
+                ),
                 http.get('/api/remote-trainers/{remote_trainer_id}/health', () =>
                     HttpResponse.json({
                         ...healthyRemoteTrainer,
@@ -1477,14 +1487,16 @@ describe('TrainModelDialog', () => {
             expect(screen.queryByText(/Applies to this training job only/)).not.toBeInTheDocument();
             if (mode === 'modal') {
                 const gpuPicker = screen.getByRole('button', { name: /GPU$/ });
-                expect(gpuPicker).toHaveTextContent('A10G');
-                await user.click(gpuPicker);
-                expect(screen.queryByRole('option', { name: 'Deployment default' })).not.toBeInTheDocument();
+                expect(gpuPicker).toHaveTextContent('Deployment default');
                 if (gpu !== null) {
-                    const gpuLabel = gpu === 'A100-80GB' ? 'A100' : gpu;
-                    await user.click(await screen.findByRole('option', { name: new RegExp(gpuLabel) }));
+                    await waitFor(() => expect(gpuPicker).toBeEnabled());
+                    await user.click(gpuPicker);
+                    expect(
+                        screen.getByRole('option', { name: 'Deployment default', selected: true })
+                    ).toBeInTheDocument();
+                    await user.click(await screen.findByRole('option', { name: `${gpu} from Studio` }));
                 } else {
-                    await user.keyboard('{Escape}');
+                    expect(await screen.findByText(/could not load Modal GPU overrides/i)).toBeInTheDocument();
                 }
             } else {
                 expect(screen.queryByRole('button', { name: /GPU$/ })).not.toBeInTheDocument();
@@ -1509,9 +1521,13 @@ describe('TrainModelDialog', () => {
             expect(submitted).not.toHaveProperty('device');
             expect(submitted).not.toHaveProperty('instance_type');
             if (mode === 'modal') {
-                expect(submitted).toHaveProperty('modal_gpu', gpu ?? 'A10G');
+                if (gpu === null) {
+                    expect(submitted).not.toHaveProperty('backend_options');
+                } else {
+                    expect(submitted).toHaveProperty('backend_options', { type: 'modal', gpu });
+                }
             } else {
-                expect(submitted).not.toHaveProperty('modal_gpu');
+                expect(submitted).not.toHaveProperty('backend_options');
             }
         }
     );
@@ -1602,7 +1618,9 @@ describe('TrainModelDialog', () => {
         // Pi0.5 is gated behind a Hugging Face token by default, which blocks Next;
         // this test is about the LoRA controls, not the gate.
         server.use(
-            http.get('/api/policies/{policy}/huggingface-access', () => HttpResponse.json({ requirements: [] }))
+            http.get('/api/policies/{policy}/training-backend/{backend}/huggingface-access', () =>
+                HttpResponse.json({ requirements: [] })
+            )
         );
 
         renderDialog();

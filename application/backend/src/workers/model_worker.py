@@ -196,7 +196,12 @@ class ModelWorker(ProcessWorker[Inference]):
         rtc_chunk: tuple[int, int] | None = None,
         rtc_dtypes: Mapping[str, str] | None = None,
     ) -> None:
-        super().__init__(name=f"ModelWorker-{export_dir.parent.parent.name}")
+        identity = (
+            f"{export_dir.parents[3].name}-{export_dir.name}"
+            if export_dir.parent.name == "variants"
+            else export_dir.parent.parent.name
+        )
+        super().__init__(name=f"ModelWorker-{identity}")
         self.export_dir = export_dir
         self.backend = backend
         self.device = device

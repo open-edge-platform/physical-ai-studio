@@ -88,7 +88,7 @@ async def test_modal_stop_survives_shutdown_during_cancellation_outage(jobs, tmp
         should_stop=cancel_event.is_set,
         should_cancel_job=cancel_event.is_set,
         should_suspend=lambda: True,
-        remote_job_id=job.payload.remote_job_id,
+        remote_job_id=job.payload.remote_job_id.id,
     )
     call = MagicMock()
     call.cancel.side_effect = modal.exception.AuthError("credentials unavailable")
@@ -101,7 +101,7 @@ async def test_modal_stop_survives_shutdown_during_cancellation_outage(jobs, tmp
     restored = await JobService(service.session).get_job_by_id(job.id)
     assert restored.status == JobStatus.PENDING
     assert restored.payload.cancel_requested is True
-    assert restored.payload.remote_job_id == "fc-test"
+    assert restored.payload.model_dump(mode="json")["remote_job_id"] == {"type": "modal", "id": "fc-test"}
     reattached = replace(
         context,
         job=restored,

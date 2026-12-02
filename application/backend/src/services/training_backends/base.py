@@ -82,6 +82,7 @@ class TrainingContext:
     on_remote_job_id: Callable[[RemoteJobId], Awaitable[None]] | None = None
     should_suspend: Callable[[], bool] = field(default=lambda: False)
     should_cancel_job: Callable[[], bool] = field(default=lambda: False)
+    should_keep_checkpoints: Callable[[], bool] = field(default=lambda: False)
     on_authentication_issue: Callable[[AwsAuthenticationIssue | None], Awaitable[None]] | None = None
 
 

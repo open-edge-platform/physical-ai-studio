@@ -34,7 +34,7 @@ describe('RunModelFormat', () => {
         );
         render(
             <>
-                <RunModelFormat model={getMockedModel()} backend={backend} />
+                <RunModelFormat model={getMockedModel()} backend={backend} formatId='original' />
                 <Location />
             </>,
             { path: '*' }
@@ -43,7 +43,7 @@ describe('RunModelFormat', () => {
         await waitFor(() => expect(screen.getByRole('button', { name: 'Run' })).toBeEnabled());
         await userEvent.setup().click(screen.getByRole('button', { name: 'Run' }));
         expect(screen.getByLabelText('Current location')).toHaveTextContent(
-            `/projects/project-1/models/model-1/inference/${backend}?device=${encodeURIComponent(device)}`
+            `/projects/project-1/models/model-1/inference/${backend}?device=${encodeURIComponent(device)}&variant=original`
         );
     });
 
@@ -58,7 +58,7 @@ describe('RunModelFormat', () => {
         );
         render(
             <>
-                <RunModelFormat model={getMockedModel()} backend='openvino' />
+                <RunModelFormat model={getMockedModel()} backend='openvino' formatId='original' />
                 <Location />
             </>,
             { path: '*' }
@@ -66,7 +66,7 @@ describe('RunModelFormat', () => {
         await waitFor(() => expect(screen.getByRole('button', { name: 'Run' })).toBeEnabled());
         await userEvent.setup().click(screen.getByRole('button', { name: 'Run' }));
         expect(screen.getByLabelText('Current location')).toHaveTextContent(
-            '/projects/project-1/models/model-1/inference/openvino?device=CPU'
+            '/projects/project-1/models/model-1/inference/openvino?device=CPU&variant=original'
         );
     });
 
@@ -78,7 +78,7 @@ describe('RunModelFormat', () => {
                 return HttpResponse.json([]);
             })
         );
-        render(<RunModelFormat model={getMockedModel()} backend={backend} />);
+        render(<RunModelFormat model={getMockedModel()} backend={backend} formatId='original' />);
         expect(screen.getByRole('button', { name: 'Run' })).toBeDisabled();
         await userEvent.setup().click(screen.getByRole('button', { name: 'Why Run is unavailable' }));
         expect(await screen.findByText('This export cannot run in Studio.')).toBeInTheDocument();
@@ -93,7 +93,7 @@ describe('RunModelFormat', () => {
                 HttpResponse.json([getMockedInferenceDeviceInfo({ backend: 'torch' })])
             )
         );
-        render(<RunModelFormat model={getMockedModel()} backend='openvino' />);
+        render(<RunModelFormat model={getMockedModel()} backend='openvino' formatId='original' />);
         const run = screen.getByRole('button', { name: 'Run' });
         await userEvent.setup().click(await screen.findByRole('button', { name: 'Why Run is unavailable' }));
         expect(await screen.findByText('No compatible inference device is available.')).toBeInTheDocument();
@@ -104,7 +104,7 @@ describe('RunModelFormat', () => {
 
     it('allows retrying a failed device query', async () => {
         server.use(http.get('/api/system/devices/inference', () => HttpResponse.error()));
-        render(<RunModelFormat model={getMockedModel()} backend='torch' />);
+        render(<RunModelFormat model={getMockedModel()} backend='torch' formatId='original' />);
         const retry = await screen.findByRole('button', { name: 'Retry devices' });
         expect(screen.getByRole('button', { name: 'Run' })).toBeDisabled();
         server.use(

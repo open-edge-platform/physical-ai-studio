@@ -243,6 +243,9 @@ class Pi05Preprocessor(torch.nn.Module):
         if ACTION in batch and batch[ACTION] is not None:
             batch[ACTION] = _pad_vector(batch[ACTION], self.max_action_dim)
 
+        # The model only sees state through the tokenized prompt.
+        batch.pop(STATE, None)
+
         return batch
 
     def _preprocess_images(self, batch: dict[str, Any]) -> tuple[list[torch.Tensor], list[torch.Tensor]]:

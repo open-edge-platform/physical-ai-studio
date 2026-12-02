@@ -24,11 +24,22 @@ def test_importing_policy_api_does_not_import_policy_classes() -> None:
     assert result.returncode == 0, result.stderr
 
 
+def test_modal_huggingface_access_defers_to_deployment_secret(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("SETTINGS_FILE", str(tmp_path / "settings.json"))
+
+    with TestClient(app) as client:
+        response = client.get("/api/policies/pi05/training-backend/modal/huggingface-access")
+
+    assert response.status_code == 200
+    assert len(response.json()["requirements"]) == 2
+    assert {requirement["status"] for requirement in response.json()["requirements"]} == {"unverified"}
+
+
 def test_huggingface_access_reports_missing_token(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setenv("SETTINGS_FILE", str(tmp_path / "settings.json"))
 
     with TestClient(app) as client:
-        response = client.get("/api/policies/pi05/huggingface-access")
+        response = client.get("/api/policies/pi05/training-backend/local/huggingface-access")
 
     assert response.json() == {
         "requirements": [
@@ -61,7 +72,7 @@ def test_huggingface_access_reports_gated_access_denied(monkeypatch, tmp_path: P
     monkeypatch.setattr("api.policies.GatedRepoError", AccessDenied)
     monkeypatch.setattr("api.policies.HfApi.auth_check", deny_access)
     with TestClient(app) as client:
-        response = client.get("/api/policies/pi05/huggingface-access")
+        response = client.get("/api/policies/pi05/training-backend/modal/huggingface-access")
 
     assert [requirement["status"] for requirement in response.json()["requirements"]] == ["denied", "denied"]
 
@@ -71,7 +82,7 @@ def test_huggingface_access_lists_xr0_requirements(monkeypatch, tmp_path: Path) 
     monkeypatch.setenv("SETTINGS_FILE", str(tmp_path / "settings.json"))
 
     with TestClient(app) as client:
-        response = client.get("/api/policies/xr0/huggingface-access")
+        response = client.get("/api/policies/xr0/training-backend/local/huggingface-access")
 
     assert response.status_code == 200
     assert [requirement["repository"] for requirement in response.json()["requirements"]] == [
@@ -84,7 +95,7 @@ def test_huggingface_access_unknown_policy_is_404(monkeypatch, tmp_path: Path) -
     monkeypatch.setenv("SETTINGS_FILE", str(tmp_path / "settings.json"))
 
     with TestClient(app) as client:
-        response = client.get("/api/policies/unknown/huggingface-access")
+        response = client.get("/api/policies/unknown/training-backend/local/huggingface-access")
 
     assert response.status_code == 404
 
@@ -171,7 +182,7 @@ def test_policy_names_come_from_library(monkeypatch, tmp_path: Path) -> None:
 
     with patch("physicalai.policies.list_physicalai_policies", return_value=["act"]), TestClient(app) as client:
         backends = client.get("/api/policies/backends")
-        unknown = client.get("/api/policies/pi05/huggingface-access")
+        unknown = client.get("/api/policies/pi05/training-backend/local/huggingface-access")
 
     assert set(backends.json()) == {"act"}
     assert unknown.status_code == 404

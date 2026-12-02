@@ -11,7 +11,7 @@ from typing import Any
 from uuid import UUID  # noqa: TC003
 
 from loguru import logger
-from pydantic import BaseModel, Field, SecretStr, field_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, StrictBool, computed_field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from training import TrainingJobSpec
@@ -106,6 +106,12 @@ class HealthInfo(BaseSettings):
         ),
     )
 
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def supports_keep_checkpoints(self) -> bool:
+        """Whether the cancel endpoint understands a keep-checkpoints request."""
+        return True
+
     @field_validator("protocol_version", mode="before")
     @classmethod
     def _coerce_protocol_version(cls, value: object) -> object:
@@ -178,6 +184,14 @@ class JobState(BaseModel):
     progress: int = Field(default=0, ge=0, le=100)
     message: str | None = None
     extra_info: dict[str, Any] | None = None
+
+
+class CancelRequest(BaseModel):
+    """Choose whether to publish checkpoints when stopping a job."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    keep_checkpoints: StrictBool
 
 
 class CancelResponse(BaseModel):

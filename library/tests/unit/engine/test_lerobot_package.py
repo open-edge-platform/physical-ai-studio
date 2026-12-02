@@ -86,13 +86,14 @@ class _NativePolicy:
         self.reset_count += 1
 
 
+@pytest.mark.parametrize("legacy_callback", [False, True])
 def test_engine_packages_native_checkpoint_for_runtime_and_reset(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, legacy_callback: bool
 ) -> None:
     from lerobot.configs.policies import PreTrainedConfig
     from lerobot.policies import factory
     from lerobot.utils import import_utils
-    from physicalai.inference.manifest import Manifest
+    from physicalai.inference.manifest import ComponentSpec, Manifest
     from physicalai.inference.model import InferenceModel
 
     native_model_dir = tmp_path / "checkpoints" / "last" / "pretrained_model"
@@ -112,10 +113,12 @@ def test_engine_packages_native_checkpoint_for_runtime_and_reset(
     manifest = Manifest.load(output_dir)
     assert manifest.policy.name == "act"
     assert manifest.model.artifacts == {"lerobot": "act.lerobot"}
-    assert (
-        manifest.model.callbacks[0].class_path
-        == "physicalai_lerobot_policy_plugin.runtime.LeRobotResetCallback"
-    )
+    assert not manifest.model.callbacks
+    if legacy_callback:
+        manifest.model.callbacks.append(
+            ComponentSpec(class_path="physicalai_lerobot_policy_plugin.runtime.LeRobotResetCallback", init_args={})
+        )
+        manifest.save(output_dir / "manifest.json")
 
     native_config = SimpleNamespace(device="cpu", type="act")
     policy = _NativePolicy(native_config)
