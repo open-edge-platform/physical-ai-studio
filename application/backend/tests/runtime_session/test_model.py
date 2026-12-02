@@ -5,9 +5,11 @@ import itertools
 import json
 import os
 import signal
+import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -31,6 +33,9 @@ from workers.dataset_worker import RecordingStatus
 from workers.model_worker import RTC_INPUTS
 
 from .fixtures import make_environment, next_status, subscribe_statuses
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 SPEC = FeatureSpec(("shoulder_pan.pos", "gripper.pos"), {"cam 0": ImageSpec(120, 160, 3)})
 
@@ -276,35 +281,121 @@ async def test_rtc_sends_the_guided_tail_and_settings_across_to_the_model(
         assert 0 <= rtc["inference_delay"] <= rtc["execution_horizon"]
 
 
-async def _delays_sent(session: RuntimeSession, tmp_path: Path, latency_s: float) -> list[int]:
-    """The ``inference_delay`` of each guided inference, when every inference takes ``latency_s``, at 20 Hz."""
-    model = _model(tmp_path, rtc_chunk=CHUNK)
-    export = Path(model.path) / "exports" / "torch"
-    (export / "record").touch()
-    if latency_s:
-        (export / "slow").write_text(str(latency_s))
-    await session.load_model(model, "torch", "cpu")
-    # A horizon of 5, which a delay of a few ticks stays below, so the delay is not clamped to it.
-    execution = ExecutionConfig(mode="rtc", execution_horizon=5)
-    await session.set_control(ModelControlConfig(task="pick", hz=20, execution=execution, grace_s=0))
-    await _until(lambda: len(_received(export)) >= 4, within=20)
-    await session.set_control(None)
-    await session.unload_model()
-    rows = _received(export)[1:]  # after the warmup, which sends no delay
-    assert all(row["rtc"]["execution_horizon"] == 5 for row in rows)
-    return [row["rtc"]["inference_delay"] for row in rows]
+class RtcClock:
+    """Stands in for the ``time`` module of ``physicalai.runtime``'s RTC execution: ``perf_counter`` moves only when a
+    fake model says it took time, so the delay RTC measures is the latency the model claims, however loaded the host.
+    Everything else is the real ``time``."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def perf_counter(self) -> float:
+        return self.now
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(time, name)
 
 
-async def test_rtc_sends_the_delay_it_measures(new_session, fake_cameras, fake_model_worker, tmp_path) -> None:
-    """RTC times each request from its observation to its chunk, and the delay it sends follows that time."""
-    session: RuntimeSession = await new_session()
-    await session.load_environment(make_environment())
-    fast = await _delays_sent(session, tmp_path, 0.0)
-    slow = await _delays_sent(session, tmp_path, 0.1)
-    # 0.1 s at 20 Hz is more than 2 ticks, so at least 3; a quick model is a tick or two. Each allows 0.1 s of
-    # overhead (the worker's IPC), and both stay below the horizon.
-    assert all(1 <= delay <= 2 for delay in fast), fast
-    assert all(3 <= delay <= 4 for delay in slow), slow
+@contextmanager
+def rtc_clock() -> Iterator[RtcClock]:
+    clock = RtcClock()
+    with patch("physicalai.runtime.execution.rtc.time", clock):
+        yield clock
+
+
+class HandRtcModel:
+    """An in-process RTC export of ``CHUNK``-action chunks for a control ticked by hand.
+
+    Each inference takes ``latency_s`` on ``clock``; inference ``gate`` waits at a gate until ``release`` is set.
+    Chunk ``n`` holds ``n + i`` at row ``i``, so a test can tell which rows of which chunk it is shown.
+    """
+
+    inputs = ModelInputs(state_size=2, images={}, rtc_chunk=(CHUNK, 2))
+    # An RTC export whose adapter names no inputs, as ProcessModel shows it to the runtime.
+    input_features = [InputFeature(name) for name in ("state", *RTC_INPUTS)]
+    adapter = GraphInputs()
+    backend = "fake"
+    last_error = None
+
+    def __init__(self, clock: RtcClock, latency_s: float = 0.0, gate: int | None = None) -> None:
+        self.clock = clock
+        self.latency_s = latency_s
+        self.gate = gate
+        self.calls = 0
+        self.delays: list[int] = []
+        """The ``inference_delay`` RTC sent with each refill (not the warmup)."""
+        self.entered = threading.Event()
+        self.release = threading.Event()
+
+    @staticmethod
+    def chunk(n: int) -> np.ndarray:
+        return np.full((CHUNK, 2), float(n), dtype=np.float32) + np.arange(CHUNK, dtype=np.float32)[:, None]
+
+    def __call__(self, inputs: dict) -> dict:
+        self.calls += 1
+        if self.calls == self.gate:
+            self.entered.set()
+            self.release.wait(10)
+        self.clock.now += self.latency_s
+        if self.calls > 1:
+            self.delays.append(int(inputs["inference_delay"]))
+        return {"action": self.chunk(self.calls)}
+
+    def predict_action_chunk(self, observation: dict) -> np.ndarray:
+        return self(observation)["action"]
+
+    def reset(self) -> None:
+        pass
+
+
+async def tick_rtc(control: ModelControl) -> bool:
+    """Play one action of a warmed-up RTC control; if that tick asked for a refill, wait until it is merged.
+
+    Whether it asks is known before the tick: the queue is below RTC's threshold, which only a merge changes.
+
+    Returns:
+        Whether the tick asked for a refill.
+    """
+    execution, queue = control.source._execution, control._queue
+    asks = queue.remaining < execution.queue_threshold
+    merged = execution.inference_count
+    control.on_tick()
+    if asks:
+        async with asyncio.timeout(5):
+            while execution.inference_count == merged:  # noqa: ASYNC110
+                await asyncio.sleep(0.005)
+    return asks
+
+
+async def _delays_sent(latency_s: float) -> list[int]:
+    """The ``inference_delay`` RTC sends with the first three refills when each inference takes ``latency_s``."""
+    store = Store.create(FeatureSpec(("shoulder_pan.pos", "gripper.pos")), uuid4().hex)
+    try:
+        store.write(STATE, [0.0, 10.0], timestamp=time.monotonic())
+        with rtc_clock() as clock:
+            model = HandRtcModel(clock, latency_s)
+            # A horizon of 4 at 20 Hz: a delay of 1 or 3 ticks stays below it, so neither is clamped to it.
+            execution = ExecutionConfig(mode="rtc", execution_horizon=4)
+            control = ModelControl(store, model, ModelControlConfig(hz=20, grace_s=0, execution=execution))  # type: ignore[arg-type]
+            control.on_start()
+            try:
+                control.on_tick()  # the warmup
+                for _ in range(100):
+                    if len(model.delays) >= 3:
+                        break
+                    await tick_rtc(control)
+            finally:
+                control.on_stop()
+    finally:
+        store.unlink()
+    return model.delays[:3]
+
+
+async def test_rtc_sends_the_delay_it_measures() -> None:
+    """RTC times each request from its observation to its chunk, and the delay it sends follows that time: 0.01 s at
+    20 Hz is part of one tick, 0.12 s is part of a third. The clock is RTC's own, so host load does not enter."""
+    assert await _delays_sent(0.01) == [1, 1, 1]
+    assert await _delays_sent(0.12) == [3, 3, 3]
 
 
 async def _stop_mid_inference(session: RuntimeSession, tmp_path: Path, gated: int) -> tuple[Path, Any, float]:
