@@ -92,9 +92,9 @@ xpu = [
 
 # Simulation is off unless a simulation plugin is installed: without one Studio offers no
 # simulated robot types, so nothing about simulation shows.
-mujoco = ["physicalai-mujoco-plugin~=0.6.0"]
+mujoco = ["physicalai-mujoco-plugin~=0.6.1"]
 
-sim-e2e = ["physicalai-mujoco-plugin==0.6.0", "defusedxml>=0.7.1"]
+sim-e2e = ["physicalai-mujoco-plugin~=0.6.1", "defusedxml>=0.7.1"]
 
 tests = [
     "defusedxml>=0.7.1",
