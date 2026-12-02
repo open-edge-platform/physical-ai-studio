@@ -275,15 +275,15 @@ while native Ubuntu uses the signed Resolute PPA.
 Sharing these helpers does **not** run the native installer inside the image:
 
 - Docker still builds Studio from the checked-out source and frozen lockfile,
-  not from the native installer's pinned PyPI release.
+  not from the native installer's latest stable PyPI release.
 - The existing LGPL FFmpeg/oneVPL builder and compiled PyAV wheel remain in use;
   the image does not install the distribution's GPL FFmpeg package.
-- Hardware detection, device-group setup, NPU firmware, managed Python/uv
+- Hardware detection, device-group setup, GPU firmware, managed Python/uv
   installation, and hardware execution checks remain outside image builds.
   Host kernel drivers, device permissions, and device passthrough must be set up
   on the machine that runs the container.
-- This refactor does not add NPU support to the image. The native installer's
-  pinned NPU userspace/firmware bundle targets Ubuntu 26.04, not the Debian base.
+- NPU driver installation is currently outside the scope of both the native
+  installer and the image; existing host NPU drivers are left untouched.
 
 To test the shared helpers without root, downloads, or accelerator hardware:
 

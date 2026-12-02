@@ -25,7 +25,7 @@ Collect demonstrations, train policies, and run inference through a visual inter
 [Install locally on Ubuntu 26.04](./application/docs/01-installation.md#native-ubuntu-2604-installer) · [Start Studio with Docker](./application/docs/01-installation.md#install-with-docker-recommended) · [Native development setup](./application/docs/01-installation.md#alternatively-install-natively)
 
 The [native Ubuntu installer](./application/docs/01-installation.md#native-ubuntu-2604-installer)
-sets up Intel video, XPU, and detected NPU drivers, installs `uv`, and installs
+sets up Intel video and XPU drivers, installs `uv`, and installs
 Studio from PyPI with the web UI included. No Docker or npm is required.
 
 <details>

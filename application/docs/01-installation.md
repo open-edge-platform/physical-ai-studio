@@ -26,20 +26,21 @@ For a versioned installer, replace `main` in the URL with the corresponding Git 
 
 The installer:
 
-- Installs or reuses `uv`, uses managed Python 3.13, and installs the Studio 0.3.0
-  PyPI wheel. No Docker, source checkout, Node.js, or npm is needed.
-- Enables Ubuntu's `universe` and `multiverse` repositories. On Intel accelerator
-  hosts, adds the Kobuk Intel graphics PPA using a fingerprint-checked, scoped
-  signing key. It uses Ubuntu 26.04 packages, not packages from older releases.
+- Installs the current `uv` if missing, uses managed Python 3.13, and installs
+  the latest compatible stable Studio PyPI wheel. No Docker, source checkout,
+  Node.js, or npm is needed. Python 3.13 is a compatibility requirement, not an
+  exact patch pin.
+- Enables Ubuntu's `universe` and `multiverse` repositories. On Intel GPU hosts,
+  adds the signed Kobuk Intel graphics PPA using Ubuntu's repository tools.
+  It uses Ubuntu 26.04 packages, not packages from older releases.
 - Installs Intel GPU compute and media runtimes when an Intel GPU is detected.
   Selects XPU PyTorch/TorchVision wheels explicitly; TorchCodec uses CPU decoding
   wheels, so video decoding does not pull in CUDA dependencies.
-- Installs the checksum-verified Intel NPU 1.38.0 firmware/compiler/runtime bundle
-  when the installed kernel recognizes an Intel NPU. No NPU is required to use Studio.
 - Builds PyAV against Ubuntu's FFmpeg for QSV encoding, and configures `video`,
   `render`, `dialout`, and `plugdev` group membership for cameras and robots.
-- Checks the CLI, bundled UI, PyAV encoder, XPU computation, OpenVINO device
-  discovery, and QSV encoding. It does not start Studio or install a boot service.
+- Checks the CLI, bundled UI, compiled PyAV QSV encoder, XPU computation, and
+  OpenVINO GPU discovery. These are basic readiness checks, not a full video
+  encoding test. The installer does not start Studio or install a boot service.
 
 The application environment and dependency lockfile live in
 `~/.local/share/physicalai-studio` (or `$XDG_DATA_HOME/physicalai-studio`).
@@ -57,10 +58,11 @@ Open <http://localhost:7860>. Studio has no authentication; keep it bound to
 loopback unless you have configured appropriate network protection.
 
 Run `bash install-studio.sh --help` for options, including `--yes`,
-`--backend cpu`, `--skip-npu`, `--version VERSION`, and `--install-dir PATH`.
+`--backend cpu`, and `--install-dir PATH`.
 Use the same custom install directory when running `--check`. Stop Studio before
-rerunning the installer. Reruns preserve the dependency lockfile when requirements
-are unchanged and never delete Studio's stored data or overwrite unrelated launchers.
+rerunning the installer. Reruns update Studio to the latest compatible stable
+release, reusing the environment and compatible locked dependencies. They never
+delete Studio's stored data or overwrite unrelated launchers.
 
 Exit code `0` means checks passed, `1` indicates an installation/software error,
 and `2` means software is installed but hardware verification failed. After driver
@@ -69,7 +71,8 @@ reported device, permission, or runtime error. The installer does not replace
 the kernel, disable Secure Boot, or reboot automatically.
 
 This installer targets Intel hardware, standard USB cameras, and serial robots.
-It does not install NVIDIA drivers or RealSense-specific udev rules. RealSense
+NPU driver installation is deferred for now. The script does not install or
+remove NPU drivers, NVIDIA drivers, or RealSense-specific udev rules. RealSense
 devices can require additional model-specific setup from the camera vendor.
 
 ## Install with Docker (recommended)

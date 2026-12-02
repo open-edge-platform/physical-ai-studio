@@ -57,7 +57,7 @@ class InstallerTests(unittest.TestCase):
         self.assertIn("--check", result.stdout)
 
     def test_invalid_arguments_fail_before_host_changes(self) -> None:
-        for args in ["--version", "--backend cuda", "--version '1.0;bad'", "--install-dir relative", "--unknown"]:
+        for args in ["--version", "--backend cuda", "--backend", "--skip-npu", "--install-dir relative", "--unknown"]:
             with self.subTest(args=args):
                 self.run_bash(f"parse_args {args}", success=False)
 
@@ -72,7 +72,8 @@ class InstallerTests(unittest.TestCase):
                 self.run_bash(f"BACKEND={backend}; write_project {shlex.quote(str(project))}")
                 config = tomllib.loads(project.read_text())
                 deps = config["project"]["dependencies"]
-                self.assertIn(f"physicalai-studio[{backend}]==0.3.0", deps)
+                self.assertIn(f"physicalai-studio[{backend}]", deps)
+                self.assertFalse(any("==" in dependency for dependency in deps))
                 # Sources apply only to direct dependencies, not transitives.
                 for dep in ["torch", "torchvision", "torchcodec"]:
                     self.assertIn(dep, deps)
@@ -80,6 +81,7 @@ class InstallerTests(unittest.TestCase):
                 self.assertEqual(uv["sources"]["torch"]["index"], "pytorch")
                 self.assertEqual(uv["sources"]["torchcodec"]["index"], "pytorch-cpu")
                 self.assertEqual(uv["no-binary-package"], ["av"])
+                self.assertEqual(uv["prerelease"], "disallow")
                 indexes = {index["name"]: index for index in uv["index"]}
                 self.assertTrue(indexes["pytorch"]["explicit"])
                 self.assertEqual(indexes["pytorch"]["url"], f"https://download.pytorch.org/whl/{backend}")
@@ -88,20 +90,14 @@ class InstallerTests(unittest.TestCase):
                     self.assertEqual(uv["sources"]["triton-xpu"]["index"], "pytorch")
 
     def test_no_intel_hardware_uses_cpu(self) -> None:
-        self.run_bash(f"detect_hardware {shlex.quote(str(self.root))}; [[ $BACKEND == cpu && $HAS_NPU == false ]]")
+        self.run_bash(f"detect_hardware {shlex.quote(str(self.root))}; [[ $BACKEND == cpu && $HAS_GPU == false ]]")
 
-    def test_detects_gpu_and_unbound_npu_from_kernel_alias(self) -> None:
-        for name, pci_class in [("gpu", "0x030000"), ("npu", "0x118000")]:
-            device = self.root / name
-            device.mkdir()
-            (device / "vendor").write_text("0x8086\n")
-            (device / "class").write_text(pci_class + "\n")
-            (device / "modalias").write_text(name + "\n")
-        self.run_bash(
-            "modprobe() { if [[ $2 == npu ]]; then echo intel_vpu; else echo xe; fi; }; "
-            f"detect_hardware {shlex.quote(str(self.root))}; "
-            "[[ $BACKEND == xpu && $HAS_GPU == true && $HAS_NPU == true ]]"
-        )
+    def test_detects_intel_gpu(self) -> None:
+        device = self.root / "gpu"
+        device.mkdir()
+        (device / "vendor").write_text("0x8086\n")
+        (device / "class").write_text("0x030000\n")
+        self.run_bash(f"detect_hardware {shlex.quote(str(self.root))}; [[ $BACKEND == xpu && $HAS_GPU == true ]]")
 
     def test_unmanaged_directory_is_not_overwritten(self) -> None:
         result = self.run_bash(f"INSTALL_DIR={shlex.quote(str(self.root))}; check_install_target", success=False)
@@ -133,18 +129,8 @@ class InstallerTests(unittest.TestCase):
         self.assertIn("VERIFIED", result.stdout)
         self.assertFalse((self.root / ".local").exists())
 
-    def test_corrupt_npu_archive_is_rejected_before_extraction(self) -> None:
-        result = self.run_bash(
-            f"WORK_DIR={shlex.quote(str(self.root))}; HAS_NPU=true; "
-            'download() { printf corrupt > "$2"; }; '
-            "tar() { echo UNEXPECTED_EXTRACTION >&2; exit 98; }; install_npu",
-            success=False,
-        )
-        self.assertIn("FAILED", result.stdout)
-        self.assertNotIn("UNEXPECTED_EXTRACTION", result.stderr)
-
-    def test_npu_can_be_skipped(self) -> None:
-        self.run_bash("HAS_NPU=true; SKIP_NPU=true; download() { exit 99; }; install_npu")
+    def test_npu_installation_is_not_available(self) -> None:
+        self.run_bash("! declare -F install_npu; [[ ! -v HAS_NPU ]]")
 
     def test_verification_does_not_hide_software_failure(self) -> None:
         # verify_installation is deliberately called in an OR list, as in main.
@@ -200,6 +186,28 @@ install_studio
 """
         )
         self.assertEqual((self.root / "args").read_text(), "<serve>\n<--host>\n<127.0.0.1>\n")
+
+    def test_rerun_requests_latest_stable_studio(self) -> None:
+        self.run_bash('BACKEND=cpu; UV=fake_uv; fake_uv() { printf "%s\\n" "$@" > "$HOME/uv-args"; }; install_studio')
+        args = (self.root / "uv-args").read_text().splitlines()
+        self.assertIn("--managed-python", args)
+        self.assertEqual(args[-2:], ["--upgrade-package", "physicalai-studio"])
+
+    def test_uv_download_uses_current_official_installer(self) -> None:
+        self.run_bash(
+            """
+WORK_DIR="$HOME"
+command() { return 1; }
+download() { printf '%s' "$1" > "$HOME/uv-url"; }
+sh() {
+    mkdir -p "$BIN_DIR"
+    printf '#!/bin/sh\nexit 0\n' > "$BIN_DIR/uv"
+    chmod +x "$BIN_DIR/uv"
+}
+install_uv
+"""
+        )
+        self.assertEqual((self.root / "uv-url").read_text(), "https://astral.sh/uv/install.sh")
 
     def test_sourcing_does_not_run_native_installation(self) -> None:
         result = self.run_bash(":")
