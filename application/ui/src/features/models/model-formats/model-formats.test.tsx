@@ -19,6 +19,7 @@ describe('ModelFormats', () => {
     beforeEach(() => {
         server.use(
             http.get('/api/models/{model_id}', () => HttpResponse.json(getMockedModelDetail())),
+            http.get('/api/system/devices/inference', () => HttpResponse.json([])),
             http.get('/api/jobs', () => HttpResponse.json([]))
         );
     });
@@ -245,7 +246,7 @@ describe('ModelFormats', () => {
             );
             queryClient.setQueryData(JOBS_QUERY_KEY, [getMockedModelExportJob({ status: 'completed', progress: 100 })]);
         });
-        expect(await screen.findByRole('button', { name: 'Download PyTorch export' })).toBeInTheDocument();
+        expect(await screen.findByRole('button', { name: 'Actions for PyTorch' })).toBeInTheDocument();
         expect(within(card).queryByRole('progressbar')).not.toBeInTheDocument();
         expect(card).toHaveAttribute('aria-busy', 'false');
         expect(within(card).getByText('Size')).toBeInTheDocument();
@@ -305,7 +306,7 @@ describe('ModelFormats', () => {
         );
         render(<ModelFormats model={model} />);
         const card = await screen.findByRole('region', { name: 'PyTorch model format' });
-        expect(within(card).getByRole('button', { name: 'Download PyTorch export' })).toBeEnabled();
+        expect(within(card).getByRole('button', { name: 'Actions for PyTorch' })).toBeEnabled();
         expect(within(card).queryByRole('button', { name: 'Retry export' })).not.toBeInTheDocument();
         expect(card).toHaveAttribute('aria-busy', 'false');
     });
@@ -342,9 +343,8 @@ describe('ModelFormats', () => {
         const card = await screen.findByRole('region', { name: `${label} model format` });
         expect(within(card).getByRole('status')).toHaveTextContent('Export failed');
         expect(within(card).getByText('Size')).toBeInTheDocument();
-        expect(within(card).queryByRole('button', { name: /Download/ })).not.toBeInTheDocument();
-        expect(within(card).queryByRole('button', { name: /runtime export/ })).not.toBeInTheDocument();
-        expect(screen.getByRole('button', { name: 'Download ONNX export' })).toBeEnabled();
+        expect(within(card).queryByRole('button', { name: /Actions for/ })).not.toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Actions for ONNX' })).toBeEnabled();
         await waitFor(() => expect(within(card).getByRole('button', { name: 'Retry export' })).toBeEnabled());
         await userEvent.setup().click(within(card).getByRole('button', { name: 'Retry export' }));
         expect(await within(card).findByText('Export queued')).toBeInTheDocument();
@@ -365,7 +365,7 @@ describe('ModelFormats', () => {
         );
         render(<ModelFormats model={model} />);
         const card = await screen.findByRole('region', { name: 'ONNX model format' });
-        expect(within(card).getByRole('button', { name: 'Download ONNX export' })).toBeEnabled();
+        expect(within(card).getByRole('button', { name: 'Actions for ONNX' })).toBeEnabled();
         expect(within(card).queryByRole('status')).not.toBeInTheDocument();
         expect(card).toHaveAttribute('aria-busy', 'false');
         expect(await screen.findByRole('region', { name: 'PyTorch model format' })).toHaveAttribute(
