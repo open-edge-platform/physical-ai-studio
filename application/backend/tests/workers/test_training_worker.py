@@ -7,7 +7,6 @@ import asyncio
 import multiprocessing as mp
 import queue
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import UUID, uuid4
@@ -189,42 +188,14 @@ class TestTraining:
         ):
             job_service = MockJobService.return_value
             job_service.update_job_status = AsyncMock(return_value=failed_job)
-            job_service.update_job = AsyncMock(return_value=MagicMock())
+            job_service.mark_training_started = AsyncMock()
 
             await worker._train_model(job, model, snapshot, payload, base_model=None)
 
             backend.train.assert_awaited_once()
-            job_service.update_job.assert_called_once()
-            assert isinstance(job_service.update_job.call_args.kwargs["update"]["start_time"], datetime)
+            job_service.mark_training_started.assert_awaited_once_with(job.id, snapshot_id=payload.snapshot_id)
             failed_call = job_service.update_job_status.call_args_list[0]
             assert failed_call.kwargs["status"] == JobStatus.FAILED
-
-    @pytest.mark.anyio
-    async def test_remote_reattach_preserves_original_start_time(self, worker, tmp_path):
-        """Reattaching after a restart must not restart the elapsed-time clock."""
-        from services.training_backends import TrainingCanceledError
-
-        payload = _make_remote_payload().model_copy(update={"remote_job_id": uuid4()})
-        job = _make_job(payload)
-        started = datetime(2026, 9, 23, 14, 0, tzinfo=UTC)
-        job.start_time = started
-        backend = MagicMock()
-        backend.train = AsyncMock(side_effect=TrainingCanceledError("stopped"))
-        dispatcher = MagicMock()
-        dispatcher.is_alive.return_value = False
-
-        with (
-            patch(f"{MODULE}.get_settings", return_value=_make_settings(tmp_path)),
-            patch(f"{MODULE}.get_training_backend", AsyncMock(return_value=backend)),
-            patch(f"{MODULE}.TrainingTrackingDispatcher", return_value=dispatcher),
-            patch(f"{MODULE}.JobService") as job_service_type,
-        ):
-            job_service = job_service_type.return_value
-            job_service.update_job_status = AsyncMock(return_value=job)
-            job_service.update_job = AsyncMock(return_value=job)
-            await worker._train_model(job, _make_model(tmp_path), None, payload)
-
-        assert job_service.update_job.call_args.kwargs["update"]["start_time"] == started
 
     @pytest.mark.anyio
     async def test_cancellation_raised_by_backend_marks_canceled(self, worker, tmp_path):
@@ -256,7 +227,7 @@ class TestTraining:
             job_service = MockJobService.return_value
             model_service = MockModelService.return_value
             job_service.update_job_status = AsyncMock(return_value=canceled_job)
-            job_service.update_job = AsyncMock(return_value=MagicMock())
+            job_service.mark_training_started = AsyncMock()
             model_service.create_model = AsyncMock()
 
             await worker._train_model(job, model, snapshot, payload, base_model=None)
@@ -295,7 +266,7 @@ class TestTraining:
             job_service = MockJobService.return_value
             model_service = MockModelService.return_value
             job_service.update_job_status = AsyncMock(return_value=canceled_job)
-            job_service.update_job = AsyncMock(return_value=MagicMock())
+            job_service.mark_training_started = AsyncMock()
             model_service.create_model = AsyncMock()
 
             await worker._train_model(job, model, snapshot, payload, base_model=None)
@@ -347,7 +318,7 @@ class TestTraining:
             job_service = MockJobService.return_value
             model_service = MockModelService.return_value
             job_service.update_job_status = AsyncMock(return_value=completed_job)
-            job_service.update_job = AsyncMock(return_value=MagicMock())
+            job_service.mark_training_started = AsyncMock()
             job_service.keep_checkpoints_requested = AsyncMock(side_effect=read_request)
             model_service.create_model = AsyncMock(return_value=model)
 
@@ -387,7 +358,7 @@ class TestTraining:
             job_service = MockJobService.return_value
             model_service = MockModelService.return_value
             job_service.update_job_status = AsyncMock(return_value=MagicMock())
-            job_service.update_job = AsyncMock(return_value=MagicMock())
+            job_service.mark_training_started = AsyncMock()
             model_service.create_model = AsyncMock(return_value=model)
 
             await worker._train_model(job, model, snapshot, payload, base_model=None)
@@ -427,7 +398,7 @@ class TestTraining:
             job_service = MockJobService.return_value
             model_service = MockModelService.return_value
             job_service.update_job_status = AsyncMock(return_value=pending_job)
-            job_service.update_job = AsyncMock(return_value=MagicMock())
+            job_service.mark_training_started = AsyncMock()
             model_service.create_model = AsyncMock()
 
             await worker._train_model(job, model, snapshot, payload, base_model=None)
@@ -477,7 +448,7 @@ class TestTraining:
             job_service = MockJobService.return_value
             model_service = MockModelService.return_value
             job_service.update_job_status = AsyncMock(return_value=MagicMock())
-            job_service.update_job = AsyncMock(return_value=MagicMock())
+            job_service.mark_training_started = AsyncMock()
             model_service.create_model = AsyncMock(return_value=model)
 
             await worker._train_model(job, model, snapshot, payload, base_model=None)

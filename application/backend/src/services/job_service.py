@@ -234,8 +234,21 @@ class JobService:
         self.session.expire_all()
         return await self.get_job_by_id(job_id)
 
-    async def update_job(self, job: Job, update: dict) -> Job:
-        return await self.repo.update(job, update)
+    async def mark_training_started(self, job_id: UUID, *, snapshot_id: UUID | None) -> None:
+        """Record training startup without overwriting concurrent requests in the payload."""
+        values: dict = {
+            "status": JobStatus.RUNNING,
+            "message": "Training started",
+            "start_time": func.coalesce(JobDB.start_time, datetime.datetime.now(tz=datetime.UTC)),
+        }
+        if snapshot_id is not None:
+            values["payload"] = func.json_set(JobDB.payload, "$.snapshot_id", str(snapshot_id))
+        result = await self.session.execute(
+            update(JobDB).where(JobDB.id == str(job_id)).values(**values).returning(JobDB.id)
+        )
+        if result.scalar_one_or_none() is None:
+            raise ResourceNotFoundError(ResourceType.JOB, resource_id=job_id)
+        await self.session.commit()
 
     async def delete_job(self, job_id: UUID) -> None:
         job: Job | None = await self.repo.get_by_id(job_id)

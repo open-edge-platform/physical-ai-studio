@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import asyncio
-import datetime
 import shutil
 from pathlib import Path
 from threading import Event
@@ -160,14 +159,7 @@ class TrainingWorker(ProcessWorker[None]):
     ) -> None:
         settings = get_settings()
         async with get_async_db_session_ctx() as session:
-            await JobService(session, RemoteTrainerService(session)).update_job(
-                job=job,
-                update={
-                    "status": JobStatus.RUNNING,
-                    "message": "Training started",
-                    "start_time": job.start_time or datetime.datetime.now(tz=datetime.UTC),
-                },
-            )
+            await JobService(session).mark_training_started(job.id, snapshot_id=payload.snapshot_id)
         dispatcher = TrainingTrackingDispatcher(
             job_id=job.id,
             event_queue=self.queue,
