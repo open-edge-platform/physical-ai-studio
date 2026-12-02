@@ -5,6 +5,7 @@ import asyncio
 import os
 from pathlib import Path
 from types import SimpleNamespace
+from typing import get_args
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
@@ -19,6 +20,7 @@ from exceptions import InvalidResourceError, ResourceInUseError
 from schemas.remote_trainer import (
     ModalConnection,
     ModalDeploymentRequest,
+    ModalGpu,
     ModalProviderDeployment,
     RemoteTrainer,
     RemoteTrainerCreate,
@@ -26,6 +28,18 @@ from schemas.remote_trainer import (
 )
 from services.modal import deployment
 from services.remote_trainer_service import RemoteTrainerService
+
+
+def test_modal_training_schema_lists_every_valid_gpu_override() -> None:
+    app = FastAPI()
+    app.include_router(router)
+    with TestClient(app) as client:
+        response = client.get("/api/remote-trainers/providers/modal/schema")
+
+    assert response.status_code == 200
+    choices = response.json()["gpu_choices"]
+    assert tuple(choice["value"] for choice in choices) == get_args(ModalGpu)
+    assert all(choice["label"] for choice in choices)
 
 
 @pytest.fixture

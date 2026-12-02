@@ -15,6 +15,8 @@ from schemas.remote_trainer import (
     CloudProviderField,
     CloudProviderSchema,
     ModalDeploymentRequest,
+    ModalGpuChoice,
+    ModalTrainingSchema,
     ProviderDeployment,
     RemoteTrainer,
     RemoteTrainerCreate,
@@ -72,6 +74,22 @@ async def resolve_cloud_provider_configuration(
             status_code=400,
             content=get_credential_provider(configuration).to_operational_error(error).model_dump(),
         )
+
+
+@router.get("/providers/modal/schema")
+async def get_modal_training_schema() -> ModalTrainingSchema:
+    """List the supported per-job Modal GPU overrides without contacting Modal."""
+    return ModalTrainingSchema(
+        gpu_choices=[
+            ModalGpuChoice(value="A10G", label="A10G · 24 GB"),
+            ModalGpuChoice(value="L4", label="L4 · 24 GB"),
+            ModalGpuChoice(value="A100-40GB", label="A100 · 40 GB"),
+            ModalGpuChoice(value="L40S", label="L40S · 48 GB"),
+            ModalGpuChoice(value="A100-80GB", label="A100 · 80 GB"),
+            ModalGpuChoice(value="H100", label="H100 · 80 GB"),
+            ModalGpuChoice(value="H200", label="H200 · 141 GB"),
+        ]
+    )
 
 
 @router.post("/providers/deploy", status_code=status.HTTP_202_ACCEPTED)

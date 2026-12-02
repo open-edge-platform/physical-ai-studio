@@ -120,6 +120,7 @@ const mockProjectWithRemoteTrainer = (datasets = [testDataset, otherDataset]) =>
                 },
             })
         ),
+        http.get('/api/remote-trainers/providers/modal/schema', () => HttpResponse.json({ gpu_choices: [] })),
         http.get('/api/policies/{policy}/training-backend/{backend}/huggingface-access', ({ params }) => {
             const policy = params.policy;
             return HttpResponse.json({
@@ -1459,6 +1460,11 @@ describe('TrainModelDialog', () => {
                     })
                 ),
                 http.get('/api/remote-trainers', () => HttpResponse.json([batchTrainer])),
+                http.get('/api/remote-trainers/providers/modal/schema', () =>
+                    gpu === null
+                        ? HttpResponse.error()
+                        : HttpResponse.json({ gpu_choices: [{ value: gpu, label: `${gpu} from Studio` }] })
+                ),
                 http.get('/api/remote-trainers/{remote_trainer_id}/health', () =>
                     HttpResponse.json({
                         ...healthyRemoteTrainer,
@@ -1482,14 +1488,15 @@ describe('TrainModelDialog', () => {
             if (mode === 'modal') {
                 const gpuPicker = screen.getByRole('button', { name: /GPU$/ });
                 expect(gpuPicker).toHaveTextContent('Deployment default');
-                await user.click(gpuPicker);
-                expect(screen.getByRole('option', { name: 'Deployment default', selected: true })).toBeInTheDocument();
                 if (gpu !== null) {
-                    const gpuLabel = gpu.replace(/-(\d+)GB$/, ' · $1 GB');
-                    const optionName = gpuLabel === gpu ? new RegExp(`^${gpu} · `) : gpuLabel;
-                    await user.click(await screen.findByRole('option', { name: optionName }));
+                    await waitFor(() => expect(gpuPicker).toBeEnabled());
+                    await user.click(gpuPicker);
+                    expect(
+                        screen.getByRole('option', { name: 'Deployment default', selected: true })
+                    ).toBeInTheDocument();
+                    await user.click(await screen.findByRole('option', { name: `${gpu} from Studio` }));
                 } else {
-                    await user.keyboard('{Escape}');
+                    expect(await screen.findByText(/could not load Modal GPU overrides/i)).toBeInTheDocument();
                 }
             } else {
                 expect(screen.queryByRole('button', { name: /GPU$/ })).not.toBeInTheDocument();

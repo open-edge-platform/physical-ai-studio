@@ -1,5 +1,6 @@
 import { Flex, Item, Key, Picker, StatusLight, Text } from '@geti-ui/ui';
 
+import { $api } from '../../../api/client';
 import { SchemaAvailablePolicy, SchemaDeviceInfo, SchemaProjectInput } from '../../../api/openapi-spec';
 import { InlineAlert } from '../../robots/setup-wizard/shared/inline-alert';
 import { formatBytes } from './policies';
@@ -8,6 +9,37 @@ import { PolicySelection } from './policy-selection';
 import { TrainingTargetOption } from './train-model-dialog';
 
 export const DEFAULT_MODAL_GPU = 'deployment-default';
+
+const ModalGpuPicker = ({
+    selectedKey,
+    onSelectionChange,
+}: {
+    selectedKey?: Key | null;
+    onSelectionChange?: (key: Key | null) => void;
+}) => {
+    const { data, isLoading, isError } = $api.useQuery('get', '/api/remote-trainers/providers/modal/schema');
+    const choices = [{ value: DEFAULT_MODAL_GPU, label: 'Deployment default' }, ...(data?.gpu_choices ?? [])];
+
+    return (
+        <>
+            <Picker
+                label='GPU'
+                selectedKey={selectedKey}
+                onSelectionChange={onSelectionChange}
+                width='100%'
+                items={choices}
+                isDisabled={isLoading}
+            >
+                {(choice) => <Item key={choice.value}>{choice.label}</Item>}
+            </Picker>
+            {isError && !data && (
+                <InlineAlert variant='warning'>
+                    Could not load Modal GPU overrides. You can still train with the deployment default.
+                </InlineAlert>
+            )}
+        </>
+    );
+};
 
 interface SetupStepProps {
     datasets: SchemaProjectInput['datasets'];
@@ -96,18 +128,7 @@ export const SetupStep = ({
             )}
         </Picker>
 
-        {isModalTarget && (
-            <Picker label='GPU' selectedKey={modalGpu} onSelectionChange={onModalGpuChange} width='100%'>
-                <Item key={DEFAULT_MODAL_GPU}>Deployment default</Item>
-                <Item key='A10G'>A10G · 24 GB</Item>
-                <Item key='L4'>L4 · 24 GB</Item>
-                <Item key='A100-40GB'>A100 · 40 GB</Item>
-                <Item key='L40S'>L40S · 48 GB</Item>
-                <Item key='A100-80GB'>A100 · 80 GB</Item>
-                <Item key='H100'>H100 · 80 GB</Item>
-                <Item key='H200'>H200 · 141 GB</Item>
-            </Picker>
-        )}
+        {isModalTarget && <ModalGpuPicker selectedKey={modalGpu} onSelectionChange={onModalGpuChange} />}
 
         {(trainingDevices.length > 1 || selectedGpuKey !== null) && (
             <Picker

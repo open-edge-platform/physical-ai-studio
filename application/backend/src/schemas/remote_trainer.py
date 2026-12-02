@@ -261,6 +261,19 @@ class ModalConnection(BaseModel):
 ModalGpu = Literal["A10G", "L4", "A100-40GB", "L40S", "A100-80GB", "H100", "H200"]
 
 
+class ModalGpuChoice(BaseModel):
+    """A per-job GPU override and its display label."""
+
+    value: ModalGpu
+    label: str
+
+
+class ModalTrainingSchema(BaseModel):
+    """Options Studio can override on a deployed Modal function."""
+
+    gpu_choices: list[ModalGpuChoice]
+
+
 class ModalDeploymentRequest(BaseModel):
     """Explicitly provision a new NVIDIA trainer using backend-managed credentials."""
 
