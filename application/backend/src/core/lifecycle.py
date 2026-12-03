@@ -16,6 +16,7 @@ from runtime_session.store import sweep_stale_blocks
 from schemas.remote_trainer import SshConnection
 from services import remote_trainer_tunnel_manager
 from services.camera_claims import CameraClaimRegistry
+from services.dataset_evaluation_service import DatasetEvaluationManager
 from services.event_processor import EventProcessor
 from services.health_service import HealthService
 from services.remote_trainer_service import RemoteTrainerService
@@ -85,6 +86,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     # aliased project rows for the same physical device share one pin.
     app.state.camera_claim_registry = CameraClaimRegistry()
     app.state.runtime_session_registry = RuntimeSessionRegistry()
+    app.state.dataset_evaluation_manager = DatasetEvaluationManager()
 
     # The one simulation Studio starts for a simulated robot. Owned by this
     # process, not a session worker, so it outlives sessions; stopped below.
@@ -132,6 +134,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     app.state.remote_trainer_tunnel_startup_task.cancel()
     await remote_trainer_tunnel_manager.stop_all()
     await app.state.simulation_manager.shutdown()
+    await app.state.dataset_evaluation_manager.shutdown()
 
     # We might want to shutdown the hardware manager too, though releasing workers should handle it.
     # But a global cleanup is safe.
