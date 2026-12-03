@@ -11,6 +11,7 @@ from starlette.middleware.base import RequestResponseEndpoint
 
 from api.camera import router as camera_router
 from api.dataset import router as dataset_router
+from api.dataset_evaluations import router as dataset_evaluations_router
 from api.dataset_import import router as imports_router
 from api.dependencies import HealthServiceDep
 from api.environments import router as project_environments_router
@@ -72,6 +73,7 @@ app.include_router(simulation_router)
 app.include_router(robot_simulation_router)
 app.include_router(simulation_proxy_router)
 app.include_router(models_router)
+app.include_router(dataset_evaluations_router)
 app.include_router(policies_router)
 app.include_router(plugins_router)
 app.include_router(job_router)

@@ -18,6 +18,7 @@ import { MoreMenu } from '@geti-ui/ui/icons';
 import { SchemaModel, SchemaTrainJob } from '../../../api/openapi-spec';
 import { Table } from '../../../components/table/table';
 import { useDatasetQuery, useEnvironmentQuery } from '../api/queries';
+import { StartDatasetEvaluationDialog } from '../dataset-evaluation/start-dataset-evaluation-dialog';
 import { durationBetween } from '../shared/duration';
 import { PeftBadge } from '../shared/peft-badge';
 import { SnapflowBadge } from '../shared/snapflow-badge';
@@ -93,10 +94,16 @@ export const ModelRow = ({
             <Text>{new Date(model.created_at!).toLocaleString()}</Text>
             <Text UNSAFE_className={duration ? undefined : classes.rowInfo}>{duration ?? '—'}</Text>
             <div onClick={(e) => e.stopPropagation()}>
-                <DialogTrigger>
-                    <Button variant='secondary'>Run model</Button>
-                    {(close) => <StartInferenceDialog close={close} model={model} />}
-                </DialogTrigger>
+                <Flex gap='size-100'>
+                    <DialogTrigger>
+                        <Button variant='secondary'>Inspect dataset</Button>
+                        {(close) => <StartDatasetEvaluationDialog close={close} model={model} />}
+                    </DialogTrigger>
+                    <DialogTrigger>
+                        <Button variant='secondary'>Run model</Button>
+                        {(close) => <StartInferenceDialog close={close} model={model} />}
+                    </DialogTrigger>
+                </Flex>
             </div>
             <View>
                 <MenuTrigger direction='left'>
