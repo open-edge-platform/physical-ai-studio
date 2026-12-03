@@ -509,8 +509,8 @@ describe('TrainModelDialog', () => {
             })
         );
         renderDialog({ baseModel });
-        expect(await screen.findByText('Loading policy training defaults…')).toBeInTheDocument();
-        expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled();
+        expect(await screen.findByRole('button', { name: 'Next' })).toBeDisabled();
+        expect(screen.queryByText('Loading policy training defaults…')).not.toBeInTheDocument();
         finish();
         const retry = await screen.findByRole('button', { name: 'Retry' });
         expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled();
