@@ -511,22 +511,15 @@ export const TrainModelDialog = ({ close, defaultMaxEpochs }: TrainModelDialogPr
                     )}
 
                     {submitError !== null && <InlineAlert variant='error'>{submitError}</InlineAlert>}
-                    {!configurationReady && (
-                        <InlineAlert variant={configurationFailed ? 'error' : 'info'}>
-                            {configurationFailed ? (
-                                <>
-                                    Could not load this policy&apos;s training defaults.{' '}
-                                    <Button variant='secondary' onPress={() => void refetchConfiguration()}>
-                                        Retry
-                                    </Button>
-                                </>
-                            ) : (
-                                'Loading policy training defaults…'
-                            )}
-                        </InlineAlert>
-                    )}
-
                     <View minHeight='size-3600'>
+                        {activeStep === 'setup' && !configurationReady && configurationFailed && (
+                            <InlineAlert variant='error'>
+                                Could not load this policy&apos;s training defaults.{' '}
+                                <Button variant='secondary' onPress={() => void refetchConfiguration()}>
+                                    Retry
+                                </Button>
+                            </InlineAlert>
+                        )}
                         {activeStep === 'setup' && (
                             <SetupStep
                                 datasets={datasets}

@@ -492,8 +492,8 @@ describe('TrainModelDialog', () => {
         renderDialog();
         await user.click(await screen.findByRole('button', { name: /select…/i }));
         await user.click(await screen.findByRole('option', { name: 'Test dataset' }));
-        expect(await screen.findByText('Loading policy training defaults…')).toBeInTheDocument();
         expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled();
+        expect(screen.queryByText('Loading policy training defaults…')).not.toBeInTheDocument();
         finish();
         const retry = await screen.findByRole('button', { name: 'Retry' });
         expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled();
