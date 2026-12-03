@@ -387,6 +387,50 @@ async def test_session_set_vision_maps_blocks_live_toggle_and_source_switch_on_s
         await session.set_vision_maps(VisionMapOptions(source="attention"))
 
 
+async def test_session_set_vision_maps_preconfigures_worker_when_idle() -> None:
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    from runtime_session.session import RuntimeSession
+
+    session = object.__new__(RuntimeSession)
+    session._lock = asyncio.Lock()
+    session._emit = MagicMock()
+    session.state = MagicMock(return_value=SessionState(session_id="s1"))
+    model = MagicMock(
+        introspection=IntrospectionCapabilities(sources=["attention"], supports_live_toggle=False),
+        vision_map_options=None,
+        configure_vision=AsyncMock(),
+    )
+    session._model = MagicMock(require=MagicMock(return_value=model))
+    session._control = MagicMock(value=None)
+
+    opts = VisionMapOptions(source="attention", head="auto")
+    await session.set_vision_maps(opts)
+    model.configure_vision.assert_awaited_once_with(opts)
+    assert model.vision_map_options == opts
+
+
+def test_model_worker_configure_vision_survives_reset(store: Store) -> None:
+    from workers.model_worker import Empty, Inference, VisionRequest
+
+    fake_vision = MagicMock()
+    fake_model = MagicMock()
+    inference = Inference(fake_model, store, {"images.cam": "cam"}, policy_name="pi05", backend="openvino")
+    opts = VisionMapOptions(source="attention", head="auto")
+    with patch("workers.model_worker.attach", return_value=fake_vision) as mock_attach:
+        inference.configure_vision(VisionRequest(vision_maps=opts))
+        assert mock_attach.call_count == 1
+        # PolicySource.connect() calls model.reset() before the first infer(); taps must stay installed.
+        inference.reset(Empty())
+        fake_model.reset.assert_called_once()
+        fake_vision.cleanup.close.assert_not_called()
+        inference.set_vision_options(opts)
+        assert mock_attach.call_count == 1
+        inference.configure_vision(VisionRequest(vision_maps=None))
+        fake_vision.cleanup.close.assert_called_once()
+
+
 @pytest.mark.parametrize("grace_remaining", [0, 0.5])
 async def test_slow_sync_inference_aligns_predictions_to_the_actual_control_step(
     callback_observer, store: Store, grace_remaining: float
