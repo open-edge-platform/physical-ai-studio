@@ -34,6 +34,7 @@ INFER = "rpc/model/infer"
 RESET = "rpc/model/reset"
 READY = "rpc/model/ready"
 CAPABILITIES = "rpc/model/capabilities"
+SET_VISION = "rpc/model/set_vision"
 
 # The model input names physicalai.inference expects.
 STATE = "state"
@@ -42,6 +43,10 @@ TASK = "task"
 
 class Empty(BaseModel):
     pass
+
+
+class VisionRequest(BaseModel):
+    vision_maps: VisionMapOptions | None = None
 
 
 class InferRequest(BaseModel):
@@ -123,8 +128,11 @@ class Inference:
             self._capture_failed = True
             return ActionChunk(actions=actions)
 
+    def configure_vision(self, request: VisionRequest) -> CommandDone:
+        self.set_vision_options(request.vision_maps)
+        return CommandDone()
+
     def reset(self, _request: Empty) -> CommandDone:
-        self.set_vision_options(None)
         self.model.reset()
         return CommandDone()
 
@@ -178,6 +186,7 @@ class ModelWorker(ProcessWorker[Inference]):
                 bus.serve(RESET, Empty, inference.reset)
                 bus.serve(READY, Empty, lambda _request: CommandDone())
                 bus.serve(CAPABILITIES, Empty, inference.capabilities)
+                bus.serve(SET_VISION, VisionRequest, inference.configure_vision)
                 try:
                     yield inference
                 finally:

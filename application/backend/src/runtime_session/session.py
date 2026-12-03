@@ -371,6 +371,7 @@ class RuntimeSession:
                     )
                 control.set_vision_maps(options)
             else:
+                await model.configure_vision(options)
                 model.vision_map_options = options
         self._emit(StateMessage(data=self.state()))
 
@@ -618,6 +619,9 @@ class RuntimeSession:
             )
         try:
             if isinstance(config, ModelControlConfig):
+                model = self._model.value
+                if model is not None:
+                    await model.configure_vision(config.vision_maps)
                 await self._start_observer(environment.store, hz=config.hz)
             control = build_control(
                 config, environment.store, environment.leader, self._model.value, self.bus, observer=self._observer
