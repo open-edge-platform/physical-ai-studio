@@ -42,6 +42,7 @@ PhysicalAI Library is a Python SDK for training, evaluating, and deploying Visio
 | [**MolmoAct2**](src/physicalai/policies/molmoact2/README.md) | Vision-language-action policy from the Allen Institute for AI | [MolmoAct2 2026](https://arxiv.org/abs/2605.02881)                |
 | **RLDX-1**                                                   | RLWRLD multi-embodiment flow-matching VLA                     | [RLWRLD RLDX-1](https://huggingface.co/RLWRLD/RLDX-1-PT)          |
 | **XR0**                                                      | Xiaomi Robotics-0 flow-matching VLA                           | —                                                                 |
+| [**DM0.5**](docs/explanation/policy/dm05.md)                 | Dexmal flow-matching VLA (inference and OpenVINO export)      | [lerobot/dm05_libero](https://huggingface.co/lerobot/dm05_libero) |
 | [**Cosmos3**](docs/explanation/policy/cosmos3.md)            | World Action Model policy                                     | [NVIDIA et al. 2026](https://arxiv.org/abs/2606.02800)            |
 
 <details>
