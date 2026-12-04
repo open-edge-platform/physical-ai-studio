@@ -10,7 +10,7 @@ dependencies = [
   "cv2-enumerate-cameras",
   'harvesters; sys_platform != "darwin"',
   "fastapi[standard]<1",
-  "physicalai[capture, transport, observer-rerun]>=0.4.1.dev0,<0.5",
+  "physicalai[capture, transport, observer-rerun]>=0.4.1.dev50,<0.5",
   "rerun-sdk>=0.42.0",
   "physicalai-train[molmoact2,nncf,pi05,rldx1,smolvla,xr0]~=0.3.0",
   "lerobot[dataset,feetech]==0.7",
@@ -140,12 +140,10 @@ url = "https://download.pytorch.org/whl/xpu"
 explicit = false
 
 [tool.uv.sources]
-# TESTING ONLY: tests Studio's RTC mode against openvinotoolkit/physicalai#524, which removes the RTC jumps at chunk
-# switches and measures the delay itself. The rev merges #524's head (f6d4e299) into Runtime main 341fae10e, so it also
-# has RuntimeAdapter.reset() (openvinotoolkit/physicalai#507) and ExecutionModeError (openvinotoolkit/physicalai#497).
-# It is branch test/rtc-524-on-main on the maxxgx fork. Move to a Runtime release or an openvinotoolkit commit that
-# includes #524 before this merges.
-physicalai = { git = "https://github.com/maxxgx/physicalai.git", rev = "f11ab2d07e3d0ce35d7283e05173cdafbebb3b06" }
+# Between Runtime releases: openvinotoolkit/physicalai main at the #524 merge (RTC without jumps at chunk switches),
+# which also has RuntimeAdapter.reset() (#507) and check_export_mode/ExecutionModeError (#497). Move to the next
+# Runtime release when it is out.
+physicalai = { git = "https://github.com/openvinotoolkit/physicalai.git", rev = "b399fb72f67b2fa74fe7dba459d01bb05b938f07" }
 physicalai-train = { path = "../../library", editable = true }
 torchao = [
     { index = "pytorch-cpu", extra = "cpu" },
