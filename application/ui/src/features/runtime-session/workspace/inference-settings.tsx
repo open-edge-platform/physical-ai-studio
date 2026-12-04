@@ -1,9 +1,8 @@
-import { createContext, ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-
-import { toast } from '@geti-ui/ui';
+import { createContext, ReactNode, useContext, useEffect, useMemo } from 'react';
 
 import { $api } from '../../../api/client';
 import { SchemaExecutionConfig } from '../../../api/openapi-spec';
+import { useSessionStorage, useStorageWarning } from '../../../components/storage/use-storage';
 import { useProjectId } from '../../projects/use-project';
 import { useRuntimeSession } from '../runtime-session-provider';
 
@@ -33,8 +32,6 @@ interface Settings {
     hz: number;
 }
 
-type Field = keyof Settings;
-
 const DEFAULTS: Settings = {
     task: '',
     taskEdited: false,
@@ -44,7 +41,6 @@ const DEFAULTS: Settings = {
     threshold: 0.5,
     hz: 30,
 };
-const FIELDS = Object.keys(DEFAULTS) as Field[];
 
 const fits = (value: unknown, { min, max, step }: Range): value is number => {
     if (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max) {
@@ -54,67 +50,18 @@ const fits = (value: unknown, { min, max, step }: Range): value is number => {
     return Math.abs(steps - Math.round(steps)) < 1e-6;
 };
 
-/** Whether a stored value is one the field can take; anything else reads as the default. */
-const VALID: { [F in Field]: (value: unknown) => value is Settings[F] } = {
-    task: (value): value is string => typeof value === 'string',
-    taskEdited: (value): value is boolean => typeof value === 'boolean',
-    modelId: (value): value is string => typeof value === 'string',
-    fillPending: (value): value is boolean => typeof value === 'boolean',
-    mode: (value): value is Settings['mode'] => value === 'sync' || value === 'async',
-    threshold: (value): value is number => fits(value, THRESHOLD_RANGE),
-    hz: (value): value is number => fits(value, HZ_RANGE),
-};
-
-/**
- * The settings of one project in this tab's session storage, which a reload keeps. They are read
- * once, when the workspace opens the project; after that the page holds them and only writes, so a
- * write that fails never brings back an older value. A value that cannot be replaced is removed,
- * so a later workspace does not start from it either.
- */
-const projectStorage = (projectId: string) => {
-    const key = (field: Field) => `physicalai:inferenceSettings:${projectId}:${field}`;
-
-    /** The stored settings, each missing or invalid one at its default, and whether storage failed. */
-    const readAll = (): { settings: Settings; failed: boolean } => {
-        const settings = { ...DEFAULTS };
-        for (const field of FIELDS) {
-            let raw: string | null;
-            try {
-                raw = window.sessionStorage.getItem(key(field));
-            } catch {
-                return { settings: DEFAULTS, failed: true };
-            }
-            try {
-                const value: unknown = raw === null ? undefined : JSON.parse(raw);
-                if (VALID[field](value)) {
-                    Object.assign(settings, { [field]: value });
-                }
-            } catch {
-                // Not JSON: the default stays.
-            }
-        }
-        return { settings, failed: false };
+/** Invalid stored fields fall back independently, without losing the rest of the draft. */
+const parseSettings = (value: unknown): Settings => {
+    const stored = typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {};
+    return {
+        task: typeof stored.task === 'string' ? stored.task : DEFAULTS.task,
+        taskEdited: typeof stored.taskEdited === 'boolean' ? stored.taskEdited : DEFAULTS.taskEdited,
+        modelId: typeof stored.modelId === 'string' ? stored.modelId : DEFAULTS.modelId,
+        fillPending: typeof stored.fillPending === 'boolean' ? stored.fillPending : DEFAULTS.fillPending,
+        mode: stored.mode === 'sync' || stored.mode === 'async' ? stored.mode : DEFAULTS.mode,
+        threshold: fits(stored.threshold, THRESHOLD_RANGE) ? stored.threshold : DEFAULTS.threshold,
+        hz: fits(stored.hz, HZ_RANGE) ? stored.hz : DEFAULTS.hz,
     };
-
-    /** Store ``change``; false if a value could not be stored. */
-    const write = (change: Partial<Settings>): boolean => {
-        let stored = true;
-        for (const [field, value] of Object.entries(change)) {
-            try {
-                window.sessionStorage.setItem(key(field as Field), JSON.stringify(value));
-            } catch {
-                stored = false;
-                try {
-                    window.sessionStorage.removeItem(key(field as Field));
-                } catch {
-                    // Blocked altogether: nothing stored to go stale.
-                }
-            }
-        }
-        return stored;
-    };
-
-    return { readAll, write };
 };
 
 /**
@@ -177,55 +124,27 @@ export const InferenceSettingsProvider = ({ children }: { children: ReactNode })
     const model_id = state?.model?.model_id;
     const defaultTask = useDefaultTask(model_id);
 
-    const storage = useMemo(() => projectStorage(project_id), [project_id]);
-    const [opened, setOpened] = useState(() => ({ project_id, ...storage.readAll() }));
-    let current = opened;
-    if (opened.project_id !== project_id) {
-        // Another project opened in place: start from its settings, not the last project's.
-        const read = storage.readAll();
-        current = { project_id, settings: read.settings, failed: opened.failed || read.failed };
-        setOpened(current);
-    }
-    const { settings, failed } = current;
-
-    const update = useCallback(
-        (change: Partial<Settings>) => {
-            const stored = storage.write(change);
-            setOpened((open) => ({
-                ...open,
-                settings: { ...open.settings, ...change },
-                failed: open.failed || !stored,
-            }));
-        },
-        [storage]
+    const [settings, setSettings, failed] = useSessionStorage(
+        `inferenceSettings:${project_id}`,
+        DEFAULTS,
+        parseSettings
     );
 
-    // Once per workspace, and only for one that is shown.
-    const warned = useRef(false);
-    useEffect(() => {
-        if (failed && !warned.current) {
-            warned.current = true;
-            toast.info(STORAGE_FAILED_MESSAGE);
-        }
-    }, [failed]);
+    useStorageWarning(failed, STORAGE_FAILED_MESSAGE);
 
     const value = useMemo<InferenceSettings>(
         () => ({
             task: settings.task,
-            setTask: (task) => update({ task, taskEdited: true }),
-            offerTask: (task) => {
-                if (!settings.taskEdited) {
-                    update({ task });
-                }
-            },
+            setTask: (task) => setSettings((current) => ({ ...current, task, taskEdited: true })),
+            offerTask: (task) => setSettings((current) => (current.taskEdited ? current : { ...current, task })),
             mode: settings.mode,
-            setMode: (mode) => update({ mode }),
+            setMode: (mode) => setSettings((current) => ({ ...current, mode })),
             threshold: settings.threshold,
-            setThreshold: (threshold) => update({ threshold }),
+            setThreshold: (threshold) => setSettings((current) => ({ ...current, threshold })),
             hz: settings.hz,
-            setHz: (hz) => update({ hz }),
+            setHz: (hz) => setSettings((current) => ({ ...current, hz })),
         }),
-        [update, settings]
+        [settings, setSettings]
     );
 
     // Each model loaded owes its default task, which fills the task once known if the task is empty.
@@ -234,16 +153,18 @@ export const InferenceSettingsProvider = ({ children }: { children: ReactNode })
         if (model_id === undefined) {
             return;
         }
-        if (model_id !== settings.modelId) {
-            update({ modelId: model_id, fillPending: true });
-        } else if (settings.fillPending && defaultTask !== undefined) {
-            update(
-                settings.task === ''
-                    ? { task: defaultTask, taskEdited: false, fillPending: false }
-                    : { fillPending: false }
-            );
-        }
-    }, [update, model_id, defaultTask, settings.modelId, settings.fillPending, settings.task]);
+        setSettings((current) => {
+            if (model_id === current.modelId && (!current.fillPending || defaultTask === undefined)) {
+                return current;
+            }
+            return {
+                ...current,
+                modelId: model_id,
+                fillPending: defaultTask === undefined,
+                ...(current.task === '' && defaultTask !== undefined ? { task: defaultTask, taskEdited: false } : {}),
+            };
+        });
+    }, [model_id, defaultTask, setSettings]);
 
     return <InferenceSettingsContext.Provider value={value}>{children}</InferenceSettingsContext.Provider>;
 };

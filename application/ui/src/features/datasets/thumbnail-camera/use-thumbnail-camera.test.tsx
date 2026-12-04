@@ -44,7 +44,7 @@ describe('useThumbnailCamera', () => {
     });
 
     it('uses a stored key before cameras have loaded and keeps it once they have', async () => {
-        localStorage.setItem(`${STORAGE_PREFIX}dataset-1`, WRIST);
+        localStorage.setItem(`${STORAGE_PREFIX}dataset-1`, JSON.stringify(WRIST));
         mockDatasetCameras('dataset-1', [TOP, WRIST]);
 
         const { result } = renderHook(() => useThumbnailCamera('dataset-1'));
@@ -55,7 +55,7 @@ describe('useThumbnailCamera', () => {
         await waitFor(() => expect(result.current.cameras).toHaveLength(2));
 
         expect(result.current.thumbnailCamera).toBe(WRIST);
-        expect(localStorage.getItem(`${STORAGE_PREFIX}dataset-1`)).toBe(WRIST);
+        expect(localStorage.getItem(`${STORAGE_PREFIX}dataset-1`)).toBe(JSON.stringify(WRIST));
     });
 
     it('falls back to the first camera when nothing is stored and persists a selection', async () => {
@@ -76,7 +76,7 @@ describe('useThumbnailCamera', () => {
         });
 
         expect(result.current.thumbnailCamera).toBe(WRIST);
-        expect(localStorage.getItem(`${STORAGE_PREFIX}dataset-1`)).toBe(WRIST);
+        expect(localStorage.getItem(`${STORAGE_PREFIX}dataset-1`)).toBe(JSON.stringify(WRIST));
     });
 
     it('stays undefined when the dataset has no cameras', async () => {
@@ -91,7 +91,7 @@ describe('useThumbnailCamera', () => {
     });
 
     it('keeps a stale key while cameras load, then clears it and falls back to the first camera', async () => {
-        localStorage.setItem(`${STORAGE_PREFIX}dataset-1`, 'observation.images.gone');
+        localStorage.setItem(`${STORAGE_PREFIX}dataset-1`, JSON.stringify('observation.images.gone'));
         const { promise: episodesGate, resolve: resolveEpisodes } = Promise.withResolvers();
 
         mockDatasetCameras('dataset-1', [TOP, WRIST]);
@@ -105,18 +105,18 @@ describe('useThumbnailCamera', () => {
         const { result } = renderHook(() => useThumbnailCamera('dataset-1'));
 
         expect(result.current.thumbnailCamera).toBe('observation.images.gone');
-        expect(localStorage.getItem(`${STORAGE_PREFIX}dataset-1`)).toBe('observation.images.gone');
+        expect(localStorage.getItem(`${STORAGE_PREFIX}dataset-1`)).toBe(JSON.stringify('observation.images.gone'));
 
         resolveEpisodes(0);
 
         await waitFor(() => expect(result.current.cameras).toHaveLength(2));
 
         expect(result.current.thumbnailCamera).toBe(TOP);
-        await waitFor(() => expect(localStorage.getItem(`${STORAGE_PREFIX}dataset-1`)).toBeNull());
+        await waitFor(() => expect(localStorage.getItem(`${STORAGE_PREFIX}dataset-1`)).toBe('null'));
     });
 
     it('does not clear a stored key when the dataset has no episodes', async () => {
-        localStorage.setItem(`${STORAGE_PREFIX}dataset-1`, WRIST);
+        localStorage.setItem(`${STORAGE_PREFIX}dataset-1`, JSON.stringify(WRIST));
         mockEmptyDataset();
 
         const { result } = renderHook(() => useThumbnailCamera('dataset-1'));
@@ -124,12 +124,12 @@ describe('useThumbnailCamera', () => {
         await waitFor(() => expect(result.current.cameras).toEqual([]));
 
         expect(result.current.thumbnailCamera).toBe(WRIST);
-        expect(localStorage.getItem(`${STORAGE_PREFIX}dataset-1`)).toBe(WRIST);
+        expect(localStorage.getItem(`${STORAGE_PREFIX}dataset-1`)).toBe(JSON.stringify(WRIST));
     });
 
     it('re-reads storage when datasetId changes without remounting and writes selections to the new dataset', () => {
-        localStorage.setItem(`${STORAGE_PREFIX}dataset-1`, TOP);
-        localStorage.setItem(`${STORAGE_PREFIX}dataset-2`, WRIST);
+        localStorage.setItem(`${STORAGE_PREFIX}dataset-1`, JSON.stringify(TOP));
+        localStorage.setItem(`${STORAGE_PREFIX}dataset-2`, JSON.stringify(WRIST));
         mockDatasetCameras('dataset-1', [TOP, WRIST]);
         mockDatasetCameras('dataset-2', [TOP, WRIST]);
 
@@ -153,8 +153,8 @@ describe('useThumbnailCamera', () => {
         });
 
         expect(result.current.thumbnailCamera).toBe(WRIST);
-        expect(localStorage.getItem(`${STORAGE_PREFIX}dataset-3`)).toBe(WRIST);
-        expect(localStorage.getItem(`${STORAGE_PREFIX}dataset-1`)).toBe(TOP);
+        expect(localStorage.getItem(`${STORAGE_PREFIX}dataset-3`)).toBe(JSON.stringify(WRIST));
+        expect(localStorage.getItem(`${STORAGE_PREFIX}dataset-1`)).toBe(JSON.stringify(TOP));
 
         datasetId = 'dataset-1';
         rerender();

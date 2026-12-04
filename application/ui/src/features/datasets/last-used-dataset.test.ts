@@ -37,7 +37,7 @@ describe('last-used-dataset storage', () => {
     });
 
     it('returns undefined for an empty stored id', () => {
-        localStorage.setItem('physicalai:lastDataset:project-1', '');
+        localStorage.setItem('physicalai:lastDataset:project-1', '""');
 
         expect(getLastUsedDatasetId('project-1')).toBeUndefined();
     });
