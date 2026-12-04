@@ -27,7 +27,7 @@ from schemas.runtime_session import ExecutionConfig, ModelControlConfig, Session
 from settings import RerunSettings
 
 from .fixtures import make_environment
-from .test_model import _FarModel
+from .test_model import HandRtcModel, _FarModel, rtc_clock
 
 
 @pytest.fixture
@@ -305,6 +305,46 @@ async def test_model_control_emits_predictions_ticks_and_queue_depth(
     assert "inference/latency_ms" in _paths(log)
     assert "queue/remaining" in _paths(log)
     assert "robot/actions" in _paths(log)
+
+
+@pytest.mark.parametrize("played_while_inferring", [0, 1, 2])
+async def test_rtc_predictions_start_at_the_action_the_queue_plays_next(
+    callback_observer, store: Store, played_while_inferring: int
+) -> None:
+    """The control is ticked by hand, on RTC's own clock, so exactly the actions the test plays are dropped from the
+    refill, whatever the host's load."""
+    observer = callback_observer
+    store.write(STATE, [1, 2], timestamp=time.monotonic())
+    config = ModelControlConfig(hz=20, grace_s=0, execution=ExecutionConfig(mode="rtc", execution_horizon=4))
+    with rtc_clock() as clock:
+        # Inference takes no time on RTC's clock, so its delay is 0 and it asks for a refill once fewer than the
+        # horizon's 4 actions are left: on the 7th tick after the warmup's, whatever the host does meanwhile.
+        model = HandRtcModel(clock, gate=2)
+        control = ModelControl(store, model, config, observer=observer)  # type: ignore[arg-type]
+        execution, queue = control.source._execution, control._queue
+        control.on_start()
+        try:
+            control.on_tick()  # warms up: chunk 1 is installed whole, and its first action played
+            assert execution.queue_threshold == 4
+            for _ in range(6):
+                control.on_tick()
+            assert queue.remaining == 3
+            # This tick asks: its observation is anchored before its own action is played, so the refill drops that
+            # action and every one played after it.
+            control.on_tick()
+            assert await asyncio.to_thread(model.entered.wait, 5), "the refill never started"
+            for _ in range(played_while_inferring):
+                control.on_tick()
+            model.release.set()
+            async with asyncio.timeout(5):
+                while sum(isinstance(item, _Prediction) for item in observer._events) < 2:  # noqa: ASYNC110
+                    await asyncio.sleep(0.01)
+        finally:
+            model.release.set()
+            control.on_stop()
+    first, refill = [item.event.chunk for item in observer._events if isinstance(item, _Prediction)][:2]
+    np.testing.assert_array_equal(first, model.chunk(1))
+    np.testing.assert_array_equal(refill, model.chunk(2)[1 + played_while_inferring :])
 
 
 @pytest.mark.parametrize("grace_remaining", [0, 0.5])

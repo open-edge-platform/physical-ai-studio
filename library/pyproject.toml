@@ -252,10 +252,10 @@ explicit = false
 
 # PyTorch sources configuration
 [tool.uv.sources]
-# Runtime main, for `physicalai.isolate` with its cache API and external interpreters (openvinotoolkit/physicalai#479,
-# openvinotoolkit/physicalai#490) and the task_index preprocessor (openvinotoolkit/physicalai#477);
-# move to the PyPI release once one includes them.
-physicalai = { git = "https://github.com/openvinotoolkit/physicalai.git", rev = "9cc1c8754ee9fa53db0f3851f6ebf74ac4cd8449" }
+# Between Runtime releases: openvinotoolkit/physicalai main at the #524 merge (RTC without jumps at chunk switches),
+# which also has RuntimeAdapter.reset() (#507) and check_export_mode/ExecutionModeError (#497). Move to the next
+# Runtime release when it is out.
+physicalai = { git = "https://github.com/openvinotoolkit/physicalai.git", rev = "b399fb72f67b2fa74fe7dba459d01bb05b938f07" }
 physicalai-lerobot-policy-plugin = { path = "../plugins/policies/lerobot", editable = true }
 torchcodec = [
     { index = "pytorch-cpu", extra = "cpu" },

@@ -60,7 +60,7 @@ const VALID: { [F in Field]: (value: unknown) => value is Settings[F] } = {
     taskEdited: (value): value is boolean => typeof value === 'boolean',
     modelId: (value): value is string => typeof value === 'string',
     fillPending: (value): value is boolean => typeof value === 'boolean',
-    mode: (value): value is Settings['mode'] => value === 'sync' || value === 'async',
+    mode: (value): value is Settings['mode'] => value === 'sync' || value === 'async' || value === 'rtc',
     threshold: (value): value is number => fits(value, THRESHOLD_RANGE),
     hz: (value): value is number => fits(value, HZ_RANGE),
 };
