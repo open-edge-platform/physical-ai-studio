@@ -258,6 +258,43 @@ root. Each profiled service targets the corresponding Dockerfile stage
 (e.g. `physical-ai-studio-cuda`). Proxy environment variables from `.env`
 are passed as build arguments automatically.
 
+### Shared native/container provisioning
+
+The Studio Dockerfile reuses the sourceable helpers in
+[`scripts/install-studio.sh`](../../scripts/install-studio.sh) for Python build
+dependencies, common runtime libraries, Intel GPU userspace packages, and the
+hardware-independent PyAV codec check. BuildKit bind-mounts the script only for
+the relevant build steps; it does not become an image entrypoint.
+
+The Dockerfile explicitly selects `debian-13` and the `python-build`, `runtime`,
+or `intel-runtime` package role. The native installer selects `ubuntu-26.04`,
+including its separate `distro-video` role. Repository setup remains
+platform-specific: the image retains its existing Noble PPA compatibility path,
+while native Ubuntu uses the signed Resolute PPA.
+
+Sharing these helpers does **not** run the native installer inside the image:
+
+- Docker still builds Studio from the checked-out source and frozen lockfile,
+  not from the native installer's latest stable PyPI release.
+- The existing LGPL FFmpeg/oneVPL builder and compiled PyAV wheel remain in use;
+  the image does not install the distribution's GPL FFmpeg package.
+- Hardware detection, device-group setup, GPU firmware, managed Python/uv
+  installation, and hardware execution checks remain outside image builds.
+  Host kernel drivers, device permissions, and device passthrough must be set up
+  on the machine that runs the container.
+- NPU driver installation is currently outside the scope of both the native
+  installer and the image; existing host NPU drivers are left untouched.
+
+To test the shared helpers without root, downloads, or accelerator hardware:
+
+```bash
+uv run --no-project --python 3.13 python -m unittest discover -s scripts/tests/unit -v
+shellcheck scripts/install-studio.sh
+```
+
+Run these commands from the repository root. The standalone remote-trainer
+Dockerfile is unchanged by this integration.
+
 ## Remote training service (trainer)
 
 `docker-compose.trainer.yaml` in this directory is a separate, standalone
