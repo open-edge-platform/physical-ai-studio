@@ -1,3 +1,5 @@
+# Toy nn.Module fakes are reached into dynamically; nn.Module.__getattr__ types them as Tensor | Module.
+# mypy: disable-error-code="index,union-attr,operator,assignment"
 from __future__ import annotations
 
 from types import SimpleNamespace

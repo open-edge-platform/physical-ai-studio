@@ -6,7 +6,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
-from xml.etree import ElementTree
+from xml.etree import ElementTree  # nosec B405
 
 import numpy as np
 from loguru import logger
@@ -161,7 +161,9 @@ def load_ov_vocab_tokenizer(artifact: Any) -> OvVocabTokenizer | None:
         bin_path = xml_path.with_suffix(".bin")
         if not xml_path.is_file() or not bin_path.is_file():
             return None
-        root = ElementTree.parse(xml_path).getroot()  # noqa: S314 - local export artifact
+        # Studio writes these artifacts itself during export; models cannot be uploaded.
+        # nosemgrep: python.lang.security.use-defused-xml-parse.use-defused-xml-parse
+        root = ElementTree.parse(xml_path).getroot()  # noqa: S314  # nosec B314
         layers = {layer.attrib["id"]: layer for layer in root.findall("./layers/layer")}
         edges = {
             (edge.attrib["to-layer"], int(edge.attrib["to-port"])): edge.attrib["from-layer"]
