@@ -3,66 +3,66 @@
 Guides the user through:
   1. Voltage check — verify power source matches leader/follower selection
   2. Motor probe — check all 6 motors are present with correct model numbers
-  3. Motor setup — if motors are missing, guide per-motor ID assignment (reimplements
-     lerobot's interactive setup_motors without input() calls)
-  4. Calibration — homing offsets + range-of-motion recording (reimplements lerobot's
-     interactive calibrate without input() calls)
+  3. Motor setup — if motors are missing, guide per-motor ID assignment
+  4. Calibration — homing offsets + range-of-motion recording
 
 All steps are driven by websocket commands from the frontend. The worker holds its own
-FeetechMotorsBus connection (with handshake=False) and never touches the DB.
+setup-only Feetech session using the SO101 plugin's calibration contract and never touches the DB.
 """
 
 import asyncio
 import time
+from collections.abc import Callable
 from contextlib import ExitStack
 from enum import StrEnum
 from typing import Any
 from uuid import uuid4
 
-from lerobot.motors.feetech.feetech import FeetechMotorsBus
-from lerobot.motors.motors_bus import Motor, MotorCalibration, MotorNormMode
 from loguru import logger
 from physicalai.robot import device_id_from_serial_port
+from physicalai_so101_plugin import SO101JointCalibration
 from physicalai_so101_plugin.studio_catalog import find_so101_port
 
 from exceptions import RobotDeviceAlreadyOwnedError
+from robots.so101_setup import SO101_MOTOR_IDS, STS3215_MODEL_NUMBER, SO101SetupSession
 from schemas import SerialPortInfo
+from utils.serial_errors import is_serial_permission_error
 from utils.serial_robot_tools import RobotConnectionManager
 from workers.robot_worker import claim_devices
 from workers.transport.worker_transport import WorkerTransport
 from workers.transport_worker import TransportWorker, WorkerState
 
 # ---------------------------------------------------------------------------
-# Constants (shared with cli_robot_setup.py)
+# Setup voltage thresholds and streaming rate
 # ---------------------------------------------------------------------------
 
-STS3215_MODEL_NUMBER = 777
 VOLTAGE_THRESHOLD_RAW = 70  # 7.0V in register units (0.1V per unit)
 VOLTAGE_UNIT = 0.1
 FPS = 30  # Streaming rate for position reads (calibration + 3D preview)
 
-MOTOR_NAMES = [
-    "shoulder_pan",
-    "shoulder_lift",
-    "elbow_flex",
-    "wrist_flex",
-    "wrist_roll",
-    "gripper",
-]
+
+async def _bus_thread_call[**P, R](function: Callable[P, R], *args: P.args, **kwargs: P.kwargs) -> R:
+    """Drain cancelled bus I/O before the caller releases its lock or device claim."""
+    task = asyncio.create_task(asyncio.to_thread(function, *args, **kwargs))
+    return await _shield_bus_task(task)
 
 
-def _build_motors() -> dict[str, Motor]:
-    """Build the motor dict for an SO101 arm (shared leader/follower layout)."""
-    body = MotorNormMode.RANGE_M100_100
-    grip = MotorNormMode.RANGE_0_100
-    return {
-        "shoulder_pan": Motor(1, "sts3215", body),
-        "shoulder_lift": Motor(2, "sts3215", body),
-        "elbow_flex": Motor(3, "sts3215", body),
-        "wrist_flex": Motor(4, "sts3215", body),
-        "wrist_roll": Motor(5, "sts3215", body),
-        "gripper": Motor(6, "sts3215", grip),
-    }
+async def _shield_bus_task[R](task: asyncio.Task[R]) -> R:
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        # Cancelling to_thread does not stop its thread. Even repeated shutdown
+        # cancellation must not let cleanup close a port while EEPROM I/O runs.
+        while not task.done():
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError:
+                continue
+            except Exception:
+                break
+        if not task.cancelled():
+            task.exception()
+        raise
 
 
 # ---------------------------------------------------------------------------
@@ -75,10 +75,10 @@ class SetupPhase(StrEnum):
 
     The broadcast loop uses this to decide what to stream:
       - CALIBRATION_INSTRUCTIONS / CALIBRATION_HOMING → raw positions
-        (``normalize=False``) with change detection (skip unchanged frames)
-      - CALIBRATION_RECORDING → raw positions (``normalize=False``) AND
+        (``normalized=False``) with change detection (skip unchanged frames)
+      - CALIBRATION_RECORDING → raw positions (``normalized=False``) AND
         track per-motor min/max for range-of-motion calibration
-      - VERIFICATION → normalized positions (``normalize=True``)
+      - VERIFICATION → normalized positions (``normalized=True``)
       - Everything else → no streaming (idle sleep)
 
     During CALIBRATION_RECORDING the broadcast loop additionally tracks
@@ -111,11 +111,11 @@ class SO101SetupWorker(TransportWorker):
     Streaming behaviour is controlled entirely by ``self.phase``:
 
       - ``CALIBRATION_INSTRUCTIONS`` / ``CALIBRATION_HOMING`` → stream
-        raw positions (``normalize=False``) with change detection.
+        raw positions (``normalized=False``) with change detection.
       - ``CALIBRATION_RECORDING`` → stream raw positions AND track
         per-motor min/max for range-of-motion calibration.
       - ``VERIFICATION`` → stream normalized positions
-        (``normalize=True``), sending ``state_was_updated`` events that
+        (``normalized=True``), sending ``state_was_updated`` events that
         match the format used by the standard ``RobotWorker`` broadcast.
       - All other phases → no streaming (the loop idles).
 
@@ -156,11 +156,11 @@ class SO101SetupWorker(TransportWorker):
         self.robot_manager = robot_manager
         self.phase = SetupPhase.CONNECTING
 
-        self.bus: FeetechMotorsBus | None = None
+        self.bus: SO101SetupSession | None = None
         # Held while the bus is open, so no session or other wizard opens the same device.
         self._device_claim = ExitStack()
         self.port: str | None = None  # Resolved device path (e.g. /dev/ttyACM0)
-        self.motors = _build_motors()
+        self.motors = SO101_MOTOR_IDS.copy()
 
         # Serialize all bus I/O — the Feetech SDK has no internal locking,
         # so concurrent asyncio.to_thread(bus.*) calls from the broadcast
@@ -186,13 +186,13 @@ class SO101SetupWorker(TransportWorker):
         """Map an exception to a frontend-friendly error code."""
         if isinstance(exc, RobotDeviceAlreadyOwnedError):
             return exc.error_code
-        if isinstance(exc, PermissionError):
+        if is_serial_permission_error(exc):
             return "permission_denied"
         if isinstance(exc, ConnectionError):
             return "device_not_found"
         return "connection_failed"
 
-    def _require_bus(self) -> FeetechMotorsBus:
+    def _require_bus(self) -> SO101SetupSession:
         """Return the motor bus, raising if not connected."""
         if self.bus is None:
             raise RuntimeError("Motor bus is not connected")
@@ -247,8 +247,10 @@ class SO101SetupWorker(TransportWorker):
                 port=self.port,
             )
         finally:
-            await self._cleanup()
-            await self.shutdown()
+            try:
+                await self._cleanup()
+            finally:
+                await self.shutdown()
 
     # ------------------------------------------------------------------
     # Phase: Connect
@@ -271,17 +273,13 @@ class SO101SetupWorker(TransportWorker):
         self._device_claim.enter_context(
             claim_devices(f"studio-setup-{uuid4().hex}", (device_id_from_serial_port(port),))
         )
-        self.bus = FeetechMotorsBus(port=port, motors=self.motors)
+        self.bus = SO101SetupSession(port=port, role="follower" if self.robot_type == "SO101_Follower" else "leader")
         try:
             async with self._bus_lock:
-                await asyncio.to_thread(self.bus.connect, handshake=False)
-        except PermissionError as e:
-            raise PermissionError(
-                f"Permission denied for port {port}. "
-                f"Fix with: sudo chmod 666 {port} — "
-                f"or add your user to the dialout group: sudo usermod -aG dialout $USER"
-            ) from e
+                await _bus_thread_call(self.bus.connect)
         except OSError as e:
+            if is_serial_permission_error(e):
+                raise PermissionError(f"Permission denied for port {port}") from e
             raise ConnectionError(f"Could not open port {port}: {e}") from e
 
         await self._send_phase_status(f"Connected to {port}")
@@ -298,14 +296,14 @@ class SO101SetupWorker(TransportWorker):
         bus = self._require_bus()
 
         readings = []
-        for name, motor in bus.motors.items():
+        for name, motor_id in bus.motors.items():
             raw: int | None = None
             try:
                 async with self._bus_lock:
-                    raw = int(await asyncio.to_thread(bus.read, "Present_Voltage", name, normalize=False))
+                    raw = await _bus_thread_call(bus.read_voltage, name)
             except Exception:
                 logger.debug(f"Failed to read voltage for motor '{name}'", exc_info=True)
-            readings.append({"name": name, "motor_id": motor.id, "raw": raw})
+            readings.append({"name": name, "motor_id": motor_id, "raw": raw})
 
         # Compute average
         raw_values = [int(r["raw"]) for r in readings if isinstance(r.get("raw"), int)]
@@ -343,15 +341,15 @@ class SO101SetupWorker(TransportWorker):
         bus = self._require_bus()
 
         motors_found = []
-        for name, motor in bus.motors.items():
+        for name, motor_id in bus.motors.items():
             async with self._bus_lock:
-                model_nb = await asyncio.to_thread(bus.ping, motor.id)
+                model_nb = await _bus_thread_call(bus.ping, motor_id)
             found = model_nb is not None
             model_correct = model_nb == STS3215_MODEL_NUMBER if found else False
             motors_found.append(
                 {
                     "name": name,
-                    "motor_id": motor.id,
+                    "motor_id": motor_id,
                     "found": found,
                     "model_number": model_nb,
                     "model_correct": model_correct,
@@ -382,7 +380,7 @@ class SO101SetupWorker(TransportWorker):
         bus = self._require_bus()
 
         async with self._bus_lock:
-            cal = await asyncio.to_thread(bus.read_calibration)
+            cal = await _bus_thread_call(bus.read_calibration)
         motors_cal = {}
         all_calibrated = True
         for name, mc in cal.items():
@@ -408,7 +406,6 @@ class SO101SetupWorker(TransportWorker):
     async def _handle_motor_setup(self, motor_name: str) -> None:
         """Set up a single motor — user has connected only this motor.
 
-        Reimplements lerobot's setup_motor() without input() calls.
         The frontend tells us which motor the user connected via command.
         """
         bus = self._require_bus()
@@ -421,15 +418,14 @@ class SO101SetupWorker(TransportWorker):
         )
 
         try:
-            # Use the bus's setup_motor method which handles scanning + ID/baudrate assignment
             async with self._bus_lock:
-                await asyncio.to_thread(bus.setup_motor, motor_name)
+                await _bus_thread_call(bus.setup_motor, motor_name)
 
             await self._send_event(
                 "motor_setup_progress",
                 motor=motor_name,
                 status="success",
-                message=f"Motor '{motor_name}' configured as ID {bus.motors[motor_name].id}",
+                message=f"Motor '{motor_name}' configured as ID {bus.motors[motor_name]}",
             )
         except Exception as e:
             logger.error(f"Motor setup failed for {motor_name}: {e}")
@@ -455,7 +451,7 @@ class SO101SetupWorker(TransportWorker):
         bus = self._require_bus()
 
         async with self._bus_lock:
-            await asyncio.to_thread(bus.disable_torque)
+            await _bus_thread_call(bus.disable_torque)
 
         self.phase = SetupPhase.CALIBRATION_INSTRUCTIONS
         await self._send_phase_status("Torque disabled — you can now move the arm freely.")
@@ -465,28 +461,14 @@ class SO101SetupWorker(TransportWorker):
     # ------------------------------------------------------------------
 
     async def _handle_start_homing(self) -> None:
-        """User has centered the robot — compute and write homing offsets.
-
-        Reimplements lerobot's set_half_turn_homings().
-        """
+        """User has centered the robot — compute and write homing offsets."""
         self.phase = SetupPhase.CALIBRATION_HOMING
         await self._send_phase_status("Applying homing offsets...")
 
         bus = self._require_bus()
 
-        # Ensure torque is off and set operating mode
         async with self._bus_lock:
-            await asyncio.to_thread(bus.disable_torque)
-            for motor in bus.motors:
-                await asyncio.to_thread(
-                    bus.write,
-                    "Operating_Mode",
-                    motor,
-                    0,  # Position mode
-                )
-
-            # Apply homing offsets — narrow from dict[NameOrID, Value] to dict[str, int]
-            raw_offsets = await asyncio.to_thread(bus.set_half_turn_homings)
+            raw_offsets = await _bus_thread_call(bus.set_half_turn_homings)
         self.homing_offsets = {str(k): int(v) for k, v in raw_offsets.items()}
 
         result = {
@@ -514,9 +496,7 @@ class SO101SetupWorker(TransportWorker):
 
         # Read initial positions to seed min/max
         async with self._bus_lock:
-            start_positions = await asyncio.to_thread(
-                bus.sync_read, "Present_Position", list(bus.motors), normalize=False
-            )
+            start_positions = await _bus_thread_call(bus.read_positions)
 
         self._range_mins = {m: int(v) for m, v in start_positions.items()}
         self._range_maxes = {m: int(v) for m, v in start_positions.items()}
@@ -550,10 +530,10 @@ class SO101SetupWorker(TransportWorker):
             return
 
         # Build calibration dict and write to motor EEPROM
-        calibration: dict[str, MotorCalibration] = {}
-        for motor_name, motor_obj in bus.motors.items():
-            calibration[motor_name] = MotorCalibration(
-                id=motor_obj.id,
+        calibration: dict[str, SO101JointCalibration] = {}
+        for motor_name, motor_id in bus.motors.items():
+            calibration[motor_name] = SO101JointCalibration(
+                id=motor_id,
                 drive_mode=0,
                 homing_offset=homing_offsets[motor_name],
                 range_min=self._range_mins[motor_name],
@@ -561,7 +541,7 @@ class SO101SetupWorker(TransportWorker):
             )
 
         async with self._bus_lock:
-            await asyncio.to_thread(bus.write_calibration, calibration)
+            await _bus_thread_call(bus.write_calibration, calibration)
 
         # Now configure the motors (return delay, acceleration, PID, etc.)
         await self._configure_motors()
@@ -602,7 +582,7 @@ class SO101SetupWorker(TransportWorker):
         if not bus.calibration:
             logger.info("Loading calibration from motor EEPROM for verification streaming")
             async with self._bus_lock:
-                cal = await asyncio.to_thread(bus.read_calibration)
+                cal = await _bus_thread_call(bus.read_calibration)
             bus.calibration = cal
 
             # Send calibration_result so the frontend has calibration data
@@ -630,31 +610,13 @@ class SO101SetupWorker(TransportWorker):
     # ------------------------------------------------------------------
 
     async def _configure_motors(self) -> None:
-        """Apply motor configuration — reimplements SO101Follower.configure()."""
+        """Apply the session's role-aware motor configuration with torque off."""
         await self._send_phase_status("Configuring motors...")
 
         bus = self._require_bus()
 
         async with self._bus_lock:
-            # Disable torque for configuration
-            await asyncio.to_thread(bus.disable_torque)
-
-            # Configure bus-level settings (return delay, acceleration)
-            await asyncio.to_thread(bus.configure_motors)
-
-            # Per-motor PID and operating mode
-            is_follower = self.robot_type == "SO101_Follower"
-            for motor in bus.motors:
-                await asyncio.to_thread(bus.write, "Operating_Mode", motor, 0)  # Position mode
-                if is_follower:
-                    await asyncio.to_thread(bus.write, "P_Coefficient", motor, 16)
-                    await asyncio.to_thread(bus.write, "I_Coefficient", motor, 0)
-                    await asyncio.to_thread(bus.write, "D_Coefficient", motor, 32)
-
-                    if motor == "gripper":
-                        await asyncio.to_thread(bus.write, "Max_Torque_Limit", motor, 500)
-                        await asyncio.to_thread(bus.write, "Protection_Current", motor, 250)
-                        await asyncio.to_thread(bus.write, "Overload_Torque", motor, 25)
+            await _bus_thread_call(bus.configure_motors)
 
     # ------------------------------------------------------------------
     # Broadcast loop — phase-driven streaming
@@ -725,7 +687,7 @@ class SO101SetupWorker(TransportWorker):
         bus = self._require_bus()
 
         async with self._bus_lock:
-            positions = await asyncio.to_thread(bus.sync_read, "Present_Position", list(bus.motors), normalize=False)
+            positions = await _bus_thread_call(bus.read_positions)
 
         current = {name: int(val) for name, val in positions.items()}
 
@@ -767,7 +729,7 @@ class SO101SetupWorker(TransportWorker):
         bus = self._require_bus()
 
         async with self._bus_lock:
-            state = await asyncio.to_thread(bus.sync_read, "Present_Position", list(bus.motors), normalize=True)
+            state = await _bus_thread_call(bus.read_positions, normalized=True)
 
         await self.transport.send_json(
             {
@@ -863,15 +825,21 @@ class SO101SetupWorker(TransportWorker):
 
     async def _cleanup(self) -> None:
         """Disconnect the motor bus."""
-        if self.bus is not None:
-            try:
-                async with self._bus_lock:
-                    await asyncio.to_thread(self.bus.disconnect)
-            except Exception:
-                logger.warning("Failed to disconnect motor bus; retrying without disabling torque")
+        await _shield_bus_task(asyncio.create_task(self._disconnect_bus()))
+
+    async def _disconnect_bus(self) -> None:
+        try:
+            if self.bus is not None:
                 try:
-                    await asyncio.to_thread(self.bus.disconnect, disable_torque=False)
+                    async with self._bus_lock:
+                        await _bus_thread_call(self.bus.disconnect)
                 except Exception:
-                    logger.debug("Failed to close motor bus port", exc_info=True)
+                    logger.warning("Failed to disconnect motor bus; retrying without disabling torque")
+                    try:
+                        async with self._bus_lock:
+                            await _bus_thread_call(self.bus.disconnect, disable_torque=False)
+                    except Exception:
+                        logger.debug("Failed to close motor bus port", exc_info=True)
+        finally:
             self.bus = None
-        self._device_claim.close()
+            self._device_claim.close()
