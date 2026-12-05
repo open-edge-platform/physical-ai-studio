@@ -2,6 +2,7 @@ import asyncio
 import functools
 import hashlib
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -129,6 +130,22 @@ def _is_so101_overload_protection_error(error: RuntimeError) -> bool:
     return "stopped responding during motion" in str(error) and "overload protection" in str(error)
 
 
+def _is_so101_servo_response_error(error: ConnectionError) -> bool:
+    """Recognize known plugin servo-response failures, not port or transport errors.
+
+    The plugin currently raises generic ConnectionError for both. Unknown message
+    shapes must retain serial connection handling rather than imply motor setup.
+    """
+    return (
+        re.fullmatch(
+            r"Servo '[^']+' \(ID [1-9][0-9]*\) "
+            r"(?:did not respond(?: on .+\. Comm result: -?[0-9]+)?|data not available in sync read)",
+            str(error),
+        )
+        is not None
+    )
+
+
 @router.get("")
 async def list_robot_catalog(catalog_service: RobotCatalogServiceDep) -> list[RobotCatalogDefinitionResponse]:
     """List robot catalog definitions exposed to the UI."""
@@ -166,7 +183,11 @@ async def identify_robot(
         # Keep OS permission errors scoped to serial identification, not arbitrary file I/O.
         raise ConnectionError("Permission denied while identifying the robot") from error
     except ConnectionError as error:
-        if definition.type in {"SO101_Follower", "SO101_Leader"} and not is_serial_permission_error(error):
+        if (
+            definition.type in {"SO101_Follower", "SO101_Leader"}
+            and not is_serial_permission_error(error)
+            and _is_so101_servo_response_error(error)
+        ):
             raise RobotIdentifyError(
                 "The SO101 could not be identified because its gripper could not be moved. "
                 "If the robot is new or has been factory reset, continue to the setup wizard and choose "
