@@ -357,7 +357,7 @@ async def test_swapping_to_an_environment_without_cameras_asks_to_unload_a_new_d
         await session.load_environment(make_environment(cameras=0))
     [part] = refused.value.data["parts"]
     assert part["part"] == "dataset" and part["name"] == "Blocks"
-    assert any("no cameras" in reason for reason in part["reasons"])
+    assert part["reasons"] == ["cameras: expected at least one camera, got no cameras"]
 
     await session.load_environment(make_environment(cameras=0), unload_incompatible=True)
     assert session.environment is not None and session.environment.cameras == []

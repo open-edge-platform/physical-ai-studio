@@ -96,6 +96,8 @@ class RemoteTrainingBackend:
         # re-emitting the final training state while it optimizes/exports).
         self._last_progress_log: str | None = None
         self._last_progress = SNAPSHOT_UPLOAD_PROGRESS
+        self._keep_request_done = False
+        self._next_keep_request = 0.0
         # An explicitly supplied device is sent to the trainer; otherwise the
         # trainer selects its own device.
         self._device = device
@@ -409,6 +411,8 @@ class RemoteTrainingBackend:
         warned = False
         while True:
             try:
+                if not context.should_stop():
+                    await self._request_stop_and_keep(context, remote_job_id)
                 completed, received_event = await self._consume_event_stream(context, remote_job_id)
             except httpx.HTTPError as exc:
                 # Connection-level failure while opening or reading the stream.
@@ -447,6 +451,31 @@ class RemoteTrainingBackend:
 
             await asyncio.sleep(backoff_s)
             backoff_s = min(backoff_s * 2, max_backoff_s)
+
+    async def _request_stop_and_keep(self, context: TrainingContext, remote_job_id: uuid.UUID) -> None:
+        if (
+            self._keep_request_done
+            or not context.should_keep_checkpoints()
+            or time.monotonic() < self._next_keep_request
+        ):
+            return
+        self._next_keep_request = time.monotonic() + 5
+        try:
+            async with await self._client() as client:
+                health = await client.get(f"{self._base_url}/health")
+                health.raise_for_status()
+                capabilities = health.json()
+                # Older trainers ignore the body on /cancel and discard checkpoints.
+                if isinstance(capabilities, dict) and capabilities.get("supports_keep_checkpoints") is True:
+                    result = await client.post(
+                        f"{self._base_url}/jobs/{remote_job_id}/cancel", json={"keep_checkpoints": True}
+                    )
+                    result.raise_for_status()
+                else:
+                    self._log.warning("Trainer does not support stopping and keeping checkpoints; training continues")
+            self._keep_request_done = True
+        except (httpx.HTTPError, ValueError) as error:
+            self._log.warning("Could not request an early stop; will retry: {}", error)
 
     async def _poll_state(self, context: TrainingContext, remote_job_id: uuid.UUID) -> tuple[bool, bool]:
         """Read job state via a plain GET, as a transport fallback for broken SSE.
@@ -493,6 +522,7 @@ class RemoteTrainingBackend:
                 while result is None:
                     if context.should_stop():
                         await self._handle_stop_request(context, remote_job_id)
+                    await self._request_stop_and_keep(context, remote_job_id)
 
                     try:
                         kind, payload = await asyncio.wait_for(queue.get(), timeout=_EVENT_WAIT_TIMEOUT_S)

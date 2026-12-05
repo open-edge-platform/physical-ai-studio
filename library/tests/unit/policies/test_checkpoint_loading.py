@@ -8,16 +8,21 @@ Simple tests that validate export/import round-trips without downloading weights
 
 from __future__ import annotations
 
+import inspect
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
 import pytest
 import torch
+from lightning.pytorch import LightningModule
 from lightning.pytorch import __version__ as lightning_version
 from physicalai.inference import InferenceModel
+from physicalai.policies.act import ACT
+from physicalai.policies.molmoact2 import MolmoAct2
 from physicalai.policies.pi05 import Pi05, Pi05Config
 from physicalai.policies.smolvla import SmolVLA, SmolVLAConfig
+from physicalai.policies.xr0 import XR0
 
 
 def _minimal_export_stats() -> dict[str, dict[str, Any]]:
@@ -53,12 +58,65 @@ def _minimal_export_stats() -> dict[str, dict[str, Any]]:
     }
 
 
+@pytest.mark.parametrize(
+    ("policy_cls", "base_repo"),
+    [
+        (Pi05, "lerobot/pi05_base"),
+        (SmolVLA, "lerobot/smolvla_base"),
+        (XR0, "XiaomiRobotics/Xiaomi-Robotics-0-Pretrain"),
+        (MolmoAct2, "allenai/MolmoAct2"),
+    ],
+)
+def test_pretrained_base_is_default_but_skipped_on_checkpoint_load(policy_cls: Any, base_repo: str) -> None:
+    """Fine-tune from the base by default; a checkpoint replaces those weights, so don't fetch them."""
+    assert inspect.signature(policy_cls).parameters["pretrained_name_or_path"].default == base_repo
+
+    with patch.object(LightningModule, "load_from_checkpoint") as lightning_load:
+        policy_cls.load_from_checkpoint("policy.ckpt", pretrained_name_or_path=base_repo)
+
+    assert lightning_load.call_args.kwargs["pretrained_name_or_path"] is None
+
+
+def test_checkpoint_loading_keeps_pretrained_path_without_opt_in() -> None:
+    """Leave the pretrained constructor argument alone for other policies."""
+    with patch.object(LightningModule, "load_from_checkpoint") as lightning_load:
+        ACT.load_from_checkpoint("policy.ckpt", pretrained_name_or_path="explicit/repo")
+
+    assert lightning_load.call_args.kwargs["pretrained_name_or_path"] == "explicit/repo"
+
+
+@pytest.mark.parametrize(("policy_cls", "config_cls"), [(Pi05, Pi05Config), (SmolVLA, SmolVLAConfig)])
+@pytest.mark.parametrize("explicit_stats", [False, True])
+def test_pretrained_policy_prefers_explicit_dataset_stats(
+    policy_cls: type[Pi05] | type[SmolVLA],
+    config_cls: type[Pi05Config] | type[SmolVLAConfig],
+    explicit_stats: bool,
+) -> None:
+    """Use pretrained normalization only when no dataset stats are supplied."""
+    base_stats = _minimal_export_stats()
+    supplied_stats = _minimal_export_stats() if explicit_stats else None
+    if supplied_stats is not None:
+        supplied_stats["action"]["mean"] = [1.0] * 7
+    expected_stats = supplied_stats if supplied_stats is not None else base_stats
+    weights_file = Path("base.safetensors")
+
+    with (
+        patch.object(policy_cls, "_from_hf", return_value=(config_cls(), base_stats, weights_file)),
+        patch.object(policy_cls, "_initialize_model") as initialize_model,
+    ):
+        policy = policy_cls(dataset_stats=supplied_stats)
+
+    initialize_model.assert_called_once_with(expected_stats, weights_file)
+    assert policy.hparams["dataset_stats"] == expected_stats
+
+
 @pytest.mark.parametrize("legacy_vision_keys", [False, True])
 @pytest.mark.parametrize("missing_key", [False, True])
 def test_pi05_checkpoint_vision_keys(tmp_path: Path, legacy_vision_keys: bool, missing_key: bool) -> None:
     """Load old and current vision keys strictly without allocating model weights."""
     with torch.device("meta"):
         policy = Pi05(
+            pretrained_name_or_path=None,
             dataset_stats=_minimal_export_stats(),
             paligemma_variant="gemma_300m",
             action_expert_variant="gemma_300m",

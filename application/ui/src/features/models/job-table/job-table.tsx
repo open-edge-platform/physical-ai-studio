@@ -1,7 +1,10 @@
+import { useState } from 'react';
+
 import {
     ActionButton,
     AlertDialog,
     Button,
+    Checkbox,
     DialogTrigger,
     Flex,
     Item,
@@ -10,9 +13,11 @@ import {
     MenuTrigger,
     ProgressBar,
     Text,
+    Tooltip,
+    TooltipTrigger,
     View,
 } from '@geti-ui/ui';
-import { MoreMenu } from '@geti-ui/ui/icons';
+import { InfoOutline, MoreMenu } from '@geti-ui/ui/icons';
 import { useQueryClient } from '@tanstack/react-query';
 
 import { $api } from '../../../api/client';
@@ -224,9 +229,10 @@ export const TrainingRow = ({
     onViewLogs,
 }: {
     trainJob: SchemaTrainJob;
-    onInterrupt: () => void;
+    onInterrupt: (keepCheckpoints: boolean) => void;
     onViewLogs: () => void;
 }) => {
+    const [keepWeights, setKeepWeights] = useState(true);
     const loss = trainJob.extra_info && (trainJob.extra_info['train/loss_step'] as number | undefined);
 
     const { data: dataset } = useDatasetQuery(trainJob.payload.dataset_id);
@@ -275,10 +281,10 @@ export const TrainingRow = ({
             <TrainerCell job={trainJob} />
             <div onClick={(e) => e.stopPropagation()}>
                 {(trainJob.status === 'running' || trainJob.status === 'pending') && (
-                    <DialogTrigger>
+                    <DialogTrigger onOpenChange={(isOpen) => isOpen && setKeepWeights(true)}>
                         <Button variant='secondary'>Stop</Button>
                         <AlertDialog
-                            onPrimaryAction={onInterrupt}
+                            onPrimaryAction={() => onInterrupt(trainJob.status === 'running' && keepWeights)}
                             title='Stop training?'
                             variant='destructive'
                             primaryActionLabel='Stop'
@@ -287,12 +293,31 @@ export const TrainingRow = ({
                             Stop training for {trainJob.payload.model_name}?
                             <br />
                             <br />
-                            {trainJob.status === 'pending' &&
-                            (trainJob.payload.training_target !== 'remote' || !trainJob.payload.remote_job_id)
-                                ? 'This job will not start.'
-                                : trainJob.payload.training_target === 'remote'
-                                  ? 'Studio will request cancellation; unreachable remote work may continue.'
-                                  : 'Your checkpoint will be saved at the current step. You cannot resume.'}
+                            {trainJob.status === 'running' ? (
+                                <Flex direction='column' gap='size-100'>
+                                    <Flex alignItems='center' gap='size-50'>
+                                        <Checkbox isSelected={keepWeights} onChange={setKeepWeights}>
+                                            Keep model weights
+                                        </Checkbox>
+                                        <TooltipTrigger delay={300}>
+                                            <ActionButton isQuiet aria-label='About keeping model weights'>
+                                                <InfoOutline />
+                                            </ActionButton>
+                                            <Tooltip>
+                                                Keep the model and its training metrics, or uncheck to discard the
+                                                results.
+                                            </Tooltip>
+                                        </TooltipTrigger>
+                                    </Flex>
+                                    {trainJob.payload.training_target === 'remote' && (
+                                        <Text>Unreachable remote work may continue until Studio can reconnect.</Text>
+                                    )}
+                                </Flex>
+                            ) : trainJob.payload.training_target === 'remote' && trainJob.payload.remote_job_id ? (
+                                'Studio will request cancellation; unreachable remote work may continue.'
+                            ) : (
+                                'This job will not start.'
+                            )}
                         </AlertDialog>
                     </DialogTrigger>
                 )}

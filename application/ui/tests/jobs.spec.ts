@@ -43,6 +43,15 @@ test.describe('Jobs footer entry point', () => {
         await expect(jobsDialogPage.dialog.getByText('project-b-model')).toBeHidden();
     });
 
+    test('shows keep weights help on hover', async ({ jobsDialogPage, page }) => {
+        await jobsDialogPage.gotoProjectModels(PROJECT_A);
+        await jobsDialogPage.openJobs();
+        await jobsDialogPage.row('job-a').getByRole('button', { name: 'Stop' }).click();
+        const dialog = page.getByRole('alertdialog');
+        await dialog.getByRole('button', { name: 'About keeping model weights' }).hover();
+        await expect(page.getByText(/uncheck to discard the results/i)).toBeVisible();
+    });
+
     test('keeps wrapped status text inside the badge', async ({ jobsDialogPage, network }) => {
         const message = 'Modal: waiting for GPU or building the trainer image';
         network.use(http.get('/api/jobs', () => HttpResponse.json([{ ...jobA, message }])));

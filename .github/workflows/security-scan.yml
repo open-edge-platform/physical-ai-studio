@@ -239,7 +239,7 @@ jobs:
         with:
           image: "ghcr.io/${{ github.repository_owner }}/${{ matrix.image }}:main"
           # renovate: datasource=docker depName=python
-          base-image: "python:3.13-slim@sha256:09a17cad02668ae61ece136b4fd36ac3849e14f670ebedb637ea3e15580525bc"
+          base-image: "python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7"
           artifact-name: "trivy-scan-diff-${{ matrix.image }}"
           ignore_unfixed: true
 

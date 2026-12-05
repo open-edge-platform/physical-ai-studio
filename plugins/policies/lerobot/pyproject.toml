@@ -10,7 +10,7 @@ readme = "README.md"
 requires-python = ">=3.12, <3.15"
 license = "Apache-2.0"
 dependencies = [
-    "physicalai>=0.4.1.dev0,<0.5",
+    "physicalai>=0.4.1.dev47,<0.5",
     "lerobot[dataset]>=0.7,<0.8",
     # LeRobot's Diffusion policy imports Diffusers at inference time; floor for CVE-2026-44827.
     # No upper bound here: the training worker gets LeRobot's own range in its locked project.
@@ -49,7 +49,7 @@ include = [
 "src/physicalai_lerobot_policy_plugin/env/uv.lock" = "src/physicalai_lerobot_policy_plugin/env/uv.lock"
 
 [tool.uv.sources]
-physicalai = { git = "https://github.com/openvinotoolkit/physicalai.git", rev = "c2535de38a38950f4ad0f4b73178ba53429efa16" }
+physicalai = { git = "https://github.com/openvinotoolkit/physicalai.git", rev = "9cc1c8754ee9fa53db0f3851f6ebf74ac4cd8449" }
 # Keep the optional train extra on this checkout's Runtime source.
 physicalai-train = { path = "../../../library", editable = true }
 
