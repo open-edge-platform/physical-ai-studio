@@ -270,8 +270,7 @@ def _estimate_sampled_frames(dataset_path: Path, episode_indices: list[int], fra
     lengths: dict[int, int] = {}
     for shard in sorted((dataset_path / "meta" / "episodes").glob("chunk-*/file-*.parquet")):
         df = pd.read_parquet(shard, columns=["episode_index", "length"])
-        for row in df.itertuples(index=False):
-            lengths[int(row.episode_index)] = int(row.length)
+        lengths.update(zip(df["episode_index"].tolist(), df["length"].tolist(), strict=True))
     total = 0
     for ep_idx in episode_indices:
         if ep_idx not in lengths:
