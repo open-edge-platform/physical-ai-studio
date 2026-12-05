@@ -63,8 +63,10 @@ const MiniTimeline = ({ history }: { history: HistoryPoint[] }) => {
     if (history.length < 2) return null;
     const width = 280;
     const height = 44;
-    const step = width / (MAX_HISTORY - 1);
-    const offset = (MAX_HISTORY - history.length) * step;
+    // Scale across the full width once history exceeds MAX_HISTORY, otherwise right-align a rolling window.
+    const slots = Math.max(MAX_HISTORY, history.length);
+    const step = width / (slots - 1);
+    const offset = (slots - history.length) * step;
 
     const line = (pick: (p: HistoryPoint) => number) =>
         history
@@ -311,7 +313,14 @@ export const AttentionInspectorCell = () => {
                     {options.source === 'attention' && firstSelected && options.head === 'auto' && (
                         <Flex alignItems='center' gap='size-75'>
                             <Text>
-                                Auto: L{firstSelected[1].layer}·H{firstSelected[1].head}
+                                Auto:{' '}
+                                {Object.entries(selectedHeads)
+                                    .map(([cam, head]) =>
+                                        Object.keys(selectedHeads).length > 1
+                                            ? `${cam} L${head.layer}·H${head.head}`
+                                            : `L${head.layer}·H${head.head}`
+                                    )
+                                    .join(', ')}
                             </Text>
                             <ActionButton
                                 isQuiet
@@ -328,6 +337,23 @@ export const AttentionInspectorCell = () => {
                             </ActionButton>
                         </Flex>
                     )}
+                    {options.source === 'attention' &&
+                        (options.head !== 'auto' ||
+                            (caps.default_layers != null &&
+                                (firstLayer !== caps.default_layers[0] || lastLayer !== caps.default_layers[1]))) && (
+                            <ActionButton
+                                isQuiet
+                                onPress={() =>
+                                    applyOptions({
+                                        ...options,
+                                        head: 'auto',
+                                        layers: caps.default_layers ?? null,
+                                    })
+                                }
+                            >
+                                Reset
+                            </ActionButton>
+                        )}
                 </div>
 
                 <div className={classes.controlsGrid}>

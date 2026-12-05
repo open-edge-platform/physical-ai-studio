@@ -84,20 +84,48 @@ const buildPanels = (api: DockviewApi, environment: SchemaSessionEnvironment, sh
 };
 
 const SessionDock = ({ environment }: { environment: SchemaSessionEnvironment }) => {
-    const { state } = useRuntimeSession();
+    const { state, send } = useRuntimeSession();
     const showInspector = state?.model?.vision_maps != null;
+    const supportsLiveToggle = state?.model?.introspection?.supports_live_toggle !== false;
+    const isRunning = state?.control?.type === 'model';
     const api = useRef<DockviewApi>(null);
+    const removingProgrammatically = useRef(false);
+
+    const syncPanels = useCallback(
+        (dockApi: DockviewApi) => {
+            removingProgrammatically.current = true;
+            try {
+                buildPanels(dockApi, environment, showInspector);
+            } finally {
+                removingProgrammatically.current = false;
+            }
+        },
+        [environment, showInspector]
+    );
 
     const onReady = (event: DockviewReadyEvent) => {
         api.current = event.api;
-        buildPanels(event.api, environment, showInspector);
+        syncPanels(event.api);
     };
 
     useEffect(() => {
         if (api.current) {
-            buildPanels(api.current, environment, showInspector);
+            syncPanels(api.current);
         }
-    }, [environment, showInspector]);
+    }, [syncPanels]);
+
+    useEffect(() => {
+        const dockApi = api.current;
+        if (!dockApi) return;
+        const disposable = dockApi.onDidRemovePanel((panel) => {
+            if (panel.id === INSPECTOR_PANEL_ID && !removingProgrammatically.current && showInspector) {
+                if (!isRunning || supportsLiveToggle) {
+                    void send({ command: 'set_vision_maps', vision_maps: null });
+                }
+            }
+        });
+        return () => disposable.dispose();
+    }, [showInspector, isRunning, supportsLiveToggle, send]);
 
     return (
         <View flex backgroundColor={'gray-200'} height={'100%'} minHeight={0} position={'relative'}>

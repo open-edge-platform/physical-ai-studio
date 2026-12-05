@@ -36,6 +36,7 @@ export const InferenceMode = () => {
     const supportsIntrospection = (introspection?.sources?.length ?? 0) > 0;
     const activeVisionMaps = state?.model?.vision_maps ?? null;
     const [isPending, setIsPending] = useState(false);
+    const [isTogglingInspector, setIsTogglingInspector] = useState(false);
 
     // A model trained on a fixed set of tasks only takes one of them.
     const tasks = state?.model?.tasks ?? [];
@@ -69,10 +70,15 @@ export const InferenceMode = () => {
 
     const toggleInspector = async (enabled: boolean) => {
         if (!introspection || !supportsIntrospection) return;
-        const next = enabled ? defaultVisionOptions(introspection) : null;
-        const ack = await send({ command: 'set_vision_maps', vision_maps: next });
-        if (!ack.ok) {
-            toast.negative(ack.error?.message ?? 'Could not toggle attention inspector.', ERROR_TOAST);
+        setIsTogglingInspector(true);
+        try {
+            const next = enabled ? defaultVisionOptions(introspection) : null;
+            const ack = await send({ command: 'set_vision_maps', vision_maps: next });
+            if (!ack.ok) {
+                toast.negative(ack.error?.message ?? 'Could not toggle attention inspector.', ERROR_TOAST);
+            }
+        } finally {
+            setIsTogglingInspector(false);
         }
     };
 
@@ -142,11 +148,12 @@ export const InferenceMode = () => {
                     <Switch
                         isEmphasized
                         isSelected={activeVisionMaps !== null}
-                        isDisabled={isPending || toggleBlocked}
+                        isDisabled={isPending || isTogglingInspector || toggleBlocked}
                         onChange={(enabled) => void toggleInspector(enabled)}
                     >
                         Inspect attention
                     </Switch>
+                    {isTogglingInspector && <Text>Updating attention taps…</Text>}
                     {toggleBlocked && (
                         <Text>Stop playback to toggle overlays on this backend (requires recompilation).</Text>
                     )}
