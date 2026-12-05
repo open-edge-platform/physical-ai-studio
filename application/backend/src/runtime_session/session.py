@@ -1228,6 +1228,8 @@ def _describe_control(config: ControlConfig) -> str:
     """The control's settings as one line: ``task='pick', hz=30.0, grace_s=3.0, mode='sync', request_threshold=0.5``."""
     fields = config.model_dump(exclude={"type"})
     fields.update(fields.pop("execution", {}))
+    if fields.get("vision_maps", ...) is None:
+        del fields["vision_maps"]
     return ", ".join(f"{name}={value!r}" for name, value in fields.items())
 
 
