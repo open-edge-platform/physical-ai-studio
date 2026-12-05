@@ -66,7 +66,7 @@ describe('datasetsIndexLoader', () => {
     });
 
     it('redirects to the previously used dataset when it belongs to the project', async () => {
-        localStorage.setItem(`physicalai:lastDataset:${PROJECT_ID}`, SECOND_DATASET_ID);
+        localStorage.setItem(`physicalai:lastDataset:${PROJECT_ID}`, JSON.stringify(SECOND_DATASET_ID));
         const router = createRouter();
 
         await waitFor(() =>
@@ -77,7 +77,7 @@ describe('datasetsIndexLoader', () => {
     });
 
     it('clears a stale dataset id and redirects to the first dataset', async () => {
-        localStorage.setItem(`physicalai:lastDataset:${PROJECT_ID}`, 'stale-dataset');
+        localStorage.setItem(`physicalai:lastDataset:${PROJECT_ID}`, JSON.stringify('stale-dataset'));
         const router = createRouter();
 
         await waitFor(() =>
