@@ -24,8 +24,25 @@ No plugin API or version change is required.
 - Calibration keeps torque off, resets old limits before homing, and encodes
   Feetech offsets as signed magnitude with bit 11. Position reads are already
   hardware-homed: normalized preview must not apply the offset a second time.
-- EEPROM writes are read back and motors are relocked. Failed writes do not cache
-  a completed calibration. Cleanup still closes the port after a torque failure.
+  Homing only succeeds after the stored offsets match and the reported positions
+  settle within 16 ticks (about 1.4 degrees) of encoder midpoint 2047. Keep the
+  joints still during this check; it does not command movement.
+- Recording rejects out-of-bounds or incomplete positions and jumps of half an
+  encoder turn or more between samples, including a 4095-to-0 wrap. It does not
+  unwrap or apply modulo to the stored range. A failed read or invalid sample
+  invalidates the recording until the user repeats homing. Final ranges must
+  include the homed center and each joint must have moved.
+- The worker checks that homing offsets have not changed before recording and
+  before saving limits. It never silently repairs a changed offset after measuring
+  the range: that would change the coordinate frame and invalidate the limits.
+- EEPROM writes are read back and motors are relocked. Readback retries are
+  bounded and do not repeat EEPROM writes. The complete calibration and lock
+  registers are checked again after writing and configuration before reporting
+  success. Failed writes do not cache a completed calibration or enable the save
+  flow. Cleanup still closes the port after a torque failure.
+  EEPROM updates across motors are not atomic: after interrupted homing or a
+  failed save, repeat calibration before normal operation rather than assuming
+  an older calibration file still matches the hardware.
 - Configuration preserves the existing setup distinction: follower arms get PID
   and gripper protection settings; leader arms get bus timing and position mode
   without those follower-specific settings. Neither configuration enables torque.
@@ -54,8 +71,14 @@ just to test this change; use an already-reset test device and back up calibrati
 3. Isolate each motor as instructed, assign its ID, reconnect the complete arm,
    and verify all six IDs/models.
 4. Complete homing and range recording. Confirm torque remains off and the saved
-   calibration survives reconnecting.
+   calibration survives reconnecting. Check homing failure and encoder-wrap
+   recovery with mocked data; do not force a real joint into an obstruction.
 5. Verify normalized preview and normal plugin operation using the saved
    calibration. Also test skipping recalibration on an already-calibrated arm.
 6. Close the wizard during a bus operation and verify the port and device claim
    are released after the operation completes.
+
+Readback verifies the current EEPROM state, not persistence across a power cycle.
+The hardware smoke test must still check reconnect/power-cycle persistence with
+the correct rated power supply. These checks do not certify a joint's full
+mechanical travel or diagnose the original anecdotal command-time jump.

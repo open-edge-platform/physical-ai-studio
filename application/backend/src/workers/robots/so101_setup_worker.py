@@ -11,6 +11,7 @@ setup-only Feetech session using the SO101 plugin's calibration contract and nev
 """
 
 import asyncio
+import math
 import time
 from collections.abc import Callable
 from contextlib import ExitStack
@@ -21,10 +22,11 @@ from uuid import uuid4
 from loguru import logger
 from physicalai.robot import device_id_from_serial_port
 from physicalai_so101_plugin import SO101JointCalibration
+from physicalai_so101_plugin.constants import TICKS_PER_REVOLUTION
 from physicalai_so101_plugin.studio_catalog import find_so101_port
 
 from exceptions import RobotDeviceAlreadyOwnedError
-from robots.so101_setup import SO101_MOTOR_IDS, STS3215_MODEL_NUMBER, SO101SetupSession
+from robots.so101_setup import HOMING_MIDPOINT, SO101_MOTOR_IDS, STS3215_MODEL_NUMBER, SO101SetupSession
 from schemas import SerialPortInfo
 from utils.serial_errors import is_serial_permission_error
 from utils.serial_robot_tools import RobotConnectionManager
@@ -172,10 +174,13 @@ class SO101SetupWorker(TransportWorker):
         self.voltage_result: dict[str, Any] | None = None
         self.probe_result: dict[str, Any] | None = None
         self.homing_offsets: dict[str, int] | None = None
+        self._calibration_in_progress = False
 
         # Range recording state (used by broadcast loop during CALIBRATION_RECORDING)
         self._range_mins: dict[str, int] = {}
         self._range_maxes: dict[str, int] = {}
+        self._recording_last_positions: dict[str, int] | None = None
+        self._recording_error: str | None = None
 
     # ------------------------------------------------------------------
     # Helpers — bus / homing guard
@@ -201,8 +206,50 @@ class SO101SetupWorker(TransportWorker):
     def _require_homing_offsets(self) -> dict[str, int]:
         """Return homing offsets, raising if not yet computed."""
         if self.homing_offsets is None:
-            raise RuntimeError("Homing offsets have not been computed yet")
+            raise RuntimeError("Apply and verify homing offsets before recording calibration")
         return self.homing_offsets
+
+    def _reset_calibration_recording(self) -> None:
+        self.homing_offsets = None
+        self._calibration_in_progress = True
+        self._range_mins = {}
+        self._range_maxes = {}
+        self._recording_last_positions = None
+        self._recording_error = None
+
+    def _track_recording_positions(self, positions: dict[str, int | float]) -> None:
+        if self._recording_error is not None:
+            raise ValueError(self._recording_error)
+        if positions.keys() != self.motors.keys():
+            self._recording_error = "Incomplete joint readings. Check the connection and repeat homing and recording."
+        else:
+            invalid = [
+                name
+                for name, position in positions.items()
+                if not math.isfinite(position) or not 0 <= position < TICKS_PER_REVOLUTION or position != int(position)
+            ]
+            if invalid:
+                self._recording_error = (
+                    f"Encoder positions outside the single-turn range for {invalid}. "
+                    "Recenter the joints and repeat homing and recording."
+                )
+            elif self._recording_last_positions is not None:
+                jumps = {
+                    name: (self._recording_last_positions[name], int(position))
+                    for name, position in positions.items()
+                    if abs(position - self._recording_last_positions[name]) >= TICKS_PER_REVOLUTION // 2
+                }
+                if jumps:
+                    self._recording_error = (
+                        f"Encoder position wrapped or jumped unexpectedly for {jumps}. "
+                        "Calibration was not saved. Recenter the joints and repeat homing and recording."
+                    )
+        if self._recording_error is not None:
+            raise ValueError(self._recording_error)
+        self._recording_last_positions = {name: int(position) for name, position in positions.items()}
+        for name, position in self._recording_last_positions.items():
+            self._range_mins[name] = min(self._range_mins.get(name, position), position)
+            self._range_maxes[name] = max(self._range_maxes.get(name, position), position)
 
     # ------------------------------------------------------------------
     # Main run loop
@@ -450,10 +497,12 @@ class SO101SetupWorker(TransportWorker):
         """
         bus = self._require_bus()
 
+        self.phase = SetupPhase.CALIBRATION_INSTRUCTIONS
         async with self._bus_lock:
             await _bus_thread_call(bus.disable_torque)
+            self._reset_calibration_recording()
+            bus.calibration = {}
 
-        self.phase = SetupPhase.CALIBRATION_INSTRUCTIONS
         await self._send_phase_status("Torque disabled — you can now move the arm freely.")
 
     # ------------------------------------------------------------------
@@ -463,6 +512,7 @@ class SO101SetupWorker(TransportWorker):
     async def _handle_start_homing(self) -> None:
         """User has centered the robot — compute and write homing offsets."""
         self.phase = SetupPhase.CALIBRATION_HOMING
+        self._reset_calibration_recording()
         await self._send_phase_status("Applying homing offsets...")
 
         bus = self._require_bus()
@@ -491,15 +541,22 @@ class SO101SetupWorker(TransportWorker):
         if self.phase == SetupPhase.CALIBRATION_RECORDING:
             return
         bus = self._require_bus()
+        homing_offsets = self._require_homing_offsets()
+        if self._recording_error is not None:
+            raise ValueError(self._recording_error)
 
         await self._send_phase_status("Recording range of motion...")
 
         # Read initial positions to seed min/max
         async with self._bus_lock:
+            await _bus_thread_call(bus.verify_homing_offsets, homing_offsets)
             start_positions = await _bus_thread_call(bus.read_positions)
-
-        self._range_mins = {m: int(v) for m, v in start_positions.items()}
-        self._range_maxes = {m: int(v) for m, v in start_positions.items()}
+            await _bus_thread_call(bus.verify_homing_offsets, homing_offsets)
+            self._range_mins = {}
+            self._range_maxes = {}
+            self._recording_last_positions = None
+            self._track_recording_positions(start_positions)
+            self._calibration_in_progress = True
 
         # The broadcast loop will start tracking min/max on next iteration
         self.phase = SetupPhase.CALIBRATION_RECORDING
@@ -512,11 +569,27 @@ class SO101SetupWorker(TransportWorker):
         share ``_bus_lock``, the lock acquisition here guarantees no bus
         reads are in flight when we start writing calibration.
         """
+        if self._recording_error is not None:
+            self.phase = SetupPhase.CONFIGURE
+            await self._send_event("error", message=self._recording_error, error_code="command_error")
+            return
+        if self.phase != SetupPhase.CALIBRATION_RECORDING:
+            raise ValueError("Start a new range recording after verified homing before saving calibration")
+        self._calibration_in_progress = True
         # Transition phase — broadcast loop will idle on next iteration
         self.phase = SetupPhase.CONFIGURE
 
         bus = self._require_bus()
         homing_offsets = self._require_homing_offsets()
+
+        async with self._bus_lock:
+            if self._recording_error is not None:
+                raise ValueError(self._recording_error)
+            # Never repair a changed offset here: it would change the frame in
+            # which the range was measured and make the saved limits incorrect.
+            await _bus_thread_call(bus.verify_homing_offsets, homing_offsets)
+            self._track_recording_positions(await _bus_thread_call(bus.read_positions))
+            await _bus_thread_call(bus.verify_homing_offsets, homing_offsets)
 
         # Validate that min != max for all motors
         same_min_max = [m for m in bus.motors if self._range_mins.get(m, 0) == self._range_maxes.get(m, 0)]
@@ -528,6 +601,15 @@ class SO101SetupWorker(TransportWorker):
                 error_code="command_error",
             )
             return
+
+        missing_center = [
+            name for name in bus.motors if not self._range_mins[name] <= HOMING_MIDPOINT <= self._range_maxes[name]
+        ]
+        if missing_center:
+            raise ValueError(
+                f"Recorded ranges do not include the homed center for {missing_center}. "
+                "Recenter the joints and repeat homing and full-range recording."
+            )
 
         # Build calibration dict and write to motor EEPROM
         calibration: dict[str, SO101JointCalibration] = {}
@@ -545,6 +627,9 @@ class SO101SetupWorker(TransportWorker):
 
         # Now configure the motors (return delay, acceleration, PID, etc.)
         await self._configure_motors()
+        async with self._bus_lock:
+            await _bus_thread_call(bus.verify_calibration, calibration)
+        self._calibration_in_progress = False
 
         await self._send_phase_status("Calibration complete")
 
@@ -578,11 +663,14 @@ class SO101SetupWorker(TransportWorker):
         a prior session), we load it from motor EEPROM.
         """
         bus = self._require_bus()
+        if self._calibration_in_progress:
+            raise ValueError("Calibration has not been verified and saved. Repeat homing and recording first.")
 
         if not bus.calibration:
             logger.info("Loading calibration from motor EEPROM for verification streaming")
             async with self._bus_lock:
                 cal = await _bus_thread_call(bus.read_calibration)
+                await _bus_thread_call(bus.verify_calibration, cal)
             bus.calibration = cal
 
             # Send calibration_result so the frontend has calibration data
@@ -651,6 +739,13 @@ class SO101SetupWorker(TransportWorker):
                     await self._broadcast_tick(last_raw)
                 except Exception as e:
                     logger.warning(f"Broadcast loop error: {e}")
+                    if self.phase == SetupPhase.CALIBRATION_RECORDING:
+                        self._recording_error = self._recording_error or (
+                            "Joint readings failed during recording. Check the power and connection, "
+                            "then repeat homing and recording."
+                        )
+                        self.phase = SetupPhase.CONFIGURE
+                        await self._send_event("error", message=self._recording_error, error_code="command_error")
 
                 elapsed = time.perf_counter() - start_time
                 await asyncio.sleep(max(0.001, read_interval - elapsed))
@@ -687,15 +782,25 @@ class SO101SetupWorker(TransportWorker):
         bus = self._require_bus()
 
         async with self._bus_lock:
-            positions = await _bus_thread_call(bus.read_positions)
+            if track_range and self.phase != SetupPhase.CALIBRATION_RECORDING:
+                return
+            try:
+                positions = await _bus_thread_call(bus.read_positions)
+            except Exception:
+                if track_range:
+                    self._recording_error = (
+                        "Joint readings failed during recording. Check the power and connection, "
+                        "then repeat homing and recording."
+                    )
+                raise
+            if track_range:
+                # Range updates share the bus lock with stop_recording so a
+                # late broadcast cannot change the limits during EEPROM writes.
+                self._track_recording_positions(positions)
 
         current = {name: int(val) for name, val in positions.items()}
 
         if track_range:
-            for motor, pos in current.items():
-                self._range_mins[motor] = min(self._range_mins[motor], pos)
-                self._range_maxes[motor] = max(self._range_maxes[motor], pos)
-
             await self.transport.send_json(
                 {
                     "event": "positions",

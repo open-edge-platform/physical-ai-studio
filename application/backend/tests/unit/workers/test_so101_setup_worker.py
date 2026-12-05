@@ -10,7 +10,7 @@ from serial.serialutil import SerialException
 
 from robots.so101_setup import SO101_MOTOR_IDS, SO101SetupSession
 from schemas import SerialPortInfo
-from workers.robots.so101_setup_worker import SO101SetupWorker, _bus_thread_call
+from workers.robots.so101_setup_worker import SetupPhase, SO101SetupWorker, _bus_thread_call
 
 
 @pytest.fixture
@@ -27,6 +27,7 @@ def worker() -> SO101SetupWorker:
     bus = MagicMock(spec=SO101SetupSession)
     bus.motors = SO101_MOTOR_IDS.copy()
     bus.calibration = {}
+    bus.read_positions.return_value = dict.fromkeys(SO101_MOTOR_IDS, 2047)
     instance.bus = bus
     return instance
 
@@ -85,6 +86,7 @@ async def test_probe_preserves_motor_ids_and_model_validation(worker: SO101Setup
 
 
 async def test_recording_writes_plugin_calibration_and_preserves_event_shape(worker: SO101SetupWorker) -> None:
+    worker.phase = SetupPhase.CALIBRATION_RECORDING
     worker.homing_offsets = dict.fromkeys(SO101_MOTOR_IDS, -100)
     worker._range_mins = dict.fromkeys(SO101_MOTOR_IDS, 100)
     worker._range_maxes = dict.fromkeys(SO101_MOTOR_IDS, 3000)
@@ -98,6 +100,8 @@ async def test_recording_writes_plugin_calibration_and_preserves_event_shape(wor
     assert all(isinstance(cal, SO101JointCalibration) for cal in calibration.values())
     assert calibration["gripper"].id == 6
     worker.bus.configure_motors.assert_called_once()
+    assert worker.bus.verify_homing_offsets.call_args_list == [call(worker.homing_offsets), call(worker.homing_offsets)]
+    worker.bus.verify_calibration.assert_called_once_with(calibration)
     events = [entry.args[0] for entry in worker.transport.send_json.call_args_list]
     result = next(event for event in events if event["event"] == "calibration_result")
     assert result["calibration"]["gripper"] == {
@@ -110,13 +114,161 @@ async def test_recording_writes_plugin_calibration_and_preserves_event_shape(wor
 
 
 async def test_unmoved_joints_are_rejected_before_calibration_writes(worker: SO101SetupWorker) -> None:
+    worker.phase = SetupPhase.CALIBRATION_RECORDING
     worker.homing_offsets = dict.fromkeys(SO101_MOTOR_IDS, 0)
     worker._range_mins = dict.fromkeys(SO101_MOTOR_IDS, 100)
     worker._range_maxes = dict.fromkeys(SO101_MOTOR_IDS, 100)
+    worker.bus.read_positions.return_value = dict.fromkeys(SO101_MOTOR_IDS, 100)
     await worker._handle_stop_recording()
     worker.bus.write_calibration.assert_not_called()
     worker.bus.configure_motors.assert_not_called()
     assert worker.transport.send_json.call_args.args[0]["error_code"] == "command_error"
+
+
+async def test_failed_homing_clears_previous_offsets_and_cannot_start_recording(worker: SO101SetupWorker) -> None:
+    worker.homing_offsets = dict.fromkeys(SO101_MOTOR_IDS, 100)
+    worker.bus.set_half_turn_homings.side_effect = RuntimeError("Homing did not center wrist_roll")
+    with pytest.raises(RuntimeError, match="Homing did not center"):
+        await worker._handle_start_homing()
+    assert worker.homing_offsets is None
+    worker.transport.send_json.assert_called_once()  # status, but no successful homing_result
+    with pytest.raises(RuntimeError, match="verify homing"):
+        await worker._handle_start_recording()
+    with pytest.raises(ValueError, match="not been verified"):
+        await worker._enter_verification()
+
+
+@pytest.mark.parametrize("sequence", [[3980, 4030, 4090, 10, 50, 100], [100, 50, 10, 4090, 4030, 3980]])
+async def test_encoder_wrap_invalidates_recording_and_blocks_saving(worker: SO101SetupWorker, sequence) -> None:
+    worker.homing_offsets = dict.fromkeys(SO101_MOTOR_IDS, 0)
+    positions = dict.fromkeys(SO101_MOTOR_IDS, 2047)
+    positions["wrist_roll"] = sequence[0]
+    worker.bus.read_positions.return_value = positions.copy()
+    await worker._handle_start_recording()
+    for position in sequence[1:]:
+        positions["wrist_roll"] = position
+        worker.bus.read_positions.return_value = positions.copy()
+        if abs(position - worker._recording_last_positions["wrist_roll"]) >= 2048:
+            with pytest.raises(ValueError, match=r"wrapped.*wrist_roll"):
+                await worker._broadcast_tick([None])
+            break
+        await worker._broadcast_tick([None])
+    await worker._handle_stop_recording()
+    assert "wrist_roll" in worker._recording_error
+    worker.bus.write_calibration.assert_not_called()
+    worker.bus.configure_motors.assert_not_called()
+    # A new recording cannot erase the failure without repeating homing.
+    with pytest.raises(ValueError, match="wrapped"):
+        await worker._handle_start_recording()
+    with pytest.raises(ValueError, match="not been verified"):
+        await worker._enter_verification()
+
+
+@pytest.mark.parametrize("position", [-1, 4096, float("nan"), float("inf")])
+async def test_invalid_encoder_sample_cannot_seed_a_recording(worker: SO101SetupWorker, position) -> None:
+    worker.homing_offsets = dict.fromkeys(SO101_MOTOR_IDS, 0)
+    positions = dict.fromkeys(SO101_MOTOR_IDS, 2047)
+    positions["wrist_roll"] = position
+    worker.bus.read_positions.return_value = positions
+    with pytest.raises(ValueError, match=r"single-turn.*wrist_roll"):
+        await worker._handle_start_recording()
+    await worker._handle_stop_recording()
+    worker.bus.write_calibration.assert_not_called()
+
+
+async def test_lost_joint_reads_invalidate_recording_instead_of_silently_continuing(worker: SO101SetupWorker) -> None:
+    worker.homing_offsets = dict.fromkeys(SO101_MOTOR_IDS, 0)
+    await worker._handle_start_recording()
+    worker.bus.read_positions.side_effect = ConnectionError("USB read failed")
+
+    def stop_on_error(event):
+        if event["event"] == "error":
+            worker._stop_requested = True
+
+    worker.transport.send_json.side_effect = stop_on_error
+    await asyncio.wait_for(worker._broadcast_loop(), timeout=1)
+    assert worker.phase == SetupPhase.CONFIGURE
+    assert "readings failed" in worker._recording_error
+    await worker._handle_stop_recording()
+    worker.bus.write_calibration.assert_not_called()
+
+
+async def test_changed_homing_offset_is_rejected_before_writing_limits(worker: SO101SetupWorker) -> None:
+    worker.phase = SetupPhase.CALIBRATION_RECORDING
+    worker.homing_offsets = dict.fromkeys(SO101_MOTOR_IDS, 0)
+    worker._range_mins = dict.fromkeys(SO101_MOTOR_IDS, 100)
+    worker._range_maxes = dict.fromkeys(SO101_MOTOR_IDS, 3000)
+    worker.bus.verify_homing_offsets.side_effect = RuntimeError("wrist_roll did not retain HOMING_OFFSET")
+    with pytest.raises(RuntimeError, match="HOMING_OFFSET"):
+        await worker._handle_stop_recording()
+    worker.bus.write_calibration.assert_not_called()
+    worker.bus.read_positions.assert_not_called()
+
+
+async def test_offset_change_during_final_position_read_is_not_repaired_by_saving(worker: SO101SetupWorker) -> None:
+    worker.phase = SetupPhase.CALIBRATION_RECORDING
+    worker.homing_offsets = dict.fromkeys(SO101_MOTOR_IDS, 0)
+    worker._range_mins = dict.fromkeys(SO101_MOTOR_IDS, 100)
+    worker._range_maxes = dict.fromkeys(SO101_MOTOR_IDS, 3000)
+    worker.bus.verify_homing_offsets.side_effect = [None, RuntimeError("wrist_roll lost its homing offset")]
+    with pytest.raises(RuntimeError, match="lost its homing offset"):
+        await worker._handle_stop_recording()
+    worker.bus.read_positions.assert_called_once_with()
+    worker.bus.write_calibration.assert_not_called()
+
+
+async def test_last_position_is_checked_for_wrap_before_saving(worker: SO101SetupWorker) -> None:
+    worker.phase = SetupPhase.CALIBRATION_RECORDING
+    worker.homing_offsets = dict.fromkeys(SO101_MOTOR_IDS, 0)
+    worker._range_mins = dict.fromkeys(SO101_MOTOR_IDS, 100)
+    worker._range_maxes = dict.fromkeys(SO101_MOTOR_IDS, 4090)
+    worker._recording_last_positions = dict.fromkeys(SO101_MOTOR_IDS, 2047)
+    worker._recording_last_positions["wrist_roll"] = 4090
+    final = dict.fromkeys(SO101_MOTOR_IDS, 2047)
+    final["wrist_roll"] = 10
+    worker.bus.read_positions.return_value = final
+    with pytest.raises(ValueError, match=r"wrapped.*wrist_roll"):
+        await worker._handle_stop_recording()
+    worker.bus.write_calibration.assert_not_called()
+
+
+async def test_ranges_must_include_the_homed_center(worker: SO101SetupWorker) -> None:
+    worker.phase = SetupPhase.CALIBRATION_RECORDING
+    worker.homing_offsets = dict.fromkeys(SO101_MOTOR_IDS, 0)
+    worker._range_mins = dict.fromkeys(SO101_MOTOR_IDS, 100)
+    worker._range_maxes = dict.fromkeys(SO101_MOTOR_IDS, 3000)
+    worker._range_mins["wrist_roll"] = 2200
+    final = dict.fromkeys(SO101_MOTOR_IDS, 2047)
+    final["wrist_roll"] = 2500
+    worker.bus.read_positions.return_value = final
+    with pytest.raises(ValueError, match=r"homed center.*wrist_roll"):
+        await worker._handle_stop_recording()
+    worker.bus.write_calibration.assert_not_called()
+
+
+async def test_post_configuration_verification_failure_does_not_publish_calibration(worker: SO101SetupWorker) -> None:
+    worker.phase = SetupPhase.CALIBRATION_RECORDING
+    worker.homing_offsets = dict.fromkeys(SO101_MOTOR_IDS, 0)
+    worker._range_mins = dict.fromkeys(SO101_MOTOR_IDS, 100)
+    worker._range_maxes = dict.fromkeys(SO101_MOTOR_IDS, 3000)
+    worker.bus.verify_calibration.side_effect = RuntimeError("wrist_roll lost its offset")
+    with pytest.raises(RuntimeError, match="lost its offset"):
+        await worker._handle_stop_recording()
+    events = [entry.args[0] for entry in worker.transport.send_json.call_args_list]
+    assert not any(event["event"] == "calibration_result" for event in events)
+    with pytest.raises(ValueError, match="not been verified"):
+        await worker._enter_verification()
+
+
+async def test_entering_calibration_clears_invalid_recording_state(worker: SO101SetupWorker) -> None:
+    worker._recording_error = "wrapped wrist_roll"
+    worker.homing_offsets = dict.fromkeys(SO101_MOTOR_IDS, 0)
+    worker._range_mins = dict.fromkeys(SO101_MOTOR_IDS, 0)
+    await worker._enter_calibration()
+    assert worker._recording_error is None
+    assert worker._recording_last_positions is None
+    assert worker.homing_offsets is None
+    assert worker._range_mins == {}
 
 
 async def test_verification_without_recalibrating_loads_plugin_calibration(worker: SO101SetupWorker) -> None:
