@@ -459,7 +459,7 @@ class RuntimeSession:
             if mismatches:
                 return mismatches
         if not spec.observations:
-            return [Mismatch("cameras", "no cameras", "at least one camera")]
+            return [Mismatch("cameras", "at least one camera", "no cameras")]
         return []
 
     async def _reload_dataset(self, dataset: Dataset, robot_type: str, fps: int | None) -> None:
