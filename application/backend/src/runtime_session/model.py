@@ -19,11 +19,7 @@ from typing import TYPE_CHECKING, Any, Self
 import numpy as np
 
 from runtime_session.bus import Bus, publish_status, until_serving
-<<<<<<< HEAD
 from schemas.model_export import VariantId
-from schemas.runtime_session import CommandDone, SessionModel
-from services.model_service import ModelService
-=======
 from schemas.runtime_session import (
     AttentionSnapshot,
     CommandDone,
@@ -31,16 +27,13 @@ from schemas.runtime_session import (
     SessionModel,
     VisionMapOptions,
 )
->>>>>>> 3849845e (feat(runtime): add live model attention inspector for Torch and OpenVINO exports)
+from services.model_service import ModelService
 from workers import model_worker as model_rpc
 from workers.model_worker import ActionChunk, InferRequest, ModelWorker
 
 if TYPE_CHECKING:
-<<<<<<< HEAD
-    from pathlib import Path
-=======
     from collections.abc import Callable
->>>>>>> 3849845e (feat(runtime): add live model attention inspector for Torch and OpenVINO exports)
+    from pathlib import Path
 
     from runtime_session.store import FeatureSpec, Store
     from schemas.model import Model

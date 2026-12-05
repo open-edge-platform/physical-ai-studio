@@ -14,6 +14,7 @@ const model: SchemaSessionModel = {
     backend: 'torch',
     device: 'cuda',
     tasks: ['pick', 'place'],
+    variant: 'original',
     introspection: {
         sources: ['attention', 'activation'],
         num_layers: 18,

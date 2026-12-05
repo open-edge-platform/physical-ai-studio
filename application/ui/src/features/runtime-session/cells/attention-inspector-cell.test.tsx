@@ -133,4 +133,22 @@ describe('AttentionInspectorCell', () => {
         expect(screen.getByText(/single-patch attention sinks/i)).toBeInTheDocument();
         await user.keyboard('{Escape}');
     });
+
+    it('shows a Reset action when a single head is pinned and restores auto mode with default layers', async () => {
+        visionMaps = {
+            source: 'attention',
+            layers: [15, 15],
+            head: 3,
+            include_self: false,
+            include_head_gallery: false,
+        };
+        const user = userEvent.setup();
+        render(<AttentionInspectorCell />);
+
+        await user.click(screen.getByRole('button', { name: 'Reset' }));
+        expect(send).toHaveBeenCalledWith({
+            command: 'set_vision_maps',
+            vision_maps: expect.objectContaining({ head: 'auto', layers: [14, 16] }),
+        });
+    });
 });
