@@ -322,7 +322,12 @@ const EvaluationErrorChart = ({
                         onClick={handleClick}
                     >
                         <CartesianGrid opacity={0.2} />
-                        <XAxis dataKey='time' type='number' domain={[0, episode.length / fps]} unit='s' />
+                        <XAxis
+                            dataKey='time'
+                            type='number'
+                            domain={[0, Number((episode.length / fps).toFixed(2))]}
+                            tickFormatter={(v: number) => `${Number(v.toFixed(1))}s`}
+                        />
                         <YAxis
                             yAxisId='action'
                             label={{ value: 'Action', angle: -90, position: 'insideLeft', style: { fontSize: 11 } }}

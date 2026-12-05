@@ -210,11 +210,11 @@ export const StartDatasetEvaluationDialog = ({ close, model }: StartDatasetEvalu
                     </Picker>
 
                     <Flex direction='column' gap='size-100'>
-                        <Flex alignItems='center' justifyContent='space-between' gap='size-100'>
+                        <Flex alignItems='center' justifyContent='space-between' gap='size-100' wrap>
                             <Text>
                                 Episodes ({selectedEpisodes.length} selected of {episodes.length})
                             </Text>
-                            <Flex gap='size-75'>
+                            <Flex gap='size-75' UNSAFE_style={{ flexShrink: 0 }}>
                                 <Button variant='secondary' isQuiet onPress={() => selectFirstN(1)}>
                                     First 1
                                 </Button>
