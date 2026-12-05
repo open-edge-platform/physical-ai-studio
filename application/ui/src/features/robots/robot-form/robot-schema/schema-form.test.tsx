@@ -395,6 +395,8 @@ describe('SchemaForm', () => {
         await user.click(await screen.findByRole('button', { name: 'Identify' }));
 
         expect(await screen.findByText(/Permission Denied/)).toBeVisible();
+        expect(screen.getByText('sudo usermod -aG dialout $USER')).toBeVisible();
+        expect(screen.getByText(/sudo chmod 666/)).toBeVisible();
     });
 
     it('identifies the IP address configured in an IP address field', async () => {
