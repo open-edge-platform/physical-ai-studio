@@ -357,7 +357,6 @@ def test_trial_reconnects_the_application_source_without_replaying_warmup(tmp_pa
         np.ones((100, 6), dtype=np.float32),
         np.full((100, 6), 2, dtype=np.float32),
     ]
-
     monkeypatch.setattr(_FakeInferenceModel, "model", model)
     monkeypatch.setattr(inference, "InferenceModel", _FakeInferenceModel)
     robot = MagicMock()
