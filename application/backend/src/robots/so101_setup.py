@@ -7,6 +7,7 @@ must serialize access to the serial port.
 """
 
 import contextlib
+import math
 import sys
 import time
 from collections.abc import Iterator
@@ -59,6 +60,9 @@ _SETUP_WIDTHS = {
 _BAUDRATES = (1_000_000, 500_000, 250_000, 128_000, 115_200, 57_600, 38_400, 19_200)
 _HOMING_SIGN = 1 << 11
 _HOMING_MAX = _HOMING_SIGN - 1
+HOMING_MIDPOINT = (TICKS_PER_REVOLUTION - 1) // 2
+# Allow encoder noise, slight hand movement, and the one-tick extreme-offset clamp.
+_HOMING_TOLERANCE = 16
 _POSITION_SIGN = 1 << 15
 
 
@@ -139,14 +143,33 @@ class SO101SetupSession:
 
     def _write_verified(self, motor_id: int, register: STS3215Addr | SetupRegister, value: int) -> None:
         self._write(motor_id, register, value)
-        if self._read(motor_id, register) != value:
-            raise RuntimeError(f"Motor ID {motor_id} did not retain {register.name}; setup was not saved")
+        self._verify_register(motor_id, register, value)
+
+    def _verify_register(self, motor_id: int, register: STS3215Addr | SetupRegister, expected: int) -> None:
+        # Retry reads, not EEPROM writes: a delayed reply must not cause repeated
+        # writes or silently repair an offset after range recording has started.
+        for attempt in range(3):
+            try:
+                actual = self._read(motor_id, register)
+            except ConnectionError:
+                if attempt == 2:
+                    raise
+            else:
+                if actual == expected:
+                    return
+                if attempt == 2:
+                    name = next((name for name, servo_id in self.motors.items() if servo_id == motor_id), "unknown")
+                    raise RuntimeError(
+                        f"Motor '{name}' (ID {motor_id}) did not retain {register.name}: "
+                        f"expected {expected}, read {actual}. Check the power supply and repeat calibration."
+                    )
+            time.sleep(0.02)
 
     @contextlib.contextmanager
     def _eeprom(self, motor_id: int) -> Iterator[None]:
         self._write(motor_id, STS3215Addr.TORQUE_ENABLE, 0)
-        self._write(motor_id, SetupRegister.LOCK, 0)
         try:
+            self._write_verified(motor_id, SetupRegister.LOCK, 0)
             yield
         except BaseException:
             # A failed relock must not replace the error that interrupted setup.
@@ -156,7 +179,7 @@ class SO101SetupSession:
                 logger.exception("Failed to relock SO101 motor {} after setup failed", motor_id)
             raise
         else:
-            self._write(motor_id, SetupRegister.LOCK, 1)
+            self._write_verified(motor_id, SetupRegister.LOCK, 1)
 
     def ping(self, motor_id: int) -> int | None:
         """Return a responding motor's model, or None for a timeout/corrupt reply."""
@@ -314,17 +337,52 @@ class SO101SetupSession:
                 phase = self._read(motor_id, SetupRegister.PHASE)
                 self._write_verified(motor_id, SetupRegister.PHASE, phase & ~0x10)
         positions = self.read_positions()
+        if positions.keys() != self.motors.keys():
+            raise ConnectionError("Incomplete encoder positions. Check the connection and repeat homing.")
+        invalid = [name for name, position in positions.items() if not 0 <= position < TICKS_PER_REVOLUTION]
+        if invalid:
+            raise ValueError(f"Invalid encoder positions for {invalid}. Recenter the joints and repeat homing.")
         # Feetech reports actual_position - homing_offset. The midpoint is 2047,
         # and the extreme 4095 position needs clamping to the signed 11-bit range.
         offsets = {
-            name: min(max(int(position) - (TICKS_PER_REVOLUTION - 1) // 2, -_HOMING_MAX), _HOMING_MAX)
+            name: min(max(int(position) - HOMING_MIDPOINT, -_HOMING_MAX), _HOMING_MAX)
             for name, position in positions.items()
         }
         for name, motor_id in self.motors.items():
             with self._eeprom(motor_id):
                 self._write_verified(motor_id, SetupRegister.HOMING_OFFSET, self._encode_offset(offsets[name]))
+        self.verify_homing_offsets(offsets)
+        self._verify_homed_positions()
         self.calibration = {}
         return offsets
+
+    def verify_homing_offsets(self, offsets: dict[str, int]) -> None:
+        """Check that every recorded offset still matches EEPROM without rewriting it."""
+        if offsets.keys() != self.motors.keys():
+            raise ValueError("Homing offsets are incomplete. Repeat homing for all joints.")
+        encoded = {name: self._encode_offset(offset) for name, offset in offsets.items()}
+        for name, motor_id in self.motors.items():
+            self._verify_register(motor_id, SetupRegister.HOMING_OFFSET, encoded[name])
+
+    def _verify_homed_positions(self) -> None:
+        for attempt in range(3):
+            positions = self.read_positions()
+            incorrect = {
+                name: positions.get(name)
+                for name in self.motors
+                if name not in positions
+                or not math.isfinite(positions[name])
+                or abs(positions[name] - HOMING_MIDPOINT) > _HOMING_TOLERANCE
+            }
+            if not incorrect:
+                return
+            if attempt == 2:
+                raise RuntimeError(
+                    f"Homing did not center the encoder positions for {incorrect}; "
+                    f"expected {HOMING_MIDPOINT} +/- {_HOMING_TOLERANCE} ticks. "
+                    "Keep the joints still, check the power supply, and repeat homing."
+                )
+            time.sleep(0.02)
 
     @staticmethod
     def _encode_offset(offset: int) -> int:
@@ -334,17 +392,32 @@ class SO101SetupSession:
 
     def write_calibration(self, calibration: dict[str, SO101JointCalibration]) -> None:
         """Validate all joints before writing; cache calibration only after verification."""
-        validated = SO101Calibration.from_dict({name: cal.to_dict() for name, cal in calibration.items()})
-        for name, cal in validated.joints.items():
-            if cal.id != self.motors[name] or cal.drive_mode != 0:
-                raise ValueError(f"Unexpected ID or drive mode for motor '{name}'")
-            self._encode_offset(cal.homing_offset)
+        validated = self._validate_calibration(calibration)
         self.calibration = {}
         for name, cal in validated.joints.items():
             with self._eeprom(cal.id):
                 self._write_verified(cal.id, SetupRegister.HOMING_OFFSET, self._encode_offset(cal.homing_offset))
                 self._write_verified(cal.id, SetupRegister.MIN_POSITION, cal.range_min)
                 self._write_verified(cal.id, SetupRegister.MAX_POSITION, cal.range_max)
+        self.verify_calibration(validated.joints)
+
+    def _validate_calibration(self, calibration: dict[str, SO101JointCalibration]) -> SO101Calibration:
+        validated = SO101Calibration.from_dict({name: cal.to_dict() for name, cal in calibration.items()})
+        for name, cal in validated.joints.items():
+            if cal.id != self.motors[name] or cal.drive_mode != 0:
+                raise ValueError(f"Unexpected ID or drive mode for motor '{name}'")
+            self._encode_offset(cal.homing_offset)
+        return validated
+
+    def verify_calibration(self, calibration: dict[str, SO101JointCalibration]) -> None:
+        """Read back all calibration registers after relocking/configuration before caching success."""
+        self.calibration = {}
+        validated = self._validate_calibration(calibration)
+        for cal in validated.joints.values():
+            self._verify_register(cal.id, SetupRegister.HOMING_OFFSET, self._encode_offset(cal.homing_offset))
+            self._verify_register(cal.id, SetupRegister.MIN_POSITION, cal.range_min)
+            self._verify_register(cal.id, SetupRegister.MAX_POSITION, cal.range_max)
+            self._verify_register(cal.id, SetupRegister.LOCK, 1)
         self.calibration = validated.joints
 
     def configure_motors(self) -> None:

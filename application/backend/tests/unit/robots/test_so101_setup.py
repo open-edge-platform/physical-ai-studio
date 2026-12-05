@@ -195,6 +195,83 @@ def test_homing_sign_and_midpoint_match_feetech(sdk: SimpleNamespace, position: 
     assert bus.read_positions()["gripper"] == position - offset
 
 
+def test_homing_rejects_an_offset_that_is_stored_but_not_applied(sdk: SimpleNamespace) -> None:
+    sdk.group.getData.side_effect = lambda *_: 1600
+    bus = session(sdk)
+    with pytest.raises(RuntimeError, match=r"Homing did not center.*wrist_roll"):
+        bus.set_half_turn_homings()
+    # EEPROM alone appears correct, but the encoder did not move into the homed frame.
+    assert sdk.registers[5, SetupRegister.HOMING_OFFSET] == 2048 + 447
+    assert sdk.registers[5, SetupRegister.LOCK] == 1
+    assert bus.calibration == {}
+
+
+@pytest.mark.parametrize("position", [-1, 4096])
+def test_homing_rejects_positions_outside_a_single_encoder_turn(sdk: SimpleNamespace, position: int) -> None:
+    sdk.positions[5] = position
+    with pytest.raises(ValueError, match=r"Invalid encoder positions.*wrist_roll"):
+        session(sdk).set_half_turn_homings()
+
+
+def test_homing_allows_positions_to_settle_before_verifying(sdk: SimpleNamespace, monkeypatch) -> None:
+    bus = session(sdk)
+    monkeypatch.setattr(
+        bus,
+        "read_positions",
+        MagicMock(
+            side_effect=[
+                dict.fromkeys(SO101_MOTOR_IDS, 1600),
+                dict.fromkeys(SO101_MOTOR_IDS, 2020),
+                dict.fromkeys(SO101_MOTOR_IDS, 2047),
+            ]
+        ),
+    )
+    assert set(bus.set_half_turn_homings().values()) == {-447}
+
+
+def test_homing_rejects_an_incomplete_initial_encoder_frame(sdk: SimpleNamespace, monkeypatch) -> None:
+    bus = session(sdk)
+    monkeypatch.setattr(bus, "read_positions", lambda: {"wrist_roll": 2047})
+    with pytest.raises(ConnectionError, match="Incomplete encoder positions"):
+        bus.set_half_turn_homings()
+
+
+def test_homing_does_not_verify_success_from_an_incomplete_final_frame(sdk: SimpleNamespace, monkeypatch) -> None:
+    bus = session(sdk)
+    monkeypatch.setattr(
+        bus,
+        "read_positions",
+        MagicMock(
+            side_effect=[
+                dict.fromkeys(SO101_MOTOR_IDS, 1600),
+                {"wrist_roll": 2047},
+                {"wrist_roll": 2047},
+                {"wrist_roll": 2047},
+            ]
+        ),
+    )
+    with pytest.raises(RuntimeError, match=r"Homing did not center.*shoulder_pan"):
+        bus.set_half_turn_homings()
+
+
+def test_homing_offset_verification_does_not_repair_changed_eeprom(sdk: SimpleNamespace) -> None:
+    bus = session(sdk)
+    sdk.registers.update({(motor_id, SetupRegister.HOMING_OFFSET): 2148 for motor_id in SO101_MOTOR_IDS.values()})
+    sdk.registers[5, SetupRegister.HOMING_OFFSET] = 0
+    with pytest.raises(RuntimeError, match=r"wrist_roll.*HOMING_OFFSET"):
+        bus.verify_homing_offsets(dict.fromkeys(SO101_MOTOR_IDS, -100))
+    sdk.packet.write1ByteTxRx.assert_not_called()
+    sdk.packet.write2ByteTxRx.assert_not_called()
+
+
+def test_verified_write_retries_reads_without_repeating_eeprom_writes(sdk: SimpleNamespace) -> None:
+    bus = session(sdk)
+    sdk.packet.read2ByteTxRx.side_effect = [(0, -6, 0), (0, 0, 0), (321, 0, 0)]
+    bus._write_verified(5, SetupRegister.HOMING_OFFSET, 321)
+    sdk.packet.write2ByteTxRx.assert_called_once_with(sdk.port, 5, 31, 321)
+    assert sdk.packet.read2ByteTxRx.call_count == 3
+
+
 def test_calibration_round_trip_uses_plugin_types_and_sign_magnitude(sdk: SimpleNamespace) -> None:
     bus = session(sdk)
     expected = calibration()
@@ -203,6 +280,32 @@ def test_calibration_round_trip_uses_plugin_types_and_sign_magnitude(sdk: Simple
     assert bus.calibration == expected
     assert sdk.registers[6, SetupRegister.HOMING_OFFSET] == 2148
     assert sdk.registers[6, SetupRegister.LOCK] == 1
+
+
+def test_final_calibration_readback_catches_an_earlier_joint_losing_its_offset(sdk: SimpleNamespace) -> None:
+    original_write = sdk.packet.write1ByteTxRx.side_effect
+
+    def write(port, motor_id, address, value):
+        result = original_write(port, motor_id, address, value)
+        if motor_id == 6 and address == SetupRegister.LOCK and value == 1:
+            sdk.registers[5, SetupRegister.HOMING_OFFSET] = 0
+        return result
+
+    sdk.packet.write1ByteTxRx.side_effect = write
+    bus = session(sdk)
+    with pytest.raises(RuntimeError, match=r"wrist_roll.*HOMING_OFFSET"):
+        bus.write_calibration(calibration())
+    assert bus.calibration == {}
+    assert sdk.registers[5, SetupRegister.LOCK] == 1
+
+
+def test_calibration_verification_clears_cached_success_on_a_mismatch(sdk: SimpleNamespace) -> None:
+    bus = session(sdk)
+    bus.write_calibration(calibration())
+    sdk.registers[5, SetupRegister.MAX_POSITION] = 1000
+    with pytest.raises(RuntimeError, match=r"wrist_roll.*MAX_POSITION"):
+        bus.verify_calibration(calibration())
+    assert bus.calibration == {}
 
 
 def test_invalid_calibration_is_rejected_before_any_write(sdk: SimpleNamespace) -> None:
