@@ -228,6 +228,46 @@ class TestHardwareApi:
         assert response.status_code == 400, response.text
         assert response.json()["error_code"] == "robot_identify_error"
 
+    @pytest.mark.parametrize("robot_type", ["SO101_Follower", "SO101_Leader"])
+    def test_identify_so101_explains_factory_reset_motor_setup(self, robot_type: str):
+        robot_manager = _StubRobotManager([SerialPortInfo(connection_string="/dev/ttyUSB0", serial_number=None)])
+        app.dependency_overrides[get_robot_manager_service] = lambda: robot_manager
+        try:
+            with patch(
+                "physicalai_so101_plugin.studio_catalog.identify_so101_robot_visually",
+                side_effect=ConnectionError("Servo 'wrist_roll' (ID 5) did not respond"),
+            ):
+                response = TestClient(app, raise_server_exceptions=False).post(
+                    f"/api/robots/catalog/{robot_type}/identify",
+                    json={"connection_string": "/dev/ttyUSB0", "serial_number": ""},
+                )
+        finally:
+            app.dependency_overrides.clear()
+
+        assert response.status_code == 400
+        assert response.json()["error_code"] == "robot_identify_error"
+        assert "factory reset" in response.json()["message"]
+        assert "Setup Motors" in response.json()["message"]
+        assert "Power-cycle" not in response.json()["message"]
+
+    def test_identify_so101_keeps_wrapped_permission_mapping(self):
+        error = ConnectionError("Could not open port")
+        error.__cause__ = SerialException(errno.EACCES, "Permission denied")
+        robot_manager = _StubRobotManager([SerialPortInfo(connection_string="/dev/ttyUSB0", serial_number=None)])
+        app.dependency_overrides[get_robot_manager_service] = lambda: robot_manager
+        try:
+            with patch("physicalai_so101_plugin.studio_catalog.identify_so101_robot_visually", side_effect=error):
+                response = TestClient(app, raise_server_exceptions=False).post(
+                    "/api/robots/catalog/SO101_Follower/identify",
+                    json={"connection_string": "/dev/ttyUSB0", "serial_number": ""},
+                )
+        finally:
+            app.dependency_overrides.clear()
+
+        assert response.status_code == 403
+        assert response.json()["error_code"] == "serial_permission_denied"
+        assert "factory reset" not in response.json()["message"]
+
     def test_identify_so101_preserves_unrelated_runtime_errors(self):
         robot_manager = _StubRobotManager([SerialPortInfo(connection_string="/dev/ttyUSB0", serial_number=None)])
         app.dependency_overrides[get_robot_manager_service] = lambda: robot_manager

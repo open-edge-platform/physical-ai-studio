@@ -34,4 +34,20 @@ describe('IdentifyError', () => {
 
         expect(screen.getByText(/Make sure it is powered on/)).toBeVisible();
     });
+
+    it('displays motor setup guidance from the API without misreporting permissions', () => {
+        render(
+            <IdentifyError
+                error={{
+                    error_code: 'robot_identify_error',
+                    message:
+                        'If the robot has been factory reset, continue to the setup wizard and choose Setup Motors.',
+                }}
+            />
+        );
+
+        expect(screen.getByText(/factory reset/)).toBeVisible();
+        expect(screen.getByText(/Setup Motors/)).toBeVisible();
+        expect(screen.queryByText('Permission Denied')).not.toBeInTheDocument();
+    });
 });

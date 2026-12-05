@@ -15,6 +15,7 @@ from api.dependencies import RobotCatalogServiceDep, RobotConnectionManagerDep
 from exceptions import ResourceNotFoundError, ResourceType, RobotIdentifyError
 from robots.catalog.assets import resolve_robot_relative_asset_path, resolve_robot_urdf_path
 from schemas import SerialPortInfo
+from utils.serial_errors import is_serial_permission_error
 
 
 class RobotZeroCalibrationResponse(BaseModel):
@@ -164,6 +165,15 @@ async def identify_robot(
     except PermissionError as error:
         # Keep OS permission errors scoped to serial identification, not arbitrary file I/O.
         raise ConnectionError("Permission denied while identifying the robot") from error
+    except ConnectionError as error:
+        if definition.type in {"SO101_Follower", "SO101_Leader"} and not is_serial_permission_error(error):
+            raise RobotIdentifyError(
+                "The SO101 could not be identified because its gripper could not be moved. "
+                "If the robot is new or has been factory reset, continue to the setup wizard and choose "
+                "Setup Motors to assign unique motor IDs before trying Identify again. "
+                "Also check motor power and cabling."
+            ) from error
+        raise
     except RuntimeError as error:
         if _is_so101_overload_protection_error(error):
             raise RobotIdentifyError(str(error)) from error
