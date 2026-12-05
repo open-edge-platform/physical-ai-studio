@@ -2,6 +2,7 @@ import { HttpResponse } from 'msw';
 
 import { getMockedDataset } from '../src/test-utils/mocks/mock-dataset';
 import { getMockedEpisode } from '../src/test-utils/mocks/mock-episode';
+import { getMockedPolicyTrainingConfiguration } from '../src/test-utils/mocks/mock-policy-training-configuration';
 import { expect, http, test } from './fixtures';
 
 const policies = [
@@ -35,6 +36,9 @@ for (const policy of policies) {
             ),
             http.get('/api/policies/{policy}/training-backend/{backend}/huggingface-access', () =>
                 HttpResponse.json({ requirements: [] })
+            ),
+            http.get('/api/policies/{policy}/default-training-config', () =>
+                HttpResponse.json(getMockedPolicyTrainingConfiguration())
             ),
             http.get('/api/dataset/{dataset_id}/episodes', () =>
                 HttpResponse.json([getMockedEpisode({ episode_index: 0, length: 100 })])
