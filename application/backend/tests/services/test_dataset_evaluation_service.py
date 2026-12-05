@@ -266,3 +266,63 @@ def test_worker_evaluates_episode_and_manager_renders_with_different_options(
     # Cleanup helper deletes everything for the model.
     delete_model_evaluations(model_id)
     assert manager.list_runs(model_id) == []
+
+
+def test_start_run_rejects_concurrent_runs_and_frame_cap(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    from schemas.dataset_evaluation import CreateDatasetEvaluationRequest
+    from services.dataset_evaluation_service import MAX_EVALUATED_FRAMES_PER_RUN
+
+    monkeypatch.setattr("services.dataset_evaluation_service.evaluations_root", lambda mid=None: tmp_path / str(mid))
+
+    dataset_dir = tmp_path / "dataset"
+    _make_fake_dataset(dataset_dir, num_frames=MAX_EVALUATED_FRAMES_PER_RUN + 5)
+
+    export_dir = tmp_path / "model" / "exports" / "openvino" / "int8"
+    export_dir.mkdir(parents=True)
+    (export_dir / "manifest.json").write_text(json.dumps({"model": {"input_features": []}}), encoding="utf-8")
+
+    model_id = uuid4()
+    fake_model = SimpleNamespace(
+        id=model_id,
+        project_id=uuid4(),
+        name="Pi0.5",
+        policy="pi05",
+        path=str(tmp_path / "model"),
+        available_backends=["openvino"],
+        export_packages=lambda: {("openvino", "int8"): export_dir},
+    )
+    fake_dataset = SimpleNamespace(id=uuid4(), name="demo", path=str(dataset_dir))
+
+    manager = DatasetEvaluationManager()
+    with pytest.raises(ValueError, match="exceeding"):
+        manager.start_run(
+            model=fake_model,  # type: ignore[arg-type]
+            dataset=fake_dataset,  # type: ignore[arg-type]
+            request=CreateDatasetEvaluationRequest(
+                dataset_id=fake_dataset.id,
+                episode_indices=[0],
+                frame_stride=1,
+                backend="openvino",
+                device="cpu",
+                variant="int8",
+            ),
+        )
+
+    # Simulate an active process and verify a second start_run is rejected with RuntimeError (409).
+    alive_proc = SimpleNamespace(is_alive=lambda: True)
+    manager._active[uuid4()] = (alive_proc, threading.Event())  # type: ignore[assignment]
+    with pytest.raises(RuntimeError, match="already running"):
+        manager.start_run(
+            model=fake_model,  # type: ignore[arg-type]
+            dataset=fake_dataset,  # type: ignore[arg-type]
+            request=CreateDatasetEvaluationRequest(
+                dataset_id=fake_dataset.id,
+                episode_indices=[0],
+                frame_stride=100,
+                backend="openvino",
+                device="cpu",
+                variant="int8",
+            ),
+        )

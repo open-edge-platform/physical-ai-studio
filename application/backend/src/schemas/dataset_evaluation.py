@@ -11,6 +11,7 @@ from uuid import UUID  # noqa: TC003 - pydantic resolves annotations at runtime
 from pydantic import BaseModel, Field, NonNegativeInt
 
 from schemas.base import UTCDatetime
+from schemas.model_export import VariantId
 from schemas.runtime_session import AttentionSnapshot, IntrospectionCapabilities, VisionMapOptions
 
 EvaluationStatus = Literal["pending", "running", "completed", "failed", "cancelled"]
@@ -24,6 +25,7 @@ class CreateDatasetEvaluationRequest(BaseModel):
     frame_stride: int = Field(default=10, ge=1, le=300)
     backend: str
     device: str = "auto"
+    variant: VariantId = "original"
 
 
 class EpisodeEvaluationSummary(BaseModel):
@@ -53,6 +55,7 @@ class DatasetEvaluationRun(BaseModel):
     policy: str
     backend: str
     device: str
+    variant: VariantId = "original"
     frame_stride: int
     episode_indices: list[int]
     status: EvaluationStatus

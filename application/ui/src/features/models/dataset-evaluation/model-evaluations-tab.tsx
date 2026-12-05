@@ -1,4 +1,4 @@
-import { ActionButton, Button, DialogTrigger, Flex, ProgressBar, Text, View } from '@geti-ui/ui';
+import { ActionButton, AlertDialog, Button, DialogTrigger, Flex, ProgressBar, Text, toast, View } from '@geti-ui/ui';
 import { Delete } from '@geti-ui/ui/icons';
 import { useNavigate } from 'react-router';
 
@@ -35,11 +35,17 @@ export const ModelEvaluationsTab = ({ model }: { model: SchemaModel }) => {
         meta: {
             invalidates: [['get', '/api/models/{model_id}/evaluations', { params: { path: { model_id: model.id! } } }]],
         },
+        onError: () => {
+            toast.negative('Could not delete dataset inspection run.');
+        },
     });
 
     const cancelRun = $api.useMutation('post', '/api/models/{model_id}/evaluations/{run_id}/cancel', {
         meta: {
             invalidates: [['get', '/api/models/{model_id}/evaluations', { params: { path: { model_id: model.id! } } }]],
+        },
+        onError: () => {
+            toast.negative('Could not cancel dataset inspection run.');
         },
     });
 
@@ -47,18 +53,18 @@ export const ModelEvaluationsTab = ({ model }: { model: SchemaModel }) => {
         <Flex direction='column' gap='size-200'>
             <Flex justifyContent='space-between' alignItems='center'>
                 <Text>
-                    Evaluate this model offline on selected dataset episodes to compare predicted vs. recorded actions
-                    and inspect per-frame attention.
+                    Inspect this model offline on selected dataset episodes to compare predicted vs. recorded actions
+                    and per-frame attention.
                 </Text>
                 <DialogTrigger>
-                    <Button variant='accent'>Inspect on dataset</Button>
+                    <Button variant='accent'>Dataset inspection</Button>
                     {(close) => <StartDatasetEvaluationDialog close={close} model={model} />}
                 </DialogTrigger>
             </Flex>
 
             {runs.length === 0 ? (
                 <View padding='size-300' backgroundColor='gray-100' borderRadius='regular'>
-                    <Text>No dataset inspections yet. Click &ldquo;Inspect on dataset&rdquo; to select episodes.</Text>
+                    <Text>No dataset inspections yet. Click &ldquo;Dataset inspection&rdquo; to select episodes.</Text>
                 </View>
             ) : (
                 <Flex direction='column' gap='size-150'>
@@ -69,6 +75,8 @@ export const ModelEvaluationsTab = ({ model }: { model: SchemaModel }) => {
                             episodes.length > 0
                                 ? episodes.reduce((acc, ep) => acc + ep.mae, 0) / episodes.length
                                 : null;
+                        const variantLabel =
+                            run.variant && run.variant !== 'original' ? ` ${run.variant.toUpperCase()}` : '';
                         return (
                             <View
                                 key={run.id}
@@ -85,8 +93,8 @@ export const ModelEvaluationsTab = ({ model }: { model: SchemaModel }) => {
                                             <Text UNSAFE_style={{ opacity: 0.75, fontSize: 12 }}>
                                                 {run.episode_indices.length} ep
                                                 {run.episode_indices.length === 1 ? '' : 's'} • stride{' '}
-                                                {run.frame_stride} • {run.backend.toUpperCase()} ({run.device}) •{' '}
-                                                {formatBytes(run.size_bytes)}
+                                                {run.frame_stride} • {run.backend.toUpperCase()}
+                                                {variantLabel} ({run.device}) • {formatBytes(run.size_bytes)}
                                             </Text>
                                         </Flex>
                                         <Text UNSAFE_style={{ opacity: 0.75, fontSize: 12 }}>
@@ -98,7 +106,7 @@ export const ModelEvaluationsTab = ({ model }: { model: SchemaModel }) => {
                                             <ProgressBar
                                                 label={
                                                     run.frames_total > 0
-                                                        ? `Evaluating frame ${run.frames_done} / ${run.frames_total}`
+                                                        ? `Inspecting frame ${run.frames_done} / ${run.frames_total}`
                                                         : 'Loading model…'
                                                 }
                                                 value={Math.round(run.progress * 100)}
@@ -137,17 +145,25 @@ export const ModelEvaluationsTab = ({ model }: { model: SchemaModel }) => {
                                                 Open inspector
                                             </Button>
                                         )}
-                                        <ActionButton
-                                            isQuiet
-                                            aria-label='Delete evaluation run'
-                                            onPress={() =>
-                                                deleteRun.mutate({
-                                                    params: { path: { model_id: model.id!, run_id: run.id } },
-                                                })
-                                            }
-                                        >
-                                            <Delete />
-                                        </ActionButton>
+                                        <DialogTrigger>
+                                            <ActionButton isQuiet aria-label='Delete inspection run'>
+                                                <Delete />
+                                            </ActionButton>
+                                            <AlertDialog
+                                                title='Delete dataset inspection?'
+                                                variant='destructive'
+                                                primaryActionLabel='Delete'
+                                                cancelLabel='Cancel'
+                                                onPrimaryAction={() =>
+                                                    deleteRun.mutate({
+                                                        params: { path: { model_id: model.id!, run_id: run.id } },
+                                                    })
+                                                }
+                                            >
+                                                This removes cached predictions and attention maps for{' '}
+                                                {run.dataset_name} ({formatBytes(run.size_bytes)}).
+                                            </AlertDialog>
+                                        </DialogTrigger>
                                     </Flex>
                                 </Flex>
                             </View>

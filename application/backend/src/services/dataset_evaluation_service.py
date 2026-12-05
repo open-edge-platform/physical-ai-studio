@@ -73,7 +73,7 @@ def delete_model_evaluations(model_id: UUID | str) -> None:
 
 def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
+    tmp = path.with_name(f"{path.name}.{uuid4().hex[:8]}.tmp")
     tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     tmp.replace(path)
 
@@ -128,8 +128,8 @@ def _deserialize_slices(raw: list[dict[str, Any]]) -> list[AttentionSlice]:
     ]
 
 
-def _read_manifest_spec(export_dir: Path) -> tuple[int, dict[str, str], list[str]]:
-    """Return ``(state_dim, model_image_key -> camera_name, visual_camera_names)`` from ``manifest.json``."""
+def _read_manifest_spec(export_dir: Path) -> tuple[int, int, dict[str, str], list[str]]:
+    """Return ``(state_dim, action_dim, model_image_key -> camera_name, visual_cameras)`` from ``manifest.json``."""
     manifest = json.loads((export_dir / "manifest.json").read_text(encoding="utf-8"))
     features = [feature["init_args"] for feature in manifest["model"]["input_features"]]
     state_dim = 0
@@ -141,7 +141,13 @@ def _read_manifest_spec(export_dir: Path) -> tuple[int, dict[str, str], list[str
         elif feature["ftype"] == "VISUAL":
             camera = name.removeprefix("images.") if name != "images" else ""
             images[name] = camera
-    return state_dim, images, list(images.values())
+    action_dim = 0
+    for feature in [f["init_args"] for f in manifest["model"].get("output_features", [])]:
+        if feature.get("ftype") == "ACTION" and feature.get("shape"):
+            # Shape may be [action_dim] or [chunk_size, action_dim]; the last axis is always action_dim.
+            action_dim = int(feature["shape"][-1])
+            break
+    return state_dim, action_dim, images, list(images.values())
 
 
 def _sample_video_frames(
@@ -257,8 +263,30 @@ class _EpisodePlan:
     sampled: list[int]
 
 
+def _estimate_sampled_frames(dataset_path: Path, episode_indices: list[int], frame_stride: int) -> int:
+    """Quickly validate episode existence and total sampled frames from episode metadata shards."""
+    import pandas as pd
+
+    lengths: dict[int, int] = {}
+    for shard in sorted((dataset_path / "meta" / "episodes").glob("chunk-*/file-*.parquet")):
+        df = pd.read_parquet(shard, columns=["episode_index", "length"])
+        for row in df.itertuples(index=False):
+            lengths[int(row.episode_index)] = int(row.length)
+    total = 0
+    for ep_idx in episode_indices:
+        if ep_idx not in lengths:
+            raise ValueError(f"Episode {ep_idx} not found in dataset")
+        length = lengths[ep_idx]
+        if length <= 0:
+            continue
+        base = (length + frame_stride - 1) // frame_stride
+        last_included = (base - 1) * frame_stride == length - 1
+        total += base + 1 if length > 1 and not last_included else base
+    return total
+
+
 def _build_episode_plans(
-    dataset_path: Path, episode_indices: list[int], frame_stride: int, state_dim: int
+    dataset_path: Path, episode_indices: list[int], frame_stride: int, state_dim: int, action_dim: int = 0
 ) -> tuple[list[_EpisodePlan], int]:
     plans: list[_EpisodePlan] = []
     total_frames = 0
@@ -267,6 +295,10 @@ def _build_episode_plans(
         if state_dim and states.shape[1] != state_dim:
             raise ValueError(
                 f"Model expects {state_dim} state dims, but dataset episode {ep_idx} has {states.shape[1]}"
+            )
+        if action_dim and actions.shape[1] != action_dim:
+            raise ValueError(
+                f"Model outputs {action_dim} action dims, but dataset episode {ep_idx} has {actions.shape[1]}"
             )
         sampled = list(range(0, len(actions), frame_stride))
         if sampled[-1] != len(actions) - 1 and len(actions) > 1:
@@ -492,7 +524,7 @@ def _run_evaluation_worker(
         save_meta()
 
         export_dir = Path(export_dir_str)
-        state_dim, image_map, _ = _read_manifest_spec(export_dir)
+        state_dim, action_dim, image_map, _ = _read_manifest_spec(export_dir)
         model = InferenceModel(export_dir, backend=run.backend, device=run.device)
         run.introspection = capabilities_of(
             model, policy_name=run.policy, backend=run.backend, has_images=bool(image_map)
@@ -500,7 +532,7 @@ def _run_evaluation_worker(
         if run.introspection.sources:
             vision = attach(model, attention="attention" in run.introspection.sources, policy_name=run.policy)
         plans, total_frames = _build_episode_plans(
-            Path(dataset_path_str), run.episode_indices, run.frame_stride, state_dim
+            Path(dataset_path_str), run.episode_indices, run.frame_stride, state_dim, action_dim
         )
         run.frames_total = total_frames
         save_meta()
@@ -585,19 +617,34 @@ class DatasetEvaluationManager:
         request: CreateDatasetEvaluationRequest,
     ) -> DatasetEvaluationRun:
         """Create and start a background evaluation process for the selected episodes."""
+        # Reap finished processes before enforcing the single-active-evaluation limit.
+        for active_id, (proc, _ev) in list(self._active.items()):
+            if not proc.is_alive():
+                self._active.pop(active_id, None)
+        if self._active:
+            raise RuntimeError("Another dataset inspection is already running. Cancel or wait for it to finish.")
+
         if request.backend not in model.available_backends:
             raise ValueError(
                 f"Model {model.name!r} has no {request.backend!r} export; available: {model.available_backends}"
             )
-        export_dir = Path(model.path) / "exports" / request.backend
-        if not (export_dir / "manifest.json").is_file():
-            raise ValueError(f"Export manifest missing at {export_dir}")
+        export_dir = model.export_packages().get((request.backend, request.variant))
+        if export_dir is None or not (export_dir / "manifest.json").is_file():
+            raise ValueError(
+                f"Model {model.name!r} has no {request.backend!r} ({request.variant}) export manifest on disk"
+            )
         dataset_path = Path(dataset.path)
         if not (dataset_path / "meta" / "info.json").is_file():
             raise ValueError(f"Dataset {dataset.name!r} has no LeRobot metadata on disk")
 
-        # Validate unique sorted episode indices and quick frame-count cap before spawning.
+        # Validate unique episode indices and frame-count cap before spawning a child process.
         episodes = list(dict.fromkeys(request.episode_indices))
+        total_frames = _estimate_sampled_frames(dataset_path, episodes, request.frame_stride)
+        if total_frames > MAX_EVALUATED_FRAMES_PER_RUN:
+            raise ValueError(
+                f"Selection evaluates {total_frames} frames, exceeding the {MAX_EVALUATED_FRAMES_PER_RUN}-frame limit. "
+                "Increase frame stride or select fewer episodes."
+            )
         run_id = uuid4()
         run_dir = evaluations_root(model.id) / str(run_id)
         run_dir.mkdir(parents=True, exist_ok=True)
@@ -612,9 +659,11 @@ class DatasetEvaluationManager:
             policy=model.policy,
             backend=request.backend,
             device=request.device,
+            variant=request.variant,
             frame_stride=request.frame_stride,
             episode_indices=episodes,
             status="pending",
+            frames_total=total_frames,
             created_at=datetime.now(UTC),
         )
         _write_json_atomic(run_dir / _META_FILE, run.model_dump(mode="json"))

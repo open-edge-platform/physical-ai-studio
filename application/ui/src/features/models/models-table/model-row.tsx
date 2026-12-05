@@ -45,6 +45,7 @@ export const ModelRow = ({
 }) => {
     const [isDownloadDialogOpen, setDownloadDialogOpen] = useState(false);
     const [isRenameDialogOpen, setRenameDialogOpen] = useState(false);
+    const [isInspectDialogOpen, setInspectDialogOpen] = useState(false);
     const { data: dataset } = useDatasetQuery(model.dataset_id);
     const { data: environment } = useEnvironmentQuery(model.project_id, dataset?.environment_id);
 
@@ -52,6 +53,9 @@ export const ModelRow = ({
 
     const onAction = (key: Key) => {
         const action = key.toString();
+        if (action === 'inspect') {
+            setInspectDialogOpen(true);
+        }
         if (action === 'delete') {
             onDelete();
         }
@@ -94,16 +98,10 @@ export const ModelRow = ({
             <Text>{new Date(model.created_at!).toLocaleString()}</Text>
             <Text UNSAFE_className={duration ? undefined : classes.rowInfo}>{duration ?? '—'}</Text>
             <div onClick={(e) => e.stopPropagation()}>
-                <Flex gap='size-100'>
-                    <DialogTrigger>
-                        <Button variant='secondary'>Inspect dataset</Button>
-                        {(close) => <StartDatasetEvaluationDialog close={close} model={model} />}
-                    </DialogTrigger>
-                    <DialogTrigger>
-                        <Button variant='secondary'>Run model</Button>
-                        {(close) => <StartInferenceDialog close={close} model={model} />}
-                    </DialogTrigger>
-                </Flex>
+                <DialogTrigger>
+                    <Button variant='secondary'>Run model</Button>
+                    {(close) => <StartInferenceDialog close={close} model={model} />}
+                </DialogTrigger>
             </div>
             <View>
                 <MenuTrigger direction='left'>
@@ -111,6 +109,7 @@ export const ModelRow = ({
                         <MoreMenu />
                     </ActionButton>
                     <Menu onAction={onAction} disabledKeys={disabledKeys}>
+                        <Item key='inspect'>Dataset inspection</Item>
                         <Item key='logs'>Logs</Item>
                         <Item key='download'>Download</Item>
                         <Item key='retrain'>Retrain</Item>
@@ -123,6 +122,11 @@ export const ModelRow = ({
                     isOpen={isDownloadDialogOpen}
                     onClose={() => setDownloadDialogOpen(false)}
                 />
+                <DialogContainer onDismiss={() => setInspectDialogOpen(false)}>
+                    {isInspectDialogOpen && (
+                        <StartDatasetEvaluationDialog model={model} close={() => setInspectDialogOpen(false)} />
+                    )}
+                </DialogContainer>
                 <DialogContainer onDismiss={() => setRenameDialogOpen(false)}>
                     {isRenameDialogOpen && <RenameModelDialog model={model} close={() => setRenameDialogOpen(false)} />}
                 </DialogContainer>
