@@ -161,6 +161,9 @@ async def identify_robot(
         )
     try:
         await definition.probe.identify(payload, robot_manager, joint)
+    except PermissionError as error:
+        # Keep OS permission errors scoped to serial identification, not arbitrary file I/O.
+        raise ConnectionError("Permission denied while identifying the robot") from error
     except RuntimeError as error:
         if _is_so101_overload_protection_error(error):
             raise RobotIdentifyError(str(error)) from error

@@ -1,10 +1,12 @@
 import asyncio
+import errno
 import threading
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 from fastapi.testclient import TestClient
 from physicalai.capture import DeviceInfo
+from serial.serialutil import SerialException
 
 from api.dependencies import get_robot_manager_service
 from api.hardware import _fingerprint_from_device_info, get_cameras
@@ -124,6 +126,42 @@ class _StubRobotManager:
 
 
 class TestHardwareApi:
+    @pytest.mark.parametrize("robot_type", ["SO101_Follower", "SO101_Leader"])
+    @pytest.mark.parametrize(
+        "error",
+        [SerialException(errno.EACCES, "Permission denied"), PermissionError(errno.EACCES, "Permission denied")],
+    )
+    def test_identify_so101_reports_serial_permissions(self, robot_type: str, error: Exception):
+        robot_manager = _StubRobotManager([SerialPortInfo(connection_string="/dev/ttyACM1", serial_number=None)])
+        app.dependency_overrides[get_robot_manager_service] = lambda: robot_manager
+        try:
+            with patch("physicalai_so101_plugin.studio_catalog.identify_so101_robot_visually", side_effect=error):
+                response = TestClient(app, raise_server_exceptions=False).post(
+                    f"/api/robots/catalog/{robot_type}/identify",
+                    json={"connection_string": "/dev/ttyACM1", "serial_number": ""},
+                )
+        finally:
+            app.dependency_overrides.clear()
+        assert response.status_code == 403
+        assert response.json()["error_code"] == "serial_permission_denied"
+
+    def test_identify_missing_serial_device_is_not_a_permission_error(self):
+        robot_manager = _StubRobotManager([SerialPortInfo(connection_string="/dev/ttyACM1", serial_number=None)])
+        app.dependency_overrides[get_robot_manager_service] = lambda: robot_manager
+        try:
+            with patch(
+                "physicalai_so101_plugin.studio_catalog.identify_so101_robot_visually",
+                side_effect=SerialException(errno.ENOENT, "No such device"),
+            ):
+                response = TestClient(app, raise_server_exceptions=False).post(
+                    "/api/robots/catalog/SO101_Follower/identify",
+                    json={"connection_string": "/dev/ttyACM1", "serial_number": ""},
+                )
+        finally:
+            app.dependency_overrides.clear()
+        assert response.status_code == 400
+        assert response.json()["error_code"] == "serial_connection_error"
+
     def test_serial_devices_returns_devices_without_serial_numbers(self):
         robot_manager = _StubRobotManager(
             [

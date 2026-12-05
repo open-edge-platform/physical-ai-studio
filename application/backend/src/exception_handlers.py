@@ -14,6 +14,7 @@ from physicalai.data.archive_safety import ZipBombDetectedError as ArchiveZipBom
 from serial.serialutil import SerialException
 
 from exceptions import BaseException
+from utils.serial_errors import is_serial_permission_error
 
 _ARCHIVE_ERROR_DETAILS: dict[type[Exception], tuple[str, int]] = {
     ArchiveInvalidArchiveError: ("invalid_archive", http.HTTPStatus.BAD_REQUEST),
@@ -176,15 +177,10 @@ async def pydantic_validation_exception_handler(request: Request, exception: Exc
 
 async def connection_error_exception_handler(request: Request, exception: Exception) -> JSONResponse:
     """Convert serial connection errors to a client-facing 4xx response."""
-    if not isinstance(exception, ConnectionError):
+    if not isinstance(exception, (ConnectionError, SerialException)):
         raise exception
 
-    cause = exception.__cause__ or exception.__context__
-    is_permission_denied = isinstance(cause, PermissionError) or (
-        isinstance(cause, SerialException) and getattr(cause, "errno", None) == 13
-    )
-
-    if is_permission_denied:
+    if is_serial_permission_error(exception):
         payload = {
             "error_code": "serial_permission_denied",
             "message": (
@@ -255,5 +251,6 @@ def register_application_exception_handlers(app: FastAPI) -> None:
     app.add_exception_handler(RequestValidationError, validation_exception_handler)
     app.add_exception_handler(pydantic.ValidationError, pydantic_validation_exception_handler)
     app.add_exception_handler(ConnectionError, connection_error_exception_handler)
+    app.add_exception_handler(SerialException, connection_error_exception_handler)
 
     _register_openapi_validation_status_override(app)
