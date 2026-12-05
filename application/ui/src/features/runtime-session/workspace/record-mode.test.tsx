@@ -28,13 +28,16 @@ const DATASET = {
     is_recording: false,
     episodes_recorded: 0,
 };
+const CAMERA = { camera_id: 'camera-1', key: 'front', name: 'Front', width: 640, height: 480 };
 const session: {
     autopilot: boolean;
+    cameras: (typeof CAMERA)[];
     dataset: typeof DATASET | null;
     autopilot_recording: Record<string, unknown> | null;
     statuses: Statuses;
 } = {
     autopilot: false,
+    cameras: [CAMERA],
     dataset: null,
     autopilot_recording: null,
     statuses: {},
@@ -54,7 +57,7 @@ rs.mock('../runtime-session-provider', () => ({
                 leader_id: session.autopilot ? 'autopilot-leader' : null,
                 autopilot: session.autopilot,
                 joint_names: [],
-                cameras: [],
+                cameras: session.cameras,
             },
             control: null,
             dataset: session.dataset,
@@ -71,6 +74,7 @@ let support: { supported: boolean; reason: string | null; options: string[] } = 
 beforeEach(() => {
     send.mockClear();
     session.autopilot = false;
+    session.cameras = [CAMERA];
     session.dataset = null;
     session.autopilot_recording = null;
     session.statuses = {};
@@ -133,7 +137,7 @@ describe('whyNotRecordable', () => {
         leader_id: null,
         autopilot: false,
         joint_names: [],
-        cameras: [],
+        cameras: [CAMERA],
         environment_id: null,
     };
     const teleop = { type: 'teleop' as const, hz: 30, grace_s: 3 };
@@ -148,6 +152,9 @@ describe('whyNotRecordable', () => {
     it('lets an episode start on a working environment, with or without a control', () => {
         expect(whyNotRecordable(state({}), {})).toBeNull();
         expect(whyNotRecordable(state({ control: null }), {})).toBeNull(); // stationary capture
+        expect(whyNotRecordable(state({ environment: { ...environment, cameras: [] }, dataset: null }), {})).toMatch(
+            /no cameras/
+        );
         expect(whyNotRecordable(state({ dataset: null }), {})).toMatch(/Load a dataset/);
         expect(whyNotRecordable(state({ environment: null }), {})).toMatch(/Load an environment/);
         expect(whyNotRecordable(state({}), failed)).toBe(
@@ -157,6 +164,15 @@ describe('whyNotRecordable', () => {
 });
 
 describe('RecordMode', () => {
+    it('disables Start and says why when the environment has no cameras', async () => {
+        session.cameras = [];
+        renderMode();
+
+        const start = await screen.findByRole('button', { name: /Start episode/ });
+        expect(start).toBeDisabled();
+        expect(screen.getByText(/no cameras/i)).toBeInTheDocument();
+    });
+
     it('disables Start and says why while the environment has failed', async () => {
         session.dataset = DATASET;
         session.statuses = failed;

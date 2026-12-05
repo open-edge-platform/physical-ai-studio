@@ -66,7 +66,7 @@ from runtime_session.model import COMPONENT as MODEL
 from runtime_session.model import ProcessModel, model_inputs
 from runtime_session.rerun import RerunObserver
 from runtime_session.slot import Slot
-from runtime_session.store import ACTION, STATE, FeatureSpecMismatchError, Store
+from runtime_session.store import ACTION, STATE, FeatureSpecMismatchError, Mismatch, Store
 from schemas.runtime_session import (
     AutopilotControlConfig,
     CommandDone,
@@ -111,7 +111,7 @@ if TYPE_CHECKING:
     from runtime_session.controls import Control
     from runtime_session.environment import EnvironmentDescription
     from runtime_session.registry import RuntimeSessionRegistry
-    from runtime_session.store import FeatureSpec, Mismatch
+    from runtime_session.store import FeatureSpec
     from schemas.dataset import Dataset
     from schemas.environment import EnvironmentWithRelations
     from schemas.model import Model
@@ -454,7 +454,13 @@ class RuntimeSession:
         if recorded is None and loaded is not None and loaded.status.episodes_recorded and self.store is not None:
             # A new dataset gets its shape from the episodes this session recorded into it.
             recorded = self.store.spec
-        return spec.check_compatible(recorded) if recorded is not None else []
+        if recorded is not None:
+            mismatches = spec.check_compatible(recorded)
+            if mismatches:
+                return mismatches
+        if not spec.observations:
+            return [Mismatch("cameras", "no cameras", "at least one camera")]
+        return []
 
     async def _reload_dataset(self, dataset: Dataset, robot_type: str, fps: int | None) -> None:
         """Hold the lock. Load ``dataset`` again on a new store at its rate; a failure is reported, not raised."""
