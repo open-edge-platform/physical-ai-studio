@@ -10,6 +10,7 @@ from typing import Annotated
 from uuid import UUID  # noqa: TC003 - FastAPI resolves path parameters at runtime
 
 from fastapi import APIRouter, Depends, HTTPException
+from pydantic import NonNegativeInt  # noqa: TC002 - FastAPI resolves path parameters at runtime
 from starlette import status
 
 from api.dependencies import DatasetEvaluationManagerDep, get_dataset_service, get_model_service
@@ -50,6 +51,8 @@ async def create_model_evaluation(
         return manager.start_run(model=model, dataset=dataset, request=payload)
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
 
 
 @router.get("/{run_id}")
@@ -92,7 +95,7 @@ async def delete_model_evaluation(
 async def render_evaluation_episode(
     model_id: UUID,
     run_id: UUID,
-    episode_index: int,
+    episode_index: NonNegativeInt,
     payload: EpisodeAttentionRequest,
     model_service: Annotated[ModelService, Depends(get_model_service)],
     manager: DatasetEvaluationManagerDep,

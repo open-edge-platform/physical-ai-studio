@@ -433,22 +433,9 @@ class VisionMaps:
         stacked = np.stack(padded)  # (L, H, K)
         slices = self.probe.key_slices(stacked.shape[2], cameras, snapshot_data)
 
+        ids, text_slice_offset, strip_prefix = self.probe.text_token_span(slices, snapshot_data)
         text_pieces: list[str] = []
-        text_slice_offset = 0
-        strip_prefix = "Task:" if isinstance(self.probe, Pi05Probe) else ""
-        text_slice = next((s for s in slices if s.kind == "text"), None)
-        if text_slice is not None and text.token_ids and text.tokenizer is not None:
-            cam_slices = [s for s in slices if s.kind == "camera"]
-            tokens_per_cam = (cam_slices[0].end - cam_slices[0].start) if cam_slices else 0
-            total_cam_slots = len(cam_slices) + int(persistent.get("empty_cameras", 0))
-            if outputs:
-                first = as_numpy(outputs[0])
-                if first.ndim == 3 and first.shape[0] > total_cam_slots:
-                    total_cam_slots = int(first.shape[0])
-            prompt_start = total_cam_slots * tokens_per_cam
-            rel_start = max(0, text_slice.start - prompt_start)
-            rel_end = max(rel_start, text_slice.end - prompt_start)
-            ids = text.token_ids[rel_start:rel_end]
+        if ids and text.tokenizer is not None:
             special = set(getattr(text.tokenizer, "all_special_ids", ()) or ())
             raw_pieces = (
                 list(text.tokenizer.convert_ids_to_tokens(ids))
@@ -456,7 +443,6 @@ class VisionMaps:
                 else [text.tokenizer.decode([tid]) for tid in ids]
             )
             text_pieces = ["" if tid in special else piece for tid, piece in zip(ids, raw_pieces, strict=False)]
-            text_slice_offset = prompt_start + rel_start
 
         return CapturedFrame(
             layers=layers,

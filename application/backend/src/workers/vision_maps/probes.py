@@ -217,11 +217,30 @@ class ModelProbe:
 
     def token_words(
         self,
-        weights_1d: np.ndarray,  # noqa: ARG002
+        weights_1d: np.ndarray,
+        slices: Sequence[AttentionSlice],
+        data: CapturedData,
+    ) -> list[TokenAttention]:
+        text_slice = next((s for s in slices if s.kind == "text"), None)
+        if text_slice is None:
+            return []
+        ids, start, strip_prefix = self.text_token_span(slices, data)
+        if not ids or data.text.tokenizer is None:
+            return []
+        end = min(start + len(ids), text_slice.end)
+        if end <= start:
+            return []
+        return tokens_to_words(
+            ids[: end - start], weights_1d[start:end], data.text.tokenizer, strip_prefix=strip_prefix
+        )
+
+    def text_token_span(
+        self,
         slices: Sequence[AttentionSlice],  # noqa: ARG002
         data: CapturedData,  # noqa: ARG002
-    ) -> list[TokenAttention]:
-        return []
+    ) -> tuple[list[int], int, str]:
+        """Return ``(token_ids, slice_start_index, strip_prefix)`` aligned with the text attention slice."""
+        return [], 0, ""
 
 
 class Pi05Probe(ModelProbe):
@@ -320,12 +339,10 @@ class Pi05Probe(ModelProbe):
             slices.append(AttentionSlice(kind="self", name="actions", start=prompt_end, end=total_keys))
         return slices
 
-    def token_words(
-        self, weights_1d: np.ndarray, slices: Sequence[AttentionSlice], data: CapturedData
-    ) -> list[TokenAttention]:
+    def text_token_span(self, slices: Sequence[AttentionSlice], data: CapturedData) -> tuple[list[int], int, str]:
         text_slice = next((s for s in slices if s.kind == "text"), None)
-        if text_slice is None or not data.text.token_ids or data.text.tokenizer is None:
-            return []
+        if text_slice is None or not data.text.token_ids:
+            return [], 0, ""
         cam_slices = [s for s in slices if s.kind == "camera"]
         tokens_per_cam = (cam_slices[0].end - cam_slices[0].start) if cam_slices else 0
         total_cam_slots = len(cam_slices) + int(data.persistent.get("empty_cameras", 0))
@@ -334,11 +351,9 @@ class Pi05Probe(ModelProbe):
             if first.ndim == 3 and first.shape[0] > total_cam_slots:
                 total_cam_slots = int(first.shape[0])
         prompt_start = total_cam_slots * tokens_per_cam
-        rel_start = text_slice.start - prompt_start
-        rel_end = text_slice.end - prompt_start
-        ids = data.text.token_ids[rel_start:rel_end]
-        w = weights_1d[text_slice.start : text_slice.end]
-        return tokens_to_words(ids, w, data.text.tokenizer, strip_prefix="Task:")
+        rel_start = max(0, text_slice.start - prompt_start)
+        rel_end = max(rel_start, text_slice.end - prompt_start)
+        return data.text.token_ids[rel_start:rel_end], prompt_start + rel_start, "Task:"
 
 
 class ActProbe(ModelProbe):
@@ -632,16 +647,12 @@ class SmolVlaProbe(ModelProbe):
             slices.append(AttentionSlice(kind="state", name="state", start=offset, end=min(offset + 1, total_keys)))
         return slices
 
-    def token_words(
-        self, weights_1d: np.ndarray, slices: Sequence[AttentionSlice], data: CapturedData
-    ) -> list[TokenAttention]:
+    def text_token_span(self, slices: Sequence[AttentionSlice], data: CapturedData) -> tuple[list[int], int, str]:
         text_slice = next((s for s in slices if s.kind == "text"), None)
-        if text_slice is None or not data.text.token_ids or data.text.tokenizer is None:
-            return []
+        if text_slice is None or not data.text.token_ids:
+            return [], 0, ""
         length = text_slice.end - text_slice.start
-        return tokens_to_words(
-            data.text.token_ids[:length], weights_1d[text_slice.start : text_slice.end], data.text.tokenizer
-        )
+        return data.text.token_ids[:length], text_slice.start, ""
 
 
 class SdpaPolicyProbe(ModelProbe):

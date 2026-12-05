@@ -1,4 +1,4 @@
-import { Suspense, useMemo, useState } from 'react';
+import { Suspense, useEffect, useMemo, useState } from 'react';
 
 import {
     Button,
@@ -13,6 +13,7 @@ import {
     NumberField,
     Picker,
     ProgressCircle,
+    SearchField,
     Text,
     toast,
 } from '@geti-ui/ui';
@@ -28,8 +29,12 @@ import {
     getSupportedInferenceDevices,
     InferenceDevice,
 } from '../backend-selection/backend-selection';
+import { ModelFormatSelection, useModelFormatSelection } from '../model-formats/model-format-selection';
+
+import classes from './dataset-evaluation.module.css';
 
 const MAX_FRAMES = 2000;
+const MAX_EPISODES = 50;
 const PRESET_STRIDES = [1, 5, 10, 30];
 
 const getDefaultBackend = (model: SchemaModel) =>
@@ -79,15 +84,24 @@ export const StartDatasetEvaluationDialog = ({ close, model }: StartDatasetEvalu
     );
 
     const [selectedEpisodes, setSelectedEpisodes] = useState<number[]>([]);
+    const [hasEditedSelection, setHasEditedSelection] = useState(false);
     const [stride, setStride] = useState<number>(10);
     const [selectedInferenceDevice, setSelectedInferenceDevice] = useState<InferenceDevice | undefined>();
     const [searchText, setSearchText] = useState('');
+
+    // Pre-select the first episode so the common single-episode inspection path is one click.
+    useEffect(() => {
+        if (!hasEditedSelection && selectedEpisodes.length === 0 && episodes.length > 0) {
+            setSelectedEpisodes([episodes[0].episode_index]);
+        }
+    }, [episodes, hasEditedSelection, selectedEpisodes.length]);
 
     const { data: inferenceDevices = [], isLoading: loadingDevices } = $api.useQuery(
         'get',
         '/api/system/devices/inference'
     );
     const backend = selectedInferenceDevice?.backend ?? getDefaultBackend(model);
+    const formatSelection = useModelFormatSelection(model.id, backend);
     const selectedDevice = getSupportedInferenceDevices(inferenceDevices, backend).find(
         (d) => d.device === selectedInferenceDevice?.device
     );
@@ -125,13 +139,17 @@ export const StartDatasetEvaluationDialog = ({ close, model }: StartDatasetEvalu
     );
 
     const estimatedDisk = totalSampledFrames * estimateBytesPerFrame(model.policy);
-    const exceedsCap = totalSampledFrames > MAX_FRAMES;
+    const exceedsFrames = totalSampledFrames > MAX_FRAMES;
+    const exceedsEpisodes = selectedEpisodes.length > MAX_EPISODES;
+    const exceedsCap = exceedsFrames || exceedsEpisodes;
 
     const toggleEpisode = (idx: number) => {
+        setHasEditedSelection(true);
         setSelectedEpisodes((prev) => (prev.includes(idx) ? prev.filter((x) => x !== idx) : [...prev, idx]));
     };
 
     const selectFirstN = (count: number) => {
+        setHasEditedSelection(true);
         setSelectedEpisodes(filteredEpisodes.slice(0, count).map((ep) => ep.episode_index));
     };
 
@@ -146,6 +164,7 @@ export const StartDatasetEvaluationDialog = ({ close, model }: StartDatasetEvalu
                     frame_stride: stride,
                     backend,
                     device: inferenceDevice.device,
+                    variant: formatSelection.formatId,
                 },
             });
             close();
@@ -157,13 +176,19 @@ export const StartDatasetEvaluationDialog = ({ close, model }: StartDatasetEvalu
                 })
             );
         } catch (error) {
-            toast.negative(error instanceof Error ? error.message : 'Could not start dataset evaluation.');
+            const detail =
+                error && typeof error === 'object' && 'detail' in error && typeof error.detail === 'string'
+                    ? error.detail
+                    : error instanceof Error
+                      ? error.message
+                      : 'Could not start dataset inspection.';
+            toast.negative(detail);
         }
     };
 
     return (
         <Dialog width='size-6000'>
-            <Heading>Inspect model on dataset episodes</Heading>
+            <Heading>Dataset inspection</Heading>
             <Divider />
             <Content>
                 <Flex direction='column' gap='size-200'>
@@ -175,6 +200,7 @@ export const StartDatasetEvaluationDialog = ({ close, model }: StartDatasetEvalu
                             if (key !== null) {
                                 setDatasetId(String(key));
                                 setSelectedEpisodes([]);
+                                setHasEditedSelection(false);
                             }
                         }}
                     >
@@ -195,37 +221,26 @@ export const StartDatasetEvaluationDialog = ({ close, model }: StartDatasetEvalu
                                 <Button variant='secondary' isQuiet onPress={() => selectFirstN(5)}>
                                     First 5
                                 </Button>
-                                <Button variant='secondary' isQuiet onPress={() => setSelectedEpisodes([])}>
+                                <Button
+                                    variant='secondary'
+                                    isQuiet
+                                    onPress={() => {
+                                        setHasEditedSelection(true);
+                                        setSelectedEpisodes([]);
+                                    }}
+                                >
                                     Clear
                                 </Button>
                             </Flex>
                         </Flex>
-                        <input
-                            type='search'
+                        <SearchField
+                            aria-label='Filter episodes by index or prompt'
                             placeholder='Filter episodes by index or prompt…'
+                            width='100%'
                             value={searchText}
-                            onChange={(e) => setSearchText(e.target.value)}
-                            style={{
-                                padding: '6px 10px',
-                                borderRadius: 4,
-                                border: '1px solid var(--spectrum-global-color-gray-400)',
-                                background: 'var(--spectrum-global-color-gray-75)',
-                                color: 'inherit',
-                                fontSize: 13,
-                            }}
+                            onChange={setSearchText}
                         />
-                        <div
-                            style={{
-                                maxHeight: 190,
-                                overflowY: 'auto',
-                                border: '1px solid var(--spectrum-global-color-gray-300)',
-                                borderRadius: 6,
-                                padding: 8,
-                                display: 'flex',
-                                flexDirection: 'column',
-                                gap: 4,
-                            }}
-                        >
+                        <div className={classes.episodeList}>
                             {loadingEpisodes ? (
                                 <ProgressCircle aria-label='Loading episodes' isIndeterminate size='S' />
                             ) : filteredEpisodes.length === 0 ? (
@@ -243,7 +258,7 @@ export const StartDatasetEvaluationDialog = ({ close, model }: StartDatasetEvalu
                                 ))
                             )}
                             {episodes.length > 100 && !searchText && (
-                                <Text UNSAFE_style={{ opacity: 0.7, fontSize: 12 }}>
+                                <Text UNSAFE_className={classes.mutedSmall}>
                                     Showing first 100 of {episodes.length} episodes. Use filter to find others.
                                 </Text>
                             )}
@@ -252,7 +267,7 @@ export const StartDatasetEvaluationDialog = ({ close, model }: StartDatasetEvalu
 
                     <Flex alignItems='end' gap='size-150' wrap>
                         <NumberField
-                            label='Evaluate every N frames'
+                            label='Inspect every N frames'
                             value={stride}
                             minValue={1}
                             maxValue={300}
@@ -276,20 +291,16 @@ export const StartDatasetEvaluationDialog = ({ close, model }: StartDatasetEvalu
                         </Flex>
                     </Flex>
 
-                    <div
-                        style={{
-                            padding: '8px 12px',
-                            borderRadius: 6,
-                            background: exceedsCap
-                                ? 'rgba(215, 55, 63, 0.14)'
-                                : 'var(--spectrum-global-color-gray-100)',
-                            fontSize: 13,
-                        }}
-                    >
-                        <strong>{totalSampledFrames}</strong> evaluated frames • est.{' '}
+                    <div className={`${classes.estimateBox} ${exceedsCap ? classes.estimateBoxError : ''}`}>
+                        <strong>{totalSampledFrames}</strong> sampled frames • est.{' '}
                         <strong>~{formatBytes(estimatedDisk)}</strong> cached on disk
-                        {exceedsCap && (
-                            <div style={{ color: 'var(--spectrum-global-color-red-600)', marginTop: 4 }}>
+                        {exceedsEpisodes && (
+                            <div className={classes.errorText}>
+                                Exceeds the {MAX_EPISODES}-episode limit per run. Select fewer episodes.
+                            </div>
+                        )}
+                        {exceedsFrames && (
+                            <div className={classes.errorText}>
                                 Exceeds the {MAX_FRAMES}-frame limit per run. Increase frame stride or pick fewer
                                 episodes.
                             </div>
@@ -303,6 +314,13 @@ export const StartDatasetEvaluationDialog = ({ close, model }: StartDatasetEvalu
                             inferenceDevices={inferenceDevices}
                             setInferenceDevice={setSelectedInferenceDevice}
                         />
+                        {formatSelection.formats.length > 1 && (
+                            <ModelFormatSelection
+                                formats={formatSelection.formats}
+                                formatId={formatSelection.formatId}
+                                onChange={formatSelection.setFormatId}
+                            />
+                        )}
                     </Suspense>
                 </Flex>
             </Content>
@@ -315,6 +333,8 @@ export const StartDatasetEvaluationDialog = ({ close, model }: StartDatasetEvalu
                     isPending={createEval.isPending}
                     isDisabled={
                         loadingDevices ||
+                        formatSelection.isPending ||
+                        formatSelection.isError ||
                         !effectiveDatasetId ||
                         selectedEpisodes.length === 0 ||
                         inferenceDevice === undefined ||
@@ -322,7 +342,7 @@ export const StartDatasetEvaluationDialog = ({ close, model }: StartDatasetEvalu
                     }
                     onPress={() => void onStart()}
                 >
-                    Run inspection
+                    Start inspection
                 </Button>
             </ButtonGroup>
         </Dialog>
