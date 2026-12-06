@@ -135,9 +135,10 @@ async def test_each_run_logs_its_task_and_settings(new_session, fake_cameras, fa
 
     runs = [message for message in messages if "switched to model control" in message]
     assert runs == [
-        f"Session {session.id} switched to model control: task='Put the red cube in the bucket', hz=15.0,"
+        f"Session {session.id} switched to model control: task='Put the red cube in the bucket', noise_scale=1,"
+        " hz=15.0,"
         " grace_s=3, mode='async', request_threshold=0.2",
-        f"Session {session.id} switched to model control: task='Sort the bucket', hz=15.0,"
+        f"Session {session.id} switched to model control: task='Sort the bucket', noise_scale=1, hz=15.0,"
         " grace_s=3, mode='async', request_threshold=0.2",
     ]
 

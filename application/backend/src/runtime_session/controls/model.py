@@ -55,6 +55,7 @@ class ModelControl(Control):
         if model.inputs.tasks and config.task not in model.inputs.tasks:
             raise ValueError(f"Pick one of the model's tasks: {', '.join(model.inputs.tasks)}")
         super().__init__(store, config, name="ModelControl", hz=config.hz)
+        model.noise_scale = config.noise_scale
         execution = (
             AsyncExecution(request_threshold=config.execution.request_threshold)
             if config.execution.mode == "async"

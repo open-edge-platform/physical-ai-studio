@@ -106,6 +106,7 @@ class ProcessModel:
         self.backend = backend
         self.device = device
         self.inputs = model_inputs(export_dir, store.spec)
+        self.noise_scale = 1.0
         self._worker = ModelWorker(
             export_dir,
             backend=backend,
@@ -170,7 +171,9 @@ class ProcessModel:
         """
         task = observation.get(model_rpc.TASK)
         request = InferRequest(
-            state=np.asarray(observation[model_rpc.STATE])[0].tolist(), task=task[0] if task else None
+            state=np.asarray(observation[model_rpc.STATE])[0].tolist(),
+            task=task[0] if task else None,
+            noise_scale=self.noise_scale,
         )
         chunk = self._loaded_bus().request_sync(model_rpc.INFER, request, ActionChunk, timeout=_INFER_S)
         return np.asarray(chunk.actions, dtype=np.float32)

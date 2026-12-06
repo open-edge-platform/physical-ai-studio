@@ -58,6 +58,9 @@ class ModelControlConfig(BaseModel):
     type: Literal["model"] = "model"
     task: str = ""
     """What the model is asked to do, for a policy that takes a task."""
+    noise_scale: float = Field(
+        1, ge=0, le=1, description="Scales a flow-matching policy's start noise; lower is smoother and less varied"
+    )
     hz: float = Field(30, gt=0, le=500, description="How often an action is taken from the model's queue")
     execution: ExecutionConfig = ExecutionConfig()
     grace_s: float = Field(
