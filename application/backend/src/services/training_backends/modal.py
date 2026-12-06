@@ -27,7 +27,7 @@ from services.training_backends.base import TrainingCanceledError, TrainingSuspe
 from services.training_backends.local import build_spec, resolve_hf_token
 from settings import get_settings
 from trainer.batch.status import BatchJobStatus
-from trainer.batch.storage import STOP_AND_KEEP_KEY
+from trainer.batch.storage import BASE_CHECKPOINT_KEY, STOP_AND_KEEP_KEY
 from training.log_format import render_progress_log
 
 if TYPE_CHECKING:
@@ -153,6 +153,10 @@ class ModalTrainingBackend:
         # HF credentials are injected through Modal Secrets, never stored in the Volume.
         with volume.batch_upload(force=True) as batch:
             batch.put_file(archive, f"/{prefix}/dataset.zip")
+            if context.base_model is not None:
+                from training.job import CHECKPOINT_NAME  # heavy import, as in local.py
+
+                batch.put_file(Path(context.base_model.path) / CHECKPOINT_NAME, f"/{prefix}/{BASE_CHECKPOINT_KEY}")
             batch.put_file(io.BytesIO(spec.model_dump_json(exclude={"run_options"}).encode()), f"/{prefix}/spec.json")
         elapsed = time.monotonic() - started
         logger.info(

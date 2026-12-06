@@ -23,6 +23,7 @@ if TYPE_CHECKING:
 
 
 STOP_AND_KEEP_KEY = "stop-and-keep"
+BASE_CHECKPOINT_KEY = "base.ckpt"
 
 
 class JobStorage(Protocol):
@@ -40,6 +41,8 @@ class JobStorage(Protocol):
 
     def keep_checkpoints_requested(self) -> bool: ...
 
+    def base_checkpoint(self) -> Path | None: ...
+
 
 class LocalDirJobStorage:
     """Job storage rooted at a local directory."""
@@ -50,6 +53,10 @@ class LocalDirJobStorage:
 
     def keep_checkpoints_requested(self) -> bool:
         return (self._root / STOP_AND_KEEP_KEY).is_file()
+
+    def base_checkpoint(self) -> Path | None:
+        path = self._root / BASE_CHECKPOINT_KEY
+        return path if path.is_file() else None
 
     def fetch_spec(self) -> TrainingJobSpec:
         return TrainingJobSpec.model_validate_json((self._root / self._settings.spec_key).read_text())

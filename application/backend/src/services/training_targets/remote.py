@@ -36,9 +36,10 @@ class RemoteTrainingTargetHandler:
         """
         if not isinstance(payload, RemoteTrainJobPayload):
             raise TypeError("RemoteTrainingTargetHandler.prepare requires a RemoteTrainJobPayload")
-        if payload.base_model_id is not None:
-            raise RemoteResumeUnsupportedError
         remote_trainer = await self.remote_trainer_service.get_remote_trainer(payload.remote_trainer_id)
+        # Only Modal uploads the base checkpoint (next to the dataset).
+        if payload.base_model_id is not None and not isinstance(remote_trainer.connection, ModalConnection):
+            raise RemoteResumeUnsupportedError
         if isinstance(remote_trainer.connection, ModalConnection):
             require_modal_loopback()
         if payload.backend_options is not None and payload.backend_options.type != remote_trainer.connection_mode:
