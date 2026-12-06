@@ -347,6 +347,13 @@ async def test_model_control_captures_maps_only_when_requested(callback_observer
     assert model.on_attention is None
     assert control.attention is None
 
+    # Starting a second control with vision_maps=None must clear options left by a previous run.
+    second = ModelControl(store, model, ModelControlConfig(vision_maps=None), observer=callback_observer)
+    model.vision_map_options = VisionMapOptions(source="activation")
+    second.on_start()
+    assert model.vision_map_options is None
+    second.on_stop()
+
 
 async def test_session_set_vision_maps_blocks_live_toggle_and_source_switch_on_static_backend(store: Store) -> None:
     import asyncio
@@ -619,6 +626,14 @@ async def test_real_sdk_accepts_blueprint_images_and_prediction_columns(store: S
             assert "camera/wrist/vision_map" in paths
             assert "attention/modality/camera/wrist" in paths
             assert "attention/modality/state" in paths
+
+            # Clearing attention removes previously logged camera heatmap entities.
+            observer.control_events(30, 0).emit_attention(None)
+            with patch("rerun.log", wraps=rr.log) as clear_log:
+                observer._drain_events()
+            clear_calls = [call for call in clear_log.call_args_list if call.args[0] == "camera/wrist/vision_map"]
+            assert len(clear_calls) == 1
+            assert isinstance(clear_calls[0].args[1], rr.Clear)
         finally:
             rr.set_strict_mode(False)
         assert stream.read(flush=True)

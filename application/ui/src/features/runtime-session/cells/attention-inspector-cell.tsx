@@ -111,6 +111,7 @@ const ThumbnailCanvas = ({
             type='button'
             className={`${classes.galleryCard} ${isActive ? classes.galleryCardActive : ''}`}
             onClick={onSelect}
+            aria-pressed={isActive}
             aria-label={`Select layer ${thumb.layer} head ${thumb.head}`}
         >
             <canvas
@@ -143,8 +144,20 @@ export const AttentionInspectorCell = () => {
     const [history, setHistory] = useState<HistoryPoint[]>([]);
     const [galleryCamera, setGalleryCamera] = useState<string | null>(null);
     const [draftLayers, setDraftLayers] = useState<{ start: number; end: number } | null>(null);
+    const [optimisticOptions, setOptimisticOptions] = useState<SchemaVisionMapOptions | null>(null);
+    const pendingOptionsRef = useRef<SchemaVisionMapOptions | null>(null);
+    const pendingCountRef = useRef(0);
     const optLayerStart = options?.layers?.[0];
     const optLayerEnd = options?.layers?.[1];
+
+    const effectiveOptions = optimisticOptions ?? options;
+
+    useEffect(() => {
+        if (pendingCountRef.current === 0) {
+            pendingOptionsRef.current = options;
+            setOptimisticOptions(null);
+        }
+    }, [options]);
 
     useEffect(() => {
         setDraftLayers(null);
@@ -167,10 +180,21 @@ export const AttentionInspectorCell = () => {
         setHistory([]);
     }, [model?.model_id, hasOptions]);
 
-    const applyOptions = (next: SchemaVisionMapOptions) => {
+    const applyOptions = (patch: Partial<SchemaVisionMapOptions>) => {
+        const base = pendingOptionsRef.current ?? options;
+        if (!base) return;
+        const next: SchemaVisionMapOptions = { ...base, ...patch };
+        pendingOptionsRef.current = next;
+        pendingCountRef.current += 1;
+        setOptimisticOptions(next);
         void send({ command: 'set_vision_maps', vision_maps: next }).then((ack) => {
+            pendingCountRef.current = Math.max(0, pendingCountRef.current - 1);
             if (!ack.ok) {
                 toast.negative(ack.error?.message ?? 'Could not update attention inspector.', ERROR_TOAST);
+                if (pendingCountRef.current === 0) {
+                    pendingOptionsRef.current = options;
+                    setOptimisticOptions(null);
+                }
             }
         });
     };
@@ -197,7 +221,7 @@ export const AttentionInspectorCell = () => {
         );
     }
 
-    if (options === null) {
+    if (effectiveOptions === null) {
         return (
             <Flex alignItems='center' justifyContent='center' height='100%'>
                 <Text>Enable Inspect attention in the Inference sidebar to stream live maps.</Text>
@@ -207,8 +231,8 @@ export const AttentionInspectorCell = () => {
 
     const maxLayer = Math.max(0, caps.num_layers - 1);
     const maxHead = Math.max(0, caps.num_heads - 1);
-    const [firstLayer, lastLayer] = options.layers ?? caps.default_layers ?? [0, maxLayer];
-    const headMode = typeof options.head === 'number' ? 'one' : options.head;
+    const [firstLayer, lastLayer] = effectiveOptions.layers ?? caps.default_layers ?? [0, maxLayer];
+    const headMode = typeof effectiveOptions.head === 'number' ? 'one' : effectiveOptions.head;
     const isRunning = state?.control?.type === 'model';
     const liveEditBlocked = isRunning && !caps.supports_live_toggle;
     const selectedHeads = snapshot?.selected_heads ?? {};
@@ -228,8 +252,8 @@ export const AttentionInspectorCell = () => {
                         </Heading>
                         <Flex alignItems='center' gap='size-50'>
                             <Checkbox
-                                isSelected={Boolean(options.include_self)}
-                                onChange={(include_self) => applyOptions({ ...options, include_self })}
+                                isSelected={Boolean(effectiveOptions.include_self)}
+                                onChange={(include_self) => applyOptions({ include_self })}
                             >
                                 Include self
                             </Checkbox>
@@ -310,7 +334,7 @@ export const AttentionInspectorCell = () => {
                     <Heading level={5} margin={0}>
                         Controls
                     </Heading>
-                    {options.source === 'attention' && firstSelected && options.head === 'auto' && (
+                    {effectiveOptions.source === 'attention' && firstSelected && effectiveOptions.head === 'auto' && (
                         <Flex alignItems='center' gap='size-75'>
                             <Text>
                                 Auto:{' '}
@@ -327,7 +351,6 @@ export const AttentionInspectorCell = () => {
                                 aria-label='Pin auto-selected head'
                                 onPress={() =>
                                     applyOptions({
-                                        ...options,
                                         layers: [firstSelected[1].layer, firstSelected[1].layer],
                                         head: firstSelected[1].head,
                                     })
@@ -337,15 +360,14 @@ export const AttentionInspectorCell = () => {
                             </ActionButton>
                         </Flex>
                     )}
-                    {options.source === 'attention' &&
-                        (options.head !== 'auto' ||
+                    {effectiveOptions.source === 'attention' &&
+                        (effectiveOptions.head !== 'auto' ||
                             (caps.default_layers != null &&
                                 (firstLayer !== caps.default_layers[0] || lastLayer !== caps.default_layers[1]))) && (
                             <ActionButton
                                 isQuiet
                                 onPress={() =>
                                     applyOptions({
-                                        ...options,
                                         head: 'auto',
                                         layers: caps.default_layers ?? null,
                                     })
@@ -360,11 +382,11 @@ export const AttentionInspectorCell = () => {
                     {sources.length > 1 && (
                         <Picker
                             label='Map source'
-                            selectedKey={options.source}
+                            selectedKey={effectiveOptions.source}
                             isDisabled={liveEditBlocked}
                             onSelectionChange={(key) => {
                                 if (key === 'attention' || key === 'activation') {
-                                    applyOptions({ ...options, source: key });
+                                    applyOptions({ source: key });
                                 }
                             }}
                             contextualHelp={
@@ -386,13 +408,13 @@ export const AttentionInspectorCell = () => {
                         </Picker>
                     )}
 
-                    {options.source === 'attention' && caps.num_heads > 0 && (
+                    {effectiveOptions.source === 'attention' && caps.num_heads > 0 && (
                         <Picker
                             label='Head mode'
                             selectedKey={headMode}
                             onSelectionChange={(key) => {
-                                if (key === 'auto' || key === 'mean') applyOptions({ ...options, head: key });
-                                else if (key === 'one') applyOptions({ ...options, head: 0 });
+                                if (key === 'auto' || key === 'mean') applyOptions({ head: key });
+                                else if (key === 'one') applyOptions({ head: 0 });
                             }}
                             contextualHelp={
                                 <ContextualHelp variant='info'>
@@ -413,19 +435,21 @@ export const AttentionInspectorCell = () => {
                         </Picker>
                     )}
 
-                    {options.source === 'attention' && typeof options.head === 'number' && caps.num_heads > 0 && (
-                        <NumberField
-                            label='Head'
-                            value={options.head}
-                            minValue={0}
-                            maxValue={maxHead}
-                            step={1}
-                            width='size-1200'
-                            onChange={(head) => {
-                                if (Number.isInteger(head)) applyOptions({ ...options, head });
-                            }}
-                        />
-                    )}
+                    {effectiveOptions.source === 'attention' &&
+                        typeof effectiveOptions.head === 'number' &&
+                        caps.num_heads > 0 && (
+                            <NumberField
+                                label='Head'
+                                value={effectiveOptions.head}
+                                minValue={0}
+                                maxValue={maxHead}
+                                step={1}
+                                width='size-1200'
+                                onChange={(head) => {
+                                    if (Number.isInteger(head)) applyOptions({ head });
+                                }}
+                            />
+                        )}
 
                     <Picker
                         label='Colormap'
@@ -441,7 +465,7 @@ export const AttentionInspectorCell = () => {
                     </Picker>
                 </div>
 
-                {options.source === 'attention' && caps.num_layers > 1 && (
+                {effectiveOptions.source === 'attention' && caps.num_layers > 1 && (
                     <RangeSlider
                         label='Attention layers'
                         minValue={0}
@@ -457,7 +481,7 @@ export const AttentionInspectorCell = () => {
                         onChangeEnd={({ start, end }) => {
                             setDraftLayers(null);
                             if (start !== firstLayer || end !== lastLayer) {
-                                applyOptions({ ...options, layers: [start, end] });
+                                applyOptions({ layers: [start, end] });
                             }
                         }}
                         width='100%'
@@ -475,17 +499,19 @@ export const AttentionInspectorCell = () => {
                     width='100%'
                 />
 
-                {options.source === 'attention' && caps.num_heads > 0 && (
+                {effectiveOptions.source === 'attention' && caps.num_heads > 0 && (
                     <Flex alignItems='center' justifyContent='space-between' gap='size-100'>
                         <ActionButton
                             onPress={() =>
-                                applyOptions({ ...options, include_head_gallery: !options.include_head_gallery })
+                                applyOptions({ include_head_gallery: !effectiveOptions.include_head_gallery })
                             }
                         >
                             <GridSmall />
-                            <Text>{options.include_head_gallery ? 'Hide head explorer' : 'Explore heads'}</Text>
+                            <Text>
+                                {effectiveOptions.include_head_gallery ? 'Hide head explorer' : 'Explore heads'}
+                            </Text>
                         </ActionButton>
-                        {options.include_head_gallery && galleryCameras.length > 1 && (
+                        {effectiveOptions.include_head_gallery && galleryCameras.length > 1 && (
                             <Picker
                                 aria-label='Gallery camera'
                                 selectedKey={activeGalleryCamera ?? undefined}
@@ -499,7 +525,7 @@ export const AttentionInspectorCell = () => {
                     </Flex>
                 )}
 
-                {options.include_head_gallery && galleryThumbs.length > 0 && (
+                {effectiveOptions.include_head_gallery && galleryThumbs.length > 0 && (
                     <div className={classes.galleryGrid} aria-label='Attention head explorer'>
                         {galleryThumbs.map((thumb) => (
                             <ThumbnailCanvas
@@ -507,14 +533,13 @@ export const AttentionInspectorCell = () => {
                                 thumb={thumb}
                                 colormap={overlayPrefs.colormap}
                                 isActive={
-                                    typeof options.head === 'number' &&
-                                    options.head === thumb.head &&
+                                    typeof effectiveOptions.head === 'number' &&
+                                    effectiveOptions.head === thumb.head &&
                                     firstLayer === thumb.layer &&
                                     lastLayer === thumb.layer
                                 }
                                 onSelect={() =>
                                     applyOptions({
-                                        ...options,
                                         layers: [thumb.layer, thumb.layer],
                                         head: thumb.head,
                                     })

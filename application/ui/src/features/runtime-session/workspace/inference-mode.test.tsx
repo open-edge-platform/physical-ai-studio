@@ -100,6 +100,24 @@ describe('InferenceMode', () => {
         });
     });
 
+    it('disables Play while an inspection toggle is pending', async () => {
+        let resolveToggle!: (ack: { ok: boolean }) => void;
+        send.mockImplementationOnce(
+            () =>
+                new Promise<{ ok: boolean }>((resolve) => {
+                    resolveToggle = resolve;
+                })
+        );
+        renderInferenceMode();
+        const user = userEvent.setup();
+
+        await user.click(screen.getByRole('switch', { name: 'Inspect attention' }));
+        expect(screen.getByRole('button', { name: 'Play' })).toBeDisabled();
+
+        resolveToggle({ ok: true });
+        expect(await screen.findByRole('button', { name: 'Play' })).toBeEnabled();
+    });
+
     it('does not offer inspection for unsupported exports', () => {
         model.introspection = {
             sources: [],

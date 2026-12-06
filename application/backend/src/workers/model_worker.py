@@ -113,7 +113,12 @@ class Inference:
         if request.task is not None:
             observation[TASK] = [request.task]
         self.set_vision_options(request.vision_maps)
-        actions = np.asarray(self.model.predict_action_chunk(observation)).tolist()
+        try:
+            actions = np.asarray(self.model.predict_action_chunk(observation)).tolist()
+        except Exception:
+            if self.vision is not None:
+                self.vision.data.clear()
+            raise
         if self.vision is None or self._capture_failed or request.vision_maps is None:
             return ActionChunk(actions=actions)
         try:

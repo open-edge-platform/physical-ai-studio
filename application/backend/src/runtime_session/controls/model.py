@@ -78,8 +78,7 @@ class ModelControl(Control):
         self.started_at = time.monotonic()
         self._events = self._observer.control_events(self.hz, self.grace_s) if self._observer is not None else None
         session_id = self._observer.session_id if self._observer is not None else ""
-        if self._initial_vision_options is not None:
-            self._model.vision_map_options = self._initial_vision_options
+        self._model.vision_map_options = self._initial_vision_options
         self._model.on_attention = self._publish_attention
         self.source.connect(bus=cast("Any", self._events), session_id=session_id)
 
@@ -93,6 +92,8 @@ class ModelControl(Control):
         self._model.vision_map_options = options
         if options is None:
             self.attention = None
+            if self._events is not None:
+                self._events.emit_attention(None)
 
     def _publish_attention(self, snapshot: AttentionSnapshot) -> None:
         if self._model.vision_map_options is None:

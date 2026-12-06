@@ -89,7 +89,7 @@ class VisionMaps:
         self.probe = probe or DEFAULT_PROBE
         self.cleanup = ExitStack()
         self.data = CapturedData()
-        self._ema_scores: dict[str, np.ndarray] = {}
+        self._ema_scores: dict[str, tuple[tuple[int, ...], np.ndarray]] = {}
 
     @property
     def outputs(self) -> list[Any]:
@@ -123,13 +123,36 @@ class VisionMaps:
             return self._drain_attention(weights, cameras, options, snapshot_data)
 
         grids = [grid for output in outputs for grid in feature_grids(as_numpy(output))]
+        vision_maps = self._activation_maps(grids, cameras, snapshot_data)
+        return AttentionSnapshot(vision_maps=vision_maps)
+
+    def _activation_maps(
+        self,
+        grids: list[np.ndarray],
+        cameras: Mapping[str, ImageSpec],
+        data: CapturedData,
+    ) -> dict[str, list[list[float]]]:
+        """Map extracted vision feature grids onto camera names, respecting slot layouts when captured."""
+        slot_layout = data.extra.get("camera_slots")
+        if isinstance(slot_layout, list) and len(grids) >= len(slot_layout):
+            mapped: dict[str, list[list[float]]] = {}
+            for slot_idx, camera in enumerate(slot_layout):
+                if camera is None or camera not in cameras:
+                    continue
+                spec = cameras[camera]
+                mapped[camera] = (
+                    normalized(uncropped(grids[slot_idx], spec.height / spec.width, self.probe.pad_mode))
+                    .round(3)
+                    .tolist()
+                )
+            if mapped:
+                return mapped
         if len(grids) < len(cameras):
-            return AttentionSnapshot()
-        vision_maps = {
+            return {}
+        return {
             camera: normalized(uncropped(grid, spec.height / spec.width, self.probe.pad_mode)).round(3).tolist()
             for (camera, spec), grid in zip(cameras.items(), grids, strict=False)
         }
-        return AttentionSnapshot(vision_maps=vision_maps)
 
     def _drain_attention(
         self,
@@ -159,14 +182,7 @@ class VisionMaps:
         slices = self.probe.key_slices(total_keys, cameras, data)
         if not slices:
             grids = [grid for output in data.vision_outputs for grid in feature_grids(as_numpy(output))]
-            if len(grids) < len(cameras):
-                return AttentionSnapshot()
-            return AttentionSnapshot(
-                vision_maps={
-                    camera: normalized(uncropped(grid, spec.height / spec.width, self.probe.pad_mode)).round(3).tolist()
-                    for (camera, spec), grid in zip(cameras.items(), grids, strict=False)
-                }
-            )
+            return AttentionSnapshot(vision_maps=self._activation_maps(grids, cameras, data))
 
         vision_maps: dict[str, list[list[float]]] = {}
         selected_heads: dict[str, SelectedHead] = {}
@@ -230,12 +246,13 @@ class VisionMaps:
                 )
 
         if options.head == "auto":
+            layer_key = tuple(chosen_layers)
             prev = self._ema_scores.get(camera)
-            if prev is not None and prev.shape == scores.shape:
-                smoothed = (1.0 - EMA_ALPHA) * prev + EMA_ALPHA * scores
+            if prev is not None and prev[0] == layer_key and prev[1].shape == scores.shape:
+                smoothed = (1.0 - EMA_ALPHA) * prev[1] + EMA_ALPHA * scores
             else:
                 smoothed = scores
-            self._ema_scores[camera] = smoothed
+            self._ema_scores[camera] = (layer_key, smoothed)
             best_idx = int(np.argmax(smoothed))
             l_idx, h_idx = divmod(best_idx, num_heads)
             top_k = min(3, len(smoothed))
