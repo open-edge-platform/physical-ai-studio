@@ -89,7 +89,7 @@ def run(storage: JobStorage, settings: BatchSettings, *, stop: threading.Event |
         spec = storage.fetch_spec()
         # run_options are runner-local; whatever Studio serialised (e.g. a
         # masked token) must not leak into this run.
-        spec.run_options = RunOptions()
+        spec.run_options = RunOptions(resume_from=storage.base_checkpoint())
         storage.fetch_dataset(archive_path)
         validate_and_extract(archive_path, dataset_dir)
         archive_path.unlink(missing_ok=True)

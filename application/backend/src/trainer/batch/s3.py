@@ -35,6 +35,9 @@ class S3JobStorage:
     def _key(self, name: str) -> str:
         return f"{self._prefix}/{name}"
 
+    def base_checkpoint(self) -> None:
+        return None  # base-model resume is uploaded for Modal only
+
     def keep_checkpoints_requested(self) -> bool:
         # The task role can only list S3 keys with a jobs/ prefix.
         key = self._key(STOP_AND_KEEP_KEY)

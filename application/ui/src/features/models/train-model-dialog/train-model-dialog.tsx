@@ -89,11 +89,11 @@ export const TrainModelDialog = ({ baseModel, close, defaultMaxEpochs = 5 }: Tra
                     : []
             ),
         ]);
-    // Continuing an existing model needs its checkpoint, which only this machine
-    // has: the trainer protocol can receive a dataset but not a base checkpoint.
-    // So a resumed run offers local training only.
-    const canTrainRemotely = baseModel === undefined;
-    const remoteTrainerHealthById = useRemoteTrainersHealth(canTrainRemotely ? remoteTrainers.map((t) => t.id) : []);
+    // Continuing an existing model needs its checkpoint: Modal uploads it next to
+    // the dataset, other trainers can't receive it, so they offer local only.
+    const remoteTargets =
+        baseModel === undefined ? remoteTrainers : remoteTrainers.filter((t) => t.connection_mode === 'modal');
+    const remoteTrainerHealthById = useRemoteTrainersHealth(remoteTargets.map((t) => t.id));
     // One control lists every target type (local, direct-URL trainer - which
     // also covers an SSH-tunneled trainer) rather than a local/remote mode
     // toggle, so the derived `training_target` is always unambiguous. Each
@@ -107,35 +107,31 @@ export const TrainModelDialog = ({ baseModel, close, defaultMaxEpochs = 5 }: Tra
             statusVariant: 'positive',
             statusLabel: bestDevice ? bestDevice.type.toUpperCase() : 'CPU only',
         },
-        ...(canTrainRemotely
-            ? remoteTrainers.map((remoteTrainer) => {
-                  const entry = remoteTrainerHealthById.get(remoteTrainer.id);
-                  const displayHealth = getDisplayHealth(remoteTrainer.id, entry?.health, entry?.hasError ?? false);
-                  const isChecking = entry?.isChecking ?? false;
-                  const devices = ['aws_batch', 'modal'].includes(remoteTrainer.connection_mode)
-                      ? []
-                      : (displayHealth?.devices ?? []);
-                  const busyKeys = busyGpuKeysFor(remoteTrainer.id, devices);
-                  const isTraining = busyKeys.size > 0;
-                  const freeCount = devices.filter((device) => !busyKeys.has(gpuKey(device))).length;
-                  const healthy = displayHealth?.status === 'healthy';
-                  return {
-                      id: `trainer:${remoteTrainer.id}`,
-                      label: remoteTrainer.name,
-                      kind: 'trainer' as const,
-                      statusVariant:
-                          healthy && isTraining && freeCount === 0
-                              ? 'yellow'
-                              : healthVariant(displayHealth, isChecking),
-                      statusLabel:
-                          healthy && devices.length > 1
-                              ? `${freeCount}/${devices.length} GPUs free`
-                              : isTraining && healthy
-                                ? 'Training in progress'
-                                : healthLabel(displayHealth, isChecking),
-                  };
-              })
-            : []),
+        ...remoteTargets.map((remoteTrainer) => {
+            const entry = remoteTrainerHealthById.get(remoteTrainer.id);
+            const displayHealth = getDisplayHealth(remoteTrainer.id, entry?.health, entry?.hasError ?? false);
+            const isChecking = entry?.isChecking ?? false;
+            const devices = ['aws_batch', 'modal'].includes(remoteTrainer.connection_mode)
+                ? []
+                : (displayHealth?.devices ?? []);
+            const busyKeys = busyGpuKeysFor(remoteTrainer.id, devices);
+            const isTraining = busyKeys.size > 0;
+            const freeCount = devices.filter((device) => !busyKeys.has(gpuKey(device))).length;
+            const healthy = displayHealth?.status === 'healthy';
+            return {
+                id: `trainer:${remoteTrainer.id}`,
+                label: remoteTrainer.name,
+                kind: 'trainer' as const,
+                statusVariant:
+                    healthy && isTraining && freeCount === 0 ? 'yellow' : healthVariant(displayHealth, isChecking),
+                statusLabel:
+                    healthy && devices.length > 1
+                        ? `${freeCount}/${devices.length} GPUs free`
+                        : isTraining && healthy
+                          ? 'Training in progress'
+                          : healthLabel(displayHealth, isChecking),
+            };
+        }),
     ];
 
     const extraPayload = baseModel ? { base_model_id: baseModel.id! } : undefined;
