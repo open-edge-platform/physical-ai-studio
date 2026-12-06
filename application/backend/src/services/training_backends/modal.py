@@ -24,7 +24,7 @@ from services.staged_archive import cleanup_staged_archive
 from services.training_backends._transfer_progress import TransferProgressLogger, format_bytes, format_throughput
 from services.training_backends.artifacts import extract_training_artifact
 from services.training_backends.base import TrainingCanceledError, TrainingSuspendedError
-from services.training_backends.local import build_spec, resolve_hf_token
+from services.training_backends.local import build_spec, resolve_hf_token, resolve_wandb_api_key
 from settings import get_settings
 from trainer.batch.status import BatchJobStatus
 from trainer.batch.storage import STOP_AND_KEEP_KEY
@@ -57,7 +57,7 @@ class ModalTrainingBackend:
         if call is None:
             if context.snapshot is None:
                 raise ValueError("Modal training requires a dataset snapshot")
-            function = await asyncio.to_thread(self._with_hf_token, function)
+            function = await asyncio.to_thread(self._with_runtime_secrets, function)
             await self._check_stop(context, None)
             context.progress(0, message="Preparing dataset snapshot")
             archive = await asyncio.to_thread(
@@ -119,13 +119,19 @@ class ModalTrainingBackend:
                 await self._check_stop(context, call)
                 await asyncio.sleep(5)
 
-    def _with_hf_token(self, function: modal.Function) -> modal.Function:
+    def _with_runtime_secrets(self, function: modal.Function) -> modal.Function:
         import modal
 
-        token = resolve_hf_token()
-        if token is None or not token.get_secret_value():
+        env: dict[str, str | None] = {}
+        hf_token = resolve_hf_token()
+        if hf_token is not None and hf_token.get_secret_value():
+            env["HF_TOKEN"] = hf_token.get_secret_value()
+        wandb_api_key = resolve_wandb_api_key()
+        if wandb_api_key is not None and wandb_api_key.get_secret_value():
+            env["WANDB_API_KEY"] = wandb_api_key.get_secret_value()
+        if not env:
             return function
-        # with_options replaces secrets, so retain every existing binding before adding HF_TOKEN.
+        # with_options replaces secrets, so retain every existing binding before adding runtime secrets.
         secret_ids = function.info().secrets
         available = (
             {
@@ -137,11 +143,11 @@ class ModalTrainingBackend:
         )
         if any(secret_id not in available for secret_id in secret_ids):
             raise ValueError(
-                "Cannot forward Studio's HF token while preserving unnamed deployment secrets. "
+                "Cannot forward Studio's runtime secrets while preserving unnamed deployment secrets. "
                 "Use named Modal secrets in the deployed function."
             )
         secrets = [available[secret_id] for secret_id in secret_ids]
-        secrets.append(modal.Secret.from_dict({"HF_TOKEN": token.get_secret_value()}))
+        secrets.append(modal.Secret.from_dict(env))
         return function.with_options(secrets=secrets)
 
     @staticmethod

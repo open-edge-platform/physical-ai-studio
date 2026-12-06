@@ -20,6 +20,7 @@ export const getMockedUserSettings = (
         stream_reconnect_backoff_max_s: 30,
     },
     huggingface: { hf_token: null },
+    wandb: { api_key: null },
     ssh: {
         connect_timeout_s: 10,
         command_timeout_s: 15,

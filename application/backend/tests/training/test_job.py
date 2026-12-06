@@ -454,6 +454,56 @@ class TestRunTrainingJob:
 
         assert "HF_TOKEN" not in os.environ
 
+    def test_wandb_api_key_enables_wandb_logger_and_is_scoped_to_run(self, tmp_path: Path, monkeypatch) -> None:
+        monkeypatch.delenv("WANDB_API_KEY", raising=False)
+        monkeypatch.delenv("WANDB_PROJECT", raising=False)
+        spec = TrainingJobSpec(policy="act", run_options=RunOptions(wandb_api_key=SecretStr("wandb-secret")))
+        seen_during_fit = {}
+        fake_wandb_logger = MagicMock(name="wandb_logger")
+
+        def fake_fit(*_args: object, **_kwargs: object) -> None:
+            seen_during_fit["WANDB_API_KEY"] = os.environ.get("WANDB_API_KEY")
+            (tmp_path / "cache" / "job" / CHECKPOINT_NAME).write_text("checkpoint")
+
+        with (
+            patch("physicalai.data.LeRobotDataModule"),
+            patch(f"{JOB}.build_policy", return_value=MagicMock()),
+            patch(f"{JOB}._load_policy_from_checkpoint", return_value=MagicMock()),
+            patch("lightning.pytorch.loggers.WandbLogger", return_value=fake_wandb_logger) as wandb_cls,
+            patch("wandb.finish") as wandb_finish,
+            patch("wandb.run", MagicMock()),
+            patch("physicalai.train.trainer.Trainer") as trainer_class,
+        ):
+            trainer_class.return_value.fit.side_effect = fake_fit
+            run_training_job(
+                spec,
+                dataset_root=tmp_path / "snapshot",
+                output_dir=tmp_path / "model",
+                cache_dir=tmp_path / "cache" / "job",
+                report=MagicMock(),
+                should_stop=lambda: False,
+            )
+
+        assert seen_during_fit["WANDB_API_KEY"] == "wandb-secret"
+        assert "WANDB_API_KEY" not in os.environ
+        wandb_cls.assert_called_once_with(
+            project="physical-ai-studio",
+            name="act",
+            save_dir=tmp_path / "cache" / "job",
+            log_model=False,
+        )
+        loggers = trainer_class.call_args.kwargs["logger"]
+        assert isinstance(loggers, list) and len(loggers) == 2 and loggers[1] is fake_wandb_logger
+        wandb_finish.assert_called_once()
+
+    def test_no_wandb_api_key_uses_only_csv_logger(self, tmp_path: Path, monkeypatch) -> None:
+        monkeypatch.delenv("WANDB_API_KEY", raising=False)
+        with patch("lightning.pytorch.loggers.WandbLogger") as wandb_cls:
+            trainer_class = _run(TrainingJobSpec(policy="act"), tmp_path)
+
+        wandb_cls.assert_not_called()
+        assert not isinstance(trainer_class.call_args.kwargs["logger"], list)
+
     def test_trainer_is_configured_from_the_spec(self, tmp_path: Path) -> None:
         spec = TrainingJobSpec(
             policy="act",

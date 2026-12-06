@@ -74,6 +74,7 @@ def aws(monkeypatch):
     session.client.side_effect = {"batch": batch, "s3": s3}.__getitem__
     monkeypatch.setattr(f"{MODULE}._make_session", lambda connection: session)
     monkeypatch.setattr(f"{MODULE}.resolve_hf_token", lambda: SecretStr("test-token"))
+    monkeypatch.setattr(f"{MODULE}.resolve_wandb_api_key", lambda: None)
     batch.submit_job.return_value = {"jobId": str(uuid4())}
     batch.describe_jobs.return_value = {"jobs": [{"status": "SUCCEEDED"}]}
     s3.get_object.side_effect = lambda **kwargs: {
@@ -172,6 +173,18 @@ async def test_submit_routes_by_policy_and_ingests_artifact(context, aws, monkey
     assert b"test-token" not in s3.put_object.call_args.kwargs["Body"]
     assert (context.output_dir / "model.ckpt").read_text() == "trained"
     context.on_remote_job_id.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_submit_forwards_wandb_api_key_in_container_overrides(context, aws, monkeypatch) -> None:
+    batch, _ = aws
+    monkeypatch.setattr(f"{MODULE}.resolve_wandb_api_key", lambda: SecretStr("wandb-secret"))
+    backend = await get_training_backend(context.payload)
+    backend._submit(context, f"jobs/{context.job.id}")
+    assert batch.submit_job.call_args.kwargs["containerOverrides"]["environment"] == [
+        {"name": "HF_TOKEN", "value": "test-token"},
+        {"name": "WANDB_API_KEY", "value": "wandb-secret"},
+    ]
 
 
 @pytest.mark.asyncio

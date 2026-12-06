@@ -90,6 +90,7 @@ class RunOptions(BaseModel):
 
     resume_from: Path | str | None = None
     hf_token: SecretStr | None = None
+    wandb_api_key: SecretStr | None = None
 
 
 class TrainingJobSpec(BaseModel):
@@ -303,6 +304,22 @@ def _camera_layout_kwargs(spec: TrainingJobSpec) -> dict[str, Any]:
 
 
 @contextlib.contextmanager
+def _scoped_env(name: str, token: SecretStr | None):
+    """Scope an environment variable to one training run, restoring its prior value."""
+    if token is None:
+        yield
+        return
+    previous = os.environ.get(name)
+    os.environ[name] = token.get_secret_value()
+    try:
+        yield
+    finally:
+        if previous is None:
+            os.environ.pop(name, None)
+        else:
+            os.environ[name] = previous
+
+
 def _hf_token_env(token: SecretStr | None):
     """Scope ``HF_TOKEN`` to one training run, restoring whatever was there before.
 
@@ -311,18 +328,49 @@ def _hf_token_env(token: SecretStr | None):
     jobs. Restore an operator's existing value after each run. A no-op when
     ``token`` is ``None``.
     """
-    if token is None:
-        yield
-        return
-    previous = os.environ.get("HF_TOKEN")
-    os.environ["HF_TOKEN"] = token.get_secret_value()
+    return _scoped_env("HF_TOKEN", token)
+
+
+def _wandb_api_key_env(api_key: SecretStr | None):
+    """Scope ``WANDB_API_KEY`` to one training run, restoring whatever was there before."""
+    return _scoped_env("WANDB_API_KEY", api_key)
+
+
+def _build_loggers(spec: TrainingJobSpec, cache_dir: Path) -> list[Any]:
+    """Build the Lightning loggers for a run: always CSVLogger, plus WandbLogger when configured."""
+    from lightning.pytorch.loggers import CSVLogger
+
+    loggers: list[Any] = [CSVLogger(cache_dir.parent, name=cache_dir.stem)]
+    if not os.environ.get("WANDB_API_KEY"):
+        return loggers
+
+    from lightning.pytorch.loggers import WandbLogger
+
     try:
-        yield
-    finally:
-        if previous is None:
-            os.environ.pop("HF_TOKEN", None)
-        else:
-            os.environ["HF_TOKEN"] = previous
+        wandb_logger = WandbLogger(
+            project=os.environ.get("WANDB_PROJECT") or "physical-ai-studio",
+            name=spec.policy,
+            save_dir=cache_dir,
+            log_model=False,
+        )
+    except ModuleNotFoundError:
+        logger.warning("WANDB_API_KEY is set, but wandb is not installed; skipping Weights & Biases logging")
+        return loggers
+    loggers.append(wandb_logger)
+    return loggers
+
+
+def _finish_wandb(loggers: list[Any]) -> None:
+    """Close an active W&B run so the next job starts clean and logs flush before exit."""
+    if len(loggers) <= 1:
+        return
+    try:
+        import wandb
+
+        if wandb.run is not None:
+            wandb.finish()
+    except Exception:
+        logger.warning("Failed to finalize Weights & Biases run; continuing anyway", exc_info=True)
 
 
 def run_training_job(
@@ -377,7 +425,6 @@ def run_training_job(
         should_keep_checkpoints: Cooperative early stop probe (publish output).
     """
     from lightning.pytorch.callbacks import ModelCheckpoint
-    from lightning.pytorch.loggers import CSVLogger
     from physicalai.data import LeRobotDataModule
     from physicalai.train.callbacks import ProgressReportingCallback
     from physicalai.train.trainer import Trainer
@@ -385,7 +432,7 @@ def run_training_job(
 
     from training.device import resolve_accelerator, resolve_devices, resolve_strategy
 
-    with _hf_token_env(spec.run_options.hf_token):
+    with _hf_token_env(spec.run_options.hf_token), _wandb_api_key_env(spec.run_options.wandb_api_key):
         accelerator = resolve_accelerator(spec.device_type)
         output_dir, cache_dir = Path(output_dir), Path(cache_dir)
         cache_dir.mkdir(parents=True, exist_ok=True)
@@ -421,8 +468,9 @@ def run_training_job(
         if snapflow_callback is not None:
             callbacks.append(snapflow_callback)
 
+        loggers = _build_loggers(spec, cache_dir)
         trainer = Trainer(
-            logger=CSVLogger(cache_dir.parent, name=cache_dir.stem),
+            logger=loggers[0] if len(loggers) == 1 else loggers,
             callbacks=callbacks,
             accelerator=accelerator,
             strategy=resolve_strategy(accelerator, spec.device_index),
@@ -434,7 +482,10 @@ def run_training_job(
         )
 
         report(0, "Training model", {})
-        trainer.fit(model=policy, datamodule=datamodule)
+        try:
+            trainer.fit(model=policy, datamodule=datamodule)
+        finally:
+            _finish_wandb(loggers)
         if should_stop():
             logger.info("Training canceled; skipping checkpoint and export")
             return

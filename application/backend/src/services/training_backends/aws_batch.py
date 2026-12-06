@@ -20,7 +20,7 @@ from services.dataset_download_service import DatasetDownloadService
 from services.staged_archive import cleanup_staged_archive
 from services.training_backends.artifacts import extract_training_artifact
 from services.training_backends.base import TrainingCanceledError, TrainingSuspendedError
-from services.training_backends.local import build_spec, resolve_hf_token
+from services.training_backends.local import build_spec, resolve_hf_token, resolve_wandb_api_key
 from settings import get_settings
 from trainer.batch.status import BatchJobStatus
 from trainer.batch.storage import STOP_AND_KEEP_KEY
@@ -186,8 +186,12 @@ class AwsBatchTrainingBackend:
 
     def _submit(self, context: TrainingContext, prefix: str) -> str:
         target = self._connection.targets[POLICY_INSTANCE_TYPES[context.payload.policy]]
-        token = resolve_hf_token()
-        overrides = {"environment": [{"name": "HF_TOKEN", "value": token.get_secret_value()}]} if token else {}
+        env: list[dict[str, str]] = []
+        if token := resolve_hf_token():
+            env.append({"name": "HF_TOKEN", "value": token.get_secret_value()})
+        if wandb_key := resolve_wandb_api_key():
+            env.append({"name": "WANDB_API_KEY", "value": wandb_key.get_secret_value()})
+        overrides = {"environment": env} if env else {}
         response = self._client("batch").submit_job(
             jobName=f"physicalai-{context.job.id}",
             jobQueue=target.queue,

@@ -26,6 +26,27 @@ def test_get_settings_masks_huggingface_token(monkeypatch, tmp_path: Path) -> No
     assert response.json()["huggingface"]["hf_token"] is not None
 
 
+def test_wandb_api_key_settings_api_masks_sets_and_clears(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("SETTINGS_FILE", str(tmp_path / "settings.json"))
+
+    with TestClient(app) as client:
+        response = client.patch("/api/settings", json={"wandb": {"api_key": "wandb-secret"}})
+        assert response.status_code == 200
+        assert "wandb-secret" not in response.text
+        assert response.json()["wandb"]["api_key"] is not None
+        assert get_settings().wandb.api_key is not None
+        assert get_settings().wandb.api_key.get_secret_value() == "wandb-secret"
+
+        response = client.patch("/api/settings", json={"wandb": {"api_key": ""}})
+        assert response.status_code == 200
+        assert get_settings().wandb.api_key is None
+
+        write_user_settings({"wandb": {"api_key": "wandb-secret"}})
+        response = client.patch("/api/settings", json={"wandb": {"api_key": None}})
+        assert response.status_code == 200
+        assert get_settings().wandb.api_key is None
+
+
 def test_rerun_settings_api_persists_merges_validates_and_resets(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setenv("SETTINGS_FILE", str(tmp_path / "settings.json"))
     with TestClient(app) as client:

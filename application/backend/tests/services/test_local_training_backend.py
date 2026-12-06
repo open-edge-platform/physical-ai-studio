@@ -227,6 +227,7 @@ class TestLocalTrainingBackend:
         context = _context(tmp_path, _payload())
         settings = MagicMock()
         settings.huggingface.hf_token = SecretStr("hf-secret")
+        settings.wandb.api_key = None
 
         with (
             patch("training.run_training_job") as mock_run,
@@ -246,6 +247,7 @@ class TestLocalTrainingBackend:
         context = _context(tmp_path, _payload())
         settings = MagicMock()
         settings.huggingface.hf_token = configured_token
+        settings.wandb.api_key = None
         monkeypatch.setenv("HF_TOKEN", "hf-legacy")
 
         with (
@@ -257,6 +259,43 @@ class TestLocalTrainingBackend:
         token = mock_run.call_args.args[0].run_options.hf_token
         assert token is not None
         assert token.get_secret_value() == "hf-legacy"
+
+    @pytest.mark.anyio
+    async def test_train_passes_the_persisted_wandb_api_key(self, tmp_path, monkeypatch):
+        context = _context(tmp_path, _payload())
+        settings = MagicMock()
+        settings.huggingface.hf_token = None
+        settings.wandb.api_key = SecretStr("wandb-secret")
+        monkeypatch.delenv("WANDB_API_KEY", raising=False)
+
+        with (
+            patch("training.run_training_job") as mock_run,
+            patch(f"{LOCAL}.get_settings", return_value=settings),
+        ):
+            await LocalTrainingBackend().train(context)
+
+        api_key = mock_run.call_args.args[0].run_options.wandb_api_key
+        assert api_key is not None
+        assert api_key.get_secret_value() == "wandb-secret"
+
+    @pytest.mark.anyio
+    @pytest.mark.parametrize("configured_key", [None, SecretStr("")])
+    async def test_train_falls_back_to_wandb_api_key_environment_variable(self, tmp_path, monkeypatch, configured_key):
+        context = _context(tmp_path, _payload())
+        settings = MagicMock()
+        settings.huggingface.hf_token = None
+        settings.wandb.api_key = configured_key
+        monkeypatch.setenv("WANDB_API_KEY", "wandb-env")
+
+        with (
+            patch("training.run_training_job") as mock_run,
+            patch(f"{LOCAL}.get_settings", return_value=settings),
+        ):
+            await LocalTrainingBackend().train(context)
+
+        api_key = mock_run.call_args.args[0].run_options.wandb_api_key
+        assert api_key is not None
+        assert api_key.get_secret_value() == "wandb-env"
 
     @pytest.mark.anyio
     async def test_train_without_a_snapshot_is_rejected(self, tmp_path):
