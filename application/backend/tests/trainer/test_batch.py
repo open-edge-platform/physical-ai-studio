@@ -202,6 +202,21 @@ def test_status_reporter_throttles_progress_but_always_flushes_terminal_states()
     assert written[-1].status is TrainerJobStatus.COMPLETED
 
 
+def test_status_reporter_publishes_new_wandb_link_immediately_and_keeps_it_in_final_status() -> None:
+    storage = MagicMock()
+    reporter = StatusReporter(storage, interval_s=5.0, clock=lambda: 0)
+    link = {"wandb_run_url": "https://wandb.ai/team/physical-ai-studio/runs/123"}
+
+    reporter.report(0, "Training model", {})
+    reporter.report(0, None, link)
+    reporter.report(5, None, {"train/loss_step": 0.5, **link})
+    reporter.finish(TrainerJobStatus.COMPLETED, progress=100)
+
+    written = [call.args[0] for call in storage.put_status.call_args_list]
+    assert [s.extra_info for s in written] == [{}, link, link]
+    assert written[-1].status is TrainerJobStatus.COMPLETED
+
+
 def test_status_reporter_logs_cadence_and_validation_events_while_keeping_s3_writes_throttled(monkeypatch) -> None:
     storage = MagicMock()
     clock = MagicMock(side_effect=[0.0, 1.0, 2.0])

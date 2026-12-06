@@ -1,4 +1,4 @@
-import { screen } from '@testing-library/react';
+import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { HttpResponse } from 'msw';
 
@@ -29,6 +29,30 @@ describe('WandbSettingsForm', () => {
 
         expect(await screen.findByText('Saved')).toBeInTheDocument();
         expect(patchedBody).toEqual({ wandb: { api_key: 'wandb-secret' } });
+    });
+
+    it('ignores Enter for blank input or while saving', async () => {
+        const requests: unknown[] = [];
+        const { promise, resolve } = Promise.withResolvers<void>();
+        server.use(
+            http.patch('/api/settings', async ({ request }) => {
+                requests.push(await request.json());
+                await promise;
+                return HttpResponse.json(getMockedUserSettings({ wandb: { api_key: '**********' } }));
+            })
+        );
+
+        const user = userEvent.setup();
+        render(<WandbSettingsForm wandb={{ api_key: null }} />);
+        const input = screen.getByLabelText(/weights & biases api key/i);
+        await user.type(input, '   {Enter}');
+        await user.type(input, 'wandb-secret{Enter}');
+        await waitFor(() => expect(requests).toEqual([{ wandb: { api_key: 'wandb-secret' } }]));
+        await user.keyboard('{Enter}');
+        resolve();
+        expect(await screen.findByText('Saved')).toBeInTheDocument();
+        await user.keyboard('{Enter}');
+        expect(requests).toEqual([{ wandb: { api_key: 'wandb-secret' } }]);
     });
 
     it('clears a configured API key', async () => {

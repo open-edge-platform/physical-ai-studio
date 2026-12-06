@@ -14,10 +14,13 @@ export const WandbSettingsForm = ({ wandb }: WandbSettingsFormProps) => {
     const [apiKey, setApiKey] = useState('');
     const [saved, setSaved] = useState(false);
     const isSet = wandb.api_key != null;
+    const isDirty = !isSet && apiKey.trim() !== '';
 
     const save = () => {
+        if (!isDirty || patchMutation.isPending) return;
+
         const body: SchemaSettingsUpdate = {
-            wandb: { api_key: apiKey },
+            wandb: { api_key: apiKey.trim() },
         };
         patchMutation.mutate(
             { body },
@@ -49,7 +52,7 @@ export const WandbSettingsForm = ({ wandb }: WandbSettingsFormProps) => {
         <SettingsSection
             title='Weights & Biases'
             description={description}
-            isDirty={!isSet && apiKey !== ''}
+            isDirty={isDirty}
             isPending={patchMutation.isPending}
             saved={saved}
             error={patchMutation.error}

@@ -152,18 +152,18 @@ def test_request_cancel_marks_queued_job_canceled(manager, sample_request: Submi
 def test_request_cancel_discards_secret_for_undispatched_job(manager, sample_request: SubmitJobRequest) -> None:
     """A job canceled before dispatch never reaches `_run_job`, so its token must not linger."""
     job_id = manager.store.create(sample_request)
-    manager.store.stash_secret(job_id, SecretStr("hf-secret"))
+    manager.store.stash_secret(job_id, "hf_token", SecretStr("hf-secret"))
 
     manager.request_cancel(job_id)
 
-    assert manager.store.take_secret(job_id) is None
+    assert manager.store.take_secret(job_id, "hf_token") is None
 
 
 def test_run_job_attaches_stashed_hf_token_to_spec(manager, sample_request: SubmitJobRequest, tmp_path: Path) -> None:
     """The HF token stashed at submission time is wired back into `run_options` before training."""
     job_id = manager.store.create(sample_request)
-    manager.store.stash_secret(job_id, SecretStr("hf-secret"))
-    manager.store.stash_secret(job_id, SecretStr("wandb-secret"), name="wandb_api_key")
+    manager.store.stash_secret(job_id, "hf_token", SecretStr("hf-secret"))
+    manager.store.stash_secret(job_id, "wandb_api_key", SecretStr("wandb-secret"))
     seen_tokens = []
     seen_wandb_keys = []
 
@@ -179,8 +179,8 @@ def test_run_job_attaches_stashed_hf_token_to_spec(manager, sample_request: Subm
     assert seen_tokens == [SecretStr("hf-secret")]
     assert seen_wandb_keys == [SecretStr("wandb-secret")]
     # Consumed exactly once; nothing left cached for this job.
-    assert manager.store.take_secret(job_id) is None
-    assert manager.store.take_secret(job_id, name="wandb_api_key") is None
+    assert manager.store.take_secret(job_id, "hf_token") is None
+    assert manager.store.take_secret(job_id, "wandb_api_key") is None
 
 
 def test_run_job_without_stashed_token_leaves_run_options_empty(

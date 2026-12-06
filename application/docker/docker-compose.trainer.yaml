@@ -23,7 +23,6 @@ x-common: &common
         required: false
     environment:
       - HF_TOKEN=${HF_TOKEN}
-      - WANDB_API_KEY=${WANDB_API_KEY}
       - HTTP_PROXY=${HTTP_PROXY}
       - HTTPS_PROXY=${HTTPS_PROXY}
       - NO_PROXY=${NO_PROXY}

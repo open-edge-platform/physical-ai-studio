@@ -152,11 +152,8 @@ class QueueManager:
                 self.store.update(job_id, status=TrainerJobStatus.FAILED, message="Missing job request")
                 return
 
-            # Per-job secrets were never persisted with the request (see
-            # `trainer.schemas.SubmitJobRequest`); re-attach the in-memory copies
-            # stashed at submission time before training runs.
-            request.spec.run_options.hf_token = self.store.take_secret(job_id)
-            request.spec.run_options.wandb_api_key = self.store.take_secret(job_id, name="wandb_api_key")
+            request.spec.run_options.hf_token = self.store.take_secret(job_id, "hf_token")
+            request.spec.run_options.wandb_api_key = self.store.take_secret(job_id, "wandb_api_key")
 
             def _report(progress: int, message: str | None, extra_info: dict | None) -> None:
                 self.store.update(job_id, progress=progress, message=message, extra_info=extra_info)

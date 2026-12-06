@@ -42,6 +42,8 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 from training.budget import TrainingBudget
 
 if TYPE_CHECKING:
+    from lightning.pytorch import LightningModule
+    from lightning.pytorch import Trainer as LightningTrainer
     from physicalai.policies.base import Policy
     from physicalai.train.callbacks import ReportFn, StopFn
 
@@ -391,7 +393,7 @@ def _build_loggers(spec: TrainingJobSpec, cache_dir: Path) -> list[Any]:
     return loggers
 
 
-def _finish_wandb(loggers: list[Any]) -> None:
+def _finish_wandb(loggers: list[Any], *, exit_code: int) -> None:
     """Close an active W&B run so the next job starts clean and logs flush before exit."""
     if len(loggers) <= 1:
         return
@@ -399,7 +401,7 @@ def _finish_wandb(loggers: list[Any]) -> None:
         import wandb
 
         if wandb.run is not None:
-            wandb.finish()
+            wandb.finish(exit_code=exit_code)
     except Exception:
         logger.warning("Failed to finalize Weights & Biases run; continuing anyway", exc_info=True)
 
@@ -455,7 +457,7 @@ def run_training_job(
         should_stop: Cooperative cancellation probe (discard output).
         should_keep_checkpoints: Cooperative early stop probe (publish output).
     """
-    from lightning.pytorch.callbacks import ModelCheckpoint
+    from lightning.pytorch.callbacks import Callback, ModelCheckpoint
     from physicalai.data import LeRobotDataModule
     from physicalai.train.callbacks import ProgressReportingCallback, TrainingInterruptedError
     from physicalai.train.trainer import Trainer
@@ -494,7 +496,17 @@ def run_training_job(
             # A request during setup must not publish an untrained model.
             return should_stop() or (trainer is not None and trainer.global_step > 0 and should_keep_checkpoints())
 
-        callbacks: list[Any] = [checkpoint_callback, ProgressReportingCallback(report=report, should_stop=stop_fit)]
+        wandb_run_url: str | None = None
+
+        def report_progress(progress: int, message: str | None, extra_info: dict) -> None:
+            if wandb_run_url:
+                extra_info = {**extra_info, "wandb_run_url": wandb_run_url}
+            report(progress, message, extra_info)
+
+        callbacks: list[Any] = [
+            checkpoint_callback,
+            ProgressReportingCallback(report=report_progress, should_stop=stop_fit),
+        ]
         snapflow_callback = _build_snapflow_callback(spec)
         if snapflow_callback is not None:
             callbacks.append(snapflow_callback)
@@ -514,6 +526,19 @@ def run_training_job(
         )
 
         loggers = _build_loggers(spec, cache_dir)
+        if len(loggers) > 1:
+            wandb_logger = loggers[1]
+
+            class ReportWandbRun(Callback):
+                def on_fit_start(self, trainer: LightningTrainer, pl_module: LightningModule) -> None:  # noqa: ARG002
+                    nonlocal wandb_run_url
+                    if trainer.is_global_zero:
+                        wandb_run_url = wandb_logger.experiment.url
+                        if wandb_run_url:
+                            report_progress(0, None, {})
+
+            callbacks.append(ReportWandbRun())
+
         trainer = Trainer(
             logger=loggers[0] if len(loggers) == 1 else loggers,
             callbacks=callbacks,
@@ -527,12 +552,14 @@ def run_training_job(
             **validation,
         )
 
-        report(0, "Training model", {})
+        report_progress(0, "Training model", {})
+        exit_code = 1
         try:
             with contextlib.suppress(TrainingInterruptedError):
                 trainer.fit(model=policy, datamodule=datamodule)
+            exit_code = 0
         finally:
-            _finish_wandb(loggers)
+            _finish_wandb(loggers, exit_code=exit_code)
         if should_stop():
             logger.info("Training canceled; skipping checkpoint and export")
             return
@@ -545,7 +572,7 @@ def run_training_job(
         del datamodule, policy
         _release_memory()
         export_policy = _export_policy(spec, output_dir)
-        _export(export_policy, output_dir, report, spec.export_backends)
+        _export(export_policy, output_dir, report_progress, spec.export_backends)
 
 
 def _build_snapflow_callback(spec: TrainingJobSpec) -> Any:
