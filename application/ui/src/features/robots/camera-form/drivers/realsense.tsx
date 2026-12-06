@@ -1,4 +1,4 @@
-import { Flex } from '@geti-ui/ui';
+import { Flex, Item, Picker } from '@geti-ui/ui';
 
 import { SchemaRealsenseCameraInput } from '../../../../api/openapi-spec';
 import { CameraPicker } from '../components/camera-picker';
@@ -26,6 +26,14 @@ export const validateRealsense = (formData: DriverFormSchema<'realsense'>): form
         !!formData.payload?.fps
     );
 };
+
+type RealsenseOutputType = 'color' | 'depth' | 'both';
+
+const OUTPUT_TYPES: { key: RealsenseOutputType; label: string }[] = [
+    { key: 'color', label: 'Color' },
+    { key: 'both', label: 'Color + depth' },
+    { key: 'depth', label: 'Depth only' },
+];
 
 export const RealsenseFormFields = () => {
     const { formData, updateField, updatePayload } = useCameraFormFields('realsense');
@@ -61,6 +69,21 @@ export const RealsenseFormFields = () => {
                 selectedFps={formData.payload?.fps}
                 onSelect={(fps) => updatePayload({ fps })}
             />
+            <Picker
+                label='Recorded streams'
+                width='100%'
+                selectedKey={formData.payload?.output_type ?? 'color'}
+                description='Depth is aligned to the color image and recorded losslessly (12-bit) as <camera>_depth.'
+                onSelectionChange={(key) => {
+                    if (key !== null) {
+                        updatePayload({ output_type: key as RealsenseOutputType });
+                    }
+                }}
+            >
+                {OUTPUT_TYPES.map(({ key, label }) => (
+                    <Item key={key}>{label}</Item>
+                ))}
+            </Picker>
         </Flex>
     );
 };

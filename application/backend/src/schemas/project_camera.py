@@ -85,7 +85,13 @@ class RealsenseCameraPayload(BaseModel):
     fps: int = Field(30, ge=6, le=90, description="Frames per second")
     depth_range_min: float = Field(0.3, ge=0.1, le=5.0, description="Minimum depth detection range in meters")
     depth_range_max: float = Field(3.0, ge=1.0, le=10.0, description="Maximum depth detection range in meters")
-    output_type: Literal["color", "depth", "both"] = Field("color", description="Type of output frames")
+    output_type: Literal["color", "depth", "both"] = Field(
+        "color",
+        description=(
+            "Streams recorded from this camera: 'color' (RGB), 'depth' (aligned 16-bit depth) or 'both'. "
+            "Depth is aligned to the color image and recorded as observation.images.<camera>_depth."
+        ),
+    )
 
 
 class GenicamCameraPayload(BaseModel):
@@ -257,3 +263,27 @@ def streamed_camera(camera: Camera) -> StreamedCamera:
             f"Camera {camera.name!r} streams from its simulation; load it through an environment to use it."
         )
     return camera
+
+
+DEPTH_KEY_SUFFIX = "_depth"
+"""Appended to a camera's store key for its depth stream: ``observation.images.<camera>_depth``."""
+
+
+def depth_key(key: str) -> str:
+    """The store and dataset key of the depth stream of the camera recorded as ``key``."""
+    return f"{key}{DEPTH_KEY_SUFFIX}"
+
+
+def records_color(camera: Camera) -> bool:
+    """Whether the camera's color image is recorded (every camera but a depth-only RealSense)."""
+    return not (isinstance(camera, RealsenseCamera) and camera.payload.output_type == "depth")
+
+
+def records_depth(camera: Camera) -> bool:
+    """Whether the camera's aligned depth image is recorded (a RealSense set to 'depth' or 'both')."""
+    return isinstance(camera, RealsenseCamera) and camera.payload.output_type in {"depth", "both"}
+
+
+def camera_stream_keys(key: str, camera: Camera) -> tuple[str | None, str | None]:
+    """``(color_key, depth_key)`` of the streams a camera recorded as ``key`` writes; ``None`` if not recorded."""
+    return (key if records_color(camera) else None, depth_key(key) if records_depth(camera) else None)

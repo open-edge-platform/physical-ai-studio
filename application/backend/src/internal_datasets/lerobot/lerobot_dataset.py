@@ -1,4 +1,5 @@
 import copy
+import json
 import shutil
 from functools import lru_cache
 from pathlib import Path
@@ -19,8 +20,9 @@ from loguru import logger
 
 from internal_datasets.access_mode import DatasetAccessMode
 from internal_datasets.dataset_client import DatasetClient, DatasetReopenError
+from internal_datasets.lerobot.depth_preview import DepthPreviewRequest, colorize_depth_codes, first_depth_codes
 from internal_datasets.lerobot.episode_task import set_episode_task
-from internal_datasets.lerobot.video_encoding_settings import VideoEncodingSettings
+from internal_datasets.lerobot.video_encoding_settings import VideoEncodingSettings, features_have_depth
 from internal_datasets.mutations.recording_mutation import RecordingMutation
 from schemas import Episode, EpisodeInfo, EpisodeVideo
 from settings import get_settings
@@ -71,8 +73,19 @@ class InternalLeRobotDataset(DatasetClient):
                 )
             self.has_episodes = self._dataset.num_episodes > 0
 
-    def _resolved_recording_video_encoding_settings_write(self) -> dict:
-        return self._recording_video_encoding_settings.to_lerobot_write_kwargs()
+    def _resolved_recording_video_encoding_settings_write(self, features: dict | None = None) -> dict:
+        """Writer arguments for the dataset's features: ``features`` for a new one, else those on disk."""
+        if features is None:
+            features = self._features_on_disk()
+        return self._recording_video_encoding_settings.to_lerobot_write_kwargs(
+            record_depth=features_have_depth(features)
+        )
+
+    def _features_on_disk(self) -> dict:
+        info = self.path / "meta" / "info.json"
+        if not info.is_file():
+            return {}
+        return json.loads(info.read_text()).get("features", {})
 
     def _resume_for_writing(self, repo_id: str | None = None) -> None:
         if not self._check_repository_exists(self.path):
@@ -108,7 +121,7 @@ class InternalLeRobotDataset(DatasetClient):
             features=features,
             robot_type=robot_type,
             use_videos=True,
-            **self._resolved_recording_video_encoding_settings_write(),
+            **self._resolved_recording_video_encoding_settings_write(features),
         )
         self.has_episodes = False
 
@@ -166,10 +179,14 @@ class InternalLeRobotDataset(DatasetClient):
 
         video_stat = video_path.stat()
 
-        # Only cache thumbnails which are at most 320x240
-        build_thumbnail = (
-            self._cached_thumbnail_png_bytes if width <= 320 and height <= 240 else self._build_thumbnail_png_bytes
-        )
+        if video_key in getattr(metadata, "depth_keys", ()):
+            # 12-bit depth codes, not RGB: colorized like the depth preview.
+            build_thumbnail = self._build_depth_thumbnail_png_bytes
+        else:
+            # Only cache thumbnails which are at most 320x240
+            build_thumbnail = (
+                self._cached_thumbnail_png_bytes if width <= 320 and height <= 240 else self._build_thumbnail_png_bytes
+            )
         try:
             thumbnail_png = build_thumbnail(
                 str(video_path),
@@ -303,8 +320,8 @@ class InternalLeRobotDataset(DatasetClient):
 
     def start_recording_mutation(self, fps: int, features: dict, robot_type: str) -> RecordingMutation:
         """Start recording mutation."""
-        # Fail before copying the dataset if PyAV has no usable video encoder.
-        self._resolved_recording_video_encoding_settings_write()
+        # Fail before copying the dataset if PyAV has no usable video encoder (or depth encoder, for depth).
+        self._resolved_recording_video_encoding_settings_write(None if self.exists_on_disk else features)
 
         settings = get_settings()
         cache_dir = settings.cache_dir / str(uuid4())
@@ -414,9 +431,30 @@ class InternalLeRobotDataset(DatasetClient):
                 start=episode[f"videos/{video_key}/from_timestamp"],
                 end=episode[f"videos/{video_key}/to_timestamp"],
                 path=str(metadata.get_video_file_path(episode["episode_index"], video_key)),
+                is_depth=video_key in metadata.depth_keys,
             )
             for video_key in metadata.video_keys
         }
+
+    def get_depth_preview_request(self, episode_index: int, video_key: str) -> DepthPreviewRequest | None:
+        """What to transcode for a preview of an episode's depth video, or ``None`` if there is no such video."""
+        if not self.exists_on_disk:
+            return None
+        metadata = self._dataset.meta
+        if video_key not in metadata.depth_keys:
+            return None
+        episode = self._find_episode_metadata(episode_index)
+        if episode is None:
+            return None
+        video_path = Path(metadata.root) / Path(metadata.get_video_file_path(episode_index, video_key))
+        if not video_path.is_file():
+            return None
+        return DepthPreviewRequest(
+            video_path=video_path,
+            start=float(episode[f"videos/{video_key}/from_timestamp"]),
+            end=float(episode[f"videos/{video_key}/to_timestamp"]),
+            fps=int(metadata.fps),
+        )
 
     def _build_episode_from_metadata(self, episode: EpisodeMetadata) -> Episode:
         metadata = self._dataset.meta
@@ -473,6 +511,19 @@ class InternalLeRobotDataset(DatasetClient):
         if not encoded:
             raise RuntimeError(f"Failed to encode thumbnail PNG from '{video_path}'")
 
+        return imagebytes.tobytes()
+
+    @staticmethod
+    def _build_depth_thumbnail_png_bytes(
+        video_path: str, start: float, width: int, height: int, _mtime_ns: int, _size: int, tolerance_s: float
+    ) -> bytes:
+        codes = first_depth_codes(Path(video_path), start, tolerance_s)
+        valid = codes[codes > 0]
+        near, far = np.percentile(valid, (2, 98)) if valid.size else (0.0, 4095.0)
+        frame = cv2.cvtColor(colorize_depth_codes(codes, float(near), float(far)), cv2.COLOR_RGB2BGR)
+        encoded, imagebytes = cv2.imencode(".png", cv2.resize(frame, (width, height), interpolation=cv2.INTER_NEAREST))
+        if not encoded:
+            raise RuntimeError(f"Failed to encode depth thumbnail PNG from '{video_path}'")
         return imagebytes.tobytes()
 
     def _get_episode_buffer_snapshot(self) -> dict | None:

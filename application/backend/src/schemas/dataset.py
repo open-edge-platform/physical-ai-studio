@@ -12,6 +12,8 @@ class EpisodeVideo(BaseModel):
     start: float
     end: float
     path: str
+    is_depth: bool = False
+    """A 12-bit depth video, which browsers cannot play: show its colorized ``depth-preview`` instead."""
 
 
 class EpisodeInfo(BaseModel):

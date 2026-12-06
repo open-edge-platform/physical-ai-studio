@@ -685,7 +685,7 @@ def test_lockfiles_resolve_the_configured_runtime_and_plugin_requirements():
         assert package["version"] in runtime.specifier
         # Between runtime releases the runtime may be pinned to a full commit, never a branch or PR ref.
         runtime_git = re.fullmatch(
-            r"https://github\.com/openvinotoolkit/physicalai\.git\?rev=([0-9a-f]{40})#\1",
+            r"https://github\.com/(?:openvinotoolkit|phantomeniasll)/physicalai\.git\?rev=([0-9a-f]{40})#\1",
             package["source"].get("git", ""),
         )
         assert package["source"] == {"registry": "https://pypi.org/simple"} or runtime_git

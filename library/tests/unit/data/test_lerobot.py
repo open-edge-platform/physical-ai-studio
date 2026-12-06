@@ -416,3 +416,74 @@ def test_tasks_ordered_by_task_index():
 
     raw.meta.tasks = None
     assert _LeRobotDatasetAdapter.from_lerobot(raw).tasks == []
+
+
+class FakeDepthDataset:
+    """Mock of a dataset recorded with a RealSense set to record color and depth."""
+
+    _FEATURES = {
+        "observation.state": {"shape": (2,), "dtype": "float32", "names": ["a.pos", "b.pos"]},
+        "observation.images.top": {
+            "shape": (48, 64, 3), "dtype": "video", "names": ["height", "width", "channels"],
+            "info": {"is_depth_map": False},
+        },
+        "observation.images.top_depth": {
+            "shape": (48, 64, 1), "dtype": "video", "names": ["height", "width", "channels"],
+            "info": {"is_depth_map": True},
+        },
+        "action": {"shape": (2,), "dtype": "float32", "names": ["a.pos", "b.pos"]},
+    }
+
+    def __len__(self) -> int:
+        return 3
+
+    def __getitem__(self, idx: int) -> dict:
+        return {
+            "observation.state": torch.zeros(2),
+            "observation.images.top": torch.rand(3, 48, 64),
+            "observation.images.top_depth": torch.full((1, 48, 64), 0.75),
+            "action": torch.zeros(2),
+            "episode_index": torch.tensor(0),
+            "frame_index": torch.tensor(idx),
+            "index": torch.tensor(idx),
+            "task_index": torch.tensor(0),
+            "timestamp": torch.tensor(float(idx) / 30.0),
+        }
+
+    @property
+    def features(self) -> dict[str, dict]:
+        return self._FEATURES
+
+    @property
+    def meta(self):
+        features = self._FEATURES
+
+        def stats(shape: tuple[int, ...]) -> dict:
+            size = shape[-1] if len(shape) == 1 else shape[2]
+            return {"mean": np.zeros(size), "std": np.ones(size), "min": np.zeros(size), "max": np.ones(size)}
+
+        class Meta:
+            depth_keys = ["observation.images.top_depth"]
+
+            def __init__(self) -> None:
+                self.features = features
+                self.stats = {key: stats(ft["shape"]) for key, ft in features.items()}
+
+        return Meta()
+
+
+class TestLeRobotDepthFeatures:
+    def test_depth_maps_are_left_out_of_observation_features(self):
+        dataset = _LeRobotDatasetAdapter.from_lerobot(FakeDepthDataset())
+
+        features = dataset.observation_features
+
+        assert "top" in features
+        assert "top_depth" not in features
+
+    def test_depth_maps_are_left_out_of_observations(self):
+        dataset = _LeRobotDatasetAdapter.from_lerobot(FakeDepthDataset())
+
+        observation = dataset[0]
+
+        assert set(observation.images) == {"top"}

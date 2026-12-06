@@ -49,6 +49,29 @@ _ALLOWED_KWARGS: dict[str, frozenset[str]] = {
 }
 
 
+# Depth stream resolutions every D400-series RealSense supports at 30 fps.
+_REALSENSE_DEPTH_RESOLUTIONS: tuple[tuple[int, int], ...] = (
+    (1280, 720),
+    (848, 480),
+    (640, 480),
+    (640, 360),
+    (480, 270),
+    (424, 240),
+)
+
+
+def realsense_depth_resolution(width: int, height: int) -> tuple[int, int]:
+    """The depth stream resolution to capture for a RealSense color stream of ``width`` x ``height``.
+
+    Depth is aligned to the color image, so it always arrives at the color resolution; this only
+    picks the sensor mode it is computed from. The color resolution itself when the depth sensor
+    supports it, otherwise its largest mode (color modes such as 1920x1080 have no depth mode).
+    """
+    if (width, height) in _REALSENSE_DEPTH_RESOLUTIONS:
+        return width, height
+    return _REALSENSE_DEPTH_RESOLUTIONS[0]
+
+
 def build_camera_config(config: Camera) -> Config:
     """Build a camera configuration from a config schema."""
     class_path = _DRIVER_TO_CLASS_PATH[config.driver]
@@ -58,6 +81,10 @@ def build_camera_config(config: Camera) -> Config:
     init_args: dict[str, Any] = {k: v for k, v in payload.items() if k in allowed and v is not None}
     if config.driver == "realsense":
         init_args["enable_depth"] = payload["output_type"] in {"depth", "both"}
+        if init_args["enable_depth"]:
+            init_args["depth_width"], init_args["depth_height"] = realsense_depth_resolution(
+                payload["width"], payload["height"]
+            )
 
     fingerprint = config.fingerprint
     if not fingerprint:

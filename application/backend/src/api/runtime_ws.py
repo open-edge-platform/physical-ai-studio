@@ -210,7 +210,7 @@ def _named(sample: Sample | None) -> dict[str, float] | None:
 
 async def _sample_store(websocket: WebSocket, session: RuntimeSession, hz: float) -> None:
     """Send the store at ``hz``: one observation per tick with the joints and every new camera frame."""
-    from utils.jpeg import encode_jpeg_rgb
+    from utils.jpeg import encode_jpeg_preview
 
     rate = Rate(hz, name=f"session-sampler-{session.id}")
     sent: dict[str, float] = {}
@@ -228,7 +228,7 @@ async def _sample_store(websocket: WebSocket, session: RuntimeSession, hz: float
             }
             if frames or (joints_at is not None and joints_at != sent.get(STATE)):
                 jpegs = await asyncio.gather(
-                    *(asyncio.to_thread(encode_jpeg_rgb, frame.value) for frame in frames.values())
+                    *(asyncio.to_thread(encode_jpeg_preview, frame.value) for frame in frames.values())
                 )
                 header = ObservationMessage(
                     timestamp=max([joints_at or 0.0, *(frame.timestamp for frame in frames.values())]),

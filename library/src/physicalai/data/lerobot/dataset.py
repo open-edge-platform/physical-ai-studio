@@ -221,7 +221,17 @@ class _LeRobotDatasetAdapter(Dataset):
             msg = "LeRobotDataset returned multiple frames for an integer index."
             raise TypeError(msg)
         item = self._combine_split_columns(item)
+        for key in self._skipped_depth_keys():
+            item.pop(key, None)
         return FormatConverter.to_observation(item)
+
+    def _skipped_depth_keys(self) -> list[str]:
+        """Depth-map video features, which the RGB policies do not take: left out of observations.
+
+        Datasets recorded with a RealSense set to record depth carry ``observation.images.<camera>_depth``
+        next to the color image.
+        """
+        return list(getattr(getattr(self._lerobot_dataset, "meta", None), "depth_keys", None) or [])
 
     def _combine_split_columns(self, item: dict) -> dict:
         """Return `item` with any configured split state/action sub-columns concatenated into one column."""
@@ -274,9 +284,12 @@ class _LeRobotDatasetAdapter(Dataset):
         state_columns = set(self._state_columns or [])
 
         observation_features = {}
+        skipped_depth = set(self._skipped_depth_keys())
         for k in raw_obs_features:
             if k in state_columns:
                 continue  # folded into the combined "state" feature below
+            if k in skipped_depth:
+                continue  # a depth map; see _skipped_depth_keys
             if k in dataset_meta.features:
                 feature_name = k[len("observation.") :]  # Remove "observation." prefix, filtering was done above
                 feature_type = FeatureType.STATE
