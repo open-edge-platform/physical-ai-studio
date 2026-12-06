@@ -507,6 +507,13 @@ class SmolVlaProbe(ModelProbe):
         connector = find_module_by_suffix(policy, "vlm.model.connector")
         if connector is not None:
             stack.callback(connector.register_forward_hook(connector_tokens_hook(data)).remove)
+        _hook_smolvla_camera_layout(model, policy, data, stack)
+        return taps
+
+    def attach_openvino(self, model: Any, data: CapturedData, stack: ExitStack, *, attention: bool) -> bool:
+        taps = super().attach_openvino(model, data, stack, attention=attention)
+        if taps:
+            _hook_smolvla_camera_layout(model, None, data, stack)
         return taps
 
     def _hook_attention(self, model: Any, policy: Any, data: CapturedData, stack: ExitStack) -> int:
@@ -567,17 +574,50 @@ class SmolVlaProbe(ModelProbe):
                 return raw // 16 if raw == 1024 else raw
         return 64 if cameras else None
 
+    def _camera_slices(
+        self,
+        total_keys: int,
+        cameras: Mapping[str, ImageSpec],
+        data: CapturedData,
+    ) -> tuple[list[AttentionSlice], int]:
+        slot_layout = data.extra.get("camera_slots")
+        if not (isinstance(slot_layout, list) and slot_layout):
+            fallback = super().key_slices(total_keys, cameras, data)
+            return fallback, (fallback[-1].end if fallback else 0)
+        tokens = self._camera_token_count(cameras, data)
+        if tokens is None:
+            return [], 0
+        side = math.isqrt(tokens)
+        if side * side != tokens:
+            return [], 0
+        slices: list[AttentionSlice] = []
+        for slot_idx, camera in enumerate(slot_layout):
+            start = slot_idx * tokens
+            if start + tokens > total_keys:
+                break
+            if camera is not None and camera in cameras:
+                slices.append(
+                    AttentionSlice(
+                        kind="camera",
+                        name=camera,
+                        start=start,
+                        end=start + tokens,
+                        grid_shape=(side, side),
+                        pad_mode=self.pad_mode,
+                    )
+                )
+        return slices, min(len(slot_layout) * tokens, total_keys)
+
     def key_slices(
         self,
         total_keys: int,
         cameras: Mapping[str, ImageSpec],
         data: CapturedData,
     ) -> list[AttentionSlice]:
-        # SmolVLA prefix: [cam_0..cam_k (connector tokens each), lang_tokens (padded to max_len), state_emb (1)]
-        slices = super().key_slices(total_keys, cameras, data)
+        # SmolVLA prefix: [slot_0..slot_N (connector tokens each, including empty slots), lang_tokens, state_emb (1)]
+        slices, offset = self._camera_slices(total_keys, cameras, data)
         if not slices:
             return []
-        offset = slices[-1].end
         valid_lang = sum(1 for f in data.text.mask if f)
         lang_len = len(data.text.token_ids)
         if lang_len > 0 and offset + lang_len <= total_keys:
@@ -674,8 +714,6 @@ _PROBES: dict[str, ModelProbe] = {
     "pi05": Pi05Probe(),
     "act": ActProbe(),
     "smolvla": SmolVlaProbe(),
-    "xr0": SdpaPolicyProbe("xr0", re.compile(r"dit\..*layers\.(\d+)\.attn$")),
-    "molmoact2": SdpaPolicyProbe("molmoact2", re.compile(r"blocks\.(\d+)\.cross_attn$")),
 }
 DEFAULT_PROBE = ModelProbe()
 
@@ -777,3 +815,43 @@ def _find_smolvla_vlm_with_expert(policy: Any) -> Any:
         if hasattr(module, "get_attention_interface") and hasattr(module, "lm_expert"):
             return module
     return None
+
+
+def _strip_camera_key(key: str | None) -> str | None:
+    if key is None:
+        return None
+    for prefix in ("observation.images.", "images."):
+        if key.startswith(prefix):
+            return key[len(prefix) :]
+    return key
+
+
+def _hook_smolvla_camera_layout(model: Any, policy: Any, data: CapturedData, stack: ExitStack) -> None:
+    """Record the preprocessor's resolved camera slot order (including empty slots) per forward pass."""
+    preproc = getattr(policy, "_preprocessor", None) if policy is not None else None
+    if preproc is not None and callable(getattr(preproc, "_camera_slot_layout", None)):
+        orig = preproc._camera_slot_layout
+
+        def wrapped_torch(batch_img_keys: list[str]) -> list[str | None]:
+            layout = orig(batch_img_keys)
+            data.extra["camera_slots"] = [_strip_camera_key(k) for k in layout]
+            return layout
+
+        stack.callback(setattr, preproc, "_camera_slot_layout", orig)
+        preproc._camera_slot_layout = wrapped_torch
+        return
+
+    for prep in getattr(model, "preprocessors", None) or ():
+        if callable(getattr(prep, "_camera_slot_layout", None)):
+            orig = prep._camera_slot_layout
+
+            def wrapped_ov(
+                image_keys: list[str], _orig: Callable[[list[str]], list[str | None]] = orig
+            ) -> list[str | None]:
+                layout = _orig(image_keys)
+                data.extra["camera_slots"] = [_strip_camera_key(k) for k in layout]
+                return layout
+
+            stack.callback(setattr, prep, "_camera_slot_layout", orig)
+            prep._camera_slot_layout = wrapped_ov
+            return

@@ -96,7 +96,7 @@ class _Prediction:
 
 @dataclass(frozen=True)
 class _Attention:
-    snapshot: AttentionSnapshot
+    snapshot: AttentionSnapshot | None
     step: int
     timestamp: float
 
@@ -125,7 +125,7 @@ class _ModelEvents:
     def emit_metrics(self, event: MetricsEvent) -> None:
         self.observer._events.append(event)
 
-    def emit_attention(self, snapshot: AttentionSnapshot) -> None:
+    def emit_attention(self, snapshot: AttentionSnapshot | None) -> None:
         self.observer._events.append(_Attention(snapshot, self.step, time.time()))
 
     def emit_tick(self, event: TickEvent) -> None:
@@ -175,6 +175,7 @@ class RerunObserver(ThreadWorker[None]):
         self._events: deque[_Prediction | _Attention | MetricsEvent | TickEvent | StateMessage | ErrorMessage] = deque(
             maxlen=64
         )
+        self._logged_vision_cameras: set[str] = set()
         self._recording: RecordingStream
         self._callback: _SessionRerunCallback
 
@@ -300,15 +301,20 @@ class RerunObserver(ThreadWorker[None]):
                 rr.log("runtime/session", rr.TextLog(event.model_dump_json()))
 
     def _log_attention(self, event: _Attention) -> None:
-        """Log camera heatmaps (Turbo colormap) and modality attention scalars."""
+        """Log camera heatmaps (Turbo colormap) and modality attention scalars, or clear them when disabled."""
         import cv2
         import numpy as np
         import rerun as rr
 
-        with self._lock:
-            cameras = dict(self._store.spec.observations) if self._store is not None else {}
         rr.set_time("step", sequence=event.step)
         rr.set_time("wall", timestamp=event.timestamp)
+        if event.snapshot is None:
+            for camera in sorted(self._logged_vision_cameras):
+                rr.log(f"camera/{camera}/vision_map", rr.Clear.flat())
+            self._logged_vision_cameras.clear()
+            return
+        with self._lock:
+            cameras = dict(self._store.spec.observations) if self._store is not None else {}
         for camera, grid in event.snapshot.vision_maps.items():
             if (spec := cameras.get(camera)) is None:
                 continue
@@ -322,6 +328,7 @@ class RerunObserver(ThreadWorker[None]):
                 f"camera/{camera}/vision_map",
                 rr.EncodedImage(contents=jpeg.tobytes(), media_type="image/jpeg", opacity=0.55, draw_order=1.0),
             )
+            self._logged_vision_cameras.add(camera)
         for name, share in event.snapshot.modality_shares.items():
             path = name.replace(":", "/")
             rr.log(f"attention/modality/{path}", rr.Scalars(share))

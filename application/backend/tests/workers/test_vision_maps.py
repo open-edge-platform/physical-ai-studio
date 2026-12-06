@@ -2,6 +2,7 @@
 # mypy: disable-error-code="index,union-attr,operator,assignment"
 from __future__ import annotations
 
+import re
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
 from unittest.mock import Mock, patch
@@ -15,7 +16,15 @@ from torch import nn
 from runtime_session.store import ImageSpec
 from schemas.runtime_session import VisionMapOptions
 from workers.model_worker import Inference, InferRequest
-from workers.vision_maps import VisionMaps, attach, capabilities_of, hook_torch, probe_for, tap_openvino
+from workers.vision_maps import (
+    SdpaPolicyProbe,
+    VisionMaps,
+    attach,
+    capabilities_of,
+    hook_torch,
+    probe_for,
+    tap_openvino,
+)
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -275,14 +284,15 @@ def test_sdpa_probe_captures_attention_from_scaled_dot_product_attention() -> No
             return self.dit.layers[0].attn(q, k, v)
 
     policy = _Xr0Mock().eval()
-    model = SimpleNamespace(policy_name="xr0", adapter=SimpleNamespace(_policy=policy))
-    caps = capabilities_of(model, policy_name="xr0", backend="torch", has_images=True)
+    probe = SdpaPolicyProbe("sdpa_test", re.compile(r"dit\..*layers\.(\d+)\.attn$"))
+    model = SimpleNamespace(policy_name="sdpa_test", adapter=SimpleNamespace(_policy=policy))
+    caps = probe.capabilities(model, "torch", has_images=True)
     assert caps.sources == ["attention", "activation"]
     assert caps.num_layers == 1
     assert caps.num_heads == 2
 
-    maps = VisionMaps()
-    assert hook_torch(policy, maps, attention=True, policy_name="xr0")
+    maps = VisionMaps(probe=probe)
+    assert probe.attach_torch(model, policy, maps.data, maps.cleanup, attention=True)
     with torch.no_grad():
         policy(torch.ones(1, 4, 4))
     # Only the vision post_layernorm (4 patches) was captured, not dit.layers.0.post_layernorm.
@@ -290,6 +300,12 @@ def test_sdpa_probe_captures_attention_from_scaled_dot_product_attention() -> No
     snap = maps.drain({"top": ImageSpec(40, 40)}, VisionMapOptions(source="attention", layers=[0, 0], head="auto"))
     assert np.asarray(snap.vision_maps["top"]).shape == (2, 2)
     maps.cleanup.close()
+
+    # XR0 and MolmoAct2 must not advertise unsupported attention capture via probe_for.
+    for unsupported in ("xr0", "molmoact2"):
+        assert (
+            "attention" not in capabilities_of(model, policy_name=unsupported, backend="torch", has_images=True).sources
+        )
 
 
 def test_nothing_is_kept_between_inferences_without_options() -> None:
@@ -577,8 +593,9 @@ def test_sdpa_probe_recovers_after_module_exception_and_ov_skips_dit_post_layern
             return self.dit.layers[0].attn(q, k, k)
 
     policy = _Xr0Policy().eval()
-    maps = VisionMaps()
-    assert hook_torch(policy, maps, attention=True, policy_name="xr0")
+    probe = SdpaPolicyProbe("sdpa_test", re.compile(r"dit\..*layers\.(\d+)\.attn$"))
+    maps = VisionMaps(probe=probe)
+    assert probe.attach_torch(None, policy, maps.data, maps.cleanup, attention=True)
     policy.dit.layers[0].attn.fail = True
     with pytest.raises(RuntimeError, match="boom"):
         policy(torch.randn(1, 4, 4), torch.randn(1, 2, 4))
@@ -659,3 +676,91 @@ def test_smolvla_torch_hook_captures_expert_attention_and_resets_counter_on_drai
     policy(fail_midway=False)
     assert sorted(maps.attention) == [0, 1]
     maps.cleanup.close()
+
+
+def test_failed_prediction_clears_partial_vision_captures() -> None:
+    maps = VisionMaps(probe=probe_for("smolvla"))
+    reset_calls = 0
+
+    def _reset() -> None:
+        nonlocal reset_calls
+        reset_calls += 1
+
+    maps.data.on_drain.append(_reset)
+
+    def _failing_predict(_obs: dict) -> np.ndarray:
+        maps.outputs.append(np.ones((1, 16, 4), dtype=np.float32))
+        maps.attention[0] = np.ones((1, 2, 16), dtype=np.float32)
+        raise RuntimeError("forward failed")
+
+    model = Mock()
+    model.predict_action_chunk.side_effect = _failing_predict
+    inference = Inference(model, Mock(), {}, policy_name="smolvla", backend="torch")
+    req = InferRequest(state=[0.0], vision_maps=VisionMapOptions(source="attention"))
+    with patch("workers.model_worker.attach", return_value=maps), pytest.raises(RuntimeError, match="forward failed"):
+        inference.infer(req)
+    assert not maps.outputs
+    assert not maps.attention
+    assert reset_calls == 1
+
+
+def test_ema_resets_when_layer_range_changes_with_same_size() -> None:
+    maps = VisionMaps(probe=probe_for("pi05"))
+    # Two layers per range, 2 heads each, 1 camera (4x4 = 16 tokens).
+    # In range [0, 1], head 0 of layer 0 has strong coherent focus; in range [2, 3], head 1 of layer 3 has focus.
+    focused = np.zeros((4, 4), dtype=np.float32)
+    focused[1:3, 1:3] = 0.2
+    flat = np.full((4, 4), 1.0 / 16, dtype=np.float32)
+
+    w0 = np.stack([focused.ravel(), flat.ravel()])[None, :, :]
+    w1 = np.stack([flat.ravel(), flat.ravel()])[None, :, :]
+    w2 = np.stack([flat.ravel(), flat.ravel()])[None, :, :]
+    w3 = np.stack([flat.ravel(), (focused * 0.4).ravel()])[None, :, :]
+    cams = {"top": ImageSpec(40, 40)}
+
+    for _ in range(5):
+        maps.outputs.append(np.ones((1, 16, 4), dtype=np.float32))
+        maps.attention = {0: w0, 1: w1, 2: w2, 3: w3}
+        snap_a = maps.drain(cams, VisionMapOptions(source="attention", layers=[0, 1], head="auto"))
+    assert snap_a.selected_heads["top"].layer == 0
+    assert snap_a.selected_heads["top"].head == 0
+
+    maps.outputs.append(np.ones((1, 16, 4), dtype=np.float32))
+    maps.attention = {0: w0, 1: w1, 2: w2, 3: w3}
+    snap_b = maps.drain(cams, VisionMapOptions(source="attention", layers=[2, 3], head="auto"))
+    # Must not blend layer 0 head 0's EMA into layer 2 head 0.
+    assert snap_b.selected_heads["top"].layer == 3
+    assert snap_b.selected_heads["top"].head == 1
+
+
+def test_smolvla_respects_reordered_and_empty_camera_slots() -> None:
+    maps = VisionMaps(probe=probe_for("smolvla"))
+    # 3 slots: slot 0 empty, slot 1 = wrist, slot 2 = top (64 tokens each => 192 image prefix tokens).
+    maps.data.extra["camera_slots"] = [None, "wrist", "top"]
+    maps.data.extra["connector_tokens"] = 64
+    maps.data.text.token_ids = [1, 2]
+    maps.data.text.mask = [True, True]
+    w = np.full((1, 1, 195), 0.0001, dtype=np.float32)
+    # Strong focus in slot 2 (top) and on prompt token at index 192..193.
+    w[0, 0, 128 : 128 + 64] = 0.01
+    w[0, 0, 192] = 0.25
+    w[0, 0, 193] = 0.15
+    maps.attention = {0: w}
+
+    cams = {"top": ImageSpec(40, 40), "wrist": ImageSpec(40, 40)}
+    snap = maps.drain(cams, VisionMapOptions(source="attention", layers=[0, 0], head="mean"))
+    assert set(snap.vision_maps) == {"top", "wrist"}
+    assert snap.modality_shares["camera:top"] > snap.modality_shares["camera:wrist"]
+    assert snap.modality_shares["prompt"] > 0.2
+
+    # Activation path also respects camera_slots order (slot 0 dummy, slot 1 wrist, slot 2 top).
+    maps.data.extra["camera_slots"] = [None, "wrist", "top"]
+    dummy = np.zeros((1, 16, 4), dtype=np.float32)
+    wrist_feat = np.zeros((1, 16, 4), dtype=np.float32)
+    wrist_feat[0, 0, :] = 10.0  # row 0, col 0
+    top_feat = np.zeros((1, 16, 4), dtype=np.float32)
+    top_feat[0, 15, :] = 10.0  # row 3, col 3
+    maps.outputs.append(np.concatenate([dummy, wrist_feat, top_feat], axis=0))
+    act = maps.drain(cams, ACTIVATION)
+    assert np.unravel_index(np.asarray(act.vision_maps["wrist"]).argmax(), (4, 4)) == (0, 0)
+    assert np.unravel_index(np.asarray(act.vision_maps["top"]).argmax(), (4, 4)) == (3, 3)

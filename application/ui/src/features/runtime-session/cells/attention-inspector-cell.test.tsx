@@ -106,11 +106,39 @@ describe('AttentionInspectorCell', () => {
         const user = userEvent.setup();
         render(<AttentionInspectorCell />);
 
-        await user.click(screen.getByRole('button', { name: 'Select layer 15 head 3' }));
+        const thumbButton = screen.getByRole('button', { name: 'Select layer 15 head 3' });
+        expect(thumbButton).toHaveAttribute('aria-pressed', 'false');
+        await user.click(thumbButton);
+        expect(thumbButton).toHaveAttribute('aria-pressed', 'true');
         expect(send).toHaveBeenCalledWith({
             command: 'set_vision_maps',
             vision_maps: expect.objectContaining({ layers: [15, 15], head: 3 }),
         });
+    });
+
+    it('preserves concurrent option edits while a previous update is still pending', async () => {
+        let resolveFirst!: (ack: { ok: boolean }) => void;
+        send.mockImplementationOnce(
+            () =>
+                new Promise<{ ok: boolean }>((resolve) => {
+                    resolveFirst = resolve;
+                })
+        );
+        const user = userEvent.setup();
+        render(<AttentionInspectorCell />);
+
+        await user.click(screen.getByRole('checkbox', { name: 'Include self' }));
+        await user.click(screen.getByRole('button', { name: 'Explore heads' }));
+
+        expect(send).toHaveBeenNthCalledWith(1, {
+            command: 'set_vision_maps',
+            vision_maps: expect.objectContaining({ include_self: true, include_head_gallery: false }),
+        });
+        expect(send).toHaveBeenNthCalledWith(2, {
+            command: 'set_vision_maps',
+            vision_maps: expect.objectContaining({ include_self: true, include_head_gallery: true }),
+        });
+        resolveFirst({ ok: true });
     });
 
     it('shows info popups for include self, map source, and head mode', async () => {

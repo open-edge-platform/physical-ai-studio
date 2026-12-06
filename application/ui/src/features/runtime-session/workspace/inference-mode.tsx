@@ -82,7 +82,8 @@ export const InferenceMode = () => {
         }
     };
 
-    const play = () =>
+    const play = () => {
+        if (isTogglingInspector) return;
         void setControl({
             type: 'model',
             task: selectedTask,
@@ -92,6 +93,7 @@ export const InferenceMode = () => {
             // The follower eases onto the model's actions, which may start far from where it is.
             grace_s: 3,
         });
+    };
 
     const toggleBlocked = isRunning && introspection?.supports_live_toggle === false;
 
@@ -164,7 +166,7 @@ export const InferenceMode = () => {
                     Stop
                 </Button>
             ) : (
-                <Button isPending={isPending} isDisabled={!canRun} onPress={play}>
+                <Button isPending={isPending} isDisabled={!canRun || isTogglingInspector} onPress={play}>
                     Play
                 </Button>
             )}
