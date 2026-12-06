@@ -194,10 +194,15 @@ class InternalLeRobotDataset(DatasetClient):
         if getattr(self._dataset.writer, "_streaming_encoder", None) is not None:
             logger.info("Streaming encoding enabled; skipping image writer startup")
             return
-        num_threads = 4 * len(self._dataset.meta.camera_keys)
+        camera_keys = self._dataset.meta.camera_keys
+        if not camera_keys:
+            raise ValueError(
+                "This environment has no cameras, so episodes cannot be recorded. "
+                "Add a camera to the environment first."
+            )
         self._dataset.writer.start_image_writer(
             num_processes=0,
-            num_threads=num_threads,
+            num_threads=4 * len(camera_keys),
         )
 
     def overwrite(self, source: DatasetClient) -> None:

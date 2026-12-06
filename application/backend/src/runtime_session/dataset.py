@@ -202,6 +202,12 @@ class Recording:
             raise RuntimeSessionCommandError(
                 f"Dataset {self.dataset.name!r} is being edited. Try again in a moment.", error_code="dataset_busy"
             )
+        if not self._store.spec.observations:
+            raise RuntimeSessionCommandError(
+                "This environment has no cameras, so episodes cannot be recorded. "
+                "Add a camera to the environment first.",
+                error_code="no_cameras",
+            )
         async with AsyncExitStack() as stack:
             _OPEN.setdefault(self.dataset.id, []).append(self._session_id)
             # Registered first, so it runs last: after the worker has stopped and copied back.

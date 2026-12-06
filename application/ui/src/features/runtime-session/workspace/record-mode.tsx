@@ -129,6 +129,12 @@ const RecordingRate = ({ dataset, isLocked = false }: { dataset: SchemaSessionDa
  * main; only the UI keeps Start off then, as there is nothing to record from.
  */
 export const whyNotRecordable = (state: SchemaSessionState | null | undefined, statuses: Statuses): string | null => {
+    if (state?.environment != null && state.environment.cameras.length === 0) {
+        return (
+            'This environment has no cameras, so episodes cannot be recorded. ' +
+            'Add a camera to the environment first.'
+        );
+    }
     if (state?.dataset == null) {
         return 'Load a dataset to record into.';
     }
@@ -269,6 +275,7 @@ export const RecordMode = () => {
         dataset !== undefined &&
         !isPending &&
         state?.environment != null &&
+        state.environment.cameras.length > 0 &&
         failureOf(statuses, 'environment') === null;
     const notRecordable = whyNotRecordable(state, statuses);
     const canStart = notRecordable === null && !isPending;
