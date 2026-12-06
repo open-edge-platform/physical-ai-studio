@@ -197,11 +197,11 @@ class _UnsupportedDepthEncoderConfig(DepthEncoderConfig):
 
     LeRobot 0.6 eagerly constructs and validates a HEVC/gray12le depth encoder
     in both DatasetWriter and StreamingVideoEncoder, even for RGB-only data.
-    Studio's LGPL FFmpeg build cannot supply that encoder. Pass an explicit
+    An LGPL FFmpeg build cannot supply that encoder. Pass an explicit
     placeholder instead, without probing a codec that we never use.
 
-    Replace this placeholder with a validated depth configuration when Studio
-    adds depth recording; do not silently encode depth with the RGB settings.
+    Writers for datasets with depth features get :class:`StudioDepthEncoderConfig`
+    instead; depth is never silently encoded with the RGB settings.
     """
 
     def __post_init__(self) -> None:
@@ -209,7 +209,106 @@ class _UnsupportedDepthEncoderConfig(DepthEncoderConfig):
         pass
 
     def get_codec_options(self, encoder_threads: int | None = None, as_strings: bool = False) -> dict[str, Any]:
-        raise NotImplementedError("Depth video recording is not supported by Studio")
+        raise NotImplementedError("Depth video recording is not supported by a writer opened without depth features")
+
+
+DEPTH_VCODEC = "hevc"
+"""The depth codec: lossless 12-bit HEVC (libx265), LeRobot's own depth format.
+
+LeRobot reads a depth video back by rebuilding its encoder config from the stored codec name, and
+accepts only its own codec names there; so a depth dataset recorded here loads in stock LeRobot.
+"""
+
+
+class DepthEncoderUnavailableError(RuntimeError):
+    """This FFmpeg build cannot encode depth video."""
+
+
+@dataclass
+class StudioDepthEncoderConfig(DepthEncoderConfig):
+    """Lossless 12-bit HEVC for depth maps, fast enough to record live.
+
+    LeRobot quantizes each ``uint16`` millimetre depth map to 12-bit codes
+    (logarithmic, 0.01-10 m by default, about 1.5 mm steps at 1 m) and
+    encodes them as ``gray12le``. ``lossless=1`` keeps every code;
+    ``ultrafast`` only trades file size for encoding speed, never precision.
+
+    ``lerobot`` ships no type information, so the inherited dataclass fields
+    are re-declared here to keep ``mypy`` able to resolve their types.
+    """
+
+    vcodec: str = DEPTH_VCODEC
+    pix_fmt: str = "gray12le"
+    g: int | None = 2
+    crf: int | float | None = None
+    preset: int | str | None = "ultrafast"
+    fast_decode: int = 0
+    video_backend: str = "pyav"
+    # pools/frame-threads cap each depth encoder at 4 threads, so recording never takes the whole machine.
+    extra_options: dict[str, Any] = field(
+        default_factory=lambda: {"x265-params": "lossless=1:log-level=error:pools=4:frame-threads=1"}
+    )
+
+    def resolve_vcodec(self) -> None:
+        if not _encode_probe_depth(self.vcodec, self.pix_fmt):
+            raise DepthEncoderUnavailableError(
+                f"Depth recording needs FFmpeg with a 12-bit {self.vcodec} encoder (libx265), which this build lacks. "
+                "Build the Studio image with --build-arg ENABLE_X265_DEPTH=true."
+            )
+
+
+_DEPTH_PROBE_OK: set[tuple[str, str]] = set()
+"""Depth codecs that encoded a frame; only successes are remembered, so a passing failure is retried."""
+
+
+def _encode_probe_depth(vcodec: str, pix_fmt: str) -> bool:
+    """Probe a depth codec by encoding and muxing one 12-bit grayscale frame."""
+    if (vcodec, pix_fmt) in _DEPTH_PROBE_OK:
+        return True
+    if _encode_probe_depth_once(vcodec, pix_fmt):
+        _DEPTH_PROBE_OK.add((vcodec, pix_fmt))
+        return True
+    return False
+
+
+def _encode_probe_depth_once(vcodec: str, pix_fmt: str) -> bool:
+    import av
+    import numpy as np
+
+    with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as probe_file:
+        probe_path = Path(probe_file.name)
+    try:
+        with av.open(str(probe_path), "w") as container:
+            stream = container.add_stream(vcodec, 30, options={"g": "2", "x265-params": "lossless=1:log-level=error"})
+            if not isinstance(stream, av.VideoStream):
+                raise ValueError(f"Codec {vcodec!r} did not create a video stream")
+            stream.pix_fmt = pix_fmt
+            stream.width, stream.height, stream.time_base = 320, 240, Fraction(1, 30)
+            frame = av.VideoFrame.from_ndarray(np.zeros((240, 320), dtype=np.uint16), format=pix_fmt)
+            frame.pts, frame.time_base = 0, Fraction(1, 30)
+            for packet in stream.encode(frame):
+                container.mux(packet)
+            for packet in stream.encode():
+                container.mux(packet)
+        return True
+    except Exception as exc:
+        logging.warning("Depth video encoder '%s' (%s) is unavailable: %s", vcodec, pix_fmt, exc)
+        return False
+    finally:
+        probe_path.unlink(missing_ok=True)
+
+
+def depth_recording_available() -> bool:
+    """Whether this backend can record depth video."""
+    return _encode_probe_depth(DEPTH_VCODEC, "gray12le")
+
+
+def features_have_depth(features: dict[str, Any]) -> bool:
+    """Whether LeRobot dataset ``features`` include a depth map."""
+    return any(
+        feature.get("dtype") in {"video", "image"} and (feature.get("info") or {}).get("is_depth_map")
+        for feature in features.values()
+    )
 
 
 class VideoEncodingSettings(BaseModel):
@@ -223,13 +322,18 @@ class VideoEncodingSettings(BaseModel):
     encoder_threads: int | None = None
     encoder_queue_maxsize: int = 60
 
-    def to_lerobot_write_kwargs(self) -> dict[str, Any]:
+    def to_lerobot_write_kwargs(self, *, record_depth: bool = False) -> dict[str, Any]:
+        """LeRobot writer arguments; ``record_depth`` for a dataset with depth features.
+
+        Raises:
+            DepthEncoderUnavailableError: ``record_depth``, but FFmpeg cannot encode depth.
+        """
         return {
             "streaming_encoding": self.streaming_encoding,
             "encoder_threads": self.encoder_threads,
             "encoder_queue_maxsize": self.encoder_queue_maxsize,
             "rgb_encoder": self._build_rgb_encoder_config(),
-            "depth_encoder": _UnsupportedDepthEncoderConfig(),
+            "depth_encoder": StudioDepthEncoderConfig() if record_depth else _UnsupportedDepthEncoderConfig(),
         }
 
     def _build_rgb_encoder_config(self) -> StudioRGBEncoderConfig:

@@ -56,19 +56,32 @@ const EpisodeVideo = ({ url, player, episodeVideo }: EpisodeVideoProps) => {
 export const EpisodeVideoCell = ({ videoId, datasetId }: { videoId: string; datasetId: string | undefined }) => {
     const { player, episode } = useEpisodeViewer();
 
-    const episodeVideo: SchemaEpisodeVideo | undefined = episode.videos[videoId];
+    const recorded: SchemaEpisodeVideo | undefined = episode.videos[videoId];
 
-    const url =
-        episodeVideo === undefined || datasetId === undefined
-            ? undefined
+    // Browsers cannot play 12-bit depth video: play its colorized preview, which holds just this
+    // episode, so it starts at 0 instead of at the episode's offset in the recorded file.
+    const isDepth = recorded?.is_depth ?? false;
+    const episodeVideo =
+        recorded !== undefined && isDepth ? { ...recorded, start: 0, end: recorded.end - recorded.start } : recorded;
+
+    let url: string | undefined;
+    if (recorded !== undefined && datasetId !== undefined) {
+        url = isDepth
+            ? fetchClient.PATH('/api/dataset/{dataset_id}/episodes/{episode_index}/depth-preview', {
+                  params: {
+                      path: { dataset_id: datasetId, episode_index: episode.episode_index },
+                      query: { video_key: videoId },
+                  },
+              })
             : fetchClient.PATH('/api/dataset/{dataset_id}/video/{video_path}', {
                   params: {
                       path: {
                           dataset_id: datasetId,
-                          video_path: episodeVideo.path,
+                          video_path: recorded.path,
                       },
                   },
               });
+    }
 
     return <EpisodeVideo key={episode.episode_index} url={url} player={player} episodeVideo={episodeVideo} />;
 };

@@ -30,9 +30,10 @@ from exceptions import RuntimeSessionCommandError
 from robots.features import sanitize_camera_name
 from runtime_session.bus import Bus, Subscription, publish_status, status_key
 from runtime_session.store import FeatureSpec, Store
+from schemas.project_camera import camera_stream_keys
 from schemas.runtime_session import CommandDone, ReloadEnvironment, SessionCamera, SessionEnvironment, StatusMessage
 from workers.base import WorkerStartupError
-from workers.camera_worker import CameraWorker, camera_image_spec
+from workers.camera_worker import CameraWorker, camera_image_spec, camera_image_specs
 from workers.robot_worker import DEFAULT_ROBOT_HZ, RobotRecipe, RobotWorker, claim_robot
 
 if TYPE_CHECKING:
@@ -83,16 +84,21 @@ class EnvironmentDescription:
             leader_id=self.leader.robot_id if self.leader is not None else None,
             autopilot=self.autopilot,
             joint_names=list(self.spec.joint_names),
-            cameras=[
-                SessionCamera(
-                    camera_id=camera.id,
-                    name=camera.name,
-                    key=key,
-                    height=self.spec.observations[key].height,
-                    width=self.spec.observations[key].width,
-                )
-                for key, camera in self.cameras.items()
-            ],
+            cameras=[self._session_camera(key, camera) for key, camera in self.cameras.items()],
+        )
+
+    @staticmethod
+    def _session_camera(key: str, camera: Camera) -> SessionCamera:
+        image = camera_image_spec(camera)
+        color_key, depth_key = camera_stream_keys(key, camera)
+        return SessionCamera(
+            camera_id=camera.id,
+            name=camera.name,
+            key=key,
+            height=image.height,
+            width=image.width,
+            has_color=color_key is not None,
+            depth_key=depth_key,
         )
 
 
@@ -131,7 +137,13 @@ async def describe_environment(
         if key in cameras:
             raise ValueError(f"Cameras {cameras[key].name!r} and {camera.name!r} would both be recorded as {key!r}")
         cameras[key] = camera
-    spec = FeatureSpec(follower.joint_names, {key: camera_image_spec(camera) for key, camera in cameras.items()})
+    observations = {}
+    for key, camera in cameras.items():
+        for stream, image in camera_image_specs(key, camera).items():
+            if stream in observations:
+                raise ValueError(f"Camera {camera.name!r} would be recorded as {stream!r}, which another camera uses")
+            observations[stream] = image
+    spec = FeatureSpec(follower.joint_names, observations)
     return EnvironmentDescription(
         environment_id=None if environment.id == UNSAVED_ENVIRONMENT_ID else environment.id,
         name=environment.name,

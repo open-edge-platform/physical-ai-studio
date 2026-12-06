@@ -33,6 +33,7 @@ from pydantic import BaseModel
 from exceptions import RuntimeSessionCommandError
 from runtime_session.bus import DEADLINE, Bus, command_key, status_key
 from runtime_session.store import ACTION, STATE, FeatureSpec, Store
+from schemas.project_camera import depth_key
 from schemas.runtime_session import DiscardEpisodeCommand, SaveEpisodeCommand, StartEpisodeCommand, StatusMessage
 from workers.base import ProcessWorker
 from workers.rate import Rate
@@ -198,8 +199,13 @@ class Recorder:
     def camera_status(self, status: StatusMessage) -> None:
         """Discard on camera loss even if the feed recovers between recording ticks."""
         key = status.component.removeprefix("environment/")
-        if key in self.store.spec.observations and status.state in {"starting", "failed"}:
-            self._camera_lost(key)
+        if status.state not in {"starting", "failed"}:
+            return
+        # A camera reports under its key; it may record only its depth image, under ``<key>_depth``.
+        for stream in (key, depth_key(key)):
+            if stream in self.store.spec.observations:
+                self._camera_lost(stream)
+                return
 
     def _camera_lost(self, key: str) -> None:
         if self._open:

@@ -108,11 +108,19 @@ def dataset_spec(dataset: Dataset) -> FeatureSpec | None:
     if tuple(features["action"]["names"]) != joints:
         raise ValueError(f"Dataset {dataset.name!r} records an action for other joints than its state")
     cameras = {
-        key.removeprefix(_IMAGE_PREFIX): ImageSpec(*(int(dim) for dim in value["shape"]))
+        key.removeprefix(_IMAGE_PREFIX): _image_spec(value)
         for key, value in features.items()
         if key.startswith(_IMAGE_PREFIX)
     }
     return FeatureSpec(joints, cameras)
+
+
+def _image_spec(feature: dict[str, Any]) -> ImageSpec:
+    """The store slot a recorded camera feature needs; a depth map (one channel) is ``uint16``."""
+    height, width, channels = (int(dim) for dim in feature["shape"])
+    if (feature.get("info") or {}).get("is_depth_map") or channels == 1:
+        return ImageSpec.depth(height=height, width=width)
+    return ImageSpec(height, width, channels)
 
 
 def lerobot_features(spec: FeatureSpec) -> dict[str, Any]:

@@ -74,6 +74,10 @@ ARG OPENH264_REF=e3f5b10438e2bacc155cf54578222bd4236c9f06
 ARG SVTAV1_REF=349f4eb9c369f68d463029d1cd37551c90b7de51
 # Must match the `av` version resolved in application/backend/uv.lock.
 ARG PYAV_VERSION=15.1.0
+# Depth recording (RealSense) encodes lossless 12-bit HEVC with libx265, LeRobot's depth
+# format. libx265 is GPL: enabling it builds FFmpeg with --enable-gpl and makes the image
+# GPL, so it is off by default and the image stays LGPL without depth recording.
+ARG ENABLE_X265_DEPTH=false
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
         bash \
@@ -92,6 +96,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         libnuma-dev \
         libvpx-dev \
         libdav1d-dev \
+    && if [ "${ENABLE_X265_DEPTH}" = "true" ]; then \
+        apt-get install -y --no-install-recommends libx265-dev; \
+    fi \
     && rm -rf /var/lib/apt/lists/*
 
 # Python packaging tools for building the PyAV wheel.
@@ -140,7 +147,9 @@ RUN git init svtav1 \
     && cmake --install svtav1/build \
     && ldconfig
 
-# FFmpeg — LGPL build: no --enable-gpl and no --enable-nonfree. Every enabled
+# FFmpeg — LGPL build unless ENABLE_X265_DEPTH (then GPL, with libx265 for depth
+# recording; libx265 is copied next to FFmpeg's libraries so the runtime stages get
+# it with /opt/ffmpeg-vpl). No --enable-nonfree. Every other enabled
 # external library (libvpl/MIT, libvpx/BSD, libopenh264/BSD, libsvtav1/BSD,
 # libdav1d/BSD, vaapi/MIT) is LGPL-compatible. libdav1d is the software AV1
 # decoder — FFmpeg's built-in av1 decoder is hwaccel-only and cannot decode
@@ -151,7 +160,9 @@ RUN git init ffmpeg \
     && git -C ffmpeg checkout FETCH_HEAD
 
 WORKDIR /tmp/ffmpeg
-RUN ./configure \
+RUN X265_FLAGS=""; \
+    if [ "${ENABLE_X265_DEPTH}" = "true" ]; then X265_FLAGS="--enable-gpl --enable-libx265"; fi; \
+    ./configure \
         --prefix="${FFMPEG_INSTALL_DIR}" \
         --extra-cflags="-I${VPL_INSTALL_DIR}/include" \
         --extra-ldflags="-L${VPL_INSTALL_DIR}/lib -L${VPL_INSTALL_DIR}/lib64" \
@@ -164,15 +175,20 @@ RUN ./configure \
         --enable-libopenh264 \
         --enable-libvpx \
         --enable-libdav1d \
+        ${X265_FLAGS} \
     && make -j"$(nproc)" \
     && make install \
-    && ldconfig
+    && ldconfig \
+    && if [ "${ENABLE_X265_DEPTH}" = "true" ]; then \
+        cp -a /usr/lib/x86_64-linux-gnu/libx265.so.* "${FFMPEG_INSTALL_DIR}/lib/"; \
+    fi
 
 # Fail the build early if QSV encoders or the software AV1 decoder are missing.
 RUN ffmpeg -version \
     && ffmpeg -hide_banner -encoders | grep qsv \
     && ffmpeg -hide_banner -h encoder=h264_qsv > /dev/null \
-    && ffmpeg -hide_banner -decoders | grep libdav1d
+    && ffmpeg -hide_banner -decoders | grep libdav1d \
+    && if [ "${ENABLE_X265_DEPTH}" = "true" ]; then ffmpeg -hide_banner -h encoder=libx265 | grep -q gray12le; fi
 
 # Compile the PyAV wheel from source against the custom FFmpeg.
 WORKDIR /build
