@@ -66,6 +66,7 @@ export const paths = {
         models: {
             index: models,
             inference: models.path('/:model_id/inference/:backend'),
+            evaluation: models.path('/:model_id/evaluations/:run_id'),
         },
     },
 };

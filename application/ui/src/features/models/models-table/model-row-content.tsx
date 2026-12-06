@@ -1,6 +1,7 @@
 import { Item, TabList, TabPanels, Tabs, View } from '@geti-ui/ui';
 
 import { SchemaModel } from '../../../api/openapi-spec';
+import { ModelEvaluationsTab } from '../dataset-evaluation/model-evaluations-tab';
 import { MetricsContent } from '../metrics/metrics';
 import { ModelDetails } from '../model-details/model-details';
 import { ModelFormats } from '../model-formats/model-formats';
@@ -17,6 +18,7 @@ export const ModelRowContent = ({ model }: ModelRowContentProps) => {
             <Tabs>
                 <TabList marginBottom={'size-200'}>
                     <Item key='model_formats'>Model formats</Item>
+                    <Item key='evaluations'>Dataset inspection</Item>
                     <Item key='metrics'>Model Metrics</Item>
                     {/*<Item key='datasets'>Training Datasets</Item>*/}
                     <Item key='training_details'>Training Details</Item>
@@ -24,6 +26,9 @@ export const ModelRowContent = ({ model }: ModelRowContentProps) => {
                 <TabPanels>
                     <Item key='model_formats'>
                         <ModelFormats model={model} />
+                    </Item>
+                    <Item key='evaluations'>
+                        <ModelEvaluationsTab model={model} />
                     </Item>
                     <Item key='metrics'>
                         <MetricsContent modelId={model.id!} />

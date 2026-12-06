@@ -21,6 +21,7 @@ from schemas.model import (
     TrainingSummary,
 )
 from schemas.model_export import ExportPackage, VariantId
+from services.dataset_evaluation_service import delete_model_evaluations
 from utils.filesystem import FileTree
 
 
@@ -68,6 +69,7 @@ class ModelService:
 
         model_path = Path(model.path).expanduser()
         shutil.rmtree(model_path)
+        delete_model_evaluations(model.id)
 
     async def get_project_models(self, project_id: UUID) -> list[Model]:
         return await self.repo.get_project_models(project_id)

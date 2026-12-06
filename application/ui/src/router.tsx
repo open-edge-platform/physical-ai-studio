@@ -9,6 +9,7 @@ import { $api } from './api/client';
 import { ReactComponent as RobotIllustration } from './assets/illustrations/INTEL_08_NO-TESTS.svg';
 import { ErrorPage } from './components/error-page/error-page';
 import { datasetsIndexLoader, recordLastUsedDatasetLoader } from './features/datasets/datasets-index-loader';
+import { DatasetEvaluationPage } from './features/models/dataset-evaluation/dataset-evaluation-page';
 import { paths } from './paths';
 import { AppLayout } from './routes/app/app.layout';
 import { Camera } from './routes/cameras/camera';
@@ -105,6 +106,10 @@ export const router = createBrowserRouter([
             {
                 path: paths.project.models.inference.pattern,
                 element: <Inference />,
+            },
+            {
+                path: paths.project.models.evaluation.pattern,
+                element: <DatasetEvaluationPage />,
             },
             {
                 path: paths.project.index.pattern,

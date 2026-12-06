@@ -25,6 +25,7 @@ from services import (
     RobotService,
 )
 from services.camera_claims import CameraClaimRegistry
+from services.dataset_evaluation_service import DatasetEvaluationManager
 from services.dataset_import.service import DatasetImportService
 from services.environment_service import EnvironmentService
 from services.event_processor import EventProcessor
@@ -310,3 +311,15 @@ def get_robot_simulation_service(
 
 
 RobotSimulationServiceDep = Annotated[RobotSimulationService, Depends(get_robot_simulation_service)]
+
+
+def get_dataset_evaluation_manager(request: HTTPConnection) -> DatasetEvaluationManager:
+    """Return the process-wide offline dataset evaluation manager."""
+    manager = getattr(request.app.state, "dataset_evaluation_manager", None)
+    if manager is None:
+        manager = DatasetEvaluationManager()
+        request.app.state.dataset_evaluation_manager = manager
+    return cast("DatasetEvaluationManager", manager)
+
+
+DatasetEvaluationManagerDep = Annotated[DatasetEvaluationManager, Depends(get_dataset_evaluation_manager)]

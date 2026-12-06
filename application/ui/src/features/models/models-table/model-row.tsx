@@ -18,6 +18,7 @@ import { MoreMenu } from '@geti-ui/ui/icons';
 import { SchemaModel, SchemaTrainJob } from '../../../api/openapi-spec';
 import { Table } from '../../../components/table/table';
 import { useDatasetQuery, useEnvironmentQuery } from '../api/queries';
+import { StartDatasetEvaluationDialog } from '../dataset-evaluation/start-dataset-evaluation-dialog';
 import { durationBetween } from '../shared/duration';
 import { PeftBadge } from '../shared/peft-badge';
 import { SnapflowBadge } from '../shared/snapflow-badge';
@@ -44,6 +45,7 @@ export const ModelRow = ({
 }) => {
     const [isDownloadDialogOpen, setDownloadDialogOpen] = useState(false);
     const [isRenameDialogOpen, setRenameDialogOpen] = useState(false);
+    const [isInspectDialogOpen, setInspectDialogOpen] = useState(false);
     const { data: dataset } = useDatasetQuery(model.dataset_id);
     const { data: environment } = useEnvironmentQuery(model.project_id, dataset?.environment_id);
 
@@ -51,6 +53,9 @@ export const ModelRow = ({
 
     const onAction = (key: Key) => {
         const action = key.toString();
+        if (action === 'inspect') {
+            setInspectDialogOpen(true);
+        }
         if (action === 'delete') {
             onDelete();
         }
@@ -104,6 +109,7 @@ export const ModelRow = ({
                         <MoreMenu />
                     </ActionButton>
                     <Menu onAction={onAction} disabledKeys={disabledKeys}>
+                        <Item key='inspect'>Dataset inspection</Item>
                         <Item key='logs'>Logs</Item>
                         <Item key='download'>Download</Item>
                         <Item key='retrain'>Retrain</Item>
@@ -116,6 +122,11 @@ export const ModelRow = ({
                     isOpen={isDownloadDialogOpen}
                     onClose={() => setDownloadDialogOpen(false)}
                 />
+                <DialogContainer onDismiss={() => setInspectDialogOpen(false)}>
+                    {isInspectDialogOpen && (
+                        <StartDatasetEvaluationDialog model={model} close={() => setInspectDialogOpen(false)} />
+                    )}
+                </DialogContainer>
                 <DialogContainer onDismiss={() => setRenameDialogOpen(false)}>
                     {isRenameDialogOpen && <RenameModelDialog model={model} close={() => setRenameDialogOpen(false)} />}
                 </DialogContainer>
