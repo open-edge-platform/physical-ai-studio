@@ -183,6 +183,7 @@ export const TrainModelDialog = ({ baseModel, close, defaultMaxEpochs = 5 }: Tra
     const [snapflowEnabled, setSnapflowEnabled] = useState<boolean>(false);
     const [snapflowDistillEpochs, setSnapflowDistillEpochs] = useState<number>(DEFAULT_SNAPFLOW_DISTILL_EPOCHS);
     const [augmentImages, setAugmentImages] = useState<boolean>(false);
+    const [keepBestByActionError, setKeepBestByActionError] = useState<boolean>(false);
     const [selectedGpuKey, setSelectedGpuKey] = useState<Key | null>(null);
     // A Modal health check does not allocate or report GPUs; select one for the job.
     const [selectedModalGpu, setSelectedModalGpu] = useState<Key | null>(null);
@@ -418,6 +419,7 @@ export const TrainModelDialog = ({ baseModel, close, defaultMaxEpochs = 5 }: Tra
                 snapflow_enabled: isSnapflowRequested,
                 snapflow_distill_epochs: snapflowDistillEpochs,
                 augment_images: augmentImages,
+                keep_best_by: keepBestByActionError ? 'val/action_error' : 'val/loss',
                 val_split: TRAINING_VAL_SPLIT,
                 ...(submissionDevice ? { device: { type: submissionDevice.type, index: submissionDevice.index } } : {}),
                 ...extraPayload,
@@ -544,6 +546,8 @@ export const TrainModelDialog = ({ baseModel, close, defaultMaxEpochs = 5 }: Tra
                                 onCompileModelChange={setCompileModel}
                                 augmentImages={augmentImages}
                                 onAugmentImagesChange={setAugmentImages}
+                                keepBestByActionError={keepBestByActionError}
+                                onKeepBestByActionErrorChange={setKeepBestByActionError}
                                 isAutoScaleBatchDisabled={deviceType !== 'cuda'}
                                 deviceType={deviceType}
                                 isLoraSupported={isLoraSupported}

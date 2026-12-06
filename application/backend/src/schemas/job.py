@@ -215,6 +215,10 @@ class TrainJobPayloadBase(BaseModel):
         default=False,
         description="Apply the default image augmentation pipeline to training images",
     )
+    keep_best_by: Literal["val/loss", "val/action_error"] = Field(
+        default="val/loss",
+        description="Validation metric that picks the saved epoch (lowest wins). val/action_error is the joint error.",
+    )
     lora_enabled: bool = Field(
         default=False,
         description=(
