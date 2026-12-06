@@ -12,6 +12,7 @@ GIL for long stretches, which would stall the API process's event loop.
 
 from __future__ import annotations
 
+import json
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol
@@ -35,6 +36,7 @@ READY = "rpc/model/ready"
 # The model input names physicalai.inference expects.
 STATE = "state"
 TASK = "task"
+NOISE = "noise"
 
 
 class Empty(BaseModel):
@@ -44,6 +46,7 @@ class Empty(BaseModel):
 class InferRequest(BaseModel):
     state: list[float]
     task: str | None = None
+    noise_scale: float = 1.0
 
 
 class ActionChunk(BaseModel):
@@ -66,6 +69,8 @@ class Inference:
     store: Store
     images: Mapping[str, str]
     """Model input name to the store camera it reads, such as ``images.gripper`` to ``gripper``."""
+    noise_shape: tuple[int, ...] | None = None
+    """Per-sample start noise shape of a flow-matching export; ``None`` if it takes no noise."""
 
     def infer(self, request: InferRequest) -> ActionChunk:
         observation: dict[str, Any] = {STATE: np.array([request.state], dtype=np.float32)}
@@ -76,11 +81,24 @@ class Inference:
             observation[name] = frame.value[np.newaxis]
         if request.task is not None:
             observation[TASK] = [request.task]
+        if self.noise_shape is not None and request.noise_scale != 1:
+            # The export's noise step keeps noise already in the inputs.
+            noise = np.random.standard_normal((1, *self.noise_shape)).astype(np.float32)
+            observation[NOISE] = noise * np.float32(request.noise_scale)
         return ActionChunk(actions=np.asarray(self.model.predict_action_chunk(observation)).tolist())
 
     def reset(self, _request: Empty) -> CommandDone:
         self.model.reset()
         return CommandDone()
+
+
+def _noise_shape(export_dir: Path) -> tuple[int, ...] | None:
+    """The start noise shape from the export's manifest, if it has a noise step."""
+    manifest = export_dir / "manifest.json"
+    if not manifest.is_file():
+        return None
+    steps = json.loads(manifest.read_text()).get("model", {}).get("preprocessors", [])
+    return next((tuple(s["shape"]) for s in steps if s.get("type") == "noise"), None)
 
 
 class ModelWorker(ProcessWorker[Inference]):
@@ -123,7 +141,7 @@ class ModelWorker(ProcessWorker[Inference]):
         store = Store.attach(self.spec, self.store_name)
         try:
             with Bus.join(self.session_id) as bus:
-                inference = Inference(self.open_model(), store, self.images)
+                inference = Inference(self.open_model(), store, self.images, _noise_shape(self.export_dir))
                 bus.serve(INFER, InferRequest, inference.infer)
                 bus.serve(RESET, Empty, inference.reset)
                 bus.serve(READY, Empty, lambda _request: CommandDone())

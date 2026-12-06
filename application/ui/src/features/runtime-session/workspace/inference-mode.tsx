@@ -4,7 +4,7 @@ import { Button, Flex, Item, Picker, Slider, TextArea, toast } from '@geti-ui/ui
 
 import { SchemaExecutionConfig, SchemaModelControlConfig } from '../../../api/openapi-spec';
 import { ERROR_TOAST, failureOf, useRuntimeSession } from '../runtime-session-provider';
-import { HZ_RANGE, THRESHOLD_RANGE, useInferenceSettings } from './inference-settings';
+import { HZ_RANGE, NOISE_RANGE, THRESHOLD_RANGE, useInferenceSettings } from './inference-settings';
 
 const EXECUTION_MODES: { key: SchemaExecutionConfig['mode']; label: string }[] = [
     { key: 'sync', label: 'Synchronous' },
@@ -15,7 +15,8 @@ const EXECUTION_MODES: { key: SchemaExecutionConfig['mode']; label: string }[] =
 export const InferenceMode = () => {
     const { state, statuses, send } = useRuntimeSession();
     // Held above this panel, which unmounts on every mode switch.
-    const { task, setTask, offerTask, mode, setMode, threshold, setThreshold, hz, setHz } = useInferenceSettings();
+    const { task, setTask, offerTask, mode, setMode, threshold, setThreshold, hz, setHz, noiseScale, setNoiseScale } =
+        useInferenceSettings();
     const [isPending, setIsPending] = useState(false);
 
     // A model trained on a fixed set of tasks only takes one of them.
@@ -53,6 +54,7 @@ export const InferenceMode = () => {
             type: 'model',
             task: selectedTask,
             hz,
+            noise_scale: noiseScale,
             execution: { mode, request_threshold: threshold },
             // The follower eases onto the model's actions, which may start far from where it is.
             grace_s: 3,
@@ -104,6 +106,16 @@ export const InferenceMode = () => {
                 value={threshold}
                 onChange={setThreshold}
                 formatOptions={{ style: 'percent' }}
+                isDisabled={isRunning}
+            />
+            <Slider
+                label='Start noise (SmolVLA, Pi0.5)'
+                width='100%'
+                minValue={NOISE_RANGE.min}
+                maxValue={NOISE_RANGE.max}
+                step={NOISE_RANGE.step}
+                value={noiseScale}
+                onChange={setNoiseScale}
                 isDisabled={isRunning}
             />
             {isRunning ? (

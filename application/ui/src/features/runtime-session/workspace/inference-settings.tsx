@@ -17,6 +17,8 @@ interface Range {
 export const HZ_RANGE: Range = { min: 5, max: 100, step: 5 };
 /** The chunk request threshold slider's range, as the fraction of the chunk left. */
 export const THRESHOLD_RANGE: Range = { min: 0, max: 1, step: 0.05 };
+/** The start noise slider's range, as a factor on a flow-matching policy's noise. */
+export const NOISE_RANGE: Range = { min: 0, max: 1, step: 0.05 };
 
 /** What the next Play runs the model with, as the operator last set it. */
 interface Settings {
@@ -31,6 +33,7 @@ interface Settings {
     threshold: number;
     // shortcut: set by hand, upgrade to the model's training fps once exports record it.
     hz: number;
+    noiseScale: number;
 }
 
 type Field = keyof Settings;
@@ -43,6 +46,7 @@ const DEFAULTS: Settings = {
     mode: 'sync',
     threshold: 0.5,
     hz: 30,
+    noiseScale: 1,
 };
 const FIELDS = Object.keys(DEFAULTS) as Field[];
 
@@ -63,6 +67,7 @@ const VALID: { [F in Field]: (value: unknown) => value is Settings[F] } = {
     mode: (value): value is Settings['mode'] => value === 'sync' || value === 'async',
     threshold: (value): value is number => fits(value, THRESHOLD_RANGE),
     hz: (value): value is number => fits(value, HZ_RANGE),
+    noiseScale: (value): value is number => fits(value, NOISE_RANGE),
 };
 
 /**
@@ -156,6 +161,8 @@ interface InferenceSettings {
     setThreshold: (threshold: number) => void;
     hz: number;
     setHz: (hz: number) => void;
+    noiseScale: number;
+    setNoiseScale: (noiseScale: number) => void;
 }
 
 const InferenceSettingsContext = createContext<InferenceSettings | null>(null);
@@ -224,6 +231,8 @@ export const InferenceSettingsProvider = ({ children }: { children: ReactNode })
             setThreshold: (threshold) => update({ threshold }),
             hz: settings.hz,
             setHz: (hz) => update({ hz }),
+            noiseScale: settings.noiseScale,
+            setNoiseScale: (noiseScale) => update({ noiseScale }),
         }),
         [update, settings]
     );
