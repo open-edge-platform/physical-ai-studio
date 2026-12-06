@@ -13,16 +13,18 @@ GIL for long stretches, which would stall the API process's event loop.
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Protocol
 
 import numpy as np
+from loguru import logger
 from pydantic import BaseModel
 
 from runtime_session.bus import Bus
 from runtime_session.store import FeatureSpec, Store
-from schemas.runtime_session import CommandDone
+from schemas.runtime_session import AttentionSnapshot, CommandDone, IntrospectionCapabilities, VisionMapOptions
 from workers.base import ProcessWorker
+from workers.vision_maps import VisionMaps, attach, capabilities_of
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Mapping
@@ -31,6 +33,8 @@ if TYPE_CHECKING:
 INFER = "rpc/model/infer"
 RESET = "rpc/model/reset"
 READY = "rpc/model/ready"
+CAPABILITIES = "rpc/model/capabilities"
+SET_VISION = "rpc/model/set_vision"
 
 # The model input names physicalai.inference expects.
 STATE = "state"
@@ -41,14 +45,22 @@ class Empty(BaseModel):
     pass
 
 
+class VisionRequest(BaseModel):
+    vision_maps: VisionMapOptions | None = None
+
+
 class InferRequest(BaseModel):
     state: list[float]
     task: str | None = None
+    vision_maps: VisionMapOptions | None = None
+    """How to make the vision maps for this inference; ``None`` for none."""
 
 
 class ActionChunk(BaseModel):
     actions: list[list[float]]
     """``(chunk_size, action_dim)``."""
+    attention: AttentionSnapshot | None = None
+    """Per-chunk introspection snapshot (heatmaps, modality shares, prompt words), if requested."""
 
 
 class Predictor(Protocol):
@@ -66,6 +78,30 @@ class Inference:
     store: Store
     images: Mapping[str, str]
     """Model input name to the store camera it reads, such as ``images.gripper`` to ``gripper``."""
+    policy_name: str = ""
+    backend: str = "torch"
+    vision: VisionMaps | None = field(default=None, init=False)
+    _hook_mode: tuple[bool, bool] | None = field(default=None, init=False)
+    """``(enabled, attention_hooked)`` currently installed on ``model``; avoids re-hooking on layer/head tweaks."""
+    _capture_failed: bool = field(default=False, init=False)
+
+    def capabilities(self, _request: Empty | None = None) -> IntrospectionCapabilities:
+        return capabilities_of(
+            self.model, policy_name=self.policy_name, backend=self.backend, has_images=bool(self.images)
+        )
+
+    def set_vision_options(self, options: VisionMapOptions | None) -> None:
+        """Install taps only when enable/source mode changes; layer/head edits never re-hook or recompile."""
+        desired: tuple[bool, bool] | None = (True, options.source == "attention") if options is not None else None
+        if desired == self._hook_mode:
+            return
+        if self.vision is not None:
+            self.vision.cleanup.close()
+            self.vision = None
+        self._hook_mode = desired
+        self._capture_failed = False
+        if desired is not None:
+            self.vision = attach(self.model, attention=desired[1], policy_name=self.policy_name)
 
     def infer(self, request: InferRequest) -> ActionChunk:
         observation: dict[str, Any] = {STATE: np.array([request.state], dtype=np.float32)}
@@ -76,7 +112,30 @@ class Inference:
             observation[name] = frame.value[np.newaxis]
         if request.task is not None:
             observation[TASK] = [request.task]
-        return ActionChunk(actions=np.asarray(self.model.predict_action_chunk(observation)).tolist())
+        self.set_vision_options(request.vision_maps)
+        try:
+            actions = np.asarray(self.model.predict_action_chunk(observation)).tolist()
+        except Exception:
+            if self.vision is not None:
+                self.vision.data.clear()
+            raise
+        if self.vision is None or self._capture_failed or request.vision_maps is None:
+            return ActionChunk(actions=actions)
+        try:
+            cameras = {camera: self.store.spec.observations[camera] for camera in self.images.values()}
+            snapshot = self.vision.drain(cameras, request.vision_maps)
+            has_data = bool(snapshot.vision_maps or snapshot.modality_shares or snapshot.token_attention)
+            return ActionChunk(actions=actions, attention=snapshot if has_data else None)
+        except Exception:
+            logger.exception("Could not render vision maps; disabling capture until toggled")
+            self.vision.cleanup.close()
+            self.vision = None
+            self._capture_failed = True
+            return ActionChunk(actions=actions)
+
+    def configure_vision(self, request: VisionRequest) -> CommandDone:
+        self.set_vision_options(request.vision_maps)
+        return CommandDone()
 
     def reset(self, _request: Empty) -> CommandDone:
         self.model.reset()
@@ -87,7 +146,7 @@ class ModelWorker(ProcessWorker[Inference]):
     ready_timeout_s = 300.0
     """Loading compiles or moves the model onto its device, which can take minutes."""
 
-    def __init__(
+    def __init__(  # noqa: PLR0913
         self,
         export_dir: Path,
         *,
@@ -97,6 +156,7 @@ class ModelWorker(ProcessWorker[Inference]):
         store_name: str,
         spec: FeatureSpec,
         images: Mapping[str, str],
+        policy_name: str = "",
     ) -> None:
         identity = (
             f"{export_dir.parents[3].name}-{export_dir.name}"
@@ -111,6 +171,7 @@ class ModelWorker(ProcessWorker[Inference]):
         self.store_name = store_name
         self.spec = spec
         self.images = dict(images)
+        self.policy_name = policy_name
 
     def open_model(self) -> Predictor:
         """Runs in the child. Tests replace this to infer without a real export."""
@@ -123,11 +184,18 @@ class ModelWorker(ProcessWorker[Inference]):
         store = Store.attach(self.spec, self.store_name)
         try:
             with Bus.join(self.session_id) as bus:
-                inference = Inference(self.open_model(), store, self.images)
+                inference = Inference(
+                    self.open_model(), store, self.images, policy_name=self.policy_name, backend=self.backend
+                )
                 bus.serve(INFER, InferRequest, inference.infer)
                 bus.serve(RESET, Empty, inference.reset)
                 bus.serve(READY, Empty, lambda _request: CommandDone())
-                yield inference
+                bus.serve(CAPABILITIES, Empty, inference.capabilities)
+                bus.serve(SET_VISION, VisionRequest, inference.configure_vision)
+                try:
+                    yield inference
+                finally:
+                    inference.set_vision_options(None)
         finally:
             store.close()
 

@@ -57,6 +57,7 @@ from runtime_session.bus import (
 )
 from runtime_session.controls import build_control
 from runtime_session.controls.base import CHANGED as CONTROL_CHANGED
+from runtime_session.controls.model import ModelControl
 from runtime_session.dataset import COMPONENT as DATASET
 from runtime_session.dataset import Recording, dataset_spec
 from runtime_session.environment import COMPONENT as ENVIRONMENT
@@ -82,6 +83,7 @@ from schemas.runtime_session import (
     SessionEnvironment,
     SessionState,
     SetControlCommand,
+    SetVisionMapsCommand,
     StartAutopilotRecordingCommand,
     StartEpisodeCommand,
     StateMessage,
@@ -115,7 +117,7 @@ if TYPE_CHECKING:
     from schemas.dataset import Dataset
     from schemas.environment import EnvironmentWithRelations
     from schemas.model import Model
-    from schemas.runtime_session import ControlConfig, EnvironmentDraft
+    from schemas.runtime_session import AttentionSnapshot, ControlConfig, EnvironmentDraft, VisionMapOptions
     from services.camera_claims import CameraClaimRegistry
     from workers.base import ThreadWorker
 
@@ -275,6 +277,7 @@ class RuntimeSession:
             "unload_environment": (UnloadEnvironmentCommand, lambda _command: self.unload_environment()),
             "reload_environment": (ReloadEnvironmentCommand, lambda _command: self.reload_environment()),
             "set_control": (SetControlCommand, lambda command: self.set_control(command.control)),
+            "set_vision_maps": (SetVisionMapsCommand, lambda command: self.set_vision_maps(command.vision_maps)),
             "start_autopilot_recording": (StartAutopilotRecordingCommand, self.start_autopilot_recording),
             "stop_autopilot_recording": (
                 StopAutopilotRecordingCommand,
@@ -339,6 +342,38 @@ class RuntimeSession:
     @property
     def store(self) -> Store | None:
         return self._store
+
+    @property
+    def attention(self) -> AttentionSnapshot | None:
+        control = self._control.value
+        return control.attention if isinstance(control, ModelControl) else None
+
+    async def set_vision_maps(self, options: VisionMapOptions | None) -> None:
+        """Update the loaded model's live introspection options without stopping playback.
+
+        Raises:
+            RuntimeSessionCommandError: No model is loaded, or the model does not support the requested mode.
+        """
+        async with self._lock:
+            model = self._model.require("Load a model first.")
+            if options is not None and options.source not in model.introspection.sources:
+                raise ValueError("The loaded model does not support the requested vision map")
+            control = self._control.value
+            if isinstance(control, ModelControl):
+                current_mode = (
+                    (True, model.vision_map_options.source) if model.vision_map_options is not None else (False, None)
+                )
+                desired_mode = (True, options.source) if options is not None else (False, None)
+                if not model.introspection.supports_live_toggle and current_mode != desired_mode:
+                    raise RuntimeSessionCommandError(
+                        "Stop playback before toggling vision overlays on this backend.",
+                        error_code="invalid_session_command",
+                    )
+                control.set_vision_maps(options)
+            else:
+                await model.configure_vision(options)
+                model.vision_map_options = options
+        self._emit(StateMessage(data=self.state()))
 
     @property
     def leader(self) -> Robot | None:
@@ -590,6 +625,9 @@ class RuntimeSession:
             )
         try:
             if isinstance(config, ModelControlConfig):
+                model = self._model.value
+                if model is not None:
+                    await model.configure_vision(config.vision_maps)
                 await self._start_observer(environment.store, hz=config.hz)
             control = build_control(
                 config, environment.store, environment.leader, self._model.value, self.bus, observer=self._observer
@@ -1196,6 +1234,8 @@ def _describe_control(config: ControlConfig) -> str:
     """The control's settings as one line: ``task='pick', hz=30.0, grace_s=3.0, mode='sync', request_threshold=0.5``."""
     fields = config.model_dump(exclude={"type"})
     fields.update(fields.pop("execution", {}))
+    if fields.get("vision_maps", ...) is None:
+        del fields["vision_maps"]
     return ", ".join(f"{name}={value!r}" for name, value in fields.items())
 
 

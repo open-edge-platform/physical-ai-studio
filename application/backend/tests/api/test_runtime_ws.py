@@ -25,7 +25,7 @@ from api.dependencies import (
 )
 from api.runtime_ws import _follow_simulations, observation_message
 from main import app
-from schemas.runtime_session import ObservationFrame, ObservationMessage
+from schemas.runtime_session import AttentionSnapshot, ObservationFrame, ObservationMessage
 from schemas.simulation import Simulation, SimulationStatus, simulation_run
 from tests.runtime_session.fixtures import FOLLOWER_ID, LEADER_ID, make_environment
 
@@ -164,7 +164,11 @@ def _parse_observation(data: bytes) -> tuple[dict, dict[str, bytes]]:
 
 def test_observation_message_layout() -> None:
     header = ObservationMessage(
-        timestamp=2.0, state={"a.pos": 1.0}, action=None, frames=[ObservationFrame(key="cam 0", timestamp=2.0, size=4)]
+        timestamp=2.0,
+        state={"a.pos": 1.0},
+        action=None,
+        frames=[ObservationFrame(key="cam 0", timestamp=2.0, size=4)],
+        attention=AttentionSnapshot(vision_maps={"cam 0": [[0.0, 1.0]]}, modality_shares={"camera:cam 0": 1.0}),
     )
     parsed, frames = _parse_observation(observation_message(header, [b"jpeg"]))
     assert parsed == header.model_dump(mode="json")

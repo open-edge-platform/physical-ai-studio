@@ -23,7 +23,16 @@ from runtime_session.rerun import _BACKGROUND_SERVERS, RerunObserver, _listening
 from runtime_session.rerun import _background_server as background_server
 from runtime_session.session import RuntimeSession
 from runtime_session.store import STATE, FeatureSpec, ImageSpec, Store
-from schemas.runtime_session import ExecutionConfig, ModelControlConfig, SessionState, StateMessage, TeleopControlConfig
+from schemas.runtime_session import (
+    AttentionSnapshot,
+    ExecutionConfig,
+    IntrospectionCapabilities,
+    ModelControlConfig,
+    SessionState,
+    StateMessage,
+    TeleopControlConfig,
+    VisionMapOptions,
+)
 from settings import RerunSettings
 
 from .fixtures import make_environment
@@ -307,6 +316,128 @@ async def test_model_control_emits_predictions_ticks_and_queue_depth(
     assert "robot/actions" in _paths(log)
 
 
+@pytest.mark.parametrize("options", [None, VisionMapOptions(source="activation")])
+async def test_model_control_captures_maps_only_when_requested(callback_observer, store: Store, options) -> None:
+    model = MagicMock(
+        wraps=_FarModel(),
+        inputs=_FarModel.inputs,
+        introspection=IntrospectionCapabilities(sources=["activation"]),
+        vision_map_options=None,
+        on_attention=None,
+    )
+    config = ModelControlConfig(vision_maps=options)
+    control = ModelControl(store, model, config, observer=callback_observer)
+    control.on_start()
+    assert model.vision_map_options == options
+    snap = AttentionSnapshot(vision_maps={"wrist": [[0.0, 1.0]]}, modality_shares={"camera:wrist": 1.0})
+    model.on_attention(snap)
+    if options is None:
+        assert control.attention is None
+    else:
+        assert control.attention == snap
+    # Live toggle works without stopping ModelControl.
+    live = VisionMapOptions(source="activation")
+    control.set_vision_maps(live)
+    assert model.vision_map_options == live
+    model.on_attention(snap)
+    assert control.attention == snap
+    control.set_vision_maps(None)
+    assert control.attention is None
+    control.on_stop()
+    assert model.on_attention is None
+    assert control.attention is None
+
+    # Starting a second control with vision_maps=None must clear options left by a previous run.
+    second = ModelControl(store, model, ModelControlConfig(vision_maps=None), observer=callback_observer)
+    model.vision_map_options = VisionMapOptions(source="activation")
+    second.on_start()
+    assert model.vision_map_options is None
+    second.on_stop()
+
+
+async def test_session_set_vision_maps_blocks_live_toggle_and_source_switch_on_static_backend(store: Store) -> None:
+    import asyncio
+
+    from exceptions import RuntimeSessionCommandError
+    from runtime_session.session import RuntimeSession
+
+    session = object.__new__(RuntimeSession)
+    session._lock = asyncio.Lock()
+    session._emit = MagicMock()
+    session.state = MagicMock(return_value=SessionState(session_id="s1"))
+    model = MagicMock(
+        wraps=_FarModel(),
+        inputs=_FarModel.inputs,
+        introspection=IntrospectionCapabilities(
+            sources=["attention", "activation"], num_layers=2, num_heads=2, supports_live_toggle=False
+        ),
+        vision_map_options=VisionMapOptions(source="attention", layers=[0, 1], head="auto"),
+        on_attention=None,
+    )
+    control = ModelControl(store, model, ModelControlConfig(vision_maps=model.vision_map_options))
+    session._model = MagicMock(require=MagicMock(return_value=model))
+    session._control = MagicMock(value=control)
+
+    # Layer/head tweaks are allowed live without recompiling.
+    await session.set_vision_maps(VisionMapOptions(source="attention", layers=[1, 1], head=0))
+    assert model.vision_map_options == VisionMapOptions(source="attention", layers=[1, 1], head=0)
+
+    # Toggling off or switching source during playback requires recompilation, so it must be refused.
+    with pytest.raises(RuntimeSessionCommandError, match="Stop playback"):
+        await session.set_vision_maps(None)
+    with pytest.raises(RuntimeSessionCommandError, match="Stop playback"):
+        await session.set_vision_maps(VisionMapOptions(source="activation"))
+
+    # Unsupported source is always rejected.
+    model.introspection = IntrospectionCapabilities(sources=["activation"], supports_live_toggle=True)
+    with pytest.raises(ValueError, match="does not support"):
+        await session.set_vision_maps(VisionMapOptions(source="attention"))
+
+
+async def test_session_set_vision_maps_preconfigures_worker_when_idle() -> None:
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    from runtime_session.session import RuntimeSession
+
+    session = object.__new__(RuntimeSession)
+    session._lock = asyncio.Lock()
+    session._emit = MagicMock()
+    session.state = MagicMock(return_value=SessionState(session_id="s1"))
+    model = MagicMock(
+        introspection=IntrospectionCapabilities(sources=["attention"], supports_live_toggle=False),
+        vision_map_options=None,
+        configure_vision=AsyncMock(),
+    )
+    session._model = MagicMock(require=MagicMock(return_value=model))
+    session._control = MagicMock(value=None)
+
+    opts = VisionMapOptions(source="attention", head="auto")
+    await session.set_vision_maps(opts)
+    model.configure_vision.assert_awaited_once_with(opts)
+    assert model.vision_map_options == opts
+
+
+def test_model_worker_configure_vision_survives_reset(store: Store) -> None:
+    from workers.model_worker import Empty, Inference, VisionRequest
+
+    fake_vision = MagicMock()
+    fake_model = MagicMock()
+    inference = Inference(fake_model, store, {"images.cam": "cam"}, policy_name="pi05", backend="openvino")
+    opts = VisionMapOptions(source="attention", head="auto")
+    with patch("workers.model_worker.attach", return_value=fake_vision) as mock_attach:
+        inference.configure_vision(VisionRequest(vision_maps=opts))
+        assert mock_attach.call_count == 1
+        # PolicySource.connect() calls model.reset() before the first infer(); taps must stay installed.
+        inference.reset(Empty())
+        fake_model.reset.assert_called_once()
+        fake_vision.cleanup.close.assert_not_called()
+        inference.set_vision_options(opts)
+        assert mock_attach.call_count == 1
+        inference.configure_vision(VisionRequest(vision_maps=None))
+        fake_vision.cleanup.close.assert_called_once()
+
+
 @pytest.mark.parametrize("grace_remaining", [0, 0.5])
 async def test_slow_sync_inference_aligns_predictions_to_the_actual_control_step(
     callback_observer, store: Store, grace_remaining: float
@@ -483,7 +614,26 @@ async def test_real_sdk_accepts_blueprint_images_and_prediction_columns(store: S
             observer.control_events(30, 0).emit_tick(_tick())
             observer.control_events(30, 0).emit_inference(InferenceEvent("sdk", time.time(), 0.01, 0, np.zeros((3, 2))))
             observer.control_events(30, 0).emit_inference(InferenceEvent("sdk", time.time(), 0.02, 3, np.zeros((3, 2))))
-            observer._drain_events()
+            observer.control_events(30, 0).emit_attention(
+                AttentionSnapshot(
+                    vision_maps={"wrist": [[1.0, 0.0], [0.0, 1.0]], "empty": []},
+                    modality_shares={"camera:wrist": 0.7, "state": 0.3},
+                )
+            )
+            with patch("rerun.log", wraps=rr.log) as log:
+                observer._drain_events()
+            paths = _paths(log)
+            assert "camera/wrist/vision_map" in paths
+            assert "attention/modality/camera/wrist" in paths
+            assert "attention/modality/state" in paths
+
+            # Clearing attention removes previously logged camera heatmap entities.
+            observer.control_events(30, 0).emit_attention(None)
+            with patch("rerun.log", wraps=rr.log) as clear_log:
+                observer._drain_events()
+            clear_calls = [call for call in clear_log.call_args_list if call.args[0] == "camera/wrist/vision_map"]
+            assert len(clear_calls) == 1
+            assert isinstance(clear_calls[0].args[1], rr.Clear)
         finally:
             rr.set_strict_mode(False)
         assert stream.read(flush=True)

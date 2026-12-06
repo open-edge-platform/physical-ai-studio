@@ -20,12 +20,19 @@ import numpy as np
 
 from runtime_session.bus import Bus, publish_status, until_serving
 from schemas.model_export import VariantId
-from schemas.runtime_session import CommandDone, SessionModel
+from schemas.runtime_session import (
+    AttentionSnapshot,
+    CommandDone,
+    IntrospectionCapabilities,
+    SessionModel,
+    VisionMapOptions,
+)
 from services.model_service import ModelService
 from workers import model_worker as model_rpc
 from workers.model_worker import ActionChunk, InferRequest, ModelWorker
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
 
     from runtime_session.store import FeatureSpec, Store
@@ -39,6 +46,9 @@ _READY_S = 10.0
 
 _INFER_S = 30.0
 """A backstop for one inference; a slow first one compiles."""
+
+_CONFIGURE_VISION_S = 300.0
+"""Static backends (e.g. OpenVINO) recompile the full graph when vision taps change."""
 
 _IMAGES = "images"
 
@@ -114,7 +124,11 @@ class ProcessModel:
             store_name=store.name,
             spec=store.spec,
             images=self.inputs.images,
+            policy_name=model.policy,
         )
+        self.introspection = IntrospectionCapabilities()
+        self.on_attention: Callable[[AttentionSnapshot], None] | None = None
+        self.vision_map_options: VisionMapOptions | None = None
         self._session_id = session_id
         self._bus: Bus | None = None
         self._stack: AsyncExitStack | None = None
@@ -128,6 +142,8 @@ class ProcessModel:
             device=self.device,
             tasks=list(self.inputs.tasks),
             variant=self.variant,
+            introspection=self.introspection,
+            vision_maps=self.vision_map_options,
         )
 
     async def __aenter__(self) -> Self:
@@ -143,6 +159,9 @@ class ProcessModel:
             try:
                 await stack.enter_async_context(self._worker)
                 await until_serving(bus, model_rpc.READY, model_rpc.Empty(), CommandDone, within=_READY_S)
+                self.introspection = await bus.request(
+                    model_rpc.CAPABILITIES, model_rpc.Empty(), IntrospectionCapabilities, timeout=_READY_S
+                )
             except Exception as error:
                 publish_status(bus, COMPONENT, "failed", str(error))
                 raise
@@ -170,10 +189,23 @@ class ProcessModel:
         """
         task = observation.get(model_rpc.TASK)
         request = InferRequest(
-            state=np.asarray(observation[model_rpc.STATE])[0].tolist(), task=task[0] if task else None
+            state=np.asarray(observation[model_rpc.STATE])[0].tolist(),
+            task=task[0] if task else None,
+            vision_maps=self.vision_map_options,
         )
         chunk = self._loaded_bus().request_sync(model_rpc.INFER, request, ActionChunk, timeout=_INFER_S)
+        if chunk.attention is not None and (sink := self.on_attention) is not None:
+            sink(chunk.attention)
         return np.asarray(chunk.actions, dtype=np.float32)
+
+    async def configure_vision(self, options: VisionMapOptions | None) -> None:
+        """Install or tear down vision taps in the worker before playback (may recompile on OpenVINO)."""
+        await self._loaded_bus().request(
+            model_rpc.SET_VISION,
+            model_rpc.VisionRequest(vision_maps=options),
+            CommandDone,
+            timeout=_CONFIGURE_VISION_S,
+        )
 
     def reset(self) -> None:
         self._loaded_bus().request_sync(model_rpc.RESET, model_rpc.Empty(), CommandDone, timeout=_INFER_S)
