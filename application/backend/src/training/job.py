@@ -131,6 +131,10 @@ class TrainingJobSpec(BaseModel):
         default=False,
         description="Whether to augment training images with the default pipeline.",
     )
+    keep_best_by: Literal["val/loss", "val/action_error"] = Field(
+        default="val/loss",
+        description="Validation metric that picks the saved epoch (lowest wins). val/action_error is the joint error.",
+    )
     auto_scale_batch_size: bool = Field(default=False, description="Whether to search for the largest fitting batch.")
     image_key_reorder_map: dict[str, int] = Field(
         default_factory=dict,
@@ -406,7 +410,7 @@ def run_training_job(
             dirpath=cache_dir,
             filename=Path(CHECKPOINT_NAME).stem,
             save_top_k=1,
-            monitor="val/loss",
+            monitor=spec.keep_best_by,
             mode="min",
         )
 

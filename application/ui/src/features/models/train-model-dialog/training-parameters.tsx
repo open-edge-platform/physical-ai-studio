@@ -60,6 +60,8 @@ interface TrainingParametersProps {
     onCompileModelChange: (value: boolean) => void;
     augmentImages: boolean;
     onAugmentImagesChange: (value: boolean) => void;
+    keepBestByActionError: boolean;
+    onKeepBestByActionErrorChange: (value: boolean) => void;
     isAutoScaleBatchDisabled: boolean;
     deviceType: string | undefined;
     /** False for policies without a LoRA/DoRA mixin; hides the LoRA controls entirely. */
@@ -98,6 +100,8 @@ export const TrainingParameters = ({
     onCompileModelChange,
     augmentImages,
     onAugmentImagesChange,
+    keepBestByActionError,
+    onKeepBestByActionErrorChange,
     isAutoScaleBatchDisabled,
     deviceType,
     isLoraSupported,
@@ -276,6 +280,21 @@ export const TrainingParameters = ({
                             was recorded under. This could help when your dataset is small or was recorded in one fixed
                             setup but the robot will run somewhere more varied. It does not always improve results and
                             makes each epoch slightly slower. Validation images are left untouched.
+                        </Text>
+                    </Content>
+                </ContextualHelp>
+            </Flex>
+            <Flex direction='row' gap='size-100' alignItems='center'>
+                <Checkbox isEmphasized isSelected={keepBestByActionError} onChange={onKeepBestByActionErrorChange}>
+                    Keep best epoch by joint error
+                </Checkbox>
+                <ContextualHelp variant='info'>
+                    <Heading>Keep best epoch by joint error</Heading>
+                    <Content>
+                        <Text>
+                            Saves the epoch with the lowest validation joint error (val/action_error) instead of the
+                            lowest validation loss. For flow-matching policies such as SmolVLA the loss is noisy and can
+                            pick an early, undertrained epoch.
                         </Text>
                     </Content>
                 </ContextualHelp>
