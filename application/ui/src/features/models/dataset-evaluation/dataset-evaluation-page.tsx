@@ -19,7 +19,7 @@ import {
     View,
 } from '@geti-ui/ui';
 import { ChevronLeft, ChevronRight, Invisible, Pause, Play, StepBackward, Visible } from '@geti-ui/ui/icons';
-import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import { useParams } from 'react-router';
 import {
     CartesianGrid,
@@ -98,6 +98,7 @@ const EvaluationVideoPanel = ({
     url,
     episodeVideo,
     currentTime,
+    maxTime,
     isPlaying,
     snapshot,
     overlayPrefs,
@@ -107,6 +108,7 @@ const EvaluationVideoPanel = ({
     url: string | undefined;
     episodeVideo: SchemaEpisodeVideo | undefined;
     currentTime: number;
+    maxTime: number;
     isPlaying: boolean;
     snapshot: SchemaAttentionSnapshot | null;
     overlayPrefs: OverlayPrefs;
@@ -124,7 +126,8 @@ const EvaluationVideoPanel = ({
         const video = videoRef.current;
         const start = episodeVideo?.start;
         if (!video || start === undefined || !Number.isFinite(start)) return;
-        const desired = start + currentTime;
+        const clampedOffset = Math.max(0, Math.min(currentTime, maxTime));
+        const desired = start + clampedOffset;
         if (!isPlaying || Math.abs(video.currentTime - desired) > 0.2) {
             video.currentTime = desired;
         }
@@ -133,7 +136,7 @@ const EvaluationVideoPanel = ({
         } else {
             video.pause();
         }
-    }, [currentTime, isPlaying, episodeVideo?.start]);
+    }, [currentTime, maxTime, isPlaying, episodeVideo?.start]);
 
     useEffect(() => {
         if (!canvasRef.current || !grid?.[0]?.length || isHidden) return;
@@ -409,7 +412,11 @@ const DatasetEvaluationContent = ({
 
     const episodeReady = evaluatedEpisodes.some((ep) => ep.episode_index === activeEpisodeIndex);
 
-    const { data: episode, isError: episodeError } = $api.useQuery(
+    const {
+        data: episode,
+        isPending: loadingEpisode,
+        isError: episodeError,
+    } = $api.useQuery(
         'get',
         '/api/dataset/{dataset_id}/episodes/{episode_index}',
         { params: { path: { dataset_id: run.dataset_id, episode_index: activeEpisodeIndex } } },
@@ -469,21 +476,22 @@ const DatasetEvaluationContent = ({
     // Pause gallery refreshes during playback so playing with the head explorer open does not spam POSTs.
     const [settledGalleryFrame, setSettledGalleryFrame] = useState<number | null>(null);
 
+    const episodeOptions: SchemaVisionMapOptions = useMemo(
+        () => ({ ...effectiveOptions, include_head_gallery: false }),
+        [effectiveOptions]
+    );
+
     const {
         data: detail,
         isFetching: loadingDetail,
         isError: detailError,
     } = useQuery({
-        queryKey: [
-            'dataset-evaluation-episode',
-            modelId,
-            run.id,
-            activeEpisodeIndex,
-            effectiveOptions,
-            effectiveOptions.include_head_gallery ? settledGalleryFrame : null,
-        ],
+        queryKey: ['dataset-evaluation-episode', modelId, run.id, activeEpisodeIndex, episodeOptions],
         enabled: episodeReady,
-        placeholderData: keepPreviousData,
+        placeholderData: (previousData) =>
+            previousData && previousData.run_id === run.id && previousData.episode_index === activeEpisodeIndex
+                ? previousData
+                : undefined,
         queryFn: async () => {
             const { data, error } = await fetchClient.POST(
                 '/api/models/{model_id}/evaluations/{run_id}/episodes/{episode_index}',
@@ -496,13 +504,54 @@ const DatasetEvaluationContent = ({
                         },
                     },
                     body: {
-                        options: effectiveOptions,
-                        gallery_frame_index: effectiveOptions.include_head_gallery ? settledGalleryFrame : null,
+                        options: episodeOptions,
+                        gallery_frame_index: null,
+                        gallery_only: false,
                     },
                 }
             );
             if (error || !data) {
                 throw new Error('Could not load episode inspection data.');
+            }
+            return data;
+        },
+    });
+
+    const { data: galleryDetail } = useQuery({
+        queryKey: [
+            'dataset-evaluation-gallery',
+            modelId,
+            run.id,
+            activeEpisodeIndex,
+            effectiveOptions.source,
+            effectiveOptions.layers,
+            settledGalleryFrame,
+        ],
+        enabled: episodeReady && Boolean(effectiveOptions.include_head_gallery) && settledGalleryFrame !== null,
+        placeholderData: (previousData) =>
+            previousData && previousData.run_id === run.id && previousData.episode_index === activeEpisodeIndex
+                ? previousData
+                : undefined,
+        queryFn: async () => {
+            const { data, error } = await fetchClient.POST(
+                '/api/models/{model_id}/evaluations/{run_id}/episodes/{episode_index}',
+                {
+                    params: {
+                        path: {
+                            model_id: modelId,
+                            run_id: run.id,
+                            episode_index: activeEpisodeIndex,
+                        },
+                    },
+                    body: {
+                        options: { ...effectiveOptions, include_head_gallery: true },
+                        gallery_frame_index: settledGalleryFrame,
+                        gallery_only: true,
+                    },
+                }
+            );
+            if (error || !data) {
+                throw new Error('Could not load head gallery.');
             }
             return data;
         },
@@ -515,8 +564,10 @@ const DatasetEvaluationContent = ({
     }, [detail?.action_keys]);
 
     const fps = episode?.fps ?? detail?.fps ?? 30;
-    const duration = episode ? episode.length / episode.fps : detail ? detail.length / detail.fps : 0;
-    const currentFrameIndex = Math.round(currentTime * fps);
+    const episodeLength = episode?.length ?? detail?.length ?? 0;
+    const maxFrameIndex = Math.max(0, episodeLength - 1);
+    const maxTime = episodeLength > 0 ? maxFrameIndex / fps : 0;
+    const currentFrameIndex = Math.min(maxFrameIndex, Math.max(0, Math.round(currentTime * fps)));
 
     const nearestFrame = useMemo(
         () => (detail ? findNearestEvaluatedFrame(detail.frames, currentFrameIndex) : null),
@@ -537,20 +588,20 @@ const DatasetEvaluationContent = ({
 
     // Run playback off a ref start time so currentTime updates do not tear down and recreate the interval.
     useEffect(() => {
-        if (!isPlaying || duration <= 0) return;
+        if (!isPlaying || maxTime <= 0) return;
         const startWall = performance.now();
-        const startMedia = currentTimeRef.current >= duration ? 0 : currentTimeRef.current;
+        const startMedia = currentTimeRef.current >= maxTime ? 0 : currentTimeRef.current;
         const id = window.setInterval(() => {
             const next = startMedia + (performance.now() - startWall) / 1000;
-            if (next >= duration) {
-                setCurrentTime(duration);
+            if (next >= maxTime) {
+                setCurrentTime(maxTime);
                 setIsPlaying(false);
             } else {
                 setCurrentTime(next);
             }
         }, 1000 / 30);
         return () => window.clearInterval(id);
-    }, [isPlaying, duration]);
+    }, [isPlaying, maxTime]);
 
     const stepEvaluatedFrame = useCallback(
         (delta: -1 | 1) => {
@@ -584,8 +635,14 @@ const DatasetEvaluationContent = ({
 
     const activeSnapshot: SchemaAttentionSnapshot | null = useMemo(() => {
         if (!detail || !nearestFrame) return null;
-        return detail.attention?.[String(nearestFrame.frame_index)] ?? null;
-    }, [detail, nearestFrame]);
+        const base = detail.attention?.[String(nearestFrame.frame_index)] ?? null;
+        const gallery =
+            effectiveOptions.include_head_gallery && settledGalleryFrame !== null
+                ? galleryDetail?.attention?.[String(settledGalleryFrame)]?.head_gallery
+                : undefined;
+        if (!base && !gallery) return null;
+        return gallery ? { ...(base ?? {}), head_gallery: gallery } : base;
+    }, [detail, nearestFrame, effectiveOptions.include_head_gallery, settledGalleryFrame, galleryDetail]);
 
     const modalityHistory = useMemo(() => {
         if (!detail) return [];
@@ -718,7 +775,7 @@ const DatasetEvaluationContent = ({
                                 <Loading mode='inline' />
                             </Flex>
                         ) : null
-                    ) : episodeError || detailError ? (
+                    ) : episodeError || detailError || (!loadingEpisode && episode === null) ? (
                         <InlineAlert variant='error'>
                             Could not load episode #{activeEpisodeIndex} inspection data.
                         </InlineAlert>
@@ -728,6 +785,12 @@ const DatasetEvaluationContent = ({
                         </Flex>
                     ) : (
                         <>
+                            {detail.dataset_stale && (
+                                <InlineAlert variant='warning'>
+                                    The dataset was modified after this inspection ran. Displayed footage or prompts may
+                                    no longer match the cached predictions; re-run inspection for fresh results.
+                                </InlineAlert>
+                            )}
                             {episode.tasks.length > 0 && (
                                 <Text UNSAFE_style={{ fontSize: 13, opacity: 0.9 }}>
                                     <strong>Task:</strong> {episode.tasks.join(', ')}
@@ -754,6 +817,7 @@ const DatasetEvaluationContent = ({
                                                 url={url}
                                                 episodeVideo={epVideo}
                                                 currentTime={currentTime}
+                                                maxTime={maxTime}
                                                 isPlaying={isPlaying}
                                                 snapshot={activeSnapshot}
                                                 overlayPrefs={overlayPrefs}
@@ -818,12 +882,12 @@ const DatasetEvaluationContent = ({
                                     <input
                                         type='range'
                                         min={0}
-                                        max={duration || 1}
+                                        max={maxTime || 1}
                                         step={1 / fps}
-                                        value={currentTime}
+                                        value={Math.min(currentTime, maxTime)}
                                         onChange={(e) => {
                                             setIsPlaying(false);
-                                            setCurrentTime(Number(e.target.value));
+                                            setCurrentTime(Math.min(Number(e.target.value), maxTime));
                                         }}
                                         className={classes.scrubberInput}
                                         aria-label='Episode timeline'
@@ -847,7 +911,7 @@ const DatasetEvaluationContent = ({
                                     )}
                                 </div>
                                 <Text UNSAFE_className={classes.timeReadout}>
-                                    {toMMSS(currentTime)} / {toMMSS(duration)} (f{currentFrameIndex}
+                                    {toMMSS(Math.min(currentTime, maxTime))} / {toMMSS(maxTime)} (f{currentFrameIndex}
                                     {nearestFrame && nearestFrame.frame_index !== currentFrameIndex
                                         ? ` → #${nearestFrame.frame_index}`
                                         : ''}
@@ -865,7 +929,7 @@ const DatasetEvaluationContent = ({
                                 onSelectJoint={setSelectedJoint}
                                 onSeek={(t) => {
                                     setIsPlaying(false);
-                                    setCurrentTime(t);
+                                    setCurrentTime(Math.max(0, Math.min(t, maxTime)));
                                 }}
                             />
                         </>

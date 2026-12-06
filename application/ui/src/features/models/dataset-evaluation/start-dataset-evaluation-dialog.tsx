@@ -37,10 +37,13 @@ const MAX_FRAMES = 2000;
 const MAX_EPISODES = 50;
 const PRESET_STRIDES = [1, 5, 10, 30];
 
-const getDefaultBackend = (model: SchemaModel) =>
-    model.available_backends.includes(defaultBackend)
-        ? defaultBackend
-        : (model.available_backends.at(0) ?? defaultBackend);
+const SUPPORTED_BACKENDS = ['openvino', 'torch'] as const;
+
+const getDefaultBackend = (model: SchemaModel) => {
+    const supported = model.available_backends.filter((b) => (SUPPORTED_BACKENDS as readonly string[]).includes(b));
+    if (supported.includes(defaultBackend)) return defaultBackend;
+    return supported.at(0) ?? defaultBackend;
+};
 
 function estimateBytesPerFrame(policy: string): number {
     // Quantized uint8 + compressed attention + predicted action chunk.
@@ -335,6 +338,7 @@ export const StartDatasetEvaluationDialog = ({ close, model }: StartDatasetEvalu
                         loadingDevices ||
                         formatSelection.isPending ||
                         formatSelection.isError ||
+                        formatSelection.selected === undefined ||
                         !effectiveDatasetId ||
                         selectedEpisodes.length === 0 ||
                         inferenceDevice === undefined ||

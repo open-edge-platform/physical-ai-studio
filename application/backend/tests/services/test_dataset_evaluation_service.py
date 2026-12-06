@@ -164,7 +164,7 @@ def test_worker_evaluates_episode_and_manager_renders_with_different_options(
     cache_root = tmp_path / "cache"
     monkeypatch.setattr(
         "services.dataset_evaluation_service.get_settings",
-        lambda: type("S", (), {"cache_dir": cache_root})(),
+        lambda: type("S", (), {"cache_dir": cache_root, "datasets_dir": tmp_path})(),
     )
 
     dataset_dir = tmp_path / "dataset"
@@ -212,7 +212,10 @@ def test_worker_evaluates_episode_and_manager_renders_with_different_options(
             fake_vision.attention = {0: w[0][np.newaxis], 1: w[1][np.newaxis]}
             return np.stack([state + np.array([1.5, 0.75], dtype=np.float32) for _ in range(4)], axis=0)
 
-    def _fake_decode(_path: Path, _start: float, _fps: int, indices: list[int]) -> dict[int, np.ndarray]:
+    def _fake_decode(
+        _path: Path, _start: float, _fps: int, indices: list[int], *, cancel_event: object = None
+    ) -> dict[int, np.ndarray]:
+        _ = cancel_event
         return {idx: np.zeros((48, 64, 3), dtype=np.uint8) for idx in indices}
 
     caps = IntrospectionCapabilities(
@@ -287,6 +290,7 @@ def test_start_run_rejects_concurrent_runs_and_frame_cap(tmp_path: Path, monkeyp
     fake_model = SimpleNamespace(
         id=model_id,
         project_id=uuid4(),
+        dataset_id=None,
         name="Pi0.5",
         policy="pi05",
         path=str(tmp_path / "model"),
@@ -312,7 +316,7 @@ def test_start_run_rejects_concurrent_runs_and_frame_cap(tmp_path: Path, monkeyp
 
     # Simulate an active process and verify a second start_run is rejected with RuntimeError (409).
     alive_proc = SimpleNamespace(is_alive=lambda: True)
-    manager._active[uuid4()] = (alive_proc, threading.Event())  # type: ignore[assignment]
+    manager._active[uuid4()] = (model_id, alive_proc, threading.Event())  # type: ignore[assignment]
     with pytest.raises(RuntimeError, match="already running"):
         manager.start_run(
             model=fake_model,  # type: ignore[arg-type]
@@ -326,3 +330,157 @@ def test_start_run_rejects_concurrent_runs_and_frame_cap(tmp_path: Path, monkeyp
                 variant="int8",
             ),
         )
+
+
+def test_path_traversal_joint_alignment_per_frame_tasks_and_ownership(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    from exceptions import ResourceNotFoundError
+    from services.dataset_evaluation_service import _align_vector_names, _read_episode_rows, _resolve_under_root
+
+    # Path traversal is rejected.
+    with pytest.raises(ValueError, match="escapes dataset root"):
+        _resolve_under_root(tmp_path, "../../etc/passwd")
+
+    # Reordered joints are reindexed; incompatible names raise.
+    vec = np.array([[10.0, 20.0]], dtype=np.float32)
+    aligned, names = _align_vector_names(vec, ["j1", "j0"], ["j0", "j1"], kind="action")
+    assert names == ["j0", "j1"]
+    assert aligned.tolist() == [[20.0, 10.0]]
+    with pytest.raises(ValueError, match="do not match"):
+        _align_vector_names(vec, ["j0", "j2"], ["j0", "j1"], kind="action")
+
+    # Per-frame task resolution from tasks.parquet + ignoring unused image-typed features.
+    ds = tmp_path / "ds_multi_task"
+    _make_fake_dataset(ds, num_frames=4, fps=30)
+    info = json.loads((ds / "meta" / "info.json").read_text(encoding="utf-8"))
+    info["features"]["observation.images.unused_parquet"] = {"dtype": "image", "shape": [48, 64, 3]}
+    (ds / "meta" / "info.json").write_text(json.dumps(info), encoding="utf-8")
+    pd.DataFrame({"task_index": [0, 1]}, index=["pick red", "place blue"]).to_parquet(ds / "meta" / "tasks.parquet")
+    data_file = ds / "data" / "chunk-000" / "file-000.parquet"
+    df = pd.read_parquet(data_file)
+    df["task_index"] = [0, 0, 1, 1]
+    df.to_parquet(data_file, index=False)
+
+    _states, _actions, _tasks, frame_tasks, videos, image_only, _fps, _ak, _sk = _read_episode_rows(ds, 0)
+    assert frame_tasks == ["pick red", "pick red", "place blue", "place blue"]
+    assert "overview" in videos
+    assert "unused_parquet" not in videos
+    assert "unused_parquet" in image_only
+
+    # delete_run validates model ownership before touching _active.
+    monkeypatch.setattr("services.dataset_evaluation_service.evaluations_root", lambda mid=None: tmp_path / str(mid))
+    manager = DatasetEvaluationManager()
+    owner_model = uuid4()
+    other_model = uuid4()
+    active_run = uuid4()
+    cancel_ev = threading.Event()
+    manager._active[active_run] = (owner_model, SimpleNamespace(is_alive=lambda: True), cancel_ev)  # type: ignore[assignment]
+    with pytest.raises(ResourceNotFoundError):
+        manager.delete_run(other_model, active_run)
+    assert not cancel_ev.is_set()
+    assert active_run in manager._active
+
+
+def test_load_run_file_rechecks_metadata_and_worker_clears_sources_on_attach_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cache_root = tmp_path / "cache"
+    monkeypatch.setattr(
+        "services.dataset_evaluation_service.get_settings",
+        lambda: type("S", (), {"cache_dir": cache_root, "datasets_dir": tmp_path})(),
+    )
+
+    # Race check: _load_run_file re-reads metadata after seeing worker exit and preserves completed status.
+    model_id = uuid4()
+    run_id = uuid4()
+    run_dir = cache_root / "evaluations" / str(model_id) / str(run_id)
+    run_dir.mkdir(parents=True)
+    meta_path = run_dir / "meta.json"
+    base_run = DatasetEvaluationRun(
+        id=run_id,
+        model_id=model_id,
+        project_id=uuid4(),
+        dataset_id=uuid4(),
+        dataset_name="DS",
+        model_name="M",
+        policy="pi05",
+        backend="openvino",
+        device="CPU",
+        frame_stride=10,
+        episode_indices=[0],
+        status="running",
+        created_at=datetime.now(UTC),
+    )
+    meta_path.write_text(base_run.model_dump_json(), encoding="utf-8")
+
+    class _JustFinishedProc:
+        def is_alive(self) -> bool:
+            completed = base_run.model_copy(update={"status": "completed", "progress": 1.0})
+            meta_path.write_text(completed.model_dump_json(), encoding="utf-8")
+            return False
+
+    manager = DatasetEvaluationManager()
+    manager._active[run_id] = (model_id, _JustFinishedProc(), threading.Event())  # type: ignore[assignment]
+    loaded = manager.get_run(model_id, run_id)
+    assert loaded.status == "completed"
+
+    # Worker clears advertised sources when attach() returns None, and validates dimensions before loading the model.
+    dataset_dir = tmp_path / "dataset"
+    _make_fake_dataset(dataset_dir, num_frames=4, fps=30)
+    export_dir = tmp_path / "export"
+    _make_fake_export(export_dir)
+    # Wrong state dim -> fails BEFORE InferenceModel is ever instantiated.
+    manifest = json.loads((export_dir / "manifest.json").read_text(encoding="utf-8"))
+    manifest["model"]["input_features"][0]["init_args"]["shape"] = [99]
+    (export_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+    bad_run_id = uuid4()
+    bad_dir = cache_root / "evaluations" / str(model_id) / str(bad_run_id)
+    bad_dir.mkdir(parents=True)
+    (bad_dir / "meta.json").write_text(
+        base_run.model_copy(update={"id": bad_run_id, "status": "pending"}).model_dump_json(),
+        encoding="utf-8",
+    )
+    with patch("physicalai.inference.InferenceModel", side_effect=AssertionError("should not load")) as mock_load:
+        _run_evaluation_worker(str(bad_dir), str(export_dir), str(dataset_dir), threading.Event())  # type: ignore[arg-type]
+        mock_load.assert_not_called()
+    assert manager.get_run(model_id, bad_run_id).status == "failed"
+
+    # Restore valid state dim and verify attach() -> None clears advertised introspection sources.
+    manifest["model"]["input_features"][0]["init_args"]["shape"] = [2]
+    (export_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    no_tap_run_id = uuid4()
+    no_tap_dir = cache_root / "evaluations" / str(model_id) / str(no_tap_run_id)
+    no_tap_dir.mkdir(parents=True)
+    (no_tap_dir / "meta.json").write_text(
+        base_run.model_copy(update={"id": no_tap_run_id, "status": "pending"}).model_dump_json(),
+        encoding="utf-8",
+    )
+
+    class _SimpleModel:
+        def reset(self) -> None:
+            pass
+
+        def predict_action_chunk(self, obs: dict) -> np.ndarray:
+            return np.zeros((4, 2), dtype=np.float32)
+
+    caps = IntrospectionCapabilities(sources=["attention"], num_layers=2, num_heads=2, supports_modality=True)
+    with (
+        patch("physicalai.inference.InferenceModel", return_value=_SimpleModel()),
+        patch("services.dataset_evaluation_service.capabilities_of", return_value=caps),
+        patch("services.dataset_evaluation_service.attach", return_value=None),
+        patch(
+            "services.dataset_evaluation_service._sample_video_frames",
+            side_effect=lambda _p, _s, _f, idxs, cancel_event=None: {
+                i: np.zeros((48, 64, 3), dtype=np.uint8) for i in idxs
+            },
+        ),
+    ):
+        _run_evaluation_worker(str(no_tap_dir), str(export_dir), str(dataset_dir), threading.Event())  # type: ignore[arg-type]
+    finished = manager.get_run(model_id, no_tap_run_id)
+    assert finished.status == "completed"
+    assert finished.introspection.sources == []
+    assert finished.introspection.supports_modality is False

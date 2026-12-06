@@ -48,7 +48,7 @@ async def create_model_evaluation(
     model = await model_service.get_model_by_id(model_id)
     dataset = await dataset_service.get_dataset_by_id(payload.dataset_id)
     try:
-        return manager.start_run(model=model, dataset=dataset, request=payload)
+        return await asyncio.to_thread(manager.start_run, model=model, dataset=dataset, request=payload)
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     except RuntimeError as exc:
@@ -109,4 +109,5 @@ async def render_evaluation_episode(
         episode_index,
         payload.options,
         gallery_frame_index=payload.gallery_frame_index,
+        gallery_only=payload.gallery_only,
     )
