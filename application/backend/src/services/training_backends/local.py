@@ -46,6 +46,7 @@ class LocalTrainingBackend:
         spec.run_options = RunOptions(
             resume_from=_resume_checkpoint(context),
             hf_token=resolve_hf_token(),
+            wandb_api_key=resolve_wandb_api_key(),
         )
         await asyncio.to_thread(
             run_training_job,
@@ -91,6 +92,14 @@ def resolve_hf_token() -> SecretStr | None:
     if (hf_token is None or not hf_token.get_secret_value()) and (legacy_hf_token := os.environ.get("HF_TOKEN", "")):
         hf_token = SecretStr(legacy_hf_token)
     return hf_token
+
+
+def resolve_wandb_api_key() -> SecretStr | None:
+    """Return the configured Weights & Biases API key, falling back to WANDB_API_KEY."""
+    api_key = get_settings().wandb.api_key
+    if (api_key is None or not api_key.get_secret_value()) and (env_api_key := os.environ.get("WANDB_API_KEY", "")):
+        api_key = SecretStr(env_api_key)
+    return api_key
 
 
 def build_spec(context: TrainingContext) -> TrainingJobSpec:

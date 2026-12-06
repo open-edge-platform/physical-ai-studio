@@ -146,6 +146,17 @@ def test_huggingface_token_is_loaded_from_json(monkeypatch, tmp_path: Path) -> N
     assert load_user_settings_file() == {"huggingface": {"hf_token": "hf_example"}}
 
 
+def test_wandb_api_key_is_loaded_from_json(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("SETTINGS_FILE", str(tmp_path / "settings.json"))
+
+    merge_user_settings({"wandb": {"api_key": "wandb_example"}})
+
+    settings = Settings()
+    assert settings.wandb.api_key is not None
+    assert settings.wandb.api_key.get_secret_value() == "wandb_example"
+    assert load_user_settings_file() == {"wandb": {"api_key": "wandb_example"}}
+
+
 def test_hotkey_bindings_are_loaded_from_json(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setenv("SETTINGS_FILE", str(tmp_path / "settings.json"))
 
