@@ -68,6 +68,20 @@ class HuggingFaceSettings(BaseModel):
         return value
 
 
+class WeightsAndBiasesSettings(BaseModel):
+    """Weights & Biases credentials for experiment tracking during training."""
+
+    api_key: SecretStr | None = Field(default=None)
+
+    @field_validator("api_key", mode="before")
+    @classmethod
+    def empty_api_key_is_unset(cls, value: str | None) -> str | None:
+        """Treat an empty form submission as removal of the stored API key."""
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
+
 # Shared defaults for user-editable SSH settings and the flat `Settings.ssh_*`
 # fields read by the services.
 _DEFAULT_SSH_CONNECT_TIMEOUT_S = 10.0
@@ -166,7 +180,7 @@ class RerunSettings(BaseModel):
         return url.rstrip("/") if url.endswith("/proxy") else f"{url}/proxy"
 
 
-_USER_CONFIG_GROUPS: tuple[str, ...] = ("video_recording", "trainer", "huggingface", "hotkeys", "rerun")
+_USER_CONFIG_GROUPS: tuple[str, ...] = ("video_recording", "trainer", "huggingface", "wandb", "hotkeys", "rerun")
 
 
 def _storage_key(field_name: str) -> str:
@@ -333,6 +347,8 @@ class Settings(BaseSettings):
     trainer: TrainerClientSettings = TrainerClientSettings()
     # User-configurable Hugging Face credentials.
     huggingface: HuggingFaceSettings = HuggingFaceSettings()
+    # User-configurable Weights & Biases credentials.
+    wandb: WeightsAndBiasesSettings = WeightsAndBiasesSettings()
     # User-configurable keyboard shortcut bindings.
     hotkeys: HotkeySettings = HotkeySettings()
     # User-configurable video encoding for dataset recordings.

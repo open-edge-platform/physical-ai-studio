@@ -260,6 +260,17 @@ describe('ModelRow', () => {
         expect(screen.getByRole('tab', { name: 'Model formats' })).toBeInTheDocument();
     });
 
+    it('links to the W&B run from a completed model’s metrics', async () => {
+        const url = 'https://wandb.ai/team/physical-ai-studio/runs/123';
+        renderModelRow({ trainingJobOverride: { ...trainingJob, extra_info: { wandb_run_url: url } } });
+
+        const user = userEvent.setup();
+        await user.click(screen.getByText('pick-and-place'));
+        await user.click(await screen.findByRole('tab', { name: 'Model Metrics' }));
+
+        expect(await screen.findByRole('link', { name: /view run in weights & biases/i })).toHaveAttribute('href', url);
+    });
+
     it('collapses an expanded row when it is clicked again', async () => {
         const user = userEvent.setup();
         renderModelRow();

@@ -50,3 +50,12 @@ def test_hf_token_accepted_but_excluded_from_dump() -> None:
     # top-level `SubmitJobRequest.hf_token` is checked here.
     assert "hf_token" not in request.model_dump()
     assert "hf-secret" not in request.model_dump_json()
+
+
+def test_wandb_api_key_accepted_but_excluded_from_dump() -> None:
+    request = SubmitJobRequest(spec=TrainingJobSpec(policy="act"), wandb_api_key=SecretStr("wandb-secret"))
+
+    assert request.wandb_api_key is not None
+    assert request.wandb_api_key.get_secret_value() == "wandb-secret"
+    assert "wandb_api_key" not in request.model_dump()
+    assert "wandb-secret" not in request.model_dump_json()

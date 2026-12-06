@@ -454,6 +454,71 @@ class TestRunTrainingJob:
 
         assert "HF_TOKEN" not in os.environ
 
+    @pytest.mark.parametrize("exit_code", [0, 1])
+    def test_wandb_run_reports_url_and_fit_outcome(self, tmp_path: Path, monkeypatch, exit_code: int) -> None:
+        monkeypatch.delenv("WANDB_API_KEY", raising=False)
+        monkeypatch.delenv("WANDB_PROJECT", raising=False)
+        spec = TrainingJobSpec(policy="act", run_options=RunOptions(wandb_api_key=SecretStr("wandb-secret")))
+        url = "https://wandb.ai/team/physical-ai-studio/runs/123"
+        fake_wandb_logger = MagicMock(name="wandb_logger")
+        fake_wandb_logger.experiment.url = url
+        report = MagicMock()
+
+        def fake_fit(*_args: object, **_kwargs: object) -> None:
+            assert os.environ["WANDB_API_KEY"] == "wandb-secret"
+            callbacks = trainer_class.call_args.kwargs["callbacks"]
+            trainer = trainer_class.return_value
+            trainer.is_global_zero = True
+            trainer.global_step = 0
+            trainer.current_epoch = 0
+            trainer.max_steps = 10
+            callbacks[-1].on_fit_start(trainer, None)
+            callbacks[1].on_train_batch_end(trainer, None, None, None, 0)
+            if exit_code:
+                raise RuntimeError("Fit failed")
+            (tmp_path / "cache" / "job" / CHECKPOINT_NAME).write_text("checkpoint")
+
+        with (
+            patch("physicalai.data.LeRobotDataModule"),
+            patch(f"{JOB}.build_policy", return_value=MagicMock()),
+            patch(f"{JOB}._load_policy_from_checkpoint", return_value=MagicMock()),
+            patch("lightning.pytorch.loggers.WandbLogger", return_value=fake_wandb_logger) as wandb_cls,
+            patch("wandb.finish") as wandb_finish,
+            patch("wandb.run", MagicMock()),
+            patch("physicalai.train.trainer.Trainer") as trainer_class,
+        ):
+            trainer_class.return_value.fit.side_effect = fake_fit
+            with pytest.raises(RuntimeError, match="Fit failed") if exit_code else nullcontext():
+                run_training_job(
+                    spec,
+                    dataset_root=tmp_path / "snapshot",
+                    output_dir=tmp_path / "model",
+                    cache_dir=tmp_path / "cache" / "job",
+                    report=report,
+                    should_stop=lambda: False,
+                )
+
+        report.assert_any_call(0, None, {"wandb_run_url": url})
+        assert report.call_args_list[-1].args[2]["wandb_run_url"] == url
+        assert "WANDB_API_KEY" not in os.environ
+        wandb_cls.assert_called_once_with(
+            project="physical-ai-studio",
+            name="act",
+            save_dir=tmp_path / "cache" / "job",
+            log_model=False,
+        )
+        loggers = trainer_class.call_args.kwargs["logger"]
+        assert isinstance(loggers, list) and len(loggers) == 2 and loggers[1] is fake_wandb_logger
+        wandb_finish.assert_called_once_with(exit_code=exit_code)
+
+    def test_no_wandb_api_key_uses_only_csv_logger(self, tmp_path: Path, monkeypatch) -> None:
+        monkeypatch.delenv("WANDB_API_KEY", raising=False)
+        with patch("lightning.pytorch.loggers.WandbLogger") as wandb_cls:
+            trainer_class = _run(TrainingJobSpec(policy="act"), tmp_path)
+
+        wandb_cls.assert_not_called()
+        assert not isinstance(trainer_class.call_args.kwargs["logger"], list)
+
     def test_trainer_is_configured_from_the_spec(self, tmp_path: Path) -> None:
         spec = TrainingJobSpec(
             policy="act",

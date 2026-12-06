@@ -377,6 +377,7 @@ class TestRemoteTrainingBackend:
         """The token travels outside `spec`, so the trainer never persists it with the job request."""
         local_settings = MagicMock()
         local_settings.huggingface.hf_token = SecretStr("hf-secret")
+        local_settings.wandb.api_key = None
         with patch(f"{LOCAL}.get_settings", return_value=local_settings):
             body = await _submitted_body(_settings(), _context(tmp_path))
 
@@ -387,11 +388,25 @@ class TestRemoteTrainingBackend:
     async def test_submit_sends_none_hf_token_when_unconfigured(self, tmp_path, monkeypatch):
         local_settings = MagicMock()
         local_settings.huggingface.hf_token = None
+        local_settings.wandb.api_key = None
         monkeypatch.delenv("HF_TOKEN", raising=False)
+        monkeypatch.delenv("WANDB_API_KEY", raising=False)
         with patch(f"{LOCAL}.get_settings", return_value=local_settings):
             body = await _submitted_body(_settings(), _context(tmp_path))
 
         assert body["hf_token"] is None
+        assert "wandb_api_key" not in body
+
+    @pytest.mark.anyio
+    async def test_submit_sends_wandb_api_key_as_top_level_field(self, tmp_path):
+        local_settings = MagicMock()
+        local_settings.huggingface.hf_token = None
+        local_settings.wandb.api_key = SecretStr("wandb-secret")
+        with patch(f"{LOCAL}.get_settings", return_value=local_settings):
+            body = await _submitted_body(_settings(), _context(tmp_path))
+
+        assert body["wandb_api_key"] == "wandb-secret"
+        assert "wandb_api_key" not in body["spec"]
 
     @pytest.mark.anyio
     async def test_completion_deletes_remote_job_artifacts(self, tmp_path):
