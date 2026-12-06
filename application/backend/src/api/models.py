@@ -16,6 +16,7 @@ from starlette.background import BackgroundTask
 
 from api.dependencies import (
     AsyncSessionDep,
+    DatasetEvaluationManagerDep,
     EnvironmentServiceDep,
     get_dataset_service,
     get_job_service,
@@ -330,9 +331,11 @@ async def stream_metrics(
 async def remove_model(
     model_id: UUID,
     model_service: Annotated[ModelService, Depends(get_model_service)],
+    evaluation_manager: DatasetEvaluationManagerDep,
 ) -> None:
     """Fetch all projects."""
     model = await model_service.get_model_by_id(model_id)
     if model is None:
         raise ResourceNotFoundError(ResourceType.MODEL, model_id)
+    await asyncio.to_thread(evaluation_manager.stop_model_runs, model.id)
     await model_service.delete_model(model)

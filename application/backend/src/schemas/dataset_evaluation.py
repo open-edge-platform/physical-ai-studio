@@ -66,6 +66,8 @@ class DatasetEvaluationRun(BaseModel):
     created_at: UTCDatetime
     completed_at: UTCDatetime | None = None
     size_bytes: int = 0
+    dataset_fingerprint: str | None = None
+    """Snapshot fingerprint of the dataset metadata when the run started; used to detect stale edits."""
     introspection: IntrospectionCapabilities = Field(default_factory=IntrospectionCapabilities)
     episodes: list[EpisodeEvaluationSummary] = Field(default_factory=list)
 
@@ -76,6 +78,8 @@ class EpisodeAttentionRequest(BaseModel):
     options: VisionMapOptions = Field(default_factory=VisionMapOptions)
     gallery_frame_index: NonNegativeInt | None = None
     """When ``options.include_head_gallery`` is true, compute thumbnails only for this evaluated frame index."""
+    gallery_only: bool = False
+    """When true, return only the requested gallery frame's snapshot instead of re-rendering the full episode."""
 
 
 class EvaluatedFramePrediction(BaseModel):
@@ -108,3 +112,5 @@ class EpisodeEvaluationDetail(BaseModel):
     frames: list[EvaluatedFramePrediction]
     attention: dict[int, AttentionSnapshot] = Field(default_factory=dict)
     """Map of ``frame_index -> AttentionSnapshot`` rendered with the requested options."""
+    dataset_stale: bool = False
+    """True when the dataset on disk has changed since this evaluation run was recorded."""
