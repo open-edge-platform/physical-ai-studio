@@ -26,17 +26,24 @@ const sortInferenceDevices = (a: SchemaInferenceDeviceInfo, b: SchemaInferenceDe
     return (a.index ?? Number.MAX_SAFE_INTEGER) - (b.index ?? Number.MAX_SAFE_INTEGER);
 };
 
-export const getSupportedInferenceDevices = (devices: SchemaInferenceDeviceInfo[], backend: string) => {
+// Policies whose OpenVINO export is verified to compile and run on the NPU.
+// SmolVLA, for one, does not compile there.
+const NPU_VERIFIED_POLICIES = new Set(['act']);
+
+export const getSupportedInferenceDevices = (
+    devices: SchemaInferenceDeviceInfo[],
+    backend: string,
+    policy?: string
+) => {
     return devices
         .filter((device) => {
             if (device.backend !== backend) {
                 return false;
             }
 
-            // We've not yet verified that running our models on NPU works,
-            // so we filter it out for now
+            // Only offer the NPU for policies verified to run there
             if (device.type === 'npu') {
-                return false;
+                return backend === 'openvino' && policy !== undefined && NPU_VERIFIED_POLICIES.has(policy);
             }
 
             // Using NVIDIA GPU in OpenVINO is not supported
@@ -49,8 +56,8 @@ export const getSupportedInferenceDevices = (devices: SchemaInferenceDeviceInfo[
         .toSorted(sortInferenceDevices);
 };
 
-export const getDefaultInferenceDevice = (devices: SchemaInferenceDeviceInfo[], backend: string) => {
-    const supportedDevices = getSupportedInferenceDevices(devices, backend);
+export const getDefaultInferenceDevice = (devices: SchemaInferenceDeviceInfo[], backend: string, policy?: string) => {
+    const supportedDevices = getSupportedInferenceDevices(devices, backend, policy);
 
     // Prefer hardware acceleration
     return supportedDevices.find((device) => device.type !== 'cpu') ?? supportedDevices.at(0);
@@ -77,13 +84,13 @@ export const BackendSelection = ({
     const backends = [...new Set([...model.available_backends, ...(policyBackends?.[model.policy] ?? [])])].filter(
         (modelBackend) => ['openvino', 'torch'].includes(modelBackend)
     );
-    const devices = getSupportedInferenceDevices(inferenceDevices, backend);
+    const devices = getSupportedInferenceDevices(inferenceDevices, backend, model.policy);
     const selectedDevice =
         devices.find((availableDevice) => availableDevice.device === device) ??
-        getDefaultInferenceDevice(inferenceDevices, backend);
+        getDefaultInferenceDevice(inferenceDevices, backend, model.policy);
 
     const onBackendChange = (value: string) => {
-        const defaultDevice = getDefaultInferenceDevice(inferenceDevices, value);
+        const defaultDevice = getDefaultInferenceDevice(inferenceDevices, value, model.policy);
         setInferenceDevice(defaultDevice);
     };
 

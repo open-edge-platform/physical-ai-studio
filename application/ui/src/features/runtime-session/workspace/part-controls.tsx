@@ -127,9 +127,9 @@ const LoadModelDialog = ({
         (picked?.available_backends.includes(defaultBackend) ? defaultBackend : picked?.available_backends.at(0)) ??
         defaultBackend;
     const device =
-        getSupportedInferenceDevices(inferenceDevices, backend).find(
+        getSupportedInferenceDevices(inferenceDevices, backend, picked?.policy).find(
             (candidate) => candidate.device === inferenceDevice?.device
-        ) ?? getDefaultInferenceDevice(inferenceDevices, backend);
+        ) ?? getDefaultInferenceDevice(inferenceDevices, backend, picked?.policy);
     const selection = useModelFormatSelection(
         picked?.id,
         backend,
