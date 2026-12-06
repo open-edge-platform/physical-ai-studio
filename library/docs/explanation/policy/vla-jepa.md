@@ -15,7 +15,7 @@ Human-video-only pretraining and ONNX/ExecuTorch export are not implemented.
 From `library/`:
 
 ```bash
-uv sync --frozen --extra cu128 --extra vla_jepa
+uv sync --frozen --extra cu132 --extra vla_jepa
 ```
 
 ## Fine-tune

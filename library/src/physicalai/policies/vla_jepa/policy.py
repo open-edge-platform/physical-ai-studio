@@ -18,6 +18,7 @@ from physicalai.inference.manifest import ComponentSpec
 from torch import Tensor
 
 from physicalai.data import Feature, FeatureType, Observation
+from physicalai.data.constants import NOISE, STATE
 from physicalai.data.dataset import Dataset
 from physicalai.export import ExportablePolicyMixin, ExportBackend
 from physicalai.export.backends import ExportParameters, OpenVINOExportParameters, TorchExportParameters
@@ -554,7 +555,7 @@ class VLAJEPA(PeftPolicyMixin, ExportablePolicyMixin, Policy):
 
         Args:
             output_path: Destination directory or XML filename.
-            input_sample: Preprocessed tensors, including ``image_grid_thw``, or None for a generated sample.
+            input_sample: Graph inputs from ``_get_default_export_input_sample``, or None to generate them.
             **export_kwargs: Additional OpenVINO conversion options.
 
         Raises:
@@ -564,27 +565,31 @@ class VLAJEPA(PeftPolicyMixin, ExportablePolicyMixin, Policy):
         if not isinstance(self.model, VLAJEPAModel) or self.config is None:
             msg = "Cannot export an uninitialized VLA-JEPA policy."
             raise RuntimeError(msg)
-        processed = input_sample if input_sample is not None else self._get_default_export_input_sample()
-        if processed is None:
+        sample = input_sample if input_sample is not None else self._get_default_export_input_sample()
+        if sample is None:
             msg = "Cannot prepare VLA-JEPA export inputs."
             raise RuntimeError(msg)
-        if processed["input_ids"].shape[0] != 1:
+        if sample["input_ids"].shape[0] != 1:
             msg = "VLA-JEPA OpenVINO export requires batch size one."
             raise ValueError(msg)
-        grid = processed["image_grid_thw"]
+        model_path = self._prepare_export_path(output_path, ".xml")
+        super().to_openvino(output_path, sample, **export_kwargs)
+        (model_path.parent / "tokenizer.json").write_text(self.config.tokenizer_json, encoding="utf-8")
+
+    def _get_default_export_input_sample(self) -> dict[str, Tensor] | None:
+        """Return the graph inputs: preprocessed tokens and pixels, raw state, and flow noise."""
+        processed = super()._get_default_export_input_sample()
+        if processed is None or self.config is None:
+            return processed
         sample = {
-            name: processed[name] for name in ("input_ids", "attention_mask", "pixel_values", "embodied_positions")
+            name: processed[name]
+            for name in ("input_ids", "attention_mask", "pixel_values", "embodied_positions", "image_grid_thw")
         }
         if any(feature.ftype == FeatureType.STATE for feature in self.config.input_features):
             # The graph normalizes raw state itself.
-            sample["state"] = torch.zeros(1, self.config.state_dim, device=self.device)
-        sample["noise"] = processed.get(
-            "noise",
-            torch.zeros(1, self.config.chunk_size, self.config.action_dim, device=self.device),
-        )
-        model_path = self._prepare_export_path(output_path, ".xml")
-        super().to_openvino(output_path, {**sample, "image_grid_thw": grid}, **export_kwargs)
-        (model_path.parent / "tokenizer.json").write_text(self.config.tokenizer_json, encoding="utf-8")
+            sample[STATE] = torch.zeros(1, self.config.state_dim, device=self.device)
+        sample[NOISE] = torch.zeros(1, self.config.chunk_size, self.config.action_dim, device=self.device)
+        return sample
 
     def _openvino_convert_step(self, **kwargs: Any) -> Any:  # noqa: ANN401
         import openvino  # noqa: PLC0415
@@ -688,8 +693,8 @@ class VLAJEPA(PeftPolicyMixin, ExportablePolicyMixin, Policy):
             ),
             ExportBackend.OPENVINO: OpenVINOExportParameters(
                 inputs=["input_ids", "attention_mask", "pixel_values", "embodied_positions"]
-                + (["state"] if any(f.ftype == FeatureType.STATE for f in self.config.input_features) else [])
-                + ["noise"],
+                + ([STATE] if any(f.ftype == FeatureType.STATE for f in self.config.input_features) else [])
+                + [NOISE],
                 preprocessors_specs=[runtime_preprocessor_spec(cast("VLAJEPAPreprocessor", self._preprocessor))],
                 postprocessors_specs=postprocessors,
             ),
