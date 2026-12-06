@@ -613,12 +613,26 @@ async def test_training_telemetry_is_logged_without_duplicate_polls(context, res
 async def test_missing_status_polls_native_call(context, resources, connection, monkeypatch, error_type):
     _, _, call, files = resources
     context.remote_job_id = CALL_ID
-    del files[f"jobs/{context.job.id}/status.json"]
-    call.get.side_effect = [error_type(), 0]
+    status_key = f"jobs/{context.job.id}/status.json"
+    del files[status_key]
+    url = "https://wandb.ai/team/physical-ai-studio/runs/123"
+
+    def get_call(*, timeout):
+        assert timeout == 0
+        if call.get.call_count == 1:
+            raise error_type()
+        status = BatchJobStatus(
+            status="completed", progress=100, extra_info={"wandb_run_url": url}, updated_at=datetime.now(UTC)
+        )
+        files[status_key] = status.model_dump_json().encode()
+        return 0
+
+    call.get.side_effect = get_call
     sleep = AsyncMock()
     monkeypatch.setattr(f"{MODULE}.asyncio.sleep", sleep)
     await ModalTrainingBackend(connection).train(context)
     assert call.get.call_count == 2
+    assert any(update.kwargs.get("extra_info") == {"wandb_run_url": url} for update in context.progress.call_args_list)
     sleep.assert_awaited_once_with(5)
 
 

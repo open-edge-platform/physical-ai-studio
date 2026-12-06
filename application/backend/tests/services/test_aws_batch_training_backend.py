@@ -482,7 +482,8 @@ async def test_training_updates_replace_dataset_ready_and_preserve_loss(context,
     backend = await get_training_backend(context.payload)
     container = {"image": "ghcr.io/example/trainer:submitted-version"}
     ready = BatchJobStatus(status="running", message="Dataset ready", updated_at=datetime.now(UTC))
-    training = ready.model_copy(update={"message": None, "extra_info": {"train/loss_step": 6.45}})
+    url = "https://wandb.ai/team/physical-ai-studio/runs/123"
+    training = ready.model_copy(update={"message": None, "extra_info": {"train/loss_step": 6.45, "wandb_run_url": url}})
     monkeypatch.setattr(
         backend,
         "_poll",
@@ -491,7 +492,7 @@ async def test_training_updates_replace_dataset_ready_and_preserve_loss(context,
                 ({"status": "RUNNING", "container": container}, ready),
                 ({"status": "RUNNING", "container": container}, training),
                 ({"status": "RUNNING", "container": container}, training),
-                ({"status": "SUCCEEDED", "container": container}, training),
+                ({"status": "SUCCEEDED", "container": container}, None),
             ]
         ),
     )
@@ -505,6 +506,7 @@ async def test_training_updates_replace_dataset_ready_and_preserve_loss(context,
     assert "AWS Batch RUNNING: Training model" in updates[2].kwargs["message"]
     assert updates[2].kwargs["extra_info"]["train/loss_step"] == 6.45
     assert updates[2].kwargs["extra_info"]["aws_batch"]["job_id"] == "batch-job-id"
+    assert updates[-1].kwargs["extra_info"]["wandb_run_url"] == url
     assert all(update.kwargs["extra_info"]["aws_batch"]["image"] == container["image"] for update in updates)
 
 

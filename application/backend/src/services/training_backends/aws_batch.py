@@ -220,7 +220,7 @@ class AwsBatchTrainingBackend:
     async def _wait(self, context: TrainingContext, job_id: str, prefix: str) -> None:
         last_contact = time.monotonic()
         last_phase: tuple[str, str] | None = None
-        extra_info: dict[str, Any] = {}
+        extra_info = dict(context.job.extra_info or {})
         progress = max(10, context.job.progress or 0)
         keep_requested = False
         while True:
@@ -251,8 +251,8 @@ class AwsBatchTrainingBackend:
             )
             message, details = self._execution_progress(job, status, task)
             details["job_id"] = job_id
-            extra_info = dict(status.extra_info or {}) if status else {}
-            extra_info["aws_batch"] = details
+            extra_info = dict(status.extra_info or {}) if status is not None else extra_info
+            extra_info = {**extra_info, "aws_batch": details}
             context.progress(progress, message=message, extra_info=extra_info)
             phase = (job["status"], details["phase"])
             if phase != last_phase:

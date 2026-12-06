@@ -66,14 +66,14 @@ class JobStore:
         # (see `reset_orphans`), so there's nothing to recover across restarts.
         self._secrets: dict[str, dict[str, SecretStr]] = {}
 
-    def stash_secret(self, job_id: str, token: SecretStr | None, *, name: str = "hf_token") -> None:
+    def stash_secret(self, job_id: str, name: str, token: SecretStr | None) -> None:
         """Cache a job secret in memory, never on disk."""
         if token is None:
             return
         with self._lock:
             self._secrets.setdefault(job_id, {})[name] = token
 
-    def take_secret(self, job_id: str, *, name: str = "hf_token") -> SecretStr | None:
+    def take_secret(self, job_id: str, name: str) -> SecretStr | None:
         """Remove and return a job's cached secret, if one was stashed."""
         with self._lock:
             secrets = self._secrets.get(job_id)

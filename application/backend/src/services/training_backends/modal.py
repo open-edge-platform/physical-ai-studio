@@ -195,6 +195,7 @@ class ModalTrainingBackend:
         progress = max(10, context.job.progress or 0)
         last_progress_log = None
         keep_requested = False
+        call_completed = False
         while True:
             await self._check_stop(context, call)
             try:
@@ -208,11 +209,11 @@ class ModalTrainingBackend:
                     if line != last_progress_log:
                         logger.info("Modal: {} (call {})", line, context.remote_job_id)
                         last_progress_log = line
-                    if status.status == "completed":
-                        return
                     if status.status in {"failed", "canceled"}:
                         await asyncio.to_thread(call.cancel)
                         raise RuntimeError(status.message or "Modal training failed")
+                if call_completed or (status is not None and status.status == "completed"):
+                    return
                 try:
                     code = await asyncio.to_thread(call.get, timeout=0)
                 except (modal.exception.FunctionTimeoutError, modal.exception.OutputExpiredError):
@@ -223,7 +224,9 @@ class ModalTrainingBackend:
                 else:
                     if code != 0:
                         raise RuntimeError(f"Modal trainer exited with code {code}; see Modal application logs")
-                    return
+                    # The final status may have been committed after the previous read.
+                    call_completed = True
+                    continue
                 if not keep_requested and context.should_keep_checkpoints():
                     await asyncio.to_thread(self._request_stop_and_keep, volume, prefix)
                     keep_requested = True

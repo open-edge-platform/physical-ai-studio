@@ -454,15 +454,28 @@ class TestRunTrainingJob:
 
         assert "HF_TOKEN" not in os.environ
 
-    def test_wandb_api_key_enables_wandb_logger_and_is_scoped_to_run(self, tmp_path: Path, monkeypatch) -> None:
+    @pytest.mark.parametrize("exit_code", [0, 1])
+    def test_wandb_run_reports_url_and_fit_outcome(self, tmp_path: Path, monkeypatch, exit_code: int) -> None:
         monkeypatch.delenv("WANDB_API_KEY", raising=False)
         monkeypatch.delenv("WANDB_PROJECT", raising=False)
         spec = TrainingJobSpec(policy="act", run_options=RunOptions(wandb_api_key=SecretStr("wandb-secret")))
-        seen_during_fit = {}
+        url = "https://wandb.ai/team/physical-ai-studio/runs/123"
         fake_wandb_logger = MagicMock(name="wandb_logger")
+        fake_wandb_logger.experiment.url = url
+        report = MagicMock()
 
         def fake_fit(*_args: object, **_kwargs: object) -> None:
-            seen_during_fit["WANDB_API_KEY"] = os.environ.get("WANDB_API_KEY")
+            assert os.environ["WANDB_API_KEY"] == "wandb-secret"
+            callbacks = trainer_class.call_args.kwargs["callbacks"]
+            trainer = trainer_class.return_value
+            trainer.is_global_zero = True
+            trainer.global_step = 0
+            trainer.current_epoch = 0
+            trainer.max_steps = 10
+            callbacks[-1].on_fit_start(trainer, None)
+            callbacks[1].on_train_batch_end(trainer, None, None, None, 0)
+            if exit_code:
+                raise RuntimeError("Fit failed")
             (tmp_path / "cache" / "job" / CHECKPOINT_NAME).write_text("checkpoint")
 
         with (
@@ -475,16 +488,18 @@ class TestRunTrainingJob:
             patch("physicalai.train.trainer.Trainer") as trainer_class,
         ):
             trainer_class.return_value.fit.side_effect = fake_fit
-            run_training_job(
-                spec,
-                dataset_root=tmp_path / "snapshot",
-                output_dir=tmp_path / "model",
-                cache_dir=tmp_path / "cache" / "job",
-                report=MagicMock(),
-                should_stop=lambda: False,
-            )
+            with pytest.raises(RuntimeError, match="Fit failed") if exit_code else nullcontext():
+                run_training_job(
+                    spec,
+                    dataset_root=tmp_path / "snapshot",
+                    output_dir=tmp_path / "model",
+                    cache_dir=tmp_path / "cache" / "job",
+                    report=report,
+                    should_stop=lambda: False,
+                )
 
-        assert seen_during_fit["WANDB_API_KEY"] == "wandb-secret"
+        report.assert_any_call(0, None, {"wandb_run_url": url})
+        assert report.call_args_list[-1].args[2]["wandb_run_url"] == url
         assert "WANDB_API_KEY" not in os.environ
         wandb_cls.assert_called_once_with(
             project="physical-ai-studio",
@@ -494,7 +509,7 @@ class TestRunTrainingJob:
         )
         loggers = trainer_class.call_args.kwargs["logger"]
         assert isinstance(loggers, list) and len(loggers) == 2 and loggers[1] is fake_wandb_logger
-        wandb_finish.assert_called_once()
+        wandb_finish.assert_called_once_with(exit_code=exit_code)
 
     def test_no_wandb_api_key_uses_only_csv_logger(self, tmp_path: Path, monkeypatch) -> None:
         monkeypatch.delenv("WANDB_API_KEY", raising=False)
