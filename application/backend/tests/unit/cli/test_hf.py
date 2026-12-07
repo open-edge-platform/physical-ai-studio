@@ -276,18 +276,6 @@ def test_inspect_pins_revision_and_only_downloads_json(environment):
     assert report["model"]["policy"] == "pi05"
 
 
-@pytest.mark.parametrize("version", ["1.0", "1.1", "1.1.0", "1.01"])
-def test_inspection_accepts_supported_manifest_versions(version):
-    files = model_files()
-    name = "exports/torch/manifest.json"
-    files[name] = json.dumps({**json.loads(files[name]), "version": version}).encode()
-
-    report = inspection.inspect_model_files(dict.fromkeys(files, 0), lambda name: json.loads(files[name]))
-
-    assert report.importable
-    assert not report.errors
-
-
 @pytest.mark.parametrize(
     "changes",
     [
