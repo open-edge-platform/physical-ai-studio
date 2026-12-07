@@ -187,7 +187,11 @@ class ACT(Model):
 
         if compile_model:
             torch.set_float32_matmul_precision("high")
+            # channels_last speeds up the conv backbone under Inductor on XPU (exact numerics).
+            self._model.to(memory_format=torch.channels_last)
             self.forward = torch.compile(self.forward, mode="default")  # type: ignore[method-assign]
+            # Inference calls predict_action_chunk directly, which the compiled forward does not cover.
+            self.predict_action_chunk = torch.compile(self.predict_action_chunk, mode="default")  # type: ignore[method-assign]
 
     @torch.no_grad()
     def enable_task_conditioning(self, n_tasks: int) -> None:
