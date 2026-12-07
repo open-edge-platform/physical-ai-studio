@@ -53,7 +53,7 @@ def _export(
     if tasks is not None:
         manifest["model"]["preprocessors"].append({"type": "task_index", "tasks": tasks})
     if history is not None:
-        manifest["observation_history"] = history
+        manifest["model"]["observation_history"] = history
         manifest["model"]["preprocessors"].insert(0, {"type": "stack_observation_history"})
     (path / "manifest.json").write_text(json.dumps(manifest))
     return path
@@ -239,6 +239,10 @@ class _FarModel:
     """Commands a pose far from the follower, as a model heading for its rest pose does."""
 
     inputs = ModelInputs(state_size=2, images={})
+
+    @property
+    def observation_history(self):
+        return self.inputs.observation_history
 
     def predict_action_chunk(self, observation: dict) -> np.ndarray:
         return np.full((10, 2), 50.0, dtype=np.float32)

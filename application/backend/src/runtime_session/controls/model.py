@@ -62,11 +62,7 @@ class ModelControl(Control):
             else SyncExecution(request_threshold=config.execution.request_threshold)
         )
         self.source = PolicySource(
-            cast("Any", model),
-            execution,
-            ChunkedActionQueue(smoother=LerpSmoother()),
-            task=config.task or None,
-            observation_history=model.inputs.observation_history,
+            cast("Any", model), execution, ChunkedActionQueue(smoother=LerpSmoother()), task=config.task or None
         )
         self._cameras = tuple(dict.fromkeys(model.inputs.images.values())) if model.inputs.observation_history else ()
         self.step = 0

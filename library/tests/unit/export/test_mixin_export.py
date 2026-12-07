@@ -368,14 +368,14 @@ class TestObservationHistory:
         wrapper.export(backend=backend, output_path=tmp_path / f"model{backend.extension}")
 
         manifest = Manifest.load(tmp_path)
-        assert manifest.observation_history == history
+        assert manifest.model.observation_history == history
         assert manifest.model.preprocessors == []
         raw = json.loads((tmp_path / "manifest.json").read_text(encoding="utf-8"))
-        assert "observation_history" not in raw["model"]
+        assert "observation_history" not in raw
         if history is None:
-            assert "observation_history" not in raw
+            assert "observation_history" not in raw["model"]
         else:
-            assert raw["observation_history"] == {"n_obs_steps": 3, "stride": 2}
+            assert raw["model"]["observation_history"] == {"n_obs_steps": 3, "stride": 2}
 
 
 class TestToOpenVINO:
@@ -740,15 +740,15 @@ class TestToExecutorch:
         manifest = Manifest.load(tmp_path / "manifest.json")
         assert [spec.type for spec in manifest.model.preprocessors] == ["to_float_tensor"]
         assert [spec.type for spec in manifest.model.postprocessors] == ["action_chunk_trimmer"]
-        assert manifest.observation_history == history
+        assert manifest.model.observation_history == history
 
         raw = json.loads((tmp_path / "manifest.json").read_text(encoding="utf-8"))
         assert raw["input_names"] == ["input_tensor"]
-        assert "observation_history" not in raw["model"]
+        assert "observation_history" not in raw
         if history is None:
-            assert "observation_history" not in raw
+            assert "observation_history" not in raw["model"]
         else:
-            assert raw["observation_history"] == {"n_obs_steps": 3, "stride": 2}
+            assert raw["model"]["observation_history"] == {"n_obs_steps": 3, "stride": 2}
 
     def test_to_executorch_no_sample_input(self, tmp_path):
         """Test that RuntimeError is raised when model has no sample_input."""

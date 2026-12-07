@@ -201,7 +201,7 @@ async def test_real_temporal_export_worker_and_runtime_parity(store, tmp_path):
     export_dir = tmp_path / "exports" / "openvino"
     policy.export(export_dir, backend="openvino", input_sample={"state": torch.zeros(1, 3, 1)})
     manifest = Manifest.load(export_dir)
-    assert manifest.observation_history == history
+    assert manifest.model.observation_history == history
     assert [spec.type for spec in manifest.model.preprocessors] == ["stack_observation_history"]
     assert (export_dir / "temporalpolicy.xml").is_file()
     assert (export_dir / "temporalpolicy.bin").is_file()
@@ -217,7 +217,6 @@ async def test_real_temporal_export_worker_and_runtime_parity(store, tmp_path):
                 proxy,
                 execution=SyncExecution(request_threshold=0.0),
                 action_queue=ChunkedActionQueue(),
-                observation_history=proxy.inputs.observation_history,
             )
             source.connect(bus=_CallbackBus([]), session_id=session_id)
             try:

@@ -89,7 +89,7 @@ def model_inputs(export_dir: Path, spec: FeatureSpec) -> ModelInputs:
     tasks = next(
         (spec["tasks"] for spec in manifest["model"].get("preprocessors", []) if spec["type"] == "task_index"), ()
     )
-    history = manifest.get("observation_history")
+    history = manifest["model"].get("observation_history")
     return ModelInputs(
         state_size,
         images,
@@ -145,6 +145,11 @@ class ProcessModel:
             tasks=list(self.inputs.tasks),
             variant=self.variant,
         )
+
+    @property
+    def observation_history(self) -> ObservationHistorySpec | None:
+        """Read by ``PolicySource`` to collect history windows."""
+        return self.inputs.observation_history
 
     async def __aenter__(self) -> Self:
         """Start the worker and wait until the model is loaded.

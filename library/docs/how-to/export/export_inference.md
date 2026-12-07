@@ -70,8 +70,8 @@ parameters = OpenVINOExportParameters(
 )
 ```
 
-Return these parameters under `"openvino"` in `extra_export_args`; export writes root-level `observation_history` and the explicitly declared preprocessors.
-Pass `observation_history=model.manifest.observation_history` to `PolicySource`; direct inference requires complete windows.
+Return these parameters under `"openvino"` in `extra_export_args`; export writes `model.observation_history` and the explicitly declared preprocessors.
+`PolicySource` reads the history settings from `InferenceModel`; direct inference requires complete windows.
 
 ### ExecuTorch
 
