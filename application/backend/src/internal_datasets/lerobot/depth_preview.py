@@ -181,7 +181,8 @@ class DepthPreviewService:
             return output
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         # Render beside the target and rename, so a concurrent request never serves half a file.
-        handle, partial = tempfile.mkstemp(suffix=encoder[1], dir=self.cache_dir)
+        # Dot-prefixed, so pruning never takes a render in progress for a preview; the suffix tells PyAV the format.
+        handle, partial = tempfile.mkstemp(prefix=".tmp-", suffix=encoder[1], dir=self.cache_dir)
         os.close(handle)
         try:
             render_depth_preview(request, Path(partial))
@@ -194,11 +195,21 @@ class DepthPreviewService:
         return output
 
     def _prune(self, keep: Path) -> None:
-        """Delete the least recently used previews beyond :attr:`max_cached`, never ``keep``."""
-        previews = [path for path in self.cache_dir.glob(f"*{keep.suffix}") if path != keep and path.is_file()]
-        excess = len(previews) + 1 - self.max_cached
+        """Delete the least recently used previews beyond :attr:`max_cached`, never ``keep`` or a render in progress.
+
+        Another request may prune or render at the same time, so a preview can vanish while this looks at it.
+        """
+        used: list[tuple[int, Path]] = []
+        for path in self.cache_dir.glob(f"*{keep.suffix}"):
+            if path == keep or path.name.startswith("."):
+                continue
+            try:
+                used.append((path.stat().st_mtime_ns, path))
+            except FileNotFoundError:
+                continue
+        excess = len(used) + 1 - self.max_cached
         if excess <= 0:
             return
-        previews.sort(key=lambda path: path.stat().st_mtime_ns)
-        for path in previews[:excess]:
+        used.sort()
+        for _mtime, path in used[:excess]:
             path.unlink(missing_ok=True)

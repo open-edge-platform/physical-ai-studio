@@ -68,16 +68,18 @@ def realsense_depth_resolution(width: int, height: int, fps: int) -> tuple[int, 
 
     Depth is aligned to the color image and then recorded at most ``DEPTH_MAX_SIDE`` (640) px wide, so
     this only picks the sensor mode it is computed from: among the modes that run at ``fps`` and have the
-    color image's aspect ratio, the smallest one wider than 640 px (larger modes cost USB bandwidth and
-    alignment time for detail the recording throws away), else the largest one. Without a mode of that
-    aspect ratio, the largest mode that runs at ``fps``; without one at ``fps`` either, the largest mode.
+    color image's aspect ratio, the smallest one at least as wide as the recorded depth (the color width,
+    capped at 640 px; larger modes cost USB bandwidth and alignment time for detail the recording throws
+    away), else the largest one. Without a mode of that aspect ratio, the largest mode that runs at
+    ``fps``; without one at ``fps`` either, the largest mode.
     """
     at_fps = [(w, h) for w, h, rates in _REALSENSE_DEPTH_MODES if fps in rates]
     aspect = width / height
     same_aspect = [(w, h) for w, h in at_fps if abs(w / h - aspect) <= _ASPECT_TOLERANCE * aspect]
     if same_aspect:
-        wider = [mode for mode in same_aspect if mode[0] > DEPTH_MAX_SIDE]
-        return wider[-1] if wider else same_aspect[0]
+        recorded_width = min(width, DEPTH_MAX_SIDE)
+        wide_enough = [mode for mode in same_aspect if mode[0] >= recorded_width]
+        return wide_enough[-1] if wide_enough else same_aspect[0]
     if at_fps:
         return at_fps[0]
     return _REALSENSE_DEPTH_MODES[0][0], _REALSENSE_DEPTH_MODES[0][1]

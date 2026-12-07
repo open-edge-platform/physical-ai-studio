@@ -168,6 +168,51 @@ class TestDepthPreviewService:
 
         assert sorted(service.cache_dir.iterdir()) == sorted([oldest, newest])
 
+    def test_pruning_leaves_renders_in_progress_alone(self, two_episodes: Path, tmp_path: Path) -> None:
+        service = DepthPreviewService(tmp_path / "cache")
+        service.max_cached = 1
+        request = DepthPreviewRequest(two_episodes, start=0.0, end=0.5, fps=FPS)
+        with patch("internal_datasets.lerobot.depth_preview.render_depth_preview", side_effect=self._fake_render):
+            kept = service.preview_path(request)
+            suffix = kept.suffix
+            in_progress = service.cache_dir / f".tmp-concurrent{suffix}"
+            in_progress.write_bytes(b"half a preview")
+            os.utime(in_progress, ns=(0, 0))  # older than every preview
+            newest = service.preview_path(DepthPreviewRequest(two_episodes, start=0.5, end=1.0, fps=FPS))
+
+        assert in_progress.exists()
+        assert not kept.exists()
+        assert newest.exists()
+
+    def test_renders_go_to_dot_prefixed_temporary_files(self, two_episodes: Path, tmp_path: Path) -> None:
+        service = DepthPreviewService(tmp_path / "cache")
+        seen: list[Path] = []
+
+        def render(request: DepthPreviewRequest, output: Path) -> None:
+            seen.append(output)
+            self._fake_render(request, output)
+
+        with patch("internal_datasets.lerobot.depth_preview.render_depth_preview", side_effect=render):
+            preview = service.preview_path(DepthPreviewRequest(two_episodes, start=0.0, end=0.5, fps=FPS))
+
+        assert seen[0].name.startswith(".tmp-")
+        assert seen[0].suffix == preview.suffix
+
+    def test_a_preview_deleted_by_a_concurrent_prune_is_skipped(self, two_episodes: Path, tmp_path: Path) -> None:
+        service = DepthPreviewService(tmp_path / "cache")
+        service.max_cached = 1
+        with patch("internal_datasets.lerobot.depth_preview.render_depth_preview", side_effect=self._fake_render):
+            gone = service.preview_path(DepthPreviewRequest(two_episodes, start=0.0, end=0.5, fps=FPS))
+            real_stat = Path.stat
+
+            def stat(path: Path, *args, **kwargs):
+                if path == gone:
+                    raise FileNotFoundError(path)
+                return real_stat(path, *args, **kwargs)
+
+            with patch.object(Path, "stat", stat):
+                service._prune(keep=service.cache_dir / f"new{gone.suffix}")
+
     def test_no_browser_encoder_raises(self, two_episodes: Path, tmp_path: Path) -> None:
         service = DepthPreviewService(tmp_path / "cache")
         with (

@@ -58,13 +58,14 @@ def test_uvc_recipe_does_not_receive_a_depth_option() -> None:
         # 4:3 has one depth mode.
         ((640, 480), 30, (640, 480)),
         ((640, 480), 60, (640, 480)),
-        # 16:9: the smallest mode wider than the 640 px depth is recorded at.
-        ((1280, 720), 30, (848, 480)),
-        ((1920, 1080), 30, (848, 480)),
-        ((960, 540), 30, (848, 480)),
-        ((1280, 720), 60, (848, 480)),
-        # Narrower than 640 px: the largest mode of that aspect ratio.
-        ((424, 240), 90, (848, 480)),
+        # 16:9: the smallest mode as wide as the recorded depth (the color width, at most 640 px).
+        ((1280, 720), 30, (640, 360)),
+        ((1920, 1080), 30, (640, 360)),
+        ((960, 540), 30, (640, 360)),
+        ((1280, 720), 60, (640, 360)),
+        ((640, 360), 30, (640, 360)),
+        ((424, 240), 90, (424, 240)),
+        ((480, 270), 30, (480, 270)),
         # No depth mode with this aspect ratio: the largest mode at that frame rate.
         ((1280, 800), 30, (1280, 720)),
         ((1280, 800), 90, (848, 480)),

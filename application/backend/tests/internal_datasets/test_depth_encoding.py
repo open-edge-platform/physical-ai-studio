@@ -24,6 +24,14 @@ def forget_probes():
     video_encoding_settings._DEPTH_PROBE_OK.clear()
 
 
+@pytest.fixture
+def depth_encoder_available():
+    """Constructing the config probes FFmpeg; pretend it has libx265, so the test runs on LGPL builds too."""
+    with patch.object(video_encoding_settings, "_encode_probe_depth_once", return_value=True):
+        yield
+
+
+@pytest.mark.usefixtures("depth_encoder_available")
 def test_depth_is_lossless_12_bit_hevc_capped_at_four_threads() -> None:
     config = StudioDepthEncoderConfig()
 
@@ -72,6 +80,7 @@ def test_features_have_depth(features: dict, expected: bool) -> None:
     assert features_have_depth(features) is expected
 
 
+@pytest.mark.usefixtures("depth_encoder_available")
 def test_writers_get_the_depth_encoder_only_when_recording_depth() -> None:
     settings = VideoEncodingSettings()
 
