@@ -180,7 +180,7 @@ RUN X265_FLAGS=""; \
     && make install \
     && ldconfig \
     && if [ "${ENABLE_X265_DEPTH}" = "true" ]; then \
-        cp -a /usr/lib/x86_64-linux-gnu/libx265.so.* "${FFMPEG_INSTALL_DIR}/lib/"; \
+        cp -a /usr/lib/*-linux-gnu/libx265.so.* "${FFMPEG_INSTALL_DIR}/lib/"; \
     fi
 
 # Fail the build early if QSV encoders or the software AV1 decoder are missing.

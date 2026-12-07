@@ -298,11 +298,6 @@ def _encode_probe_depth_once(vcodec: str, pix_fmt: str) -> bool:
         probe_path.unlink(missing_ok=True)
 
 
-def depth_recording_available() -> bool:
-    """Whether this backend can record depth video."""
-    return _encode_probe_depth(DEPTH_VCODEC, "gray12le")
-
-
 def features_have_depth(features: dict[str, Any]) -> bool:
     """Whether LeRobot dataset ``features`` include a depth map."""
     return any(

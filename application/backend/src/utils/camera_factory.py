@@ -12,6 +12,7 @@ from loguru import logger
 from physicalai.capture import CameraType, ColorMode, SharedCamera
 from physicalai.config import Config
 
+from schemas.project_camera import DEPTH_MAX_SIDE
 from utils.v4l2_frame_interval import fix_zero_frame_intervals
 
 if TYPE_CHECKING:
@@ -49,27 +50,37 @@ _ALLOWED_KWARGS: dict[str, frozenset[str]] = {
 }
 
 
-# Depth stream resolutions every D400-series RealSense supports at 30 fps.
-_REALSENSE_DEPTH_RESOLUTIONS: tuple[tuple[int, int], ...] = (
-    (1280, 720),
-    (848, 480),
-    (640, 480),
-    (640, 360),
-    (480, 270),
-    (424, 240),
+# Depth stream modes of D400-series RealSense cameras over USB 3, largest first, with their frame rates.
+_REALSENSE_DEPTH_MODES: tuple[tuple[int, int, frozenset[int]], ...] = (
+    (1280, 720, frozenset({6, 15, 30})),
+    (848, 480, frozenset({6, 15, 30, 60, 90})),
+    (640, 480, frozenset({6, 15, 30, 60, 90})),
+    (640, 360, frozenset({6, 15, 30, 60, 90})),
+    (480, 270, frozenset({6, 15, 30, 60, 90})),
+    (424, 240, frozenset({6, 15, 30, 60, 90})),
 )
 
+_ASPECT_TOLERANCE = 0.02
 
-def realsense_depth_resolution(width: int, height: int) -> tuple[int, int]:
-    """The depth stream resolution to capture for a RealSense color stream of ``width`` x ``height``.
 
-    Depth is aligned to the color image, so it always arrives at the color resolution; this only
-    picks the sensor mode it is computed from. The color resolution itself when the depth sensor
-    supports it, otherwise its largest mode (color modes such as 1920x1080 have no depth mode).
+def realsense_depth_resolution(width: int, height: int, fps: int) -> tuple[int, int]:
+    """The depth stream resolution to capture for a RealSense color stream of ``width`` x ``height`` at ``fps``.
+
+    Depth is aligned to the color image and then recorded at most ``DEPTH_MAX_SIDE`` (640) px wide, so
+    this only picks the sensor mode it is computed from: among the modes that run at ``fps`` and have the
+    color image's aspect ratio, the smallest one wider than 640 px (larger modes cost USB bandwidth and
+    alignment time for detail the recording throws away), else the largest one. Without a mode of that
+    aspect ratio, the largest mode that runs at ``fps``; without one at ``fps`` either, the largest mode.
     """
-    if (width, height) in _REALSENSE_DEPTH_RESOLUTIONS:
-        return width, height
-    return _REALSENSE_DEPTH_RESOLUTIONS[0]
+    at_fps = [(w, h) for w, h, rates in _REALSENSE_DEPTH_MODES if fps in rates]
+    aspect = width / height
+    same_aspect = [(w, h) for w, h in at_fps if abs(w / h - aspect) <= _ASPECT_TOLERANCE * aspect]
+    if same_aspect:
+        wider = [mode for mode in same_aspect if mode[0] > DEPTH_MAX_SIDE]
+        return wider[-1] if wider else same_aspect[0]
+    if at_fps:
+        return at_fps[0]
+    return _REALSENSE_DEPTH_MODES[0][0], _REALSENSE_DEPTH_MODES[0][1]
 
 
 def build_camera_config(config: Camera) -> Config:
@@ -83,7 +94,7 @@ def build_camera_config(config: Camera) -> Config:
         init_args["enable_depth"] = payload["output_type"] in {"depth", "both"}
         if init_args["enable_depth"]:
             init_args["depth_width"], init_args["depth_height"] = realsense_depth_resolution(
-                payload["width"], payload["height"]
+                payload["width"], payload["height"], payload["fps"]
             )
 
     fingerprint = config.fingerprint

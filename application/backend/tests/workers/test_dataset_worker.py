@@ -338,3 +338,27 @@ def test_the_status_names_the_open_episode_and_counts_its_frames(recorder):
     assert (recorder.status().episode_id, recorder.status().frames) == ("e1", 2)
     recorder.save(SaveEpisodeCommand(request_id="r", episode_id="e1"))
     assert (recorder.status().episode_id, recorder.status().frames) == (None, 0)
+
+
+@pytest.mark.parametrize("slots", [("top_depth",), ("top", "top_depth")])
+def test_losing_a_depth_camera_discards_the_episode(slots):
+    from runtime_session.store import ImageSpec as Spec
+
+    specs = {key: Spec.depth(2, 2) if key.endswith("_depth") else Spec(2, 2) for key in slots}
+    store = Store.create(FeatureSpec((), specs), uuid4().hex)
+    try:
+        for key in (STATE, ACTION):
+            store.write(key, [], timestamp=1.0)
+        for key, spec in specs.items():
+            store.write_observation(key, np.zeros(spec.shape, dtype=spec.dtype), timestamp=1.0)
+        recorder = Recorder(MagicMock(), store, publish=MagicMock(), episodes_recorded=0)
+        recorder.start(StartEpisodeCommand(request_id="start", task="pick"))
+        recorder.record_frame()
+
+        # The camera reports under its own key, also when it records only its depth image.
+        recorder.camera_status(StatusMessage(component="environment/top", state="failed", error="unplugged"))
+
+        recorder.mutation.discard_buffer.assert_called_once()
+        assert not recorder.status().is_recording
+    finally:
+        store.unlink()

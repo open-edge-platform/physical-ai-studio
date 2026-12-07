@@ -108,6 +108,22 @@ def test_a_recorded_dataset_reads_its_joints_cameras_and_rate() -> None:
     assert dataset_fps(dataset, 60) == 10  # a recorded one keeps its own
 
 
+def test_a_recorded_depth_stream_reads_as_a_uint16_slot() -> None:
+    dataset = _dataset()
+    _write_info(dataset, ["gripper.pos"], {"top": [72, 128, 3], "top_depth": [72, 128, 1]})
+    spec = dataset_spec(dataset)
+    assert spec is not None
+    assert spec.observations == {"top": ImageSpec(72, 128, 3), "top_depth": ImageSpec.depth(72, 128)}
+
+
+def test_a_depth_map_feature_is_a_depth_slot() -> None:
+    from runtime_session.dataset import _image_spec
+
+    feature = {"dtype": "video", "shape": [72, 128, 1], "info": {"is_depth_map": True}}
+    assert _image_spec(feature) == ImageSpec.depth(72, 128)
+    assert _image_spec({"dtype": "video", "shape": [72, 128, 3], "info": None}) == ImageSpec(72, 128, 3)
+
+
 async def test_a_new_dataset_records_at_the_rate_it_is_loaded_with(new_session, fake_cameras, fake_worker) -> None:
     session = await new_session()
     await session.load_environment(make_environment())

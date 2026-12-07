@@ -79,7 +79,7 @@ def _decode_episode_codes(request: DepthPreviewRequest) -> list[np.ndarray]:
     frames: list[np.ndarray] = []
     # Half a frame of tolerance on each side, like LeRobot's own timestamp matching.
     tolerance = 0.5 / request.fps
-    with av.open(str(request.video_path)) as container:
+    with av.open(str(request.video_path), "r") as container:
         stream = container.streams.video[0]
         if stream.time_base and request.start > 0:
             container.seek(int(request.start / stream.time_base), stream=stream, backward=True)
@@ -100,7 +100,7 @@ def first_depth_codes(video_path: Path, start: float, tolerance_s: float) -> np.
     """
     import av
 
-    with av.open(str(video_path)) as container:
+    with av.open(str(video_path), "r") as container:
         stream = container.streams.video[0]
         if stream.time_base and start > 0:
             container.seek(int(start / stream.time_base), stream=stream, backward=True)
@@ -151,7 +151,13 @@ def render_depth_preview(request: DepthPreviewRequest, output: Path) -> None:
 
 
 class DepthPreviewService:
-    """Render and cache colorized previews of recorded depth videos."""
+    """Render and cache colorized previews of recorded depth videos.
+
+    The cache keeps the :attr:`max_cached` most recently rendered or viewed previews.
+    """
+
+    max_cached: int = 64
+    """How many previews the cache keeps; the least recently used ones are deleted beyond that."""
 
     def __init__(self, cache_dir: Path) -> None:
         self.cache_dir = cache_dir / "depth-previews"
@@ -170,6 +176,8 @@ class DepthPreviewService:
         digest = hashlib.sha256(key.encode()).hexdigest()[:32]
         output = self.cache_dir / f"{digest}{encoder[1]}"
         if output.is_file():
+            # Touched, so pruning keeps the previews people still look at.
+            output.touch()
             return output
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         # Render beside the target and rename, so a concurrent request never serves half a file.
@@ -182,4 +190,15 @@ class DepthPreviewService:
             Path(partial).unlink(missing_ok=True)
             raise
         logger.debug("Rendered depth preview {} for {}", output.name, request.video_path)
+        self._prune(keep=output)
         return output
+
+    def _prune(self, keep: Path) -> None:
+        """Delete the least recently used previews beyond :attr:`max_cached`, never ``keep``."""
+        previews = [path for path in self.cache_dir.glob(f"*{keep.suffix}") if path != keep and path.is_file()]
+        excess = len(previews) + 1 - self.max_cached
+        if excess <= 0:
+            return
+        previews.sort(key=lambda path: path.stat().st_mtime_ns)
+        for path in previews[:excess]:
+            path.unlink(missing_ok=True)

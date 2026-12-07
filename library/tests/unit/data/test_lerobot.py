@@ -5,6 +5,7 @@
 
 import subprocess
 import sys
+from typing import ClassVar
 
 import numpy as np
 import pytest
@@ -421,7 +422,7 @@ def test_tasks_ordered_by_task_index():
 class FakeDepthDataset:
     """Mock of a dataset recorded with a RealSense set to record color and depth."""
 
-    _FEATURES = {
+    _FEATURES: ClassVar[dict[str, dict]] = {
         "observation.state": {"shape": (2,), "dtype": "float32", "names": ["a.pos", "b.pos"]},
         "observation.images.top": {
             "shape": (48, 64, 3), "dtype": "video", "names": ["height", "width", "channels"],

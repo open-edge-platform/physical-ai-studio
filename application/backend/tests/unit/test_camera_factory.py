@@ -53,23 +53,45 @@ def test_uvc_recipe_does_not_receive_a_depth_option() -> None:
 
 
 @pytest.mark.parametrize(
-    ("color", "depth"),
-    [((640, 480), (640, 480)), ((1280, 720), (1280, 720)), ((1920, 1080), (1280, 720)), ((960, 540), (1280, 720))],
+    ("color", "fps", "depth"),
+    [
+        # 4:3 has one depth mode.
+        ((640, 480), 30, (640, 480)),
+        ((640, 480), 60, (640, 480)),
+        # 16:9: the smallest mode wider than the 640 px depth is recorded at.
+        ((1280, 720), 30, (848, 480)),
+        ((1920, 1080), 30, (848, 480)),
+        ((960, 540), 30, (848, 480)),
+        ((1280, 720), 60, (848, 480)),
+        # Narrower than 640 px: the largest mode of that aspect ratio.
+        ((424, 240), 90, (848, 480)),
+        # No depth mode with this aspect ratio: the largest mode at that frame rate.
+        ((1280, 800), 30, (1280, 720)),
+        ((1280, 800), 90, (848, 480)),
+    ],
 )
-def test_realsense_depth_uses_a_mode_the_depth_sensor_has(color: tuple[int, int], depth: tuple[int, int]) -> None:
+def test_realsense_depth_uses_a_mode_the_depth_sensor_has(
+    color: tuple[int, int], fps: int, depth: tuple[int, int]
+) -> None:
     camera = CameraAdapter.validate_python(
         {
             "driver": "realsense",
             "name": "top",
             "fingerprint": {"serial": "test-serial"},
             "hardware_name": None,
-            "payload": {"width": color[0], "height": color[1], "fps": 30, "output_type": "both"},
+            "payload": {"width": color[0], "height": color[1], "fps": fps, "output_type": "both"},
         }
     )
 
     init_args = build_camera_config(camera).init_args
 
     assert (init_args["depth_width"], init_args["depth_height"]) == depth
+
+
+def test_realsense_depth_falls_back_to_the_largest_mode_at_an_unsupported_frame_rate() -> None:
+    from utils.camera_factory import realsense_depth_resolution
+
+    assert realsense_depth_resolution(1280, 720, 25) == (1280, 720)
 
 
 @pytest.mark.parametrize(

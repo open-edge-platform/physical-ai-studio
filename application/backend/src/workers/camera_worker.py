@@ -10,7 +10,7 @@ from physicalai.capture import SharedCamera
 
 from runtime_session.bus import Bus, publish_status
 from runtime_session.store import ImageSpec, Store
-from schemas.project_camera import Camera, camera_stream_keys, streamed_camera
+from schemas.project_camera import DEPTH_MAX_SIDE, Camera, camera_stream_keys, streamed_camera
 from schemas.runtime_session import ComponentState
 from utils.camera_factory import build_shared_camera
 from workers.base import ThreadWorker
@@ -22,16 +22,6 @@ def camera_image_spec(config: Camera) -> ImageSpec:
     # TODO explicitly add width, height to ip camera
     payload = streamed_camera(config).payload
     return ImageSpec(height=payload.height or 480, width=payload.width or 640)
-
-
-DEPTH_MAX_SIDE = 640
-"""Longest side of a recorded depth image.
-
-Depth is recorded losslessly (12-bit HEVC), which costs CPU per pixel: two 1280x720 depth streams at
-30 fps take a whole laptop, two 640x360 streams about a quarter of it. A D400 depth map holds less
-detail than its 720p grid, so it is recorded at most 640 px wide and downsampled without
-interpolating between distances.
-"""
 
 
 def depth_image_spec(color: ImageSpec) -> ImageSpec:
@@ -81,11 +71,15 @@ class CameraWorker(ThreadWorker[SharedCamera]):
     """How long to wait between attempts to reopen a camera that is gone."""
 
     depth_wait_s: float = 8.0
-    """How long opening waits for a publisher that sends no depth to exit, so one with depth can start.
+    """How long opening waits for the first depth frame.
 
-    A preview of the camera started before it was set to record depth keeps a publisher without depth
-    alive until its last subscriber has been gone for the publisher's idle timeout.
+    A preview of the camera started before it was set to record depth runs a publisher without depth.
+    Opening reconfigures that publisher to stream depth (restarting the RealSense pipeline takes a few
+    seconds), unless the camera's settings are locked.
     """
+
+    depth_poll_s: float = 0.05
+    """How often opening checks for the first depth frame."""
 
     def __init__(
         self,
@@ -127,25 +121,32 @@ class CameraWorker(ThreadWorker[SharedCamera]):
                 self._camera.disconnect()
 
     def _open(self) -> SharedCamera:
+        """Connect the camera; one set to record depth is returned once its first depth frame has arrived.
+
+        Connecting switches a publisher that streams without depth to depth (``overwrite_settings``). The
+        wait stays subscribed, so the publisher cannot exit underneath it, and ends early on a stop request.
+
+        Raises:
+            DepthUnavailableError: No depth frame arrived within :attr:`depth_wait_s`.
+        """
+        camera = build_shared_camera(
+            config=self.config,
+            validate_on_connect=False,
+            overwrite_settings=not self.is_locked,
+        )
+        camera.connect()
+        if self.depth_key is None:
+            return camera
         deadline = time.monotonic() + self.depth_wait_s
-        while True:
-            camera = build_shared_camera(
-                config=self.config,
-                validate_on_connect=False,
-                overwrite_settings=not self.is_locked,
-            )
-            camera.connect()
-            if self.depth_key is None or camera.read_latest_rgbd()[1] is not None:
-                return camera
-            # Attached to a publisher started without depth; let it exit and start one with depth.
-            camera.disconnect()
+        while camera.read_latest_rgbd()[1] is None and not self.should_stop():
             if time.monotonic() >= deadline:
+                camera.disconnect()
                 raise DepthUnavailableError(
                     f"Camera {self.config.name!r} is set to record depth, but it is streaming without depth. "
                     "Close other views of this camera and try again."
                 )
-            logger.info("Camera {!r} streams without depth; waiting for its publisher to restart", self.config.name)
-            time.sleep(self.reconnect_interval_s)
+            time.sleep(self.depth_poll_s)
+        return camera
 
     def _invalidate(self) -> None:
         for key in self.keys:

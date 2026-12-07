@@ -179,14 +179,15 @@ class InternalLeRobotDataset(DatasetClient):
 
         video_stat = video_path.stat()
 
+        # Only cache thumbnails which are at most 320x240
+        cached = width <= 320 and height <= 240
         if video_key in getattr(metadata, "depth_keys", ()):
             # 12-bit depth codes, not RGB: colorized like the depth preview.
-            build_thumbnail = self._build_depth_thumbnail_png_bytes
-        else:
-            # Only cache thumbnails which are at most 320x240
             build_thumbnail = (
-                self._cached_thumbnail_png_bytes if width <= 320 and height <= 240 else self._build_thumbnail_png_bytes
+                self._cached_depth_thumbnail_png_bytes if cached else self._build_depth_thumbnail_png_bytes
             )
+        else:
+            build_thumbnail = self._cached_thumbnail_png_bytes if cached else self._build_thumbnail_png_bytes
         try:
             thumbnail_png = build_thumbnail(
                 str(video_path),
@@ -512,6 +513,15 @@ class InternalLeRobotDataset(DatasetClient):
             raise RuntimeError(f"Failed to encode thumbnail PNG from '{video_path}'")
 
         return imagebytes.tobytes()
+
+    @staticmethod
+    @lru_cache(maxsize=128)
+    def _cached_depth_thumbnail_png_bytes(
+        video_path: str, start: float, width: int, height: int, mtime_ns: int, size: int, tolerance_s: float
+    ) -> bytes:
+        return InternalLeRobotDataset._build_depth_thumbnail_png_bytes(
+            video_path, start, width, height, mtime_ns, size, tolerance_s
+        )
 
     @staticmethod
     def _build_depth_thumbnail_png_bytes(

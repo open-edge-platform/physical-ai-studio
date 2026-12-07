@@ -265,6 +265,15 @@ def streamed_camera(camera: Camera) -> StreamedCamera:
     return camera
 
 
+DEPTH_MAX_SIDE = 640
+"""Longest side of a recorded depth image.
+
+Depth is recorded losslessly (12-bit HEVC), which costs CPU per pixel: two 1280x720 depth streams at
+30 fps take a whole laptop, two 640x360 streams about a quarter of it. A D400 depth map holds less
+detail than its 720p grid, so it is recorded at most 640 px wide and downsampled without
+interpolating between distances.
+"""
+
 DEPTH_KEY_SUFFIX = "_depth"
 """Appended to a camera's store key for its depth stream: ``observation.images.<camera>_depth``."""
 

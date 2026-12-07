@@ -230,6 +230,9 @@ class _LeRobotDatasetAdapter(Dataset):
 
         Datasets recorded with a RealSense set to record depth carry ``observation.images.<camera>_depth``
         next to the color image.
+
+        Returns:
+            The dataset's depth-map feature keys; empty for a dataset without depth.
         """
         return list(getattr(getattr(self._lerobot_dataset, "meta", None), "depth_keys", None) or [])
 
