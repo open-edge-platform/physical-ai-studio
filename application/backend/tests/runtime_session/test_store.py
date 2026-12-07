@@ -170,3 +170,47 @@ def test_sweep_removes_only_blocks_whose_creator_is_gone(store: Store) -> None:
     assert store.name not in removed
     assert store.name.startswith(f"{BLOCK_PREFIX}{os.getpid()}-")
     Store.attach(SPEC, store.name).close()
+
+
+def test_a_depth_slot_holds_one_uint16_channel() -> None:
+    spec = ImageSpec.depth(height=2, width=3)
+
+    assert spec == ImageSpec(2, 3, channels=1, dtype="uint16")
+    assert spec.is_depth
+    assert spec.shape == (2, 3, 1)
+    assert str(spec) == "2x3x1 depth"
+    assert not ImageSpec(2, 3).is_depth
+    assert str(ImageSpec(2, 3)) == "2x3x3"
+
+
+def test_depth_round_trips_beside_color_and_keeps_millimetres_above_255() -> None:
+    spec = FeatureSpec(JOINTS, {"top": ImageSpec(2, 3), "top_depth": ImageSpec.depth(2, 3), "wrist": ImageSpec(4, 6)})
+    store = Store.create(spec, f"test-{uuid.uuid4().hex}")
+    try:
+        depth = np.array([[0, 300, 1250], [4000, 65535, 7]], dtype=np.uint16)
+        color = np.full((2, 3, 3), 9, dtype=np.uint8)
+        wrist = np.full((4, 6, 3), 4, dtype=np.uint8)
+        # A depth map arrives without its channel axis; the slot adds it.
+        store.write_observation("top_depth", depth, timestamp=2.0)
+        store.write_observation("top", color, timestamp=2.0)
+        store.write_observation("wrist", wrist, timestamp=2.0)
+
+        sample = store.read_observation("top_depth")
+        assert sample is not None
+        assert sample.value.dtype == np.uint16
+        assert sample.value.shape == (2, 3, 1)
+        np.testing.assert_array_equal(sample.value[..., 0], depth)
+        # The 2-byte slot does not overlap its neighbours.
+        np.testing.assert_array_equal(store.read_observation("top").value, color)
+        np.testing.assert_array_equal(store.read_observation("wrist").value, wrist)
+    finally:
+        store.unlink()
+
+
+def test_a_depth_map_of_the_wrong_size_is_refused() -> None:
+    store = Store.create(FeatureSpec(JOINTS, {"top_depth": ImageSpec.depth(2, 3)}), f"test-{uuid.uuid4().hex}")
+    try:
+        with pytest.raises(ValueError, match="Expected shape"):
+            store.write_observation("top_depth", np.zeros((3, 2), dtype=np.uint16), timestamp=1.0)
+    finally:
+        store.unlink()

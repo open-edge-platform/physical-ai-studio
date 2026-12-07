@@ -267,9 +267,13 @@ class SessionCamera(BaseModel):
     camera_id: UUID
     name: str
     key: str
-    """The store and frame key; also the key a dataset records this camera under."""
+    """The camera's key: its status is ``environment/<key>``, and its color image's store, frame and dataset key."""
     height: int
     width: int
+    has_color: bool = True
+    """Whether the color image is recorded, under ``key``; ``False`` for a depth-only RealSense."""
+    depth_key: str | None = None
+    """The store, frame and dataset key of the aligned depth image, if the camera records depth."""
 
 
 class SessionEnvironment(BaseModel):

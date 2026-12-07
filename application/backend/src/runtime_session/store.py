@@ -44,13 +44,25 @@ class ImageSpec:
     height: int
     width: int
     channels: int = 3
+    dtype: str = "uint8"
+    """``uint8`` for color; ``uint16`` for a depth image (one channel, millimetres)."""
+
+    @classmethod
+    def depth(cls, height: int, width: int) -> ImageSpec:
+        """A depth image: one ``uint16`` channel per pixel, in millimetres."""
+        return cls(height=height, width=width, channels=1, dtype="uint16")
+
+    @property
+    def is_depth(self) -> bool:
+        return self.channels == 1 and self.dtype == "uint16"
 
     @property
     def shape(self) -> tuple[int, int, int]:
         return (self.height, self.width, self.channels)
 
     def __str__(self) -> str:
-        return f"{self.height}x{self.width}x{self.channels}"
+        size = f"{self.height}x{self.width}x{self.channels}"
+        return f"{size} depth" if self.is_depth else size
 
 
 @dataclass(frozen=True, slots=True)
@@ -136,7 +148,8 @@ def _layout(spec: FeatureSpec) -> tuple[dict[str, _Slot], dict[str, _Slot], int]
         offset += vectors[key].nbytes
     images: dict[str, _Slot] = {}
     for index, key in enumerate(sorted(spec.observations), start=len(VECTOR_KEYS)):
-        images[key] = _Slot(index, offset, spec.observations[key].shape, np.uint8)
+        image = spec.observations[key]
+        images[key] = _Slot(index, offset, image.shape, np.dtype(image.dtype).type)
         offset += -(-images[key].nbytes // _WORD) * _WORD  # keep the next slot 8-byte aligned
     return vectors, images, max(offset, _WORD)
 
@@ -225,6 +238,8 @@ class Store:
 
     def _write(self, slot: _Slot, view: np.ndarray, values: ArrayLike, timestamp: float) -> None:
         array = np.asarray(values)
+        if array.ndim == 2 and slot.shape[2:] == (1,):  # a single-channel (depth) image without its channel axis
+            array = array[..., np.newaxis]
         if array.shape != slot.shape:
             raise ValueError(f"Expected shape {slot.shape}, got {array.shape}")
         view[...] = array

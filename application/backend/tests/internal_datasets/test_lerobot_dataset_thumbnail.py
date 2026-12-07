@@ -169,3 +169,30 @@ def test_thumbnail_handles_corrupt_video(tmp_path: Path) -> None:
 def test_thumbnail_handles_missing_video(tmp_path: Path) -> None:
     dataset = _make_dataset(tmp_path, tmp_path / "missing.mp4")
     assert dataset.get_episode_thumbnail_png(1, "observation.images.main", 64, 48) is None
+
+
+def test_depth_thumbnail_is_colorized_and_cached_by_file_version(tmp_path: Path) -> None:
+    from tests.internal_datasets.test_depth_preview import _write_depth_video
+
+    InternalLeRobotDataset._cached_depth_thumbnail_png_bytes.cache_clear()
+    video_path = tmp_path / "depth.mkv"
+    # 10 fps: no reading for the first 5 frames (black), then code 800 from 0.5 s on.
+    _write_depth_video(video_path, [0] * 5 + [800] * 5)
+    dataset = _make_dataset(tmp_path, video_path)
+    dataset._dataset.meta.depth_keys = ["observation.images.main"]
+
+    with patch(
+        "internal_datasets.lerobot.lerobot_dataset.decode_video_frames_torchcodec",
+        side_effect=AssertionError("depth is not decoded as RGB"),
+    ):
+        first = dataset.get_episode_thumbnail_png(1, "observation.images.main", 64, 48)
+        second = dataset.get_episode_thumbnail_png(1, "observation.images.main", 64, 48)
+
+    assert first is not None and second == first
+    decoded = cv2.imdecode(np.frombuffer(first[0], dtype=np.uint8), cv2.IMREAD_COLOR)
+    assert decoded.shape == (48, 64, 3)
+    # The frame at the episode's offset (0.5 s) has readings, so it is colored, not black.
+    assert decoded.any()
+    info = InternalLeRobotDataset._cached_depth_thumbnail_png_bytes.cache_info()
+    assert (info.hits, info.misses) == (1, 1)
+    InternalLeRobotDataset._cached_depth_thumbnail_png_bytes.cache_clear()

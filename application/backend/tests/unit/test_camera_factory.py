@@ -31,6 +31,7 @@ def test_realsense_depth_streaming_follows_requested_output(output_type: str | N
         "height": 480,
         "fps": 30,
         "enable_depth": enable_depth,
+        **({"depth_width": 640, "depth_height": 480} if enable_depth else {}),
     }
 
     with patch("utils.camera_factory.SharedCamera") as shared:
@@ -49,3 +50,60 @@ def test_uvc_recipe_does_not_receive_a_depth_option() -> None:
         }
     )
     assert "enable_depth" not in build_camera_config(camera).init_args
+
+
+@pytest.mark.parametrize(
+    ("color", "fps", "depth"),
+    [
+        # 4:3 has one depth mode.
+        ((640, 480), 30, (640, 480)),
+        ((640, 480), 60, (640, 480)),
+        # 16:9: the smallest mode as wide as the recorded depth (the color width, at most 640 px).
+        ((1280, 720), 30, (640, 360)),
+        ((1920, 1080), 30, (640, 360)),
+        ((960, 540), 30, (640, 360)),
+        ((1280, 720), 60, (640, 360)),
+        ((640, 360), 30, (640, 360)),
+        ((424, 240), 90, (424, 240)),
+        ((480, 270), 30, (480, 270)),
+        # No depth mode with this aspect ratio: the largest mode at that frame rate.
+        ((1280, 800), 30, (1280, 720)),
+        ((1280, 800), 90, (848, 480)),
+    ],
+)
+def test_realsense_depth_uses_a_mode_the_depth_sensor_has(
+    color: tuple[int, int], fps: int, depth: tuple[int, int]
+) -> None:
+    camera = CameraAdapter.validate_python(
+        {
+            "driver": "realsense",
+            "name": "top",
+            "fingerprint": {"serial": "test-serial"},
+            "hardware_name": None,
+            "payload": {"width": color[0], "height": color[1], "fps": fps, "output_type": "both"},
+        }
+    )
+
+    init_args = build_camera_config(camera).init_args
+
+    assert (init_args["depth_width"], init_args["depth_height"]) == depth
+
+
+def test_realsense_depth_falls_back_to_the_largest_mode_at_an_unsupported_frame_rate() -> None:
+    from utils.camera_factory import realsense_depth_resolution
+
+    assert realsense_depth_resolution(1280, 720, 25) == (1280, 720)
+
+
+@pytest.mark.parametrize(
+    ("color", "depth"),
+    [((640, 480), (640, 480)), ((1280, 720), (640, 360)), ((1920, 1080), (640, 360)), ((424, 240), (424, 240))],
+)
+def test_depth_is_recorded_at_most_640_px_wide(color: tuple[int, int], depth: tuple[int, int]) -> None:
+    from runtime_session.store import ImageSpec
+    from workers.camera_worker import depth_image_spec
+
+    spec = depth_image_spec(ImageSpec(height=color[1], width=color[0]))
+
+    assert (spec.width, spec.height) == depth
+    assert spec.is_depth

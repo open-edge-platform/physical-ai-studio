@@ -245,3 +245,137 @@ class TestCameraReconnect:
 
         old.disconnect.assert_called_once()
         new.disconnect.assert_called_once()
+
+
+def _realsense_config(output_type: str = "both", width: int = 1280, height: int = 720):
+    from schemas.project_camera import CameraAdapter
+
+    return CameraAdapter.validate_python(
+        {
+            "driver": "realsense",
+            "name": "top",
+            "fingerprint": {"serial": "test-serial"},
+            "hardware_name": None,
+            "payload": {"width": width, "height": height, "fps": 30, "output_type": output_type},
+        }
+    )
+
+
+def _depth_frame(height: int = 720, width: int = 1280, value: int = 1000) -> MagicMock:
+    frame = MagicMock()
+    frame.data = np.full((height, width), value, dtype=np.uint16)
+    return frame
+
+
+@pytest.fixture
+def depth_store():
+    from workers.camera_worker import camera_image_specs
+
+    store = Store.create(FeatureSpec((), camera_image_specs("top", _realsense_config())), uuid.uuid4().hex)
+    yield store
+    store.unlink()
+
+
+class TestDepthCamera:
+    @pytest.mark.parametrize(
+        ("output_type", "keys"), [("color", ["top"]), ("depth", ["top_depth"]), ("both", ["top", "top_depth"])]
+    )
+    def test_the_recorded_streams_decide_the_store_slots(self, output_type, keys):
+        from workers.camera_worker import camera_image_specs
+
+        specs = camera_image_specs("top", _realsense_config(output_type))
+
+        assert sorted(specs) == keys
+        if "top_depth" in specs:
+            # Aligned to the 1280x720 color image, recorded at most 640 px wide.
+            assert specs["top_depth"].shape == (360, 640, 1)
+            assert specs["top_depth"].is_depth
+
+    def test_color_and_depth_from_one_capture_are_written_with_one_timestamp(self, depth_store):
+        worker = CameraWorker(_realsense_config(), depth_store, "top")
+        depth = _depth_frame()
+        depth.data[0, 0] = 0  # no reading
+        depth.data[0, 1] = 4321
+        camera = MagicMock()
+
+        def read_latest_rgbd():
+            worker.request_stop()
+            return _make_frame(720, 1280, value=5, timestamp=3.0), depth
+
+        camera.read_latest_rgbd.side_effect = read_latest_rgbd
+        asyncio.run(worker.run_loop(camera))
+
+        color, stored = depth_store.read_observation("top"), depth_store.read_observation("top_depth")
+        assert color.timestamp == stored.timestamp == 3.0
+        assert stored.value.dtype == np.uint16
+        assert stored.value.shape == (360, 640, 1)
+        # Downsampled without blending distances: every value is one the camera measured.
+        assert set(np.unique(stored.value)) <= {0, 1000, 4321}
+        assert stored.value[0, 0, 0] == 0
+
+    def test_a_camera_that_stops_sending_depth_fails(self, depth_store):
+        from workers.camera_worker import DepthUnavailableError
+
+        worker = CameraWorker(_realsense_config(), depth_store, "top")
+        camera = MagicMock()
+        camera.read_latest_rgbd.return_value = (_make_frame(720, 1280), None)
+
+        with pytest.raises(DepthUnavailableError, match="stopped sending depth"):
+            asyncio.run(worker.run_loop(camera))
+        assert depth_store.read_observation("top") is None
+        assert depth_store.read_observation("top_depth") is None
+
+
+class TestOpenDepthCamera:
+    def test_opening_waits_on_one_subscription_for_the_first_depth_frame(self, depth_store):
+        worker = CameraWorker(_realsense_config(), depth_store, "top")
+        worker.depth_poll_s = 0.0
+        with patch("workers.camera_worker.build_shared_camera") as mock_build:
+            camera = mock_build.return_value
+            # The publisher is reconfigured to depth while the worker stays subscribed.
+            camera.read_latest_rgbd.side_effect = [
+                (_make_frame(), None),
+                (_make_frame(), None),
+                (_make_frame(), _depth_frame()),
+            ]
+
+            assert worker._open() is camera
+
+        mock_build.assert_called_once()
+        camera.connect.assert_called_once()
+        camera.disconnect.assert_not_called()
+
+    def test_opening_gives_up_without_depth(self, depth_store):
+        from workers.camera_worker import DepthUnavailableError
+
+        worker = CameraWorker(_realsense_config(), depth_store, "top", is_locked=True)
+        worker.depth_wait_s, worker.depth_poll_s = 0.05, 0.0
+        with patch("workers.camera_worker.build_shared_camera") as mock_build:
+            mock_build.return_value.read_latest_rgbd.return_value = (_make_frame(), None)
+            with pytest.raises(DepthUnavailableError, match="streaming without depth"):
+                worker._open()
+
+        mock_build.assert_called_once()
+        mock_build.return_value.disconnect.assert_called_once()
+
+    def test_a_stop_ends_the_wait(self, depth_store):
+        worker = CameraWorker(_realsense_config(), depth_store, "top")
+        worker.depth_poll_s = 0.0
+        with patch("workers.camera_worker.build_shared_camera") as mock_build:
+            camera = mock_build.return_value
+
+            def no_depth_yet():
+                worker.request_stop()
+                return _make_frame(), None
+
+            camera.read_latest_rgbd.side_effect = no_depth_yet
+            assert worker._open() is camera
+
+        camera.read_latest_rgbd.assert_called_once()
+
+    def test_a_color_only_camera_does_not_wait_for_depth(self, store):
+        worker = CameraWorker(_make_config(), store, "cam")
+        with patch("workers.camera_worker.build_shared_camera") as mock_build:
+            worker._open()
+
+        mock_build.return_value.read_latest_rgbd.assert_not_called()
