@@ -470,8 +470,18 @@ def run_training_job(
         trainer: Trainer | None = None
 
         def stop_fit() -> bool:
+            if should_stop():
+                return True
             # A request during setup must not publish an untrained model.
-            return should_stop() or (trainer is not None and trainer.global_step > 0 and should_keep_checkpoints())
+            if trainer is None or trainer.global_step <= 0:
+                return False
+            if trainer.should_stop:
+                return True
+            keep = should_keep_checkpoints()
+            if spec.all_devices:
+                # All ranks must agree on the stopping step so none hangs in a later collective.
+                return bool(trainer.strategy.reduce_boolean_decision(keep, all=False))
+            return keep
 
         callbacks: list[Any] = [checkpoint_callback, ProgressReportingCallback(report=report, should_stop=stop_fit)]
         snapflow_callback = _build_snapflow_callback(spec)

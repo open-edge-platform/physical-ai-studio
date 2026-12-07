@@ -445,6 +445,97 @@ class TestRunTrainingJob:
         assert (output_dir / "version_0" / "metrics.csv").read_text() == csv
         export.assert_called_once()
 
+    def test_all_devices_keep_checkpoints_reduces_stop_decision_across_ranks(self, tmp_path: Path) -> None:
+        """Under DDP, keep-checkpoints reduces across ranks once training has started, and short-circuits once set."""
+        keep = False
+        reduced_result = False
+
+        with (
+            patch("physicalai.data.LeRobotDataModule"),
+            patch(f"{JOB}.build_policy"),
+            patch(f"{JOB}._export_policy"),
+            patch(f"{JOB}._export"),
+            patch("physicalai.train.trainer.Trainer") as trainer_class,
+        ):
+            trainer = trainer_class.return_value
+            trainer.max_steps = 10
+            trainer.should_stop = False
+            trainer.strategy.reduce_boolean_decision.side_effect = lambda decision, *, all: decision or reduced_result
+
+            def fit(**_kwargs: object) -> None:
+                nonlocal keep, reduced_result
+                callback = trainer_class.call_args.kwargs["callbacks"][1]
+
+                # Before step 1: no collective reduction.
+                trainer.global_step = 0
+                callback.on_fit_start(trainer, None)
+                assert not trainer.should_stop
+                trainer.strategy.reduce_boolean_decision.assert_not_called()
+
+                # Step 1, nobody wants to stop yet -> reduction runs with all=False, stays False.
+                trainer.global_step = 1
+                callback.on_train_batch_end(trainer, None, None, None, 0)
+                assert not trainer.should_stop
+                trainer.strategy.reduce_boolean_decision.assert_called_once_with(False, all=False)
+
+                # Step 2, another rank observed the stop file -> reduction returns True, sets trainer.should_stop.
+                trainer.strategy.reduce_boolean_decision.reset_mock()
+                reduced_result = True
+                trainer.global_step = 2
+                callback.on_train_batch_end(trainer, None, None, None, 1)
+                assert trainer.should_stop
+                trainer.strategy.reduce_boolean_decision.assert_called_once_with(False, all=False)
+
+                # Once trainer.should_stop is already True, short-circuit without calling the collective again.
+                trainer.strategy.reduce_boolean_decision.reset_mock()
+                keep = True
+                callback.on_train_batch_end(trainer, None, None, None, 2)
+                trainer.strategy.reduce_boolean_decision.assert_not_called()
+
+            trainer.fit.side_effect = fit
+            trainer.save_checkpoint.side_effect = lambda path: Path(path).write_text("weights")
+            run_training_job(
+                TrainingJobSpec(policy="act", device_type="cuda", all_devices=True),
+                dataset_root=tmp_path / "dataset",
+                output_dir=tmp_path / "model",
+                cache_dir=tmp_path / "cache" / "job",
+                report=MagicMock(),
+                should_stop=lambda: False,
+                should_keep_checkpoints=lambda: keep,
+            )
+
+    def test_single_device_keep_checkpoints_does_not_call_reduce_boolean_decision(self, tmp_path: Path) -> None:
+        with (
+            patch("physicalai.data.LeRobotDataModule"),
+            patch(f"{JOB}.build_policy"),
+            patch(f"{JOB}._export_policy"),
+            patch(f"{JOB}._export"),
+            patch("physicalai.train.trainer.Trainer") as trainer_class,
+        ):
+            trainer = trainer_class.return_value
+            trainer.max_steps = 10
+            trainer.should_stop = False
+
+            def fit(**_kwargs: object) -> None:
+                callback = trainer_class.call_args.kwargs["callbacks"][1]
+                trainer.global_step = 1
+                callback.on_train_batch_end(trainer, None, None, None, 0)
+                assert trainer.should_stop
+
+            trainer.fit.side_effect = fit
+            trainer.save_checkpoint.side_effect = lambda path: Path(path).write_text("weights")
+            run_training_job(
+                TrainingJobSpec(policy="act"),
+                dataset_root=tmp_path / "dataset",
+                output_dir=tmp_path / "model",
+                cache_dir=tmp_path / "cache" / "job",
+                report=MagicMock(),
+                should_stop=lambda: False,
+                should_keep_checkpoints=lambda: True,
+            )
+
+            trainer.strategy.reduce_boolean_decision.assert_not_called()
+
     def test_hf_token_is_set_during_the_run_and_cleared_after(self, tmp_path: Path, monkeypatch) -> None:
         """The token is scoped to this run: visible while training, gone once it returns."""
         monkeypatch.delenv("HF_TOKEN", raising=False)

@@ -27,9 +27,10 @@ A failing rank then exits at once, skipping interpreter shutdown: that can
 block until the NCCL timeout tearing down a process group whose other ranks
 wait in a collective, and torchrun only stops them once one rank has exited.
 
-Cancellation is not cooperative here: the launching process stops torchrun
-and every rank, because ranks that stop on different steps would hang in the
-next collective call.
+Discard cancellation stops torchrun and every rank directly. Keep-checkpoints
+instead touches a sentinel file (``--keep-stop-file``) polled by every rank;
+:func:`~training.run_training_job` reduces that decision across ranks so all
+ranks exit ``fit()`` on the same step before finalizing checkpoints.
 
 The Hugging Face token is read from ``HF_TOKEN`` in the environment, never
 from the request file.
@@ -52,7 +53,7 @@ from loguru import logger
 from pydantic import SecretStr
 
 from trainer.log_setup import setup_logging
-from trainer.runner import TrainerRunner
+from trainer.runner import StopFn, TrainerRunner
 from trainer.schemas import SubmitJobRequest
 
 
@@ -115,7 +116,14 @@ class EventReader:
         return parsed
 
 
-def build_command(job_id: str, request_path: Path, events_path: Path, *, nproc: int) -> list[str]:
+def build_command(
+    job_id: str,
+    request_path: Path,
+    events_path: Path,
+    *,
+    nproc: int,
+    keep_stop_path: Path | None = None,
+) -> list[str]:
     """Return the ``torchrun`` command line that runs one DDP job on ``nproc`` local devices.
 
     Args:
@@ -123,11 +131,13 @@ def build_command(job_id: str, request_path: Path, events_path: Path, *, nproc: 
         request_path: JSON file holding the job's ``SubmitJobRequest``.
         events_path: JSON-lines file the ranks append the job's events to.
         nproc: Number of processes, one per device.
+        keep_stop_path: Optional sentinel file touched to request a coordinated
+            early stop that publishes checkpoints.
 
     Returns:
         The argv to execute, using the current Python interpreter.
     """
-    return [
+    command = [
         sys.executable,
         "-m",
         "torch.distributed.run",
@@ -142,6 +152,9 @@ def build_command(job_id: str, request_path: Path, events_path: Path, *, nproc: 
         "--events",
         str(events_path),
     ]
+    if keep_stop_path is not None:
+        command.extend(["--keep-stop-file", str(keep_stop_path)])
+    return command
 
 
 def load_request(path: Path) -> SubmitJobRequest:
@@ -157,19 +170,37 @@ def load_request(path: Path) -> SubmitJobRequest:
     return request
 
 
-def run(job_id: str, request: SubmitJobRequest, events: EventLog, *, rank: int) -> None:
+def run(
+    job_id: str,
+    request: SubmitJobRequest,
+    events: EventLog,
+    *,
+    rank: int,
+    keep_stop_file: Path | None = None,
+) -> None:
     """Run this rank's share of a DDP job.
 
     Raises:
         Exception: Whatever training raised, after a ``failed`` event for this
             rank is written.
     """
+
+    def _never() -> bool:
+        return False
+
+    should_keep: StopFn = keep_stop_file.exists if keep_stop_file is not None else _never
     runner = TrainerRunner()
     try:
         if rank != 0:
-            runner.train_worker_rank(job_id, request)
+            runner.train_worker_rank(job_id, request, should_keep_checkpoints=should_keep)
             return
-        archive = runner.run(job_id, request, should_stop=lambda: False, report=events.progress)
+        archive = runner.run(
+            job_id,
+            request,
+            should_stop=lambda: False,
+            should_keep_checkpoints=should_keep,
+            report=events.progress,
+        )
     except Exception as exc:
         events.failed(str(exc) or type(exc).__name__, rank=rank)
         raise
@@ -182,13 +213,20 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--job-id", required=True)
     parser.add_argument("--request", type=Path, required=True)
     parser.add_argument("--events", type=Path, required=True)
+    parser.add_argument("--keep-stop-file", type=Path, default=None)
     args = parser.parse_args(argv)
 
     rank = int(os.environ.get("RANK", "0"))
     setup_logging()
     logger.info("DDP job {} rank {}/{} starting", args.job_id, rank, os.environ.get("WORLD_SIZE", "1"))
     try:
-        run(args.job_id, load_request(args.request), EventLog(args.events), rank=rank)
+        run(
+            args.job_id,
+            load_request(args.request),
+            EventLog(args.events),
+            rank=rank,
+            keep_stop_file=args.keep_stop_file,
+        )
     except Exception:
         # The failure is in the events file; see the module docstring for why not to just raise.
         logger.exception("DDP job {} rank {} failed", args.job_id, rank)

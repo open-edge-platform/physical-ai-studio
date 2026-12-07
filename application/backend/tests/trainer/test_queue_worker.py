@@ -375,7 +375,7 @@ class TestAllDevicesReservation:
         single = _add_job(manager, sample_request, device_type="cuda", device_index=0)
         seen = []
 
-        async def fake_run_ddp(job_id, request, report, should_stop):
+        async def fake_run_ddp(job_id, request, report, should_stop, should_keep_checkpoints):
             seen.append(job_id)
             return tmp_path / "model.zip"
 
@@ -390,12 +390,12 @@ class TestAllDevicesReservation:
         assert manager.store.get(ddp).status == TrainerJobStatus.COMPLETED
 
 
-# Plays rank 0 of a torchrun job: argv is [request_path, events_path, mode, *job markers]. The
+# Plays rank 0 of a torchrun job: argv is [request_path, events_path, keep_stop_path, mode, *job markers]. The
 # markers are the ``-m trainer.ddp_entry --job-id`` arguments real torchrun processes and ranks carry.
 _FAKE_RANK_ZERO = r"""
 import json, os, subprocess, sys, time
-request_path, events_path, mode = sys.argv[1:4]
-markers = sys.argv[4:]
+request_path, events_path, keep_stop_path, mode = sys.argv[1:5]
+markers = sys.argv[5:]
 def save_child_pid(child):
     with open(os.path.join(os.path.dirname(os.path.dirname(events_path)), "child.pid"), "w") as f:
         f.write(str(child.pid))
@@ -406,6 +406,15 @@ if mode == "complete":
     request = json.load(open(request_path))
     emit({"type": "progress", "progress": 40, "message": os.environ.get("HF_TOKEN"), "extra_info": request["spec"]})
     emit({"type": "completed", "archive": "/tmp/job.zip"})
+elif mode == "wait-keep":
+    emit({"type": "progress", "progress": 10, "message": "training", "extra_info": None})
+    deadline = time.monotonic() + 10
+    while not os.path.exists(keep_stop_path) and time.monotonic() < deadline:
+        time.sleep(0.02)
+    if not os.path.exists(keep_stop_path):
+        emit({"type": "failed", "error": "timed out waiting for keep_stop", "rank": 0})
+        sys.exit(1)
+    emit({"type": "completed", "archive": "/tmp/kept-ddp.zip"})
 elif mode == "fail":
     emit({"type": "failed", "error": "CUDA out of memory"})
     sys.exit(1)
@@ -461,10 +470,19 @@ class TestRunDdp:
         monkeypatch.delenv("HF_TOKEN", raising=False)
         mode = {"value": "complete"}
 
-        def fake_command(job_id, request_path, events_path, *, nproc):
+        def fake_command(job_id, request_path, events_path, *, nproc, keep_stop_path=None):
             mode["nproc"] = nproc
             markers = ["-m", "trainer.ddp_entry", "--job-id", job_id]
-            return [sys.executable, "-c", _FAKE_RANK_ZERO, str(request_path), str(events_path), mode["value"], *markers]
+            return [
+                sys.executable,
+                "-c",
+                _FAKE_RANK_ZERO,
+                str(request_path),
+                str(events_path),
+                str(keep_stop_path or ""),
+                mode["value"],
+                *markers,
+            ]
 
         with (
             patch(f"{QUEUE}.ddp_entry.build_command", side_effect=fake_command),
@@ -597,6 +615,64 @@ class TestRunDdp:
 
         assert not (tmp_path / "ddp" / "job-1").exists()
         manager._runner.cleanup_uploaded_dataset.assert_called_once_with("job-1")
+
+    def test_request_stop_and_keep_touches_sentinel_and_completes_with_archive(
+        self, ddp, sample_request: SubmitJobRequest, tmp_path: Path
+    ) -> None:
+        manager, mode = ddp
+        mode["value"] = "wait-keep"
+        job_id = _add_job(manager, sample_request, device_type="cuda", all_devices=True)
+
+        async def run_and_keep() -> None:
+            task = asyncio.create_task(manager._run_job(job_id))
+            deadline = asyncio.get_running_loop().time() + 5
+            while (manager.store.get(job_id).progress or 0) < 10:
+                assert asyncio.get_running_loop().time() < deadline
+                await asyncio.sleep(0.02)
+            manager.request_stop_and_keep(job_id)
+            await task
+
+        asyncio.run(run_and_keep())
+
+        state = manager.store.get(job_id)
+        assert state.status == TrainerJobStatus.COMPLETED
+        assert manager.store.get_artifact(job_id) == "/tmp/kept-ddp.zip"
+        assert not (tmp_path / "ddp" / job_id).exists()
+
+    def test_request_stop_and_keep_before_start_touches_sentinel_before_launch(
+        self, ddp, sample_request: SubmitJobRequest
+    ) -> None:
+        manager, mode = ddp
+        mode["value"] = "wait-keep"
+        job_id = _add_job(manager, sample_request, device_type="cuda", all_devices=True)
+        manager.request_stop_and_keep(job_id)
+
+        asyncio.run(manager._run_job(job_id))
+
+        assert manager.store.get(job_id).status == TrainerJobStatus.COMPLETED
+        assert manager.store.get_artifact(job_id) == "/tmp/kept-ddp.zip"
+
+    def test_request_cancel_still_terminates_ddp_job_even_after_keep(
+        self, ddp, sample_request: SubmitJobRequest
+    ) -> None:
+        manager, mode = ddp
+        mode["value"] = "hang"
+        job_id = _add_job(manager, sample_request, device_type="cuda", all_devices=True)
+
+        async def run_and_cancel() -> None:
+            task = asyncio.create_task(manager._run_job(job_id))
+            deadline = asyncio.get_running_loop().time() + 5
+            while (manager.store.get(job_id).progress or 0) < 5:
+                assert asyncio.get_running_loop().time() < deadline
+                await asyncio.sleep(0.02)
+            manager.request_stop_and_keep(job_id)
+            manager.request_cancel(job_id)
+            await task
+
+        asyncio.run(run_and_cancel())
+
+        assert manager.store.get(job_id).status == TrainerJobStatus.CANCELED
+        assert manager.store.get_artifact(job_id) is None
 
 
 class TestReapOrphanedDdpJobs:

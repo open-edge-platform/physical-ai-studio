@@ -48,8 +48,9 @@ def runner():
 
 class TestRankZero:
     def test_progress_and_completion_are_written_as_events(self, tmp_path: Path, runner) -> None:
-        def fake_run(_job_id, _request, *, should_stop, report):
+        def fake_run(_job_id, _request, *, should_stop, should_keep_checkpoints, report):
             assert should_stop() is False
+            assert should_keep_checkpoints() is False
             report(0, "Dataset ready", None)
             report(50, None, {"train/loss_step": 1.5})
             return tmp_path / "archive.zip"
@@ -65,6 +66,24 @@ class TestRankZero:
             {"type": "completed", "archive": str(tmp_path / "archive.zip")},
         ]
         runner.train_worker_rank.assert_not_called()
+
+    def test_keep_stop_file_drives_should_keep_checkpoints_on_rank_zero(self, tmp_path: Path, runner) -> None:
+        keep_stop_file = tmp_path / "keep_stop"
+        seen: list[bool] = []
+
+        def fake_run(_job_id, _request, *, should_stop, should_keep_checkpoints, report):
+            seen.append(should_keep_checkpoints())
+            keep_stop_file.touch()
+            seen.append(should_keep_checkpoints())
+            return tmp_path / "archive.zip"
+
+        runner.run.side_effect = fake_run
+
+        ddp_entry.run(
+            _JOB_ID, _ddp_request(), EventLog(tmp_path / "events.jsonl"), rank=0, keep_stop_file=keep_stop_file
+        )
+
+        assert seen == [False, True]
 
     def test_a_failure_is_recorded_before_it_propagates(self, tmp_path: Path, runner) -> None:
         """torchrun only reports an exit code; the events file carries the reason."""
@@ -84,9 +103,28 @@ class TestOtherRanks:
 
         ddp_entry.run(_JOB_ID, request, EventLog(events_path), rank=1)
 
-        runner.train_worker_rank.assert_called_once_with(_JOB_ID, request)
+        runner.train_worker_rank.assert_called_once()
+        assert runner.train_worker_rank.call_args.args == (_JOB_ID, request)
+        assert runner.train_worker_rank.call_args.kwargs["should_keep_checkpoints"]() is False
         runner.run.assert_not_called()
         assert not events_path.exists()
+
+    def test_keep_stop_file_drives_should_keep_checkpoints_on_worker_rank(self, tmp_path: Path, runner) -> None:
+        keep_stop_file = tmp_path / "keep_stop"
+        seen: list[bool] = []
+
+        def fake_worker(_job_id, _request, *, should_keep_checkpoints):
+            seen.append(should_keep_checkpoints())
+            keep_stop_file.touch()
+            seen.append(should_keep_checkpoints())
+
+        runner.train_worker_rank.side_effect = fake_worker
+
+        ddp_entry.run(
+            _JOB_ID, _ddp_request(), EventLog(tmp_path / "events.jsonl"), rank=1, keep_stop_file=keep_stop_file
+        )
+
+        assert seen == [False, True]
 
     def test_a_failure_is_recorded_with_its_rank(self, tmp_path: Path, runner) -> None:
         """torchrun tears rank 0 down when another rank dies, so that rank's event may be the only reason."""
@@ -123,11 +161,24 @@ class TestLoadRequest:
 class TestMain:
     def test_the_rank_comes_from_torchrun(self, request_file: Path, tmp_path: Path, monkeypatch) -> None:
         monkeypatch.setenv("RANK", "1")
+        keep_stop = tmp_path / "keep_stop"
         with patch(f"{ENTRY}.run") as run, patch(f"{ENTRY}.setup_logging"):
-            ddp_entry.main(["--job-id", _JOB_ID, "--request", str(request_file), "--events", str(tmp_path / "e.jsonl")])
+            ddp_entry.main(
+                [
+                    "--job-id",
+                    _JOB_ID,
+                    "--request",
+                    str(request_file),
+                    "--events",
+                    str(tmp_path / "e.jsonl"),
+                    "--keep-stop-file",
+                    str(keep_stop),
+                ]
+            )
 
         assert run.call_args.args[0] == _JOB_ID
         assert run.call_args.kwargs["rank"] == 1
+        assert run.call_args.kwargs["keep_stop_file"] == keep_stop
 
     def test_a_failed_rank_exits_without_interpreter_shutdown(self, request_file: Path, tmp_path: Path) -> None:
         """Shutdown can hang on NCCL while the other ranks wait, and torchrun only stops them once this one exits."""
@@ -144,7 +195,13 @@ class TestMain:
 
 
 def test_build_command_launches_this_module_under_torchrun(tmp_path: Path) -> None:
-    command = build_command(_JOB_ID, tmp_path / "request.json", tmp_path / "events.jsonl", nproc=4)
+    command = build_command(
+        _JOB_ID,
+        tmp_path / "request.json",
+        tmp_path / "events.jsonl",
+        nproc=4,
+        keep_stop_path=tmp_path / "keep_stop",
+    )
 
     assert command == [
         sys.executable,
@@ -160,4 +217,6 @@ def test_build_command_launches_this_module_under_torchrun(tmp_path: Path) -> No
         str(tmp_path / "request.json"),
         "--events",
         str(tmp_path / "events.jsonl"),
+        "--keep-stop-file",
+        str(tmp_path / "keep_stop"),
     ]

@@ -270,7 +270,7 @@ class QueueManager:
                 return job_id in self._keep_requested
 
             if request.spec.all_devices:
-                archive_path = await self._run_ddp(job_id, request, _report, _should_stop)
+                archive_path = await self._run_ddp(job_id, request, _report, _should_stop, _should_keep_checkpoints)
             elif self._max_concurrent_jobs == 1:
                 archive_path = await asyncio.to_thread(
                     self._runner.run,
@@ -343,14 +343,45 @@ class QueueManager:
             updates.close()
             updates.join_thread()
 
-    async def _run_ddp(self, job_id: str, request: SubmitJobRequest, report: Any, should_stop: Any) -> Path:
+    @staticmethod
+    def _prepare_ddp_job_dir(
+        job_dir: Path, request: SubmitJobRequest, *, keep_requested: bool
+    ) -> tuple[Path, Path, Path, dict[str, str]]:
+        """Create a DDP job's control directory, serialized request, and child environment."""
+        job_dir.mkdir(parents=True, exist_ok=True)
+        request_path, events_path, keep_stop_path = (
+            job_dir / "request.json",
+            job_dir / "events.jsonl",
+            job_dir / "keep_stop",
+        )
+        request_path.write_text(
+            request.model_dump_json(exclude={"spec": {"run_options": {"hf_token"}}}), encoding="utf-8"
+        )
+        events_path.unlink(missing_ok=True)
+        keep_stop_path.unlink(missing_ok=True)
+        if keep_requested:
+            keep_stop_path.touch()
+        env = dict(os.environ)
+        if request.spec.run_options.hf_token is not None:
+            env["HF_TOKEN"] = request.spec.run_options.hf_token.get_secret_value()
+        return request_path, events_path, keep_stop_path, env
+
+    async def _run_ddp(
+        self,
+        job_id: str,
+        request: SubmitJobRequest,
+        report: Any,
+        should_stop: Any,
+        should_keep_checkpoints: Any = lambda: False,
+    ) -> Path:
         """Run a multi-device job as a ``torchrun`` process group and mirror its events.
 
         See :mod:`trainer.ddp_entry` for why DDP cannot run in this process or
         in an ``mp`` child. The request goes to the job's DDP directory without
         its HF token, which travels in the child's environment instead. Every
         rank may record a failure; the first one is the job's failure message.
-        Cancellation stops torchrun and every rank.
+        Discard cancellation stops torchrun and every rank; keeping checkpoints
+        signals a coordinated cooperative stop via a sentinel file.
 
         Raises:
             JobCanceledError: If cancellation was requested.
@@ -379,17 +410,13 @@ class QueueManager:
                 msg = "Multi-device training needs CUDA devices, but the trainer reports none"
                 raise RuntimeError(msg)
 
-            job_dir.mkdir(parents=True, exist_ok=True)
-            request_path, events_path = job_dir / "request.json", job_dir / "events.jsonl"
-            request_path.write_text(
-                request.model_dump_json(exclude={"spec": {"run_options": {"hf_token"}}}), encoding="utf-8"
+            keep_signaled = should_keep_checkpoints()
+            request_path, events_path, keep_stop_path, env = self._prepare_ddp_job_dir(
+                job_dir, request, keep_requested=keep_signaled
             )
-            events_path.unlink(missing_ok=True)
-            env = dict(os.environ)
-            if request.spec.run_options.hf_token is not None:
-                env["HF_TOKEN"] = request.spec.run_options.hf_token.get_secret_value()
-
-            command = ddp_entry.build_command(job_id, request_path, events_path, nproc=nproc)
+            command = ddp_entry.build_command(
+                job_id, request_path, events_path, nproc=nproc, keep_stop_path=keep_stop_path
+            )
             logger.info("Starting multi-device job on {} CUDA devices", nproc)
             process = await asyncio.create_subprocess_exec(*command, env=env, start_new_session=True)
             events = ddp_entry.EventReader(events_path)
@@ -398,6 +425,9 @@ class QueueManager:
                 if should_stop():
                     await _terminate_job(process, job_id, _DDP_TERMINATE_GRACE_S)
                     raise JobCanceledError("Training canceled")
+                if not keep_signaled and should_keep_checkpoints():
+                    keep_stop_path.touch()
+                    keep_signaled = True
                 with contextlib.suppress(TimeoutError):
                     await asyncio.wait_for(process.wait(), _DDP_POLL_S)
                 handle(events.read_new())
