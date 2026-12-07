@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import threading
 import time
 
@@ -336,6 +337,39 @@ async def test_a_simulation_the_environment_cannot_follow_fails_it_and_says_why(
     await session.stop()
 
 
+async def test_a_simulation_that_cannot_be_followed_refuses_episodes_over_the_socket(new_session, fake_cameras) -> None:
+    """The failure the UI shows is the one Start checks, so a socket client is refused too."""
+    from pathlib import Path
+    from unittest.mock import patch
+    from uuid import uuid4
+
+    from api.runtime_ws import _request
+    from schemas.dataset import Dataset
+    from tests.workers.fake_dataset import FakeDatasetWorker
+
+    simulations = Simulations()
+    session = await _session_on(new_session, simulations)
+    dataset = Dataset(id=uuid4(), name="Blocks", default_task="pick", project_id=uuid4(), environment_id=uuid4())
+    Path(dataset.path).mkdir(parents=True)
+    statuses = subscribe_statuses(session)
+    with patch("runtime_session.dataset.DatasetWorker", FakeDatasetWorker):
+        await session.load_dataset(dataset)
+        simulations.url = SIM_B
+        simulations.error = SimulationNotRunningError("Start the simulation", robot_name="Follower")
+        await session.follow_simulation(FOLLOWER_ID, SIM_B, run="2")
+        assert (await next_status(statuses, "environment")).state == "failed"
+
+        ack = await _request(
+            session.bus,
+            json.dumps({"command": "start_episode", "request_id": "1", "task": "pick"}),
+            session.check_command,
+        )
+        assert ack.error is not None and ack.error.error_code == "environment_failed"
+        assert "Start the simulation" in ack.error.message
+        assert not session.state().dataset.is_recording
+    await session.stop()
+
+
 async def test_a_new_run_on_an_address_a_failed_follow_tried_is_followed(new_session, fake_cameras) -> None:
     simulations = Simulations()
     session = await _session_on(new_session, simulations)
@@ -395,10 +429,14 @@ async def test_a_failed_follow_says_so_before_a_reload_that_recovers(new_session
     await asyncio.wait_for(following, 10)
     await asyncio.wait_for(reloading, 10)
 
-    environment_states = []
-    while (status := statuses.poll()) is not None:
-        if status.component == "environment":
-            environment_states.append(status.state)
+    environment_states: list[str] = []
+    # The command reply and statuses arrive on separate subscriptions. The reply
+    # does not guarantee that the final status has reached this subscriber yet.
+    async with asyncio.timeout(10):
+        while not environment_states or environment_states[-1] != "running":
+            status = await statuses.next()
+            if status.component == "environment":
+                environment_states.append(status.state)
     assert environment_states[-1] == "running"
     assert environment_states.index("failed") < environment_states.index("running")
     assert _streamed_from(fake_cameras) == f"{SIM_B}/cameras/cam0/mjpeg"
@@ -557,8 +595,8 @@ async def test_a_failing_control_reports_and_falls_back_to_hold(new_session) -> 
         def unplugged():
             raise ConnectionError("leader unplugged")
 
-        session.leader.get_observation = unplugged
         await session.set_control(TeleopControlConfig())
+        session.leader.get_observation = unplugged  # while it runs
         status = await next_status(statuses, "control", within=5)
         assert status.state == "failed" and "leader unplugged" in status.error
         await _until(lambda: session.state().control is None)
@@ -573,3 +611,30 @@ async def test_a_stopped_session_loads_nothing(new_session, registry) -> None:
     assert registry.get(session.id) is None
     with pytest.raises(RuntimeSessionCommandError, match="closed"):
         await session.load_environment(make_environment(cameras=0))
+
+
+SIMULATION = "http://127.0.0.1:50488"
+
+
+async def test_teleop_is_refused_where_the_autopilot_leads(new_session) -> None:
+    from schemas.runtime_session import TeleopControlConfig
+
+    session = await new_session()
+    await session.load_environment(make_environment(cameras=0, autopilot_url=SIMULATION))
+    assert session.state().environment.autopilot
+    assert session.leader is None  # autopilot recording builds the leader it follows
+
+    with pytest.raises(ValueError, match="only while it records automatically"):
+        await session.set_control(TeleopControlConfig())
+    assert session.state().control is None
+    await session.stop()
+
+
+async def test_set_control_refuses_the_autopilot_recording_control(new_session) -> None:
+    from schemas.runtime_session import AutopilotControlConfig
+
+    session = await new_session()
+    await session.load_environment(make_environment(cameras=0))
+    with pytest.raises(RuntimeSessionCommandError, match="start_autopilot_recording"):
+        await session.set_control(AutopilotControlConfig())
+    await session.stop()

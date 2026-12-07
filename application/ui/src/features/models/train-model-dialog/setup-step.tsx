@@ -1,11 +1,45 @@
 import { Flex, Item, Key, Picker, StatusLight, Text } from '@geti-ui/ui';
 
+import { $api } from '../../../api/client';
 import { SchemaAvailablePolicy, SchemaDeviceInfo, SchemaProjectInput } from '../../../api/openapi-spec';
 import { InlineAlert } from '../../robots/setup-wizard/shared/inline-alert';
 import { formatBytes } from './policies';
-import { PolicyAccessAlert } from './policy-access-alert';
+import { PolicyAccessAlert, PolicyAccessBackend } from './policy-access-alert';
 import { PolicySelection } from './policy-selection';
 import { TrainingTargetOption } from './train-model-dialog';
+
+export const DEFAULT_MODAL_GPU = 'deployment-default';
+
+const ModalGpuPicker = ({
+    selectedKey,
+    onSelectionChange,
+}: {
+    selectedKey?: Key | null;
+    onSelectionChange?: (key: Key | null) => void;
+}) => {
+    const { data, isLoading, isError } = $api.useQuery('get', '/api/remote-trainers/providers/modal/schema');
+    const choices = [{ value: DEFAULT_MODAL_GPU, label: 'Deployment default' }, ...(data?.gpu_choices ?? [])];
+
+    return (
+        <>
+            <Picker
+                label='GPU'
+                selectedKey={selectedKey}
+                onSelectionChange={onSelectionChange}
+                width='100%'
+                items={choices}
+                isDisabled={isLoading}
+            >
+                {(choice) => <Item key={choice.value}>{choice.label}</Item>}
+            </Picker>
+            {isError && !data && (
+                <InlineAlert variant='warning'>
+                    Could not load Modal GPU overrides. You can still train with the deployment default.
+                </InlineAlert>
+            )}
+        </>
+    );
+};
 
 interface SetupStepProps {
     datasets: SchemaProjectInput['datasets'];
@@ -14,8 +48,8 @@ interface SetupStepProps {
     trainingTargetOptions: TrainingTargetOption[];
     targetId: Key | null;
     onTargetIdChange: (value: Key | null) => void;
-    remoteDevices: SchemaDeviceInfo[];
-    busyGpuKeys: Set<string>;
+    trainingDevices: SchemaDeviceInfo[];
+    busyGpuKeys?: Set<string>;
     selectedGpuKey: Key | null;
     onSelectedGpuKeyChange: (value: Key | null) => void;
     selectedGpuUnavailable: boolean;
@@ -26,6 +60,10 @@ interface SetupStepProps {
     policiesUnavailable?: boolean;
     onSelectedPolicyChange: (policy: string) => void;
     isPolicyDisabled: boolean;
+    isModalTarget?: boolean;
+    policyAccessBackend: PolicyAccessBackend;
+    modalGpu?: Key | null;
+    onModalGpuChange?: (value: Key | null) => void;
     activeDevice: SchemaDeviceInfo | null;
 }
 
@@ -36,7 +74,7 @@ export const SetupStep = ({
     trainingTargetOptions,
     targetId,
     onTargetIdChange,
-    remoteDevices,
+    trainingDevices,
     busyGpuKeys,
     selectedGpuKey,
     onSelectedGpuKeyChange,
@@ -48,6 +86,10 @@ export const SetupStep = ({
     policiesUnavailable,
     onSelectedPolicyChange,
     isPolicyDisabled,
+    isModalTarget = false,
+    policyAccessBackend,
+    modalGpu,
+    onModalGpuChange,
     activeDevice,
 }: SetupStepProps) => (
     <Flex direction='column' gap='size-200' width='100%'>
@@ -86,31 +128,35 @@ export const SetupStep = ({
             )}
         </Picker>
 
-        {(remoteDevices.length > 1 || selectedGpuKey !== null) && (
+        {isModalTarget && <ModalGpuPicker selectedKey={modalGpu} onSelectionChange={onModalGpuChange} />}
+
+        {(trainingDevices.length > 1 || selectedGpuKey !== null) && (
             <Picker
                 label='GPU'
                 selectedKey={selectedGpuKey ?? (activeDevice ? `${activeDevice.type}:${activeDevice.index}` : null)}
                 onSelectionChange={onSelectedGpuKeyChange}
                 width='100%'
-                items={remoteDevices.map((device) => ({
+                items={trainingDevices.map((device) => ({
                     key: `${device.type}:${device.index}`,
                     label: `${device.type.toUpperCase()} ${device.index} — ${device.name}${
                         device.memory ? ` (${formatBytes(device.memory)})` : ''
                     }`,
-                    busy: busyGpuKeys.has(`${device.type}:${device.index}`),
+                    busy: busyGpuKeys?.has(`${device.type}:${device.index}`),
                 }))}
             >
                 {(device) => (
                     <Item key={device.key} textValue={device.label}>
                         <Text>{device.label}</Text>
-                        <Text slot='icon'>
-                            <StatusLight
-                                variant={device.busy ? 'yellow' : 'positive'}
-                                role='status'
-                                aria-label={device.busy ? 'GPU busy; new jobs will wait' : 'GPU free'}
-                                marginBottom={0}
-                            />
-                        </Text>
+                        {device.busy !== undefined && (
+                            <Text slot='icon'>
+                                <StatusLight
+                                    variant={device.busy ? 'yellow' : 'positive'}
+                                    role='status'
+                                    aria-label={device.busy ? 'GPU busy; new jobs will wait' : 'GPU free'}
+                                    marginBottom={0}
+                                />
+                            </Text>
+                        )}
                     </Item>
                 )}
             </Picker>
@@ -128,6 +174,6 @@ export const SetupStep = ({
             isDisabled={isPolicyDisabled}
             trainingDevice={activeDevice}
         />
-        <PolicyAccessAlert policy={selectedPolicy} />
+        <PolicyAccessAlert policy={selectedPolicy} backend={policyAccessBackend} />
     </Flex>
 );

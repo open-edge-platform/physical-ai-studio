@@ -21,11 +21,11 @@ action = model.select_action(observation)
 
 ## Backends
 
-| Backend             | Best For                     | Install                |
-| ------------------- | ---------------------------- | ---------------------- |
-| **OpenVINO**        | Intel hardware (CPU/GPU/NPU) | `pip install openvino` |
-| **ONNX**            | Cross-platform               | `pip install onnx`     |
-| **Torch Export IR** | Edge/mobile devices          | Built-in               |
+| Backend        | Best For                     | Install                                      |
+| -------------- | ---------------------------- | -------------------------------------------- |
+| **OpenVINO**   | Intel hardware (CPU/GPU/NPU) | `pip install openvino`                       |
+| **ONNX**       | Cross-platform               | `pip install onnx`                           |
+| **ExecuTorch** | Edge/mobile devices          | `pip install "physicalai-train[executorch]"` |
 
 ## Export
 
@@ -72,6 +72,21 @@ parameters = OpenVINOExportParameters(
 
 Return these parameters under `"openvino"` in `extra_export_args`; export writes root-level `observation_history` and the explicitly declared preprocessors.
 Pass `observation_history=model.manifest.observation_history` to `PolicySource`; direct inference requires complete windows.
+
+### ExecuTorch
+
+Install the optional ExecuTorch dependencies to export a policy as a `.pte` model.
+
+```python test="skip" reason="requires an exported ACT program and executorch"
+from physicalai.policies import ACT
+
+policy = ACT.load_from_checkpoint("checkpoints/best.ckpt")
+policy.export("./exports", backend="executorch")
+```
+
+ExecuTorch 1.6 or newer is required. Load the exported policy with
+`InferenceModel("./exports")`; see [Inference](#inference) for the common
+inference interface.
 
 ## Post-Export Hooks
 

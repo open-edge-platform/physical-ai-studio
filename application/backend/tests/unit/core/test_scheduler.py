@@ -10,7 +10,16 @@ import pytest
 from core.scheduler import Scheduler, _run_job
 from schemas.base_job import JobStatus, JobType
 from schemas.dataset_import_job import DatasetImportJobPayload, ImportStep
-from schemas.job import DatasetImportJob, LocalTrainJobPayload, RemoteTrainJobPayload, TrainingDevice, TrainJob
+from schemas.job import (
+    DatasetImportJob,
+    HttpJobReference,
+    LocalTrainJobPayload,
+    ModelExportJob,
+    ModelExportJobPayload,
+    RemoteTrainJobPayload,
+    TrainingDevice,
+    TrainJob,
+)
 from services.event_processor import EventType
 from services.job_handlers import get_job_handler
 from services.training_service import TrainingService
@@ -36,6 +45,20 @@ def _import_job():
         status=JobStatus.RUNNING,
         payload=DatasetImportJobPayload(archive_staging_id=str(uuid4()), step=ImportStep.QUEUED_FOR_DETECTION),
     )
+
+
+@pytest.mark.anyio
+async def test_missing_local_policy_does_not_block_other_jobs_or_remote_reattachment(scheduler, services):
+    missing = _training_job()
+    missing.payload.policy = "removed_plugin_policy"
+    available = _training_job()
+    remote = _training_job(trainer_id=uuid4())
+    remote.payload.policy = "remote_only_policy"
+    remote.payload.remote_job_id = HttpJobReference(id=uuid4())
+    services[0].get_pending_jobs.return_value = [missing, available, remote]
+    with patch.object(scheduler, "_start_job") as start:
+        await scheduler._schedule_jobs()
+    assert [call.args[1].id for call in start.call_args_list] == [available.id, remote.id]
 
 
 @pytest.fixture
@@ -197,7 +220,7 @@ async def test_reap_releases_target_clears_interrupt_and_starts_next_job(schedul
     assert not scheduler.processes
     assert not scheduler._cancel_events
     recover.assert_not_awaited()
-    jobs.get_job_list.assert_awaited_once()
+    assert jobs.get_job_list.await_count == 2
     with patch(f"{MODULE}.mp.Process"):
         await scheduler._schedule_jobs()
         assert scheduler.processes["local"][1].id == second.id
@@ -357,6 +380,64 @@ def test_training_target_keys_still_use_shared_registry(job):
     assert target_key(job.payload) == expected
 
 
+def _optimization_job():
+    return ModelExportJob(project_id=uuid4(), payload=ModelExportJobPayload(model_id=uuid4(), backend="torch"))
+
+
+@pytest.mark.anyio
+async def test_optimization_shares_local_slot_and_gets_its_own_cancellation_event(scheduler, services):
+    jobs, _, _ = services
+    optimization = _optimization_job()
+    jobs.get_pending_jobs.return_value = [optimization, _optimization_job()]
+    with patch(f"{MODULE}.mp.Process") as process:
+        await scheduler._schedule_jobs()
+        await scheduler._schedule_jobs()
+        process.assert_called_once()
+        args = process.call_args.kwargs["args"]
+        assert args[:2] == (JobType.MODEL_EXPORT, optimization.id)
+        assert args[3] is scheduler._cancel_events[optimization.id]
+        scheduler.cancel_job(optimization.id)
+        assert args[3].is_set()
+        jobs.get_pending_jobs.return_value = [_training_job()]
+        await scheduler._schedule_jobs()
+        process.assert_called_once()
+        scheduler._shutdown_processes()
+
+
+@pytest.mark.anyio
+async def test_local_training_blocks_optimization_but_remote_training_does_not(scheduler, services):
+    jobs, _, _ = services
+    optimization = _optimization_job()
+    jobs.get_pending_jobs.return_value = [_training_job(), optimization]
+    with patch(f"{MODULE}.mp.Process") as process:
+        await scheduler._schedule_jobs()
+        process.assert_called_once()
+        assert scheduler.processes["local"][1].type == JobType.TRAINING
+        scheduler._shutdown_processes()
+        jobs.get_pending_jobs.return_value = [_training_job(trainer_id=uuid4()), optimization]
+        await scheduler._schedule_jobs()
+        assert process.call_count == 3
+        assert scheduler.processes["local"][1].id == optimization.id
+        scheduler._shutdown_processes()
+
+
+@pytest.mark.anyio
+async def test_recovery_cleans_only_abandoned_optimization_output_and_notifies(scheduler, services):
+    jobs, _, _ = services
+    active, orphan = _optimization_job(), _optimization_job()
+    active.status = orphan.status = JobStatus.RUNNING
+    scheduler.processes["local"] = (MagicMock(), active)
+    jobs.get_job_list.return_value = [active, orphan]
+    with patch("services.model_export_service.ModelExportService.cleanup") as cleanup:
+        await scheduler._recover_jobs()
+    cleanup.assert_awaited_once_with(orphan)
+    jobs.update_job_status.assert_awaited_once_with(
+        orphan.id, JobStatus.FAILED, message="Model export worker stopped before completing the job"
+    )
+    scheduler.event_queue.put.assert_called_once()
+    scheduler._shutdown_processes()
+
+
 @pytest.mark.parametrize("job_type", list(JobType))
 def test_worker_registry_imports_only_the_assigned_job_type(job_type):
     handler = get_job_handler(job_type)
@@ -366,3 +447,76 @@ def test_worker_registry_imports_only_the_assigned_job_type(job_type):
         _run_job(job_type, job_id, stop, cancel, queue)
     create_worker.assert_called_once_with(job_id, stop, cancel, queue)
     create_worker.return_value.run.assert_called_once()
+
+
+@pytest.mark.anyio
+async def test_reap_notifies_clients_if_optimization_exits_after_publication(scheduler, services):
+    job = _optimization_job()
+    job.status = JobStatus.COMPLETED
+    services[0].get_jobs_by_ids.return_value = [job]
+    process = MagicMock()
+    process.is_alive.return_value = False
+    scheduler.processes["local"] = (process, job)
+    with patch("services.model_export_service.ModelExportService.cleanup") as cleanup:
+        await scheduler._reap_processes()
+        cleanup.assert_not_called()
+    scheduler.event_queue.put.assert_called_once_with((EventType.JOB_UPDATE, job))
+    services[0].update_job_status.assert_not_awaited()
+
+
+@pytest.mark.anyio
+async def test_recovery_failure_does_not_block_other_recovery_or_scheduling(scheduler, services):
+    broken, healthy = _optimization_job(), _import_job()
+    broken.status = JobStatus.COMPLETED
+    services[0].get_job_list.side_effect = [[healthy], [broken]]
+    services[0].get_pending_jobs.return_value = [_training_job()]
+    handler = get_job_handler(broken.type)
+    with (
+        patch.object(handler, "needs_exit_recovery", return_value=True),
+        patch.object(handler, "recover", AsyncMock(side_effect=ValueError("unsafe package"))),
+        patch.object(scheduler, "_start_job") as start,
+    ):
+        await scheduler._recover_jobs()
+        await scheduler._schedule_jobs()
+    services[0].update_job_status.assert_awaited_once_with(
+        healthy.id, JobStatus.FAILED, message="Dataset import worker stopped before completing the job"
+    )
+    start.assert_called_once()
+
+
+@pytest.mark.anyio
+async def test_reap_failure_does_not_block_other_processes_or_scheduling(scheduler, services):
+    broken, healthy = _optimization_job(), _training_job(trainer_id=uuid4())
+    broken.status = healthy.status = JobStatus.COMPLETED
+    first, second = MagicMock(), MagicMock()
+    first.is_alive.return_value = second.is_alive.return_value = False
+    scheduler.processes = {"local": (first, broken), "remote:test": (second, healthy)}
+    services[0].get_jobs_by_ids.side_effect = [[broken], [healthy]]
+    services[0].get_pending_jobs.return_value = [_import_job()]
+    services[0].get_pending_jobs.return_value[0].status = JobStatus.PENDING
+    handler = get_job_handler(broken.type)
+    with (
+        patch.object(handler, "needs_exit_recovery", return_value=True),
+        patch.object(handler, "recover", AsyncMock(side_effect=ValueError("unsafe package"))),
+        patch.object(scheduler, "_start_job") as start,
+    ):
+        await scheduler._reap_processes()
+        await scheduler._schedule_jobs()
+    assert set(scheduler.processes) == {"local"}
+    second.close.assert_called_once()
+    start.assert_called_once()
+
+
+@pytest.mark.anyio
+async def test_startup_recovers_committed_optimization_publications(scheduler, services):
+    job = _optimization_job()
+    job.status = JobStatus.COMPLETED
+    services[0].get_job_list.side_effect = [[], [job]]
+    handler = get_job_handler(job.type)
+    with (
+        patch.object(handler, "needs_exit_recovery", return_value=True),
+        patch.object(handler, "recover", AsyncMock(return_value=job)) as recover,
+    ):
+        await scheduler._recover_jobs()
+    recover.assert_awaited_once_with(job, services[0])
+    scheduler.event_queue.put.assert_called_once_with((EventType.JOB_UPDATE, job))

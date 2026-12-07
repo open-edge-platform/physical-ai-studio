@@ -255,7 +255,9 @@ def test_training_validates_deployment_export_epochs_and_loss(tmp_path, monkeypa
     if exported:
         export = tmp_path / "exports/openvino"
         export.mkdir(parents=True)
-        (export / "manifest.json").write_text("{}")
+        (export / "manifest.json").write_text('{"model":{"artifacts":{"openvino":"model.xml"}}}')
+        (export / "model.xml").write_text("graph")
+        (export / "model.bin").write_bytes(b"weights")
     model = Model.model_construct(
         id=uuid4(), name="ACT", policy="act", project_id=uuid4(), path=str(tmp_path), properties={}
     ).model_dump(mode="json")
@@ -673,7 +675,7 @@ def test_cleanup_never_shuts_down_an_unowned_simulator(tmp_path, borrowed_pid):
     assert not (tmp_path / "unexpected-shutdown").exists()
 
 
-def test_lockfiles_resolve_the_configured_runtime_and_plugin_pin():
+def test_lockfiles_resolve_the_configured_runtime_and_plugin_requirements():
     for project in (ROOT / "library", BACKEND):
         config = tomllib.loads((project / "pyproject.toml").read_text())
         lock = tomllib.loads((project / "uv.lock").read_text())
@@ -690,7 +692,11 @@ def test_lockfiles_resolve_the_configured_runtime_and_plugin_pin():
         if project == BACKEND:
             plugin = next(package for package in lock["package"] if package["name"] == "physicalai-mujoco-plugin")
             sim_dependencies = config["project"]["optional-dependencies"]["sim-e2e"]
-            assert f"physicalai-mujoco-plugin=={plugin['version']}" in sim_dependencies
+            sim_requirements = [Requirement(dependency) for dependency in sim_dependencies]
+            plugin_requirement = next(
+                requirement for requirement in sim_requirements if requirement.name == "physicalai-mujoco-plugin"
+            )
+            assert plugin["version"] in plugin_requirement.specifier
             assert plugin["source"] == {"registry": "https://pypi.org/simple"}
 
 

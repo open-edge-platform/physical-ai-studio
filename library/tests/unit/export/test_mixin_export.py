@@ -692,6 +692,34 @@ class TestToExecutorch:
 
             assert result == tmp_path / "model.pte"
 
+            assert mocks["mock_to_edge"].call_args.kwargs["constant_methods"] == {
+                "input_names": ["input_tensor"],
+                "output_names": ["action"],
+            }
+
+    def test_to_executorch_without_optional_transformers(self, tmp_path):
+        """ExecuTorch export remains available without the optional Transformers dependency."""
+        model = ModelWithSampleInput(input_dim=10, output_dim=5)
+        wrapper = ExportWrapper(model)
+        mocks = self._mock_executorch_modules()
+
+        with (
+            patch.dict(
+                "sys.modules",
+                {
+                    **mocks["modules"],
+                    "transformers": None,
+                    "transformers.exporters": None,
+                    "transformers.exporters.utils": None,
+                },
+            ),
+            patch("torch.export.export", return_value=MagicMock()),
+        ):
+            result = wrapper.to_executorch(tmp_path / "model.pte")
+
+        assert result == tmp_path / "model.pte"
+        mocks["mock_exec_program"].write_to_file.assert_called_once()
+
     @pytest.mark.parametrize("history", [None, ObservationHistorySpec(n_obs_steps=3, stride=2)])
     def test_to_executorch_manifest_records_processors_and_input_names(
         self, tmp_path: Path, history: ObservationHistorySpec | None

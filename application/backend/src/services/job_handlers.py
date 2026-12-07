@@ -6,17 +6,20 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypeGuard
 
+from loguru import logger
 from sqlalchemy import func, or_
 
 from core.security import require_aws_feature_active
 from db.schema import JobDB
-from exceptions import InvalidJobStateError
+from exceptions import InvalidJobStateError, ResourceNotFoundError
 from schemas.base_job import JobStatus, JobType
 from schemas.dataset_import_job import ImportStep
-from schemas.job import DatasetImportJob, RemoteTrainJobPayload, TrainingTarget, TrainJobPayloadAdapter
+from schemas.job import DatasetImportJob, ModelExportJob, RemoteTrainJobPayload, TrainingTarget, TrainJobPayloadAdapter
+from services.modal.training import require_modal_loopback
 from services.training_targets import target_key
+from training.policy_catalog import is_local_policy_available
 
 if TYPE_CHECKING:
     import multiprocessing as mp
@@ -115,6 +118,13 @@ class TrainingJobHandler(JobHandler):
     label = "Training"
     supports_running_cancel = True
 
+    def is_runnable(self, job: Job) -> bool:
+        """Keep missing local policies queued without blocking other jobs or remote reattachment."""
+        if not super().is_runnable(job):
+            return False
+        payload = TrainJobPayloadAdapter.validate_python(job.payload)
+        return isinstance(payload, RemoteTrainJobPayload) or is_local_policy_available(payload.policy)
+
     def resource_key(self, job: Job) -> str:
         return target_key(TrainJobPayloadAdapter.validate_python(job.payload))
 
@@ -143,14 +153,10 @@ class TrainingJobHandler(JobHandler):
         ]
 
     async def interrupt(self, job: Job, service: JobService, signal_cancel: Callable[[UUID], None]) -> Job | None:
-        if (
-            isinstance(job.payload, RemoteTrainJobPayload)
-            and job.payload.remote_trainer_url
-            and job.payload.remote_trainer_url.startswith("aws-batch://")
-        ):
-            require_aws_feature_active()
+        payload = job.payload
+        if check_cloud_stop_policy(payload):
             await service.update_remote_job_state(job.id, cancel_requested=True)
-            if job.payload.remote_job_id is not None or job.status == JobStatus.RUNNING:
+            if payload.remote_job_id is not None or job.status == JobStatus.RUNNING:
                 signal_cancel(job.id)
                 return None
         return await super().interrupt(job, service, signal_cancel)
@@ -159,6 +165,18 @@ class TrainingJobHandler(JobHandler):
         from services.training_service import TrainingService
 
         return await TrainingService.recover_orphan_job(job, service)
+
+
+def check_cloud_stop_policy(payload: object) -> TypeGuard[RemoteTrainJobPayload]:
+    """Check access restrictions and identify cloud jobs that need a persisted stop request."""
+    if isinstance(payload, RemoteTrainJobPayload) and (url := payload.remote_trainer_url):
+        if url.startswith("aws-batch://"):
+            require_aws_feature_active()
+            return True
+        if url.startswith("modal://"):
+            require_modal_loopback()
+            return True
+    return False
 
 
 _IMPORT_RUNNABLE_STEPS = (ImportStep.QUEUED_FOR_DETECTION, ImportStep.QUEUED_FOR_IMPORT)
@@ -204,8 +222,83 @@ class DatasetImportJobHandler(JobHandler):
         return DatasetImportWorker(job_id, stop_event, queue)
 
 
+class ModelExportJobHandler(JobHandler):
+    job_type = JobType.MODEL_EXPORT
+    label = "Model export"
+    supports_running_cancel = True
+
+    def resource_key(self, job: Job) -> str:  # noqa: ARG002
+        return "local"
+
+    def create_worker(
+        self, job_id: UUID, stop_event: EventClass, cancel_event: EventClass | None, queue: mp.Queue
+    ) -> ProcessWorker:
+        if cancel_event is None:
+            raise ValueError("Model export jobs require a cancellation event")
+        from workers.model_export_worker import ModelExportWorker
+
+        return ModelExportWorker(job_id, stop_event, cancel_event, queue)
+
+    async def interrupt(self, job: Job, service: JobService, signal_cancel: Callable[[UUID], None]) -> Job | None:
+        canceled = await service.cancel_pending_job(job.id, self.job_type)
+        if canceled is not None:
+            from services.model_export_service import ModelExportService
+
+            await ModelExportService(service.session).cleanup(canceled)
+            return canceled
+        requested = await service.repo.update_job_if_status(
+            job.id,
+            self.job_type,
+            JobStatus.RUNNING,
+            {
+                "payload": func.json_set(JobDB.payload, "$.cancellation_requested", func.json("true")),
+                "message": "Canceling model export",
+            },
+        )
+        if requested is None:
+            current = await service.get_job_by_id(job.id)
+            if current.status == JobStatus.CANCELED:
+                return current
+            raise InvalidJobStateError("Cannot stop a finished job")
+        signal_cancel(job.id)
+        # The worker owns terminal updates; an API RUNNING snapshot could arrive after them.
+        return None
+
+    async def recover(self, job: Job, service: JobService) -> Job:
+        from services.model_export_service import ModelExportService
+
+        if not isinstance(job, ModelExportJob):
+            raise TypeError("Model export recovery requires a model export job")
+        if job.status == JobStatus.COMPLETED:
+            from services.model_service import ModelService
+
+            try:
+                model = await ModelService(service.session).get_model_by_id(job.payload.model_id)
+            except ResourceNotFoundError:
+                await ModelExportService(service.session).cleanup(job)
+            else:
+                try:
+                    ModelExportService.publish(model, job.id, job.payload.backend, job.payload.target_variant)
+                except (OSError, ValueError, KeyError, TypeError) as exc:
+                    logger.exception("Publication failed for export job {}", job.id)
+                    await ModelExportService(service.session).cleanup(job)
+                    return await service.update_job_status(
+                        job.id, JobStatus.FAILED, message=f"Model export publication failed: {exc}"
+                    )
+            return job
+        await ModelExportService(service.session).cleanup(job)
+        return await super().recover(job, service)
+
+    def needs_exit_recovery(self, assigned: Job, current: Job) -> bool:
+        from services.model_export_service import ModelExportService
+
+        return super().needs_exit_recovery(assigned, current) or (
+            current.status == JobStatus.COMPLETED and ModelExportService.staging(current.id).exists()
+        )
+
+
 _HANDLERS: dict[JobType, JobHandler] = {
-    handler.job_type: handler for handler in (TrainingJobHandler(), DatasetImportJobHandler())
+    handler.job_type: handler for handler in (TrainingJobHandler(), DatasetImportJobHandler(), ModelExportJobHandler())
 }
 
 

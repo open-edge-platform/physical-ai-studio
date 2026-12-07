@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from trainer.batch.storage import STOP_AND_KEEP_KEY
 from training import TrainingJobSpec
 
 if TYPE_CHECKING:
@@ -33,6 +34,12 @@ class S3JobStorage:
 
     def _key(self, name: str) -> str:
         return f"{self._prefix}/{name}"
+
+    def keep_checkpoints_requested(self) -> bool:
+        # The task role can only list S3 keys with a jobs/ prefix.
+        key = self._key(STOP_AND_KEEP_KEY)
+        result = self._client.list_objects_v2(Bucket=self._bucket, Prefix=key, MaxKeys=1)
+        return any(item["Key"] == key for item in result.get("Contents", []))
 
     def fetch_spec(self) -> TrainingJobSpec:
         body = self._client.get_object(Bucket=self._bucket, Key=self._key(self._settings.spec_key))["Body"].read()

@@ -26,8 +26,13 @@ import {
     getSupportedInferenceDevices,
     InferenceDevice,
 } from '../../models/backend-selection/backend-selection';
+import {
+    ModelFormatId,
+    ModelFormatSelection,
+    useModelFormatSelection,
+} from '../../models/model-formats/model-format-selection';
 import { useProject, useProjectId } from '../../projects/use-project';
-import { SessionPartName, useRuntimeSession } from '../runtime-session-provider';
+import { savedEnvironmentDraft, SessionPartName, useRuntimeSession } from '../runtime-session-provider';
 import { PendingConfirmation, SessionCommand, usePartCommand } from './use-part-command';
 
 export type PartAction = 'reload' | 'swap' | 'unload';
@@ -102,8 +107,8 @@ const LoadModelDialog = ({
 }: {
     models: SchemaModel[];
     datasetNames: Map<string, string>;
-    current: { model_id: string; backend: string; device: string } | null | undefined;
-    onPick: (model_id: string, backend: string, device: string) => void;
+    current: { model_id: string; backend: string; device: string; variant?: ModelFormatId } | null | undefined;
+    onPick: (model_id: string, backend: string, device: string, variant: ModelFormatId) => void;
     close: () => void;
 }) => {
     const [selected, setSelected] = useState<string | null>(current?.model_id ?? null);
@@ -125,6 +130,11 @@ const LoadModelDialog = ({
         getSupportedInferenceDevices(inferenceDevices, backend).find(
             (candidate) => candidate.device === inferenceDevice?.device
         ) ?? getDefaultInferenceDevice(inferenceDevices, backend);
+    const selection = useModelFormatSelection(
+        picked?.id,
+        backend,
+        current?.model_id === picked?.id ? current?.variant : undefined
+    );
 
     return (
         <Dialog>
@@ -165,6 +175,13 @@ const LoadModelDialog = ({
                                 inferenceDevices={inferenceDevices}
                                 setInferenceDevice={setInferenceDevice}
                             />
+                            {selection.formats.length > 1 && (
+                                <ModelFormatSelection
+                                    formats={selection.formats}
+                                    formatId={selection.formatId}
+                                    onChange={selection.setFormatId}
+                                />
+                            )}
                         </Suspense>
                     )}
                 </Flex>
@@ -175,11 +192,17 @@ const LoadModelDialog = ({
                 </Button>
                 <Button
                     variant='accent'
-                    isDisabled={picked?.id === undefined || device === undefined || isLoading}
+                    isDisabled={
+                        picked?.id === undefined ||
+                        device === undefined ||
+                        isLoading ||
+                        selection.isPending ||
+                        selection.isError
+                    }
                     onPress={() => {
                         close();
                         if (picked?.id !== undefined && device !== undefined) {
-                            onPick(picked.id, backend, device.device);
+                            onPick(picked.id, backend, device.device, selection.formatId);
                         }
                     }}
                 >
@@ -221,6 +244,8 @@ interface PartControlsValue {
     /** The part a command or the page's own load is busy with. */
     pendingPart: SessionPartName | null;
     act: (part: SessionPartName, action: PartAction) => void;
+    /** Load an environment as a swap does: a refusal is shown, and unloading parts that do not fit is asked first. */
+    loadEnvironmentDraft: (draft: SchemaEnvironmentDraft) => void;
 }
 
 const PartControlsContext = createContext<PartControlsValue | null>(null);
@@ -259,16 +284,14 @@ export const PartControlsProvider = ({ children }: { children: ReactNode }) => {
         }
     };
 
+    const loadEnvironmentDraft = (draft: SchemaEnvironmentDraft) => {
+        void runFor('environment', { command: 'load_environment', environment: draft, unload_incompatible: false });
+    };
+
     const loadEnvironment = (environment_id: string) => {
         const saved = environments.find((candidate) => candidate.id === environment_id);
         if (saved !== undefined) {
-            const draft: SchemaEnvironmentDraft = {
-                id: saved.id,
-                name: saved.name,
-                robots: saved.robots ?? [],
-                cameras: saved.cameras ?? [],
-            };
-            void runFor('environment', { command: 'load_environment', environment: draft, unload_incompatible: false });
+            loadEnvironmentDraft(savedEnvironmentDraft(saved));
         }
     };
 
@@ -286,6 +309,7 @@ export const PartControlsProvider = ({ children }: { children: ReactNode }) => {
                 model_id: model.model_id,
                 backend: model.backend,
                 device: model.device,
+                variant: model.variant,
             });
         }
     };
@@ -308,7 +332,7 @@ export const PartControlsProvider = ({ children }: { children: ReactNode }) => {
     const close = () => setSwapping(null);
 
     return (
-        <PartControlsContext.Provider value={{ pendingPart: commandPart ?? loading, act }}>
+        <PartControlsContext.Provider value={{ pendingPart: commandPart ?? loading, act, loadEnvironmentDraft }}>
             {children}
             <DialogContainer onDismiss={close}>
                 {swapping === 'environment' && (
@@ -340,8 +364,8 @@ export const PartControlsProvider = ({ children }: { children: ReactNode }) => {
                             new Map(datasets.flatMap((choice) => (choice.id ? [[choice.id, choice.name]] : [])))
                         }
                         current={model}
-                        onPick={(model_id, backend, device) =>
-                            void runFor('model', { command: 'load_model', model_id, backend, device })
+                        onPick={(model_id, backend, device, variant) =>
+                            void runFor('model', { command: 'load_model', model_id, backend, device, variant })
                         }
                         close={close}
                     />

@@ -20,7 +20,9 @@ from settings import Settings
 
 
 @pytest.fixture(autouse=True)
-def _clear_gates():
+def _clear_gates(monkeypatch: pytest.MonkeyPatch):
+    # These tests mock AsyncSSH, not a real HTTP CONNECT proxy inherited from the host.
+    monkeypatch.setattr("services.ssh.connection.resolve_http_connect_proxy", lambda *_args: None)
     reset_alias_gates()
     yield
     reset_alias_gates()

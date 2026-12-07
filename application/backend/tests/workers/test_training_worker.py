@@ -3,10 +3,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import multiprocessing as mp
 import queue
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import UUID, uuid4
@@ -15,8 +15,15 @@ import pytest
 
 from schemas.base_job import JobStatus, JobType
 from schemas.dataset import Snapshot
-from schemas.job import LocalTrainJobPayload, RemoteTrainJobPayload, TrainingPrecision, TrainJobPayload
+from schemas.job import (
+    HttpJobReference,
+    LocalTrainJobPayload,
+    RemoteTrainJobPayload,
+    TrainingPrecision,
+    TrainJobPayload,
+)
 from schemas.model import Model
+from services.event_processor import EventType
 from services.snapshot_service import SnapshotService
 
 if TYPE_CHECKING:
@@ -187,42 +194,14 @@ class TestTraining:
         ):
             job_service = MockJobService.return_value
             job_service.update_job_status = AsyncMock(return_value=failed_job)
-            job_service.update_job = AsyncMock(return_value=MagicMock())
+            job_service.mark_training_started = AsyncMock()
 
             await worker._train_model(job, model, snapshot, payload, base_model=None)
 
             backend.train.assert_awaited_once()
-            job_service.update_job.assert_called_once()
-            assert isinstance(job_service.update_job.call_args.kwargs["update"]["start_time"], datetime)
+            job_service.mark_training_started.assert_awaited_once_with(job.id, snapshot_id=payload.snapshot_id)
             failed_call = job_service.update_job_status.call_args_list[0]
             assert failed_call.kwargs["status"] == JobStatus.FAILED
-
-    @pytest.mark.anyio
-    async def test_remote_reattach_preserves_original_start_time(self, worker, tmp_path):
-        """Reattaching after a restart must not restart the elapsed-time clock."""
-        from services.training_backends import TrainingCanceledError
-
-        payload = _make_remote_payload().model_copy(update={"remote_job_id": uuid4()})
-        job = _make_job(payload)
-        started = datetime(2026, 9, 23, 14, 0, tzinfo=UTC)
-        job.start_time = started
-        backend = MagicMock()
-        backend.train = AsyncMock(side_effect=TrainingCanceledError("stopped"))
-        dispatcher = MagicMock()
-        dispatcher.is_alive.return_value = False
-
-        with (
-            patch(f"{MODULE}.get_settings", return_value=_make_settings(tmp_path)),
-            patch(f"{MODULE}.get_training_backend", AsyncMock(return_value=backend)),
-            patch(f"{MODULE}.TrainingTrackingDispatcher", return_value=dispatcher),
-            patch(f"{MODULE}.JobService") as job_service_type,
-        ):
-            job_service = job_service_type.return_value
-            job_service.update_job_status = AsyncMock(return_value=job)
-            job_service.update_job = AsyncMock(return_value=job)
-            await worker._train_model(job, _make_model(tmp_path), None, payload)
-
-        assert job_service.update_job.call_args.kwargs["update"]["start_time"] == started
 
     @pytest.mark.anyio
     async def test_cancellation_raised_by_backend_marks_canceled(self, worker, tmp_path):
@@ -254,7 +233,7 @@ class TestTraining:
             job_service = MockJobService.return_value
             model_service = MockModelService.return_value
             job_service.update_job_status = AsyncMock(return_value=canceled_job)
-            job_service.update_job = AsyncMock(return_value=MagicMock())
+            job_service.mark_training_started = AsyncMock()
             model_service.create_model = AsyncMock()
 
             await worker._train_model(job, model, snapshot, payload, base_model=None)
@@ -293,7 +272,7 @@ class TestTraining:
             job_service = MockJobService.return_value
             model_service = MockModelService.return_value
             job_service.update_job_status = AsyncMock(return_value=canceled_job)
-            job_service.update_job = AsyncMock(return_value=MagicMock())
+            job_service.mark_training_started = AsyncMock()
             model_service.create_model = AsyncMock()
 
             await worker._train_model(job, model, snapshot, payload, base_model=None)
@@ -303,15 +282,30 @@ class TestTraining:
             assert job_service.update_job_status.call_args_list[0].kwargs["status"] == JobStatus.CANCELED
 
     @pytest.mark.anyio
-    async def test_successful_training_creates_model(self, worker, event_queue, tmp_path):
-        """A successful backend run completes the job and persists the model."""
+    @pytest.mark.parametrize("keep_checkpoints", [False, True])
+    async def test_successful_training_creates_model(self, worker, tmp_path, keep_checkpoints):
+        """A successful backend run persists the model, including after a keep request."""
         payload = _make_payload(compile_model=True)
         model = _make_model(tmp_path)
         snapshot = _make_snapshot(tmp_path)
         job = _make_job(payload)
 
+        read_started, read_finished = asyncio.Event(), asyncio.Event()
+
+        async def read_request(_job_id):
+            read_started.set()
+            if not keep_checkpoints:
+                await asyncio.sleep(0)  # Leave a read in flight when the backend returns.
+            read_finished.set()
+            return keep_checkpoints
+
+        async def train(context):
+            await read_started.wait()
+            assert context.should_keep_checkpoints() is keep_checkpoints
+            assert not context.should_stop()
+
         backend = MagicMock()
-        backend.train = AsyncMock()
+        backend.train = AsyncMock(side_effect=train)
 
         dispatcher = MagicMock()
         dispatcher.is_alive = MagicMock(return_value=False)
@@ -330,13 +324,15 @@ class TestTraining:
             job_service = MockJobService.return_value
             model_service = MockModelService.return_value
             job_service.update_job_status = AsyncMock(return_value=completed_job)
-            job_service.update_job = AsyncMock(return_value=MagicMock())
+            job_service.mark_training_started = AsyncMock()
+            job_service.keep_checkpoints_requested = AsyncMock(side_effect=read_request)
             model_service.create_model = AsyncMock(return_value=model)
 
             await worker._train_model(job, model, snapshot, payload, base_model=None)
 
             backend.train.assert_awaited_once()
             model_service.create_model.assert_awaited_once_with(model)
+            assert read_finished.is_set()
             assert job_service.update_job_status.call_args_list[0].kwargs["status"] == JobStatus.COMPLETED
 
     @pytest.mark.anyio
@@ -368,7 +364,7 @@ class TestTraining:
             job_service = MockJobService.return_value
             model_service = MockModelService.return_value
             job_service.update_job_status = AsyncMock(return_value=MagicMock())
-            job_service.update_job = AsyncMock(return_value=MagicMock())
+            job_service.mark_training_started = AsyncMock()
             model_service.create_model = AsyncMock(return_value=model)
 
             await worker._train_model(job, model, snapshot, payload, base_model=None)
@@ -408,7 +404,7 @@ class TestTraining:
             job_service = MockJobService.return_value
             model_service = MockModelService.return_value
             job_service.update_job_status = AsyncMock(return_value=pending_job)
-            job_service.update_job = AsyncMock(return_value=MagicMock())
+            job_service.mark_training_started = AsyncMock()
             model_service.create_model = AsyncMock()
 
             await worker._train_model(job, model, snapshot, payload, base_model=None)
@@ -426,7 +422,7 @@ class TestTraining:
         payload = _make_remote_payload()
         payload.cancel_requested = cancel_requested
         remote_job_id = uuid4()
-        payload.remote_job_id = remote_job_id
+        payload.remote_job_id = HttpJobReference(id=remote_job_id)
         if signal_cancel:
             worker.cancel_event.set()
         model = _make_model(tmp_path)
@@ -458,7 +454,7 @@ class TestTraining:
             job_service = MockJobService.return_value
             model_service = MockModelService.return_value
             job_service.update_job_status = AsyncMock(return_value=MagicMock())
-            job_service.update_job = AsyncMock(return_value=MagicMock())
+            job_service.mark_training_started = AsyncMock()
             model_service.create_model = AsyncMock(return_value=model)
 
             await worker._train_model(job, model, snapshot, payload, base_model=None)
@@ -474,26 +470,29 @@ class TestTraining:
         assert context.on_authentication_issue is not None
 
     @pytest.mark.anyio
-    async def test_persist_remote_job_id_updates_payload(self, worker, tmp_path):
-        """The persist callback retains the snapshot identity with the remote job id."""
-        payload = _make_payload(compile_model=False)
-        snapshot_id = uuid4()
-        payload.snapshot_id = snapshot_id
+    @pytest.mark.parametrize(
+        ("trainer_url", "remote_job_id"),
+        [("https://trainer", uuid4()), ("aws-batch://trainer", uuid4()), ("modal://trainer", "fc-test")],
+    )
+    async def test_persist_remote_job_id_does_not_overwrite_stop_requests(self, worker, trainer_url, remote_job_id):
+        payload = _make_remote_payload()
+        payload.remote_trainer_url = trainer_url
+        payload.snapshot_id = uuid4()
+        payload.cancel_requested = False
         job = _make_job(payload)
 
         with patch(f"{MODULE}.JobService") as MockJobService:
-            job_service = MockJobService.return_value
-            job_service.update_job_payload = AsyncMock(return_value=MagicMock())
+            service = MockJobService.return_value
+            service.update_remote_job_state = AsyncMock()
+            service.update_job_payload = AsyncMock()
 
-            remote_job_id = uuid4()
             await worker._persist_remote_job_id(job, payload, remote_job_id)
 
-            assert payload.remote_job_id == remote_job_id
-            job_service.update_job_payload.assert_awaited_once()
-            args, _ = job_service.update_job_payload.call_args
-            assert args[0] == job.id
-            assert args[1].remote_job_id == remote_job_id
-            assert args[1].snapshot_id == snapshot_id
+        assert payload.remote_job_id.id == remote_job_id
+        service.update_remote_job_state.assert_awaited_once_with(
+            job.id, remote_job_id=remote_job_id, snapshot_id=payload.snapshot_id
+        )
+        service.update_job_payload.assert_not_awaited()
 
     @pytest.mark.anyio
     @pytest.mark.parametrize(
@@ -536,6 +535,46 @@ class TestTraining:
 
 
 class TestAssignedJob:
+    @pytest.mark.anyio
+    @pytest.mark.parametrize("reattaching", [False, True])
+    async def test_remote_execution_does_not_silently_discard_unknown_configuration(self, worker, reattaching) -> None:
+        payload = _make_remote_payload()
+        data = payload.model_dump()
+        data["remote_job_id"] = uuid4() if reattaching else None
+        data["future_plugin_option"] = {"mode": "custom"}
+        payload = RemoteTrainJobPayload.model_validate(data)
+        job = _make_job(payload)
+        worker.job_id = job.id
+        with (
+            patch(f"{MODULE}.JobService.claim_pending_train_job", AsyncMock(return_value=job)),
+            patch(f"{MODULE}.JobService.update_job_status", AsyncMock()) as update,
+            patch.object(worker, "_run_training_job", AsyncMock()) as run,
+            patch(f"{MODULE}.LocalTrainingTargetHandler.prepare", AsyncMock()) as local_prepare,
+        ):
+            await worker.run_loop()
+        local_prepare.assert_not_awaited()
+        assert run.await_count == int(reattaching)
+        assert update.await_count == int(not reattaching)
+
+    @pytest.mark.anyio
+    async def test_policy_removed_after_scheduling_fails_before_dataset_preparation(self, worker) -> None:
+        payload = _make_payload()
+        payload.policy = "removed_plugin_policy"
+        job = _make_job(payload)
+        worker.job_id = job.id
+        failed = MagicMock()
+        with (
+            patch(f"{MODULE}.JobService.claim_pending_train_job", AsyncMock(return_value=job)),
+            patch(f"{MODULE}.JobService.update_job_status", AsyncMock(return_value=failed)) as update,
+            patch.object(worker, "_run_training_job", AsyncMock()) as run,
+        ):
+            await worker.run_loop()
+        run.assert_not_awaited()
+        assert update.await_args is not None
+        assert update.await_args.args == (job.id, JobStatus.FAILED)
+        assert "not available" in update.await_args.kwargs["message"]
+        assert worker.queue.get_nowait() == (EventType.JOB_UPDATE, failed)
+
     @pytest.mark.anyio
     async def test_concurrent_jobs_use_distinct_snapshot_paths(self, worker, tmp_path) -> None:
         payload = _make_payload()

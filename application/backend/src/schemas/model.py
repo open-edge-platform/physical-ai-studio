@@ -7,6 +7,8 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, computed_field
 
 from schemas.base import BaseIDModel, Field, UTCDatetime
+from schemas.job import ExportBackend
+from schemas.model_export import VARIANT_IDS, ExportPackage, VariantId, VariantInfo, VariantOperation
 
 LORA_PROPERTY = "lora_enabled"
 DORA_PROPERTY = "lora_use_dora"
@@ -33,18 +35,20 @@ class Model(BaseIDModel):
         if not exports_dir.is_dir():
             return []
 
-        backends: list[str] = []
-        for backend_dir in exports_dir.iterdir():
-            if not backend_dir.is_dir():
-                continue
+        return sorted({backend for backend, _ in self.export_packages()})
 
-            # Backend exports folder may be empty if export failed
-            if not any(backend_dir.iterdir()):
-                continue
-
-            backends.append(backend_dir.name)
-
-        return sorted(backends)
+    def export_packages(self) -> dict[tuple[str, VariantId], Path]:
+        """Return complete, published exports only, including variant-only backends."""
+        packages: dict[tuple[str, VariantId], Path] = {}
+        for backend in ExportBackend:
+            for variant in VARIANT_IDS:
+                try:
+                    package = ExportPackage.for_model(Path(self.path), backend, variant)
+                    info = package.info
+                except (OSError, ValueError, KeyError, TypeError):
+                    continue
+                packages[backend, info.id] = package.directory
+        return packages
 
     @computed_field  # type: ignore[prop-decorator]
     @computed_field  # type: ignore[prop-decorator]
@@ -174,22 +178,31 @@ class BackendIOSpec(BaseModel):
         return cls.from_manifest(manifest)
 
 
+class ExportVariantDetail(VariantInfo):
+    size_bytes: int
+    file_count: int
+    exported_at: UTCDatetime | None = None
+    io_spec: BackendIOSpec | None = None
+
+
 class BackendExportDetail(BaseModel):
     type: str
     size_bytes: int
     file_count: int
     exported_at: UTCDatetime | None = None
     io_spec: BackendIOSpec | None = None
+    variants: list[ExportVariantDetail] = []
 
     @classmethod
     def from_backend_dir(cls, backend_dir: Path) -> "BackendExportDetail | None":
-        if not backend_dir.is_dir():
+        if not backend_dir.is_dir() or backend_dir.is_symlink():
             return None
 
-        files = [f for f in backend_dir.rglob("*") if f.is_file()]
-
-        if len(files) == 0:
-            return None
+        # Keep incomplete directories visible, without following unsafe output paths.
+        try:
+            files = ExportPackage(backend_dir, backend_dir.name).files
+        except (OSError, ValueError):
+            files = ()
 
         total_size = sum(f.stat().st_size for f in files)
         exported_at = datetime.fromtimestamp(backend_dir.stat().st_mtime, tz=UTC)
@@ -199,7 +212,7 @@ class BackendExportDetail(BaseModel):
             size_bytes=total_size,
             file_count=len(files),
             exported_at=exported_at,
-            io_spec=BackendIOSpec.from_backend_dir(backend_dir),
+            io_spec=BackendIOSpec.from_backend_dir(backend_dir) if files else None,
         )
 
 
@@ -223,8 +236,14 @@ class TrainingSummary(BaseModel):
     snapflow_distill_epochs: int | None = None
 
 
+class ModelExportAction(BaseModel):
+    backend: ExportBackend
+    operation: VariantOperation = "export"
+
+
 class ModelDetailResponse(BaseModel):
     model: Model
     exports: list[BackendExportDetail]
     training_summary: TrainingSummary | None = None
     hparams: dict | None = None
+    available_actions: list[ModelExportAction] = Field(default_factory=list)

@@ -12,7 +12,7 @@ dependencies = [
   "fastapi[standard]<1",
   "physicalai[capture, transport, observer-rerun]>=0.4.1.dev0,<0.5",
   "rerun-sdk>=0.42.0",
-  "physicalai-train[molmoact2,pi05,rldx1,smolvla,xr0]~=0.3.0",
+  "physicalai-train[molmoact2,nncf,pi05,rldx1,smolvla,xr0]~=0.3.0",
   "lerobot[dataset,feetech]==0.7",
   "numpy",
   "websockets",
@@ -34,12 +34,13 @@ dependencies = [
   "sse-starlette>=2.0.0",
   "huggingface-hub>=0.27",
   "psutil~=7.2",
-  "physicalai-studio-plugin~=0.5.0",
+  "physicalai-studio-plugin~=0.6.0",
   "physicalai-so101-plugin~=0.3.0",
   'physicalai-trossen-plugin~=0.3.0; sys_platform == "darwin" or sys_platform == "linux"',
   "asyncssh~=2.24",
   "sigstore>=4.0,<5",
   "boto3[crt]>=1.42",
+  "modal[api-proxy-support]>=1.6.3,<2",
 ]
 
 [project.scripts]
@@ -91,9 +92,9 @@ xpu = [
 
 # Simulation is off unless a simulation plugin is installed: without one Studio offers no
 # simulated robot types, so nothing about simulation shows.
-mujoco = ["physicalai-mujoco-plugin~=0.5.0"]
+mujoco = ["physicalai-mujoco-plugin~=0.6.1"]
 
-sim-e2e = ["physicalai-mujoco-plugin==0.5.0", "defusedxml>=0.7.1"]
+sim-e2e = ["physicalai-mujoco-plugin~=0.6.1", "defusedxml>=0.7.1"]
 
 tests = [
     "defusedxml>=0.7.1",
@@ -139,8 +140,9 @@ url = "https://download.pytorch.org/whl/xpu"
 explicit = false
 
 [tool.uv.sources]
-# Runtime main with the task_index preprocessor (openvinotoolkit/physicalai#477); move to the next release.
-physicalai = { git = "https://github.com/openvinotoolkit/physicalai.git", rev = "a23c9a024f6f6541f685dd84f6a9cd420f5269be" }
+# Same Runtime as the library: main, for `physicalai.isolate` with its cache API (openvinotoolkit/physicalai#490);
+# move to the PyPI release once one includes it.
+physicalai = { git = "https://github.com/openvinotoolkit/physicalai.git", rev = "9cc1c8754ee9fa53db0f3851f6ebf74ac4cd8449" }
 physicalai-train = { path = "../../library", editable = true }
 torchao = [
     { index = "pytorch-cpu", extra = "cpu" },
@@ -191,7 +193,7 @@ package = true
 default-groups = ["all"]
 exclude-newer = "7 days"
 # FIXME: lightning: disable cutoff so the CVE-2026-58659 fix (2.6.6) resolves despite being <7 days old
-# FIXME: openvino*: disable cutoff so 2026.4.0 required by physicalai resolves despite being <7 days old
+# FIXME: openvino*: disable cutoff so 2026.5.0 resolves despite being <7 days old
 # FIXME: pynokhwa: disable cutoff so 0.1.4 required by physicalai resolves despite being <7 days old
 # Allow the explicitly selected Physical AI release before the default cutoff.
 exclude-newer-package = {physicalai = false, pyrealsense2 = "1 days", markupsafe = false, physicalai-rebot-b601-plugin = false, physicalai-trossen-plugin = false, physicalai-so101-plugin = false, physicalai-stararm-plugin = false, physicalai-bimanual-so101-plugin = false, physicalai-lerobot-plugin = false, physicalai-studio-plugin = false, physicalai-mujoco-plugin = false, lightning = false, openvino = false, openvino-tokenizers = false, pynokhwa = false, executorch = false}

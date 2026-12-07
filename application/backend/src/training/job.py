@@ -333,6 +333,7 @@ def run_training_job(
     cache_dir: Path | str,
     report: ReportFn,
     should_stop: StopFn,
+    should_keep_checkpoints: StopFn = lambda: False,
 ) -> None:
     """Train one policy end to end: fit, checkpoint, and export.
 
@@ -354,9 +355,9 @@ def run_training_job(
     Cancellation is cooperative. ``should_stop`` is polled throughout training
     via :class:`~physicalai.train.callbacks.ProgressReportingCallback`; when it
     returns True this function stops after the fit loop unwinds and returns
-    *without* writing a checkpoint or exporting, since a partially trained run
-    has no artifact worth keeping. Callers distinguish a canceled run from a
-    completed one by consulting ``should_stop`` again after this returns.
+    without publishing artifacts. ``should_keep_checkpoints`` also stops fit,
+    but still publishes the checkpoint, metrics, and exports. Discard takes
+    precedence if both probes return True.
 
     Before export, the trainer, datamodule, and their references back into the
     policy are dropped and accelerator memory is released (see
@@ -372,7 +373,8 @@ def run_training_job(
         cache_dir: Scratch directory for checkpoints and logs during training;
             moved to ``output_dir`` on success.
         report: Telemetry sink, called with ``(progress, message, extra_info)``.
-        should_stop: Cooperative cancellation probe.
+        should_stop: Cooperative cancellation probe (discard output).
+        should_keep_checkpoints: Cooperative early stop probe (publish output).
     """
     from lightning.pytorch.callbacks import ModelCheckpoint
     from lightning.pytorch.loggers import CSVLogger
@@ -407,7 +409,14 @@ def run_training_job(
             monitor="val/loss",
             mode="min",
         )
-        callbacks: list[Any] = [checkpoint_callback, ProgressReportingCallback(report=report, should_stop=should_stop)]
+
+        trainer: Trainer | None = None
+
+        def stop_fit() -> bool:
+            # A request during setup must not publish an untrained model.
+            return should_stop() or (trainer is not None and trainer.global_step > 0 and should_keep_checkpoints())
+
+        callbacks: list[Any] = [checkpoint_callback, ProgressReportingCallback(report=report, should_stop=stop_fit)]
         snapflow_callback = _build_snapflow_callback(spec)
         if snapflow_callback is not None:
             callbacks.append(snapflow_callback)
@@ -416,7 +425,7 @@ def run_training_job(
             logger=CSVLogger(cache_dir.parent, name=cache_dir.stem),
             callbacks=callbacks,
             accelerator=accelerator,
-            strategy=resolve_strategy(spec.device_type),
+            strategy=resolve_strategy(accelerator, spec.device_index),
             devices=resolve_devices(spec.device_index),
             max_epochs=spec.max_epochs,
             auto_scale_batch_size=spec.auto_scale_batch_size,
@@ -434,7 +443,8 @@ def run_training_job(
         _publish(cache_dir, output_dir)
 
         _detach_trainer(policy, trainer)
-        del trainer, datamodule, policy
+        trainer = None
+        del datamodule, policy
         _release_memory()
         export_policy = _export_policy(spec, output_dir)
         _export(export_policy, output_dir, report, spec.export_backends)

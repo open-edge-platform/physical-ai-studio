@@ -24,13 +24,13 @@ from typing import TYPE_CHECKING, Any, cast
 
 import httpx
 from loguru import logger
-from physicalai.data.archive_safety import SafeZipArchive
 from pydantic import ValidationError
 
 from schemas.hardware import DeviceInfo
 from services.dataset_download_service import DatasetDownloadService
 from services.staged_archive import cleanup_staged_archive
 from services.training_backends._transfer_progress import TransferProgressLogger, format_bytes, format_throughput
+from services.training_backends.artifacts import extract_training_artifact
 from services.training_backends.base import TrainingCanceledError, TrainingSuspendedError
 from settings import get_settings
 from training.log_format import render_progress_log
@@ -96,6 +96,8 @@ class RemoteTrainingBackend:
         # re-emitting the final training state while it optimizes/exports).
         self._last_progress_log: str | None = None
         self._last_progress = SNAPSHOT_UPLOAD_PROGRESS
+        self._keep_request_done = False
+        self._next_keep_request = 0.0
         # An explicitly supplied device is sent to the trainer; otherwise the
         # trainer selects its own device.
         self._device = device
@@ -181,6 +183,8 @@ class RemoteTrainingBackend:
         model rather than submitting a new job.
         """
         if context.remote_job_id:
+            if not isinstance(context.remote_job_id, uuid.UUID):
+                raise ValueError("HTTP trainers require a UUID remote job ID")
             if context.should_cancel_job():
                 await self._handle_stop_request(context, context.remote_job_id)
             self._log.info("Reattaching to in-flight remote training job")
@@ -407,6 +411,8 @@ class RemoteTrainingBackend:
         warned = False
         while True:
             try:
+                if not context.should_stop():
+                    await self._request_stop_and_keep(context, remote_job_id)
                 completed, received_event = await self._consume_event_stream(context, remote_job_id)
             except httpx.HTTPError as exc:
                 # Connection-level failure while opening or reading the stream.
@@ -445,6 +451,31 @@ class RemoteTrainingBackend:
 
             await asyncio.sleep(backoff_s)
             backoff_s = min(backoff_s * 2, max_backoff_s)
+
+    async def _request_stop_and_keep(self, context: TrainingContext, remote_job_id: uuid.UUID) -> None:
+        if (
+            self._keep_request_done
+            or not context.should_keep_checkpoints()
+            or time.monotonic() < self._next_keep_request
+        ):
+            return
+        self._next_keep_request = time.monotonic() + 5
+        try:
+            async with await self._client() as client:
+                health = await client.get(f"{self._base_url}/health")
+                health.raise_for_status()
+                capabilities = health.json()
+                # Older trainers ignore the body on /cancel and discard checkpoints.
+                if isinstance(capabilities, dict) and capabilities.get("supports_keep_checkpoints") is True:
+                    result = await client.post(
+                        f"{self._base_url}/jobs/{remote_job_id}/cancel", json={"keep_checkpoints": True}
+                    )
+                    result.raise_for_status()
+                else:
+                    self._log.warning("Trainer does not support stopping and keeping checkpoints; training continues")
+            self._keep_request_done = True
+        except (httpx.HTTPError, ValueError) as error:
+            self._log.warning("Could not request an early stop; will retry: {}", error)
 
     async def _poll_state(self, context: TrainingContext, remote_job_id: uuid.UUID) -> tuple[bool, bool]:
         """Read job state via a plain GET, as a transport fallback for broken SSE.
@@ -491,6 +522,7 @@ class RemoteTrainingBackend:
                 while result is None:
                     if context.should_stop():
                         await self._handle_stop_request(context, remote_job_id)
+                    await self._request_stop_and_keep(context, remote_job_id)
 
                     try:
                         kind, payload = await asyncio.wait_for(queue.get(), timeout=_EVENT_WAIT_TIMEOUT_S)
@@ -626,7 +658,7 @@ class RemoteTrainingBackend:
 
             self._log.info("Extracting model artifact into {}", context.output_dir)
             await asyncio.to_thread(
-                self._extract_archive,
+                extract_training_artifact,
                 tmp_archive,
                 context.output_dir,
                 settings.data_import_max_uncompressed_bytes,
@@ -709,19 +741,6 @@ class RemoteTrainingBackend:
             return TRAINING_PROGRESS_END
         span = 100 - TRAINING_PROGRESS_END
         return min(99, TRAINING_PROGRESS_END + round(received_bytes / total_bytes * span))
-
-    @staticmethod
-    def _extract_archive(
-        tmp_archive: Path,
-        output_dir: Path,
-        max_uncompressed_bytes: int,
-        min_free_bytes: int,
-    ) -> None:
-        """Validate and extract the archive into ``output_dir`` (blocking)."""
-        archive = SafeZipArchive(tmp_archive, max_uncompressed_bytes=max_uncompressed_bytes)
-        archive.validate()
-        output_dir.mkdir(parents=True, exist_ok=True)
-        archive.extract_to(output_dir, min_free_bytes=min_free_bytes)
 
     async def _handle_stop_request(self, context: TrainingContext, remote_job_id: uuid.UUID) -> None:
         """Cancel on a user stop request; suspend on shutdown.

@@ -37,12 +37,14 @@ dependencies = [
     "gym-pusht>=0.1.5,<=0.1.8",
     "pymunk>=6.6.0,<7.0.0",
     "onnx",
-    "openvino>=2026.4",
-    "openvino_tokenizers>=2026.4",
+    "openvino>=2026.5",
+    "openvino_tokenizers>=2026.5",
     "onnxscript",
     "peft>=0.20.0,<1.0.0",
     "jsonargparse[signatures]>=4.50,<5", # This could be extra
+    "packaging>=24.0",
     "pydantic",                         # This could be extra
+    "uv>=0.13.4,<0.14",
     # Provides the `physicalai` CLI host and the `physicalai.cli._spec`
     # SubcommandSpec contract that the studio subcommands plug into. Must be a
     # release that ships the CLI host; older runtimes lack `physicalai.cli`.
@@ -80,6 +82,8 @@ tests = [
 ]
 loggers = ["wandb>=0.22", "tensorboard>=2.20"]
 libero = ["hf-libero>=0.1.3,<0.2.0"]
+# LeRobot policies train through the engine in locked worker environments.
+lerobot = ["physicalai-lerobot-policy-plugin[train]"]
 diffusion = ["diffusers>=0.38.0"]
 
 # VLA policy dependencies - these are heavy models with specific requirements.
@@ -162,12 +166,9 @@ all = [
     "physicalai-train[tests]",
     "physicalai-train[libero]",
     "physicalai-train[policies]",
+    "physicalai-train[lerobot]",
 ]
 
-# Contribute Torch and ExecuTorch as inference backends to the registry
-# in `physicalai.inference.adapters`.  The target callable performs only
-# lightweight lazy registration — torch/executorch are imported only on
-# first use.
 [project.entry-points."physicalai.cli.subcommands"]
 fit = "physicalai.cli.fit:register"
 validate = "physicalai.cli.validate:register"
@@ -175,7 +176,14 @@ test = "physicalai.cli.test:register"
 predict = "physicalai.cli.predict:register"
 benchmark = "physicalai.cli.benchmark:register"
 export = "physicalai.cli.export:register"
+train = "physicalai.cli.train:register"
+engine = "physicalai.cli.engine:register"
 
+[project.entry-points."physicalai.engines"]
+physicalai = "physicalai.train.trainer:Trainer"
+
+# Contribute Torch and ExecuTorch as lazy inference adapters. Framework-specific
+# inference adapters are provided by their standalone policy plugin packages.
 [project.entry-points."physicalai.inference.adapters"]
 physicalai-train = "physicalai.inference.adapters._register:register"
 
@@ -201,7 +209,7 @@ dev = [
 [tool.uv]
 exclude-newer = "7 days"
 # FIXME: lightning: disable cutoff so the CVE-2026-58659 fix (2.6.6) resolves despite being <7 days old
-# FIXME: openvino*: disable cutoff so 2026.4.0 required by physicalai resolves despite being <7 days old
+# FIXME: openvino*: disable cutoff so 2026.5.0 resolves despite being <7 days old
 # FIXME: pynokhwa: disable cutoff so 0.1.4 required by physicalai resolves despite being <7 days old
 # Allow the explicitly selected Physical AI release before the default cutoff.
 exclude-newer-package = { physicalai = false, pyrealsense2 = "1 days", markupsafe = false, lightning = false, openvino = false, openvino-tokenizers = false, pynokhwa = false, executorch = false }
@@ -244,8 +252,11 @@ explicit = false
 
 # PyTorch sources configuration
 [tool.uv.sources]
-# Runtime main with the task_index preprocessor (openvinotoolkit/physicalai#477); move to the next release.
-physicalai = { git = "https://github.com/openvinotoolkit/physicalai.git", rev = "a23c9a024f6f6541f685dd84f6a9cd420f5269be" }
+# Runtime main, for `physicalai.isolate` with its cache API and external interpreters (openvinotoolkit/physicalai#479,
+# openvinotoolkit/physicalai#490) and the task_index preprocessor (openvinotoolkit/physicalai#477);
+# move to the PyPI release once one includes them.
+physicalai = { git = "https://github.com/openvinotoolkit/physicalai.git", rev = "9cc1c8754ee9fa53db0f3851f6ebf74ac4cd8449" }
+physicalai-lerobot-policy-plugin = { path = "../plugins/policies/lerobot", editable = true }
 torchcodec = [
     { index = "pytorch-cpu", extra = "cpu" },
     { index = "pytorch-cu132", extra = "cu132" },

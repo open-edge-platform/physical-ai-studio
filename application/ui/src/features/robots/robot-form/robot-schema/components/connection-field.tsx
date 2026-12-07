@@ -85,6 +85,7 @@ export const ConnectionField = ({ robotType, payload, options, isRequired, onCha
     const connectionKey = options.bind.connection;
     const serialNumberKey = options.bind.serial_number;
     const value = String(payload[connectionKey] ?? '');
+    const identifyPort = identify.variables?.body?.[connectionKey];
     const setManualValue = (next: string) => {
         // Selecting a serial-capable device emits its serial number as an input change after selection.
         if (devices.some((device) => device.serial_number !== null && deviceTextValue(device) === next)) {
@@ -141,7 +142,9 @@ export const ConnectionField = ({ robotType, payload, options, isRequired, onCha
                     </View>
                 )}
             </Flex>
-            {identify.isError && <IdentifyError error={identify.error} />}
+            {identify.isError && (
+                <IdentifyError error={identify.error} port={typeof identifyPort === 'string' ? identifyPort : null} />
+            )}
         </Flex>
     );
 };

@@ -14,6 +14,7 @@ interface MetricTooltipProps {
     onHighlight: (name: string | undefined) => void;
     data?: MetricsEntry[];
     getX?: (entry: MetricsEntry) => number;
+    minimumEntry?: MetricsEntry;
 }
 
 type MetricTooltipContentProps = MetricTooltipProps & Partial<TooltipContentProps>;
@@ -31,6 +32,7 @@ export const MetricTooltipContent = ({
     onHighlight,
     data,
     getX,
+    minimumEntry,
 }: MetricTooltipContentProps) => {
     // Recharts only excludes hidden series when filterNull is enabled. Keep missing-value
     // rows useful while still respecting the legend's visibility controls.
@@ -55,8 +57,13 @@ export const MetricTooltipContent = ({
                     fontSize: 'var(--spectrum-global-dimension-font-size-75)',
                 }}
             >
+                {entry?.epoch != null && (
+                    <div>
+                        <span className={classes.tooltipLabel}>Epoch:</span> {entry.epoch}
+                    </div>
+                )}
                 <div>
-                    {xAxisLabel ?? 'Step'}: {sampleStep}
+                    <span className={classes.tooltipLabel}>{xAxisLabel ?? 'Step'}:</span> {sampleStep}
                 </div>
                 {visiblePayload.map(({ name, value, color }) => {
                     const line = lines?.find((candidate) => candidate.name === name);
@@ -87,6 +94,19 @@ export const MetricTooltipContent = ({
                         </Text>
                     );
                 })}
+                {entry && entry === minimumEntry && (
+                    <Text
+                        UNSAFE_style={{
+                            display: 'block',
+                            marginTop: 8,
+                            fontSize: 'var(--spectrum-global-dimension-font-size-50)',
+                        }}
+                    >
+                        Lowest validation loss.
+                        <br />
+                        Checkpoint saved at this step.
+                    </Text>
+                )}
             </View>
         </div>
     );

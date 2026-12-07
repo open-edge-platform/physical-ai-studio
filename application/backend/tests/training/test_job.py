@@ -364,6 +364,50 @@ def _run(
 
 
 class TestRunTrainingJob:
+    def test_stop_and_keep_publishes_checkpoint_and_metrics(self, tmp_path: Path) -> None:
+        cache_dir = tmp_path / "cache" / "job"
+        output_dir = tmp_path / "model"
+        csv = "step,train/loss\n0,1.5\n"
+
+        with (
+            patch("physicalai.data.LeRobotDataModule"),
+            patch(f"{JOB}.build_policy"),
+            patch(f"{JOB}._export_policy"),
+            patch(f"{JOB}._export") as export,
+            patch("physicalai.train.trainer.Trainer") as trainer_class,
+        ):
+            trainer = trainer_class.return_value
+            trainer.max_steps = 10
+            trainer.should_stop = False
+
+            def fit(**_kwargs: object) -> None:
+                callback = trainer_class.call_args.kwargs["callbacks"][1]
+                trainer.global_step = 0
+                callback.on_fit_start(trainer, None)
+                assert not trainer.should_stop
+                trainer.global_step = 1
+                callback.on_train_batch_end(trainer, None, None, None, 0)
+                assert trainer.should_stop
+                metrics = cache_dir / "version_0" / "metrics.csv"
+                metrics.parent.mkdir()
+                metrics.write_text(csv)
+
+            trainer.fit.side_effect = fit
+            trainer.save_checkpoint.side_effect = lambda path: Path(path).write_text("weights")
+            run_training_job(
+                TrainingJobSpec(policy="act"),
+                dataset_root=tmp_path / "dataset",
+                output_dir=output_dir,
+                cache_dir=cache_dir,
+                report=MagicMock(),
+                should_stop=lambda: False,
+                should_keep_checkpoints=lambda: True,
+            )
+
+        assert (output_dir / CHECKPOINT_NAME).read_text() == "weights"
+        assert (output_dir / "version_0" / "metrics.csv").read_text() == csv
+        export.assert_called_once()
+
     def test_hf_token_is_set_during_the_run_and_cleared_after(self, tmp_path: Path, monkeypatch) -> None:
         """The token is scoped to this run: visible while training, gone once it returns."""
         monkeypatch.delenv("HF_TOKEN", raising=False)
@@ -428,12 +472,19 @@ class TestRunTrainingJob:
         assert kwargs["auto_scale_batch_size"] is True
         assert (kwargs["accelerator"], kwargs["strategy"], kwargs["devices"]) == ("cpu", "auto", [1])
 
-    def test_xpu_gets_its_single_device_strategy(self, tmp_path: Path) -> None:
-        """Device resolution is shared with the trainer service; assert it is used."""
-        trainer_class = _run(TrainingJobSpec(policy="act", device_type="xpu"), tmp_path)
+    @pytest.mark.parametrize("device_type", ["xpu", None])
+    @pytest.mark.parametrize("device_index", [None, 0, 1])
+    def test_xpu_uses_selected_device(self, tmp_path: Path, device_type: str | None, device_index: int | None) -> None:
+        import torch
+        from physicalai.train.trainer import Trainer
 
-        kwargs = trainer_class.call_args.kwargs
-        assert (kwargs["accelerator"], kwargs["strategy"], kwargs["devices"]) == ("xpu", "xpu_single", 1)
+        spec = TrainingJobSpec(policy="act", device_type=device_type, device_index=device_index, precision="32-true")
+        with patch("torch.xpu.is_available", return_value=True), patch(f"{JOB}._release_memory"):
+            trainer_class = _run(spec, tmp_path)
+            trainer = Trainer(**trainer_class.call_args.kwargs)
+
+        assert trainer.strategy.root_device == torch.device("xpu", device_index or 0)
+        assert trainer_class.call_args.kwargs["devices"] == ([device_index] if device_index is not None else 1)
 
     def test_dataset_is_loaded_from_the_local_root(self, tmp_path: Path) -> None:
         spec = TrainingJobSpec(policy="act", batch_size=16, num_workers=2, val_split=0.25)

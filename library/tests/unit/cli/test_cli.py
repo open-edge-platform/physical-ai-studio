@@ -10,8 +10,10 @@ from typing import TYPE_CHECKING, cast
 from unittest.mock import MagicMock, patch
 
 import pytest
+import torch
 from jsonargparse import ArgumentParser, Namespace
 
+from physicalai import policies
 from physicalai.cli import benchmark as benchmark_module
 from physicalai.cli import export as export_module
 from physicalai.cli import fit as fit_module
@@ -19,6 +21,9 @@ from physicalai.cli import predict as predict_module
 from physicalai.cli import test as test_module
 from physicalai.cli import validate as validate_module
 from physicalai.cli._spec import SubcommandSpec  # noqa: PLC2701
+from physicalai.data.lerobot import LeRobotDataModule
+from physicalai.data.observation import Feature, FeatureType, NormalizationParameters
+from physicalai.train import Trainer
 
 if TYPE_CHECKING:
     from typing import Protocol
@@ -128,31 +133,32 @@ class TestConfigParsing:
         assert cfg.data.class_path == "physicalai.data.lerobot.LeRobotDataModule"
         assert cfg.trainer.max_steps == 70000
 
-    def test_fit_parser_accepts_molmoact2_pusht_config(self) -> None:
+    def test_fit_parser_accepts_molmoact2_libero_config(self) -> None:
         parser = fit_module.register().parser
-        cfg = parser.parse_args([f"--config={_molmoact2_config_path('pusht')}"])
+        cfg = parser.parse_args([f"--config={_molmoact2_config_path('libero')}"])
 
         assert cfg.model.class_path == "physicalai.policies.MolmoAct2"
-        assert cfg.model.init_args.pretrained_name_or_path == "allenai/MolmoAct2"
+        assert cfg.model.init_args.pretrained_name_or_path == "allenai/MolmoAct2-LIBERO"
         assert cfg.model.init_args.chunk_size == 10
         assert cfg.model.init_args.n_action_steps == 10
         assert cfg.model.init_args.use_random_input_noise is True
         assert cfg.model.init_args.optimizer_lr == pytest.approx(1e-5)
         assert cfg.model.init_args.optimizer_vit_lr == pytest.approx(5e-6)
         assert cfg.model.init_args.optimizer_connector_lr == pytest.approx(5e-6)
-        assert cfg.model.init_args.gradient_checkpointing is False
+        assert cfg.model.init_args.gradient_checkpointing is True
+        assert cfg.model.init_args.freeze_vocab is True
         assert cfg.model.init_args.scheduler_decay_steps == 24_000
-        assert cfg.model.init_args.setup_type.startswith("single 2D point-mass pusher")
-        assert cfg.model.init_args.control_mode == "absolute planar end-effector position"
-        assert cfg.data.init_args.val_gym.class_path == "physicalai.gyms.pusht.PushTGym"
-        assert cfg.data.init_args.num_rollouts_val == 10
-        assert cfg.trainer.max_epochs == 8
-        assert cfg.trainer.val_check_interval == 2000
-        assert cfg.trainer.check_val_every_n_epoch is None
-        video_callback = cfg.trainer.callbacks[0]
-        assert video_callback["class_path"] == "physicalai.train.RolloutVideoRecorderCallback"
-        assert video_callback["init_args"]["frame_key"] == "top"
-        assert video_callback["init_args"]["fps"] == 10
+        assert cfg.model.init_args.setup_type == "single franka robotic arm in libero"
+        assert cfg.model.init_args.control_mode == "delta end-effector pose"
+        assert cfg.data.init_args.repo_id == "allenai/MolmoAct2-LIBERO-Dataset"
+        assert cfg.data.init_args.val_gym is None
+        assert cfg.trainer.max_steps == 10_000
+        assert cfg.trainer.precision == "bf16-mixed"
+        assert cfg.trainer.accumulate_grad_batches == 16
+        assert cfg.trainer.limit_val_batches == 0
+        checkpoint = cfg.trainer.callbacks[0]
+        assert checkpoint["class_path"] == "lightning.pytorch.callbacks.ModelCheckpoint"
+        assert checkpoint["init_args"]["every_n_train_steps"] == 2_000
 
     def test_fit_parser_accepts_molmoact2_so101_config(self) -> None:
         parser = fit_module.register().parser
@@ -247,6 +253,87 @@ class TestDispatch:
         assert exit_code == 0
         assert trainer.validate.call_args.kwargs["ckpt_path"] == "/tmp/best.ckpt"
 
+    @pytest.mark.parametrize(
+        ("method", "policy_name"),
+        [
+            ("fit", "Pi05"),
+            ("validate", "SmolVLA"),
+            ("test", "MolmoAct2"),
+            ("predict", "XR0"),
+        ],
+    )
+    def test_dispatch_restores_checkpoint_hparams_without_loading_base(
+        self,
+        tmp_path: Path,
+        method: str,
+        policy_name: str,
+    ) -> None:
+        """Use saved hparams while preserving explicit overrides and lazy model init."""
+        policy_class = getattr(policies, policy_name)
+        checkpoint = tmp_path / "policy.ckpt"
+        hparams: dict[str, object] = {
+            "chunk_size": 17,
+            "n_action_steps": 17,
+            "optimizer_lr": 3e-5,
+            "dataset_stats": {"action": {"mean": [0.0], "std": [1.0], "shape": (1,)}},
+        }
+        if policy_name in {"XR0", "MolmoAct2"}:
+            hparams["input_features"] = [Feature(name="state", shape=(1,), ftype=FeatureType.STATE)]
+            hparams["output_features"] = [
+                Feature(
+                    name="action",
+                    shape=(1,),
+                    ftype=FeatureType.ACTION,
+                    normalization_data=NormalizationParameters(mean=0.0),
+                ),
+            ]
+        torch.save({"hyper_parameters": hparams}, checkpoint)
+
+        spec = _SUBCOMMAND_MODULES[method].register()
+        parser = spec.parser
+        model_init_args: dict[str, object] = {"optimizer_lr": 7e-6}
+        if policy_name == "MolmoAct2":
+            model_init_args["norm_tag"] = "libero"
+        cfg = parser.parse_object(
+            {
+                "model": {
+                    "class_path": f"physicalai.policies.{policy_name}",
+                    "init_args": model_init_args,
+                },
+                "data": {
+                    "class_path": "physicalai.data.lerobot.LeRobotDataModule",
+                    "init_args": {"repo_id": "lerobot/pusht"},
+                },
+                "trainer": {"accelerator": "cpu", "logger": False},
+                method: {"ckpt_path": str(checkpoint)},
+            },
+        )
+        loader = (
+            patch("physicalai.policies.xr0.policy.resolve_pretrained_path")
+            if policy_name == "XR0"
+            else patch.object(policy_class, "_from_hf")
+        )
+        init_method = "initialize_model" if policy_name == "MolmoAct2" else "_initialize_model"
+        with (
+            loader as load_base,
+            patch.object(policy_class, init_method) as init_model,
+            patch.object(LeRobotDataModule, "__init__", return_value=None),
+            patch.object(Trainer, method) as trainer_method,
+        ):
+            load_base.side_effect = AssertionError("Unexpected attempt to load the pretrained base")
+            assert spec.dispatch(parser, cfg) == 0
+
+        load_base.assert_not_called()
+        init_model.assert_not_called()
+        trainer_method.assert_called_once()
+        kwargs = trainer_method.call_args.kwargs
+        assert kwargs["ckpt_path"] == str(checkpoint)
+        model = kwargs["model"]
+        chunk_size = model.chunk_size if policy_name == "MolmoAct2" else model.config.chunk_size
+        optimizer_lr = model.optimizer_lr if policy_name == "MolmoAct2" else model.config.optimizer_lr
+        assert chunk_size == hparams["chunk_size"]
+        assert optimizer_lr == pytest.approx(7e-6)
+
     def test_fit_dispatch_weights_from_warm_starts_without_resuming(self) -> None:
         """``--weights_from`` must load weights only, replaying --model init_args as overrides."""
         parser = fit_module.register().parser
@@ -290,9 +377,9 @@ class TestDispatch:
     def test_fit_dispatch_weights_from_strips_pretrained_path_and_unset_dataset_stats(self) -> None:
         """``--weights_from`` must not shadow the checkpoint's own weights/dataset stats.
 
-        Both ``pretrained_name_or_path`` and ``dataset_stats`` are filled in by
-        jsonargparse with their class defaults (``None``) when a config omits them.
-        Passing that ``None`` through to ``load_from_checkpoint`` would overwrite the
+        ``dataset_stats`` is filled in by jsonargparse with its class default (``None``)
+        when a config omits it, and ``pretrained_name_or_path`` with the base repo.
+        Passing either through to ``load_from_checkpoint`` would overwrite the
         checkpoint's saved pretrained path / dataset stats and, for ``dataset_stats``,
         prevent the policy from being built eagerly (regression: see
         ``docs/how-to/training/snapflow_distillation.md``).
@@ -304,6 +391,7 @@ class TestDispatch:
                 "--weights_from=/tmp/phase1.ckpt",
             ],
         )
+        assert cfg.model.init_args.pretrained_name_or_path == "lerobot/pi05_base"
         trainer = MagicMock()
         datamodule = object()
 
@@ -319,10 +407,12 @@ class TestDispatch:
             parser,
             "instantiate",
             return_value=Namespace(trainer=trainer, model=_FakePolicy(), data=datamodule),
-        ):
+        ) as instantiate:
             exit_code = fit_module.run(cast(ArgumentParser, parser), cast(Namespace, cfg))
 
         assert exit_code == 0
+        # The discarded model must not load the pretrained base the checkpoint replaces.
+        assert instantiate.call_args.args[0].model.init_args.pretrained_name_or_path is None
         assert _FakePolicy.last_call is not None
         _, init_args = _FakePolicy.last_call
         assert "pretrained_name_or_path" not in init_args

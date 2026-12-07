@@ -28,6 +28,7 @@ from trainer.batch import (
     StatusReporter,
     run,
 )
+from trainer.batch.storage import STOP_AND_KEEP_KEY
 from trainer.schemas import TrainerJobStatus
 from training import TrainingJobSpec
 
@@ -137,6 +138,23 @@ def test_run_publishes_live_metric_snapshots(trainer_storage, job_root: Path, se
 
     with patch("training.run_training_job", side_effect=train):
         assert run(LocalDirJobStorage(job_root, settings), settings) == EXIT_OK
+
+
+def test_stop_and_keep_marker_still_publishes_artifacts(trainer_storage, job_root: Path, settings) -> None:
+    def train(spec, *, output_dir, should_keep_checkpoints, should_stop, **_kwargs) -> None:
+        assert should_keep_checkpoints()
+        assert not should_stop()
+        _completed_run(spec, output_dir=output_dir)
+
+    (job_root / STOP_AND_KEEP_KEY).touch()
+    with (
+        patch("training.run_training_job", side_effect=train),
+        patch(f"{BATCH}.threading.Thread", side_effect=lambda *, target, daemon: MagicMock(start=target)),
+    ):
+        assert run(LocalDirJobStorage(job_root, settings), settings) == EXIT_OK
+
+    assert _status(job_root, settings).status is TrainerJobStatus.COMPLETED
+    assert (job_root / settings.artifact_key).is_file()
 
 
 def test_run_reports_canceled_when_stop_is_requested(trainer_storage, job_root: Path, settings) -> None:

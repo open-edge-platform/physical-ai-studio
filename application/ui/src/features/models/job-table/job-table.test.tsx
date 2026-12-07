@@ -1,5 +1,5 @@
 import { rs } from '@rstest/core';
-import { screen, waitFor } from '@testing-library/react';
+import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { HttpResponse } from 'msw';
 
@@ -94,6 +94,14 @@ describe('TrainingRow', () => {
         expect(screen.getByText('pick-and-place')).toBeInTheDocument();
         expect(screen.getByText('0.12')).toBeInTheDocument();
         expect(screen.getByText('ACT')).toBeInTheDocument();
+    });
+
+    it.each(['pending', 'failed', 'completed'] as const)('shows the saved policy identifier for a %s job', (status) => {
+        renderTrainingRow({
+            status,
+            payload: getMockedTrainJobPayload({ policy: 'removed_policy', plugin_option: { layers: [1, 3] } }),
+        });
+        expect(screen.getByText('REMOVED_POLICY')).toBeInTheDocument();
     });
 
     it('shows "..." when extra_info[\'train/loss_step\'] is missing', () => {
@@ -194,6 +202,87 @@ describe('TrainingRow', () => {
         });
 
         await waitFor(() => expect(screen.getByTestId('trainer-cell')).toHaveTextContent(remoteTrainer.name));
+        expect(screen.getByTestId('trainer-cell')).not.toHaveTextContent('Remote ·');
+        expect(screen.queryByRole('img', { name: /AWS|Modal/ })).not.toBeInTheDocument();
+    });
+
+    it.each([
+        { url: 'aws-batch://us-east-1/training-jobs', provider: 'AWS' },
+        { url: 'modal://trainer?connection=saved', provider: 'Modal' },
+    ])('shows the $provider logo from the saved job URL when the target is removed', ({ url, provider }) => {
+        server.use(http.get('/api/remote-trainers', () => HttpResponse.json([])));
+        renderTrainingRow({
+            status: 'completed',
+            payload: {
+                ...localJob.payload,
+                training_target: 'remote',
+                remote_trainer_id: 'deleted-trainer',
+                remote_trainer_name: 'Cloud training',
+                remote_trainer_url: url,
+            },
+        });
+
+        expect(screen.getByRole('img', { name: provider })).toBeInTheDocument();
+        expect(screen.getByTestId('trainer-cell')).toHaveTextContent('Cloud training');
+        expect(screen.getByTestId('trainer-cell')).not.toHaveTextContent('Remote ·');
+    });
+
+    it.each([
+        { connectionMode: 'aws_batch', provider: 'AWS' },
+        { connectionMode: 'modal', provider: 'Modal' },
+    ] as const)(
+        'uses the registered $provider target for older jobs without a URL',
+        async ({ connectionMode, provider }) => {
+            server.use(
+                http.get('/api/remote-trainers', () =>
+                    HttpResponse.json([{ ...remoteTrainer, connection_mode: connectionMode }])
+                )
+            );
+            renderTrainingRow({
+                payload: { ...localJob.payload, training_target: 'remote', remote_trainer_id: remoteTrainer.id },
+            });
+
+            expect(await screen.findByRole('img', { name: provider })).toBeInTheDocument();
+        }
+    );
+
+    it.each([
+        { status: 'running', modalGpu: 'A10G' },
+        { status: 'completed', modalGpu: 'A100-80GB' },
+        { status: 'failed', modalGpu: 'H100' },
+    ] as const)('shows the saved Modal GPU $modalGpu for a $status job', async ({ status, modalGpu }) => {
+        renderTrainingRow({
+            status,
+            payload: {
+                ...localJob.payload,
+                training_target: 'remote',
+                remote_trainer_id: remoteTrainer.id,
+                remote_trainer_name: 'Modal',
+                backend_options: { type: 'modal', gpu: modalGpu },
+                device: { type: 'cuda', index: 0 },
+            },
+        });
+
+        const trainerCell = screen.getByTestId('trainer-cell');
+        await waitFor(() => expect(trainerCell).toHaveTextContent('Modal'));
+        expect(trainerCell).not.toHaveTextContent('Remote ·');
+        expect(trainerCell).toHaveTextContent(`GPU · ${modalGpu}`);
+        expect(trainerCell).not.toHaveTextContent('CUDA 0');
+    });
+
+    it.each([undefined, null])('omits the Modal GPU for older jobs with selection %s', (modalGpu) => {
+        renderTrainingRow({
+            payload: {
+                ...localJob.payload,
+                training_target: 'remote',
+                remote_trainer_id: remoteTrainer.id,
+                remote_trainer_name: 'Modal',
+                backend_options: modalGpu,
+            },
+        });
+
+        expect(screen.getByTestId('trainer-cell')).toHaveTextContent('Modal');
+        expect(screen.getByTestId('trainer-cell')).not.toHaveTextContent('GPU ·');
     });
 
     it.each(['running', 'completed', 'failed'] as const)('shows the recorded Batch image for a %s job', (status) => {
@@ -244,11 +333,9 @@ describe('TrainingRow', () => {
 
             const trainerCell = screen.getByTestId('trainer-cell');
             await waitFor(() => expect(trainerCell).toHaveTextContent(`CUDA ${index ?? 0}`));
-            expect(trainerCell).toHaveTextContent(`Remote · ${remoteTrainer.name}`);
+            expect(trainerCell).toHaveTextContent(remoteTrainer.name);
             await waitFor(() => expect(trainerCell).toHaveTextContent(index === 1 ? 'Large GPU' : 'Small GPU'));
-            expect(
-                screen.queryByText(`Remote · ${remoteTrainer.name}`, { selector: '[title]' })
-            ).not.toBeInTheDocument();
+            expect(screen.queryByText(remoteTrainer.name, { selector: '[title]' })).not.toBeInTheDocument();
         }
     );
 
@@ -304,8 +391,8 @@ describe('TrainingRow', () => {
             },
         });
 
-        expect(screen.getByTestId('trainer-cell')).toHaveTextContent(`Remote · ${remoteTrainer.name}`);
-        expect(screen.queryByText(`Remote · ${remoteTrainer.name}`, { selector: '[title]' })).not.toBeInTheDocument();
+        expect(screen.getByTestId('trainer-cell')).toHaveTextContent(remoteTrainer.name);
+        expect(screen.queryByText(remoteTrainer.name, { selector: '[title]' })).not.toBeInTheDocument();
     });
 
     it('does not show an index for a single-GPU remote trainer', async () => {
@@ -337,15 +424,14 @@ describe('TrainingRow', () => {
             payload: { ...localJob.payload, training_target: 'remote', remote_trainer_id: remoteTrainer.id },
         });
 
-        await waitFor(() =>
-            expect(screen.getByTestId('trainer-cell')).toHaveTextContent(`Remote · ${remoteTrainer.name}`)
-        );
+        await waitFor(() => expect(screen.getByTestId('trainer-cell')).toHaveTextContent(remoteTrainer.name));
     });
 
     it('shows Local for a local job in the Trainer column', async () => {
         renderTrainingRow();
 
         await waitFor(() => expect(screen.getByTestId('trainer-cell')).toHaveTextContent('Local'));
+        expect(screen.queryByRole('img', { name: /AWS|Modal/ })).not.toBeInTheDocument();
     });
 
     it('shows "-" in the Dataset and Environment cells when those requests fail', async () => {
@@ -473,13 +559,39 @@ describe('TrainingRow', () => {
         expect(screen.getByRole('menuitem', { name: 'Delete' }).closest('[aria-disabled]')).toBeNull();
     });
 
-    it.each(['running', 'pending'] as const)('allows stopping a %s job', async (status) => {
+    it('stops a pending job without offering to keep weights', async () => {
         const user = userEvent.setup();
         const onInterrupt = rs.fn();
-        renderTrainingRow({ status }, { onInterrupt });
+        renderTrainingRow({ status: 'pending' }, { onInterrupt });
         await user.click(screen.getByRole('button', { name: 'Stop' }));
+        const dialog = within(screen.getByRole('alertdialog'));
+        expect(dialog.queryByRole('checkbox')).not.toBeInTheDocument();
+        await user.click(dialog.getByRole('button', { name: 'Stop' }));
+        expect(onInterrupt).toHaveBeenCalledExactlyOnceWith(false);
+    });
+
+    it.each([true, false])('stops a running job with keep weights set to %s', async (keepWeights) => {
+        const user = userEvent.setup();
+        const onInterrupt = rs.fn();
+        renderTrainingRow({ status: 'running' }, { onInterrupt });
         await user.click(screen.getByRole('button', { name: 'Stop' }));
-        expect(onInterrupt).toHaveBeenCalledOnce();
+        const dialog = within(screen.getByRole('alertdialog'));
+        const weights = dialog.getByRole('checkbox', { name: 'Keep model weights' });
+        expect(weights).toBeChecked();
+        if (!keepWeights) await user.click(weights);
+        await user.click(dialog.getByRole('button', { name: 'Stop' }));
+        expect(onInterrupt).toHaveBeenCalledExactlyOnceWith(keepWeights);
+    });
+
+    it('defaults to keeping weights again after dismissing the dialog', async () => {
+        const user = userEvent.setup();
+        renderTrainingRow({ status: 'running' });
+        const stop = screen.getByRole('button', { name: 'Stop' });
+        await user.click(stop);
+        await user.click(screen.getByRole('checkbox', { name: 'Keep model weights' }));
+        await user.click(screen.getByRole('button', { name: 'Cancel' }));
+        await user.click(stop);
+        expect(screen.getByRole('checkbox', { name: 'Keep model weights' })).toBeChecked();
     });
 
     it('warns that stopping an unreachable remote job may not stop the remote work', async () => {
@@ -499,7 +611,7 @@ describe('TrainingRow', () => {
             payload: getMockedTrainJobPayload({
                 training_target: 'remote',
                 remote_trainer_id: remoteTrainer.id,
-                remote_job_id: '86cf47a8-7b18-4236-98b4-2980eafcfd2b',
+                remote_job_id: { type: 'http', id: '86cf47a8-7b18-4236-98b4-2980eafcfd2b' },
             }),
         });
         await user.click(screen.getByRole('button', { name: 'Stop' }));

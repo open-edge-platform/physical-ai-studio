@@ -57,11 +57,12 @@ class Pi05(PeftPolicyMixin, SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolic
     Lightning wrapper for training and inference with Pi05 model.
 
     Uses dual-path initialization:
-    - **Lazy path**: `Pi05()` + `trainer.fit()` - model built in setup()
+    - **Lazy path**: `Pi05(pretrained_name_or_path=None)` + `trainer.fit()` - model built in setup()
     - **Eager path**: `Pi05.load_from_checkpoint()` - model built immediately
 
     Args:
         pretrained_name_or_path: HuggingFace repo ID or local path for pretrained weights and config.
+            Default: "lerobot/pi05_base". Pass ``None`` to train from random initialization.
         paligemma_variant: Gemma variant for VLM backbone. Default: "gemma_2b".
         action_expert_variant: Gemma variant for action expert. Default: "gemma_300m".
         dtype: Model precision. Default: "bfloat16".
@@ -113,10 +114,12 @@ class Pi05(PeftPolicyMixin, SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolic
         >>> action = policy.select_action(obs)
     """
 
+    skip_pretrained_on_checkpoint_load = True
+
     def __init__(  # noqa: PLR0913
         self,
         # Pretrained model id
-        pretrained_name_or_path: str | Path | None = None,
+        pretrained_name_or_path: str | Path | None = "lerobot/pi05_base",
         # Model architecture
         paligemma_variant: Literal["gemma_300m", "gemma_2b"] = "gemma_2b",
         action_expert_variant: Literal["gemma_300m", "gemma_2b"] = "gemma_300m",
@@ -182,7 +185,7 @@ class Pi05(PeftPolicyMixin, SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolic
 
         weight_file = None
         if pretrained_name_or_path is not None:
-            self.config, dataset_stats, weight_file = self._from_hf(
+            self.config, pretrained_stats, weight_file = self._from_hf(
                 pretrained_name_or_path,
                 dtype=dtype,
                 n_action_steps=n_action_steps,
@@ -215,6 +218,8 @@ class Pi05(PeftPolicyMixin, SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolic
                 snapflow_lambda=snapflow_lambda,
                 snapflow_num_inference_steps=snapflow_num_inference_steps,
             )
+            if dataset_stats is None:
+                dataset_stats = pretrained_stats
         else:
             self.config = Pi05Config(
                 paligemma_variant=paligemma_variant,
@@ -1023,7 +1028,7 @@ class Pi05(PeftPolicyMixin, SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolic
         extra_args["openvino"] = OpenVINOExportParameters(
             outputs=output_names,
             compress_to_fp16=True,
-            via_onnx=True,
+            via_onnx=False,
             export_tokenizer=True,
             exporter_kwargs={},
             preprocessors_specs=[

@@ -1,14 +1,10 @@
 import { getApiErrorMessage, isSerialPermissionDeniedError } from '../../../../../api/errors';
 import { InlineAlert } from '../../../setup-wizard/shared/inline-alert';
+import { SerialPermissionError } from '../../../setup-wizard/shared/serial-permission-error';
 
-export const IdentifyError = ({ error }: { error: unknown }) => {
+export const IdentifyError = ({ error, port = null }: { error: unknown; port?: string | null }) => {
     if (isSerialPermissionDeniedError(error)) {
-        return (
-            <InlineAlert variant='error'>
-                <strong>Permission Denied</strong>: The application does not have permission to access the robot&apos;s
-                USB port.
-            </InlineAlert>
-        );
+        return <SerialPermissionError port={port} />;
     }
 
     return (

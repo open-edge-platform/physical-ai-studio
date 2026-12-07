@@ -119,8 +119,12 @@ def test_backend_export_detail_from_backend_dir_includes_io_spec(tmp_path) -> No
     assert detail.io_spec.input_features[0].name == "state"
 
 
-def test_backend_export_detail_from_backend_dir_returns_none_for_empty_dir(tmp_path) -> None:
+def test_backend_export_detail_from_backend_dir_reports_empty_dir(tmp_path) -> None:
     backend_dir = tmp_path / "openvino"
     backend_dir.mkdir(parents=True)
 
-    assert BackendExportDetail.from_backend_dir(backend_dir) is None
+    detail = BackendExportDetail.from_backend_dir(backend_dir)
+    assert detail is not None
+    assert detail.type == "openvino"
+    assert detail.size_bytes == 0
+    assert detail.file_count == 0

@@ -40,7 +40,15 @@ class JobCanceledError(Exception):
 class TrainerRunner:
     """Run a single training job end to end."""
 
-    def run(self, job_id: str, request: SubmitJobRequest, *, should_stop: StopFn, report: ProgressFn) -> Path:
+    def run(
+        self,
+        job_id: str,
+        request: SubmitJobRequest,
+        *,
+        should_stop: StopFn,
+        report: ProgressFn,
+        should_keep_checkpoints: StopFn = lambda: False,
+    ) -> Path:
         """Execute training and return the path to the model archive."""
         settings = get_settings()
         snapshot_dir = settings.datasets_dir / job_id
@@ -51,7 +59,15 @@ class TrainerRunner:
         cache_dir.mkdir(parents=True, exist_ok=True)
 
         try:
-            self._train(request, snapshot_dir, model_dir, cache_dir, should_stop=should_stop, report=report)
+            self._train(
+                request,
+                snapshot_dir,
+                model_dir,
+                cache_dir,
+                should_stop=should_stop,
+                should_keep_checkpoints=should_keep_checkpoints,
+                report=report,
+            )
         finally:
             self._cleanup_uploaded_dataset(job_id)
 
@@ -87,6 +103,7 @@ class TrainerRunner:
         cache_dir: Path,
         *,
         should_stop: StopFn,
+        should_keep_checkpoints: StopFn,
         report: ProgressFn,
     ) -> None:
         """Run the shared training job and translate cancellation into an error.
@@ -104,6 +121,7 @@ class TrainerRunner:
             cache_dir=cache_dir,
             report=report,
             should_stop=should_stop,
+            should_keep_checkpoints=should_keep_checkpoints,
         )
 
         if should_stop():
