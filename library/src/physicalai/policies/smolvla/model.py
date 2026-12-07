@@ -63,6 +63,18 @@ def _lazy_import_transformers() -> tuple:
 logger = logging.getLogger(__name__)
 
 
+def _compile_kwargs() -> dict[str, Any]:
+    """Keyword arguments for ``torch.compile`` of the inference/training entry points.
+
+    Returns:
+        ``options`` limiting Inductor kernel fusion when an Intel XPU is present, otherwise the default mode.
+    """
+    # Inductor on XPU miscompiles fused kernels here (bf16 output ~40% off fp32); max_fusion_size=1 avoids it.
+    if torch.xpu.is_available():
+        return {"options": {"max_fusion_size": 1}}
+    return {"mode": "default"}
+
+
 def _resolve_precision_dtype(precision: Literal["bfloat16", "float32"]) -> torch.dtype:
     if precision == "bfloat16":
         return torch.bfloat16
@@ -186,9 +198,9 @@ class SmolVLAModel(RTCModelMixin, Model):
 
         if compile_model:
             torch.set_float32_matmul_precision("high")
-            compile_mode = "default"
-            self.predict_action_chunk = torch.compile(self.predict_action_chunk, mode=compile_mode)  # type: ignore[method-assign]
-            self.forward = torch.compile(self.forward, mode=compile_mode)  # type: ignore[method-assign]
+            compile_kwargs = _compile_kwargs()
+            self.predict_action_chunk = torch.compile(self.predict_action_chunk, **compile_kwargs)  # type: ignore[method-assign]
+            self.forward = torch.compile(self.forward, **compile_kwargs)  # type: ignore[method-assign]
 
     def forward(
         self,

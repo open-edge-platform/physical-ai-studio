@@ -1287,3 +1287,52 @@ class TestFullgraphCompilable:
 
         assert _get_safe_dtype(torch.float64, "cpu") == torch.float64
         assert _get_safe_dtype(torch.float64, torch.device("mps")) == torch.float32
+
+
+class TestCompileOptions:
+    """``compile_model`` limits Inductor fusion on Intel XPU, where default fusion miscompiles this model."""
+
+    @staticmethod
+    def _build_with_recorded_compile(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict[str, Any]]]:
+        from physicalai.policies.smolvla import model as smolvla_model
+
+        calls: list[tuple[str, dict[str, Any]]] = []
+
+        def record(fn: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+            calls.append((fn.__name__, kwargs))
+            return fn
+
+        monkeypatch.setattr(smolvla_model, "VLAFlowMatching", lambda **_: torch.nn.Identity())
+        monkeypatch.setattr(torch, "compile", record)
+        monkeypatch.setattr(torch, "set_float32_matmul_precision", lambda *_: None)
+        smolvla_model.SmolVLAModel({}, compile_model=True)
+        return calls
+
+    def test_options_limit_fusion_on_xpu(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from physicalai.policies.smolvla.model import _compile_kwargs
+
+        monkeypatch.setattr(torch.xpu, "is_available", lambda: True)
+        assert _compile_kwargs() == {"options": {"max_fusion_size": 1}}
+
+    def test_default_mode_without_xpu(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from physicalai.policies.smolvla.model import _compile_kwargs
+
+        monkeypatch.setattr(torch.xpu, "is_available", lambda: False)
+        assert _compile_kwargs() == {"mode": "default"}
+
+    def test_option_name_exists_in_inductor_config(self) -> None:
+        import torch._inductor.config as inductor_config
+
+        assert hasattr(inductor_config, "max_fusion_size")
+
+    @pytest.mark.parametrize("xpu", [True, False])
+    def test_compile_model_passes_kwargs_to_both_entry_points(self, monkeypatch: pytest.MonkeyPatch, xpu: bool) -> None:
+        from physicalai.policies.smolvla.model import _compile_kwargs
+
+        monkeypatch.setattr(torch.xpu, "is_available", lambda: xpu)
+        calls = self._build_with_recorded_compile(monkeypatch)
+
+        assert [name for name, _ in calls] == ["predict_action_chunk", "forward"]
+        assert all(kwargs == _compile_kwargs() for _, kwargs in calls)
+        # torch.compile rejects `mode` together with `options`
+        assert all(not ({"mode", "options"} <= kwargs.keys()) for _, kwargs in calls)
