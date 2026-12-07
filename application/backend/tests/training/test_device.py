@@ -5,7 +5,12 @@
 
 from __future__ import annotations
 
-from training.device import MULTI_DEVICE_STRATEGY, resolve_devices, resolve_strategy
+from training.device import (
+    MULTI_DEVICE_STRATEGY,
+    MULTI_DEVICE_UNUSED_PARAMS_STRATEGY,
+    resolve_devices,
+    resolve_strategy,
+)
 
 
 class TestResolveDevices:
@@ -23,9 +28,17 @@ class TestResolveDevices:
 
 
 class TestResolveStrategy:
-    def test_an_all_device_run_tolerates_parameters_without_gradients(self) -> None:
-        """SmolVLA and Pi0.5 freeze parts of the model; plain DDP fails on their first step."""
-        assert resolve_strategy("cuda", all_devices=True) == MULTI_DEVICE_STRATEGY == "ddp_find_unused_parameters_true"
+    def test_an_all_device_run_uses_plain_ddp_by_default(self) -> None:
+        assert resolve_strategy("cuda", all_devices=True) == MULTI_DEVICE_STRATEGY == "ddp"
+
+    def test_an_all_device_run_can_enable_unused_parameter_detection(self) -> None:
+        """Policies like SmolVLA keep trainable parameters unused outside SnapFlow."""
+        assert (
+            resolve_strategy("cuda", all_devices=True, find_unused_parameters=True)
+            == MULTI_DEVICE_UNUSED_PARAMS_STRATEGY
+            == "ddp_find_unused_parameters_true"
+        )
 
     def test_a_single_device_run_keeps_the_automatic_strategy(self) -> None:
         assert resolve_strategy("cuda") == "auto"
+        assert resolve_strategy("cuda", find_unused_parameters=True) == "auto"

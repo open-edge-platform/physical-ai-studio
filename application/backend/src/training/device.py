@@ -53,44 +53,61 @@ def resolve_accelerator(device_type: str | None = None) -> str:
     return "cpu"
 
 
-MULTI_DEVICE_STRATEGY = "ddp_find_unused_parameters_true"
-"""Lightning strategy for a run on every device (``all_devices``).
+MULTI_DEVICE_STRATEGY = "ddp"
+"""Default Lightning strategy for a run on every device (``all_devices``).
 
-DDP with unused-parameter detection: some *trainable* parameters receive no
-gradient in a given step (e.g. SmolVLA's or Pi0.5's ``target_time_mlp_*`` outside
-the SnapFlow phase), and plain DDP fails on the first such step. Frozen
-parameters (``requires_grad=False``) are not the reason: DDP skips them
-already, so freezing more does not remove the need for detection. Named
-explicitly because the library only infers it from an explicit device count,
-and an all-device run asks for ``devices=-1``.
+Named explicitly because the library only infers DDP from an explicit device
+count, and an all-device run asks for ``devices=-1``.
+"""
+
+MULTI_DEVICE_UNUSED_PARAMS_STRATEGY = "ddp_find_unused_parameters_true"
+"""Lightning strategy for multi-device runs with unused trainable parameters.
+
+Some policies keep *trainable* parameters that receive no gradient in a given
+step (e.g. SmolVLA's or Pi0.5's ``target_time_mlp_*`` outside the SnapFlow
+phase), and plain DDP fails on the first such step. Frozen parameters
+(``requires_grad=False``) are skipped by DDP already, so freezing more does not
+remove the need for detection; policies without unused trainable parameters
+(like ACT) stay on :data:`MULTI_DEVICE_STRATEGY` to avoid the detection
+overhead.
 """
 
 
 def resolve_strategy(
-    device_type: str | None = None, device_index: int | None = None, *, all_devices: bool = False
+    device_type: str | None = None,
+    device_index: int | None = None,
+    *,
+    all_devices: bool = False,
+    find_unused_parameters: bool = False,
 ) -> str | SingleXPUStrategy:
     """Return the Lightning strategy for a training run.
 
-    XPU needs its own single-device strategy, a run on every device needs
-    :data:`MULTI_DEVICE_STRATEGY`, and everything else is covered by ``"auto"``.
+    XPU needs its own single-device strategy, a run on every device needs DDP
+    (:data:`MULTI_DEVICE_STRATEGY`, or :data:`MULTI_DEVICE_UNUSED_PARAMS_STRATEGY`
+    when ``find_unused_parameters`` is set), and everything else is covered by
+    ``"auto"``.
 
     Args:
         device_type: Explicit accelerator, or None to auto-detect.
         device_index: Zero-based XPU index, or None to use XPU 0.
         all_devices: Whether the run trains on every visible device.
+        find_unused_parameters: Whether DDP should enable unused-parameter
+            detection (ignored unless ``all_devices`` is True).
 
     Returns:
-        :data:`MULTI_DEVICE_STRATEGY` for a run on every device, an indexed XPU
-        strategy, or ``"auto"`` for other accelerators.
+        A DDP strategy for a run on every device, an indexed XPU strategy, or
+        ``"auto"`` for other accelerators.
 
     Example:
         >>> resolve_strategy("cpu")
         'auto'
         >>> resolve_strategy("cuda", all_devices=True)
+        'ddp'
+        >>> resolve_strategy("cuda", all_devices=True, find_unused_parameters=True)
         'ddp_find_unused_parameters_true'
     """
     if all_devices:
-        return MULTI_DEVICE_STRATEGY
+        return MULTI_DEVICE_UNUSED_PARAMS_STRATEGY if find_unused_parameters else MULTI_DEVICE_STRATEGY
     if resolve_accelerator(device_type) != "xpu":
         return "auto"
 

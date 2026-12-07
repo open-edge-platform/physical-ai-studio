@@ -944,6 +944,12 @@ describe('TrainModelDialog', () => {
 
         expect(await screen.findByText(/2 mixed GPUs, smallest .* VRAM/)).toBeInTheDocument();
         expect(screen.queryByText(/VRAM each/)).not.toBeInTheDocument();
+
+        await user.click(screen.getByRole('button', { name: 'Next' }));
+        expect(
+            await screen.findByText(new RegExp(`${remoteTrainer.name} — 2 mixed GPUs \\(smallest .* VRAM\\)`))
+        ).toBeInTheDocument();
+        expect(screen.queryByText(/each\)/)).not.toBeInTheDocument();
     });
 
     it('only offers all GPUs for policies verified to train on them', async () => {

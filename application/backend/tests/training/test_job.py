@@ -614,13 +614,22 @@ class TestRunTrainingJob:
         assert trainer.strategy.root_device == torch.device("xpu", device_index or 0)
         assert trainer_class.call_args.kwargs["devices"] == ([device_index] if device_index is not None else 1)
 
-    def test_all_devices_trains_on_every_visible_cuda_device(self, tmp_path: Path) -> None:
-        trainer_class = _run(TrainingJobSpec(policy="act", device_type="cuda", all_devices=True), tmp_path)
+    @pytest.mark.parametrize(
+        ("policy", "expected_strategy"),
+        [
+            ("act", "ddp"),
+            ("smolvla", "ddp_find_unused_parameters_true"),
+        ],
+    )
+    def test_all_devices_trains_on_every_visible_cuda_device(
+        self, tmp_path: Path, policy: str, expected_strategy: str
+    ) -> None:
+        trainer_class = _run(TrainingJobSpec(policy=policy, device_type="cuda", all_devices=True), tmp_path)
 
         kwargs = trainer_class.call_args.kwargs
         assert (kwargs["accelerator"], kwargs["strategy"], kwargs["devices"]) == (
             "cuda",
-            "ddp_find_unused_parameters_true",
+            expected_strategy,
             -1,
         )
 
@@ -800,11 +809,30 @@ class TestRunTrainingJob:
         assert not (tmp_path / "model").exists()
         assert (tmp_path / "cache" / "job" / CHECKPOINT_NAME).is_file()
 
-    def test_a_non_zero_rank_joins_the_collective_fallback_save(self, tmp_path: Path) -> None:
+    def test_a_non_zero_rank_joins_the_collective_fallback_save(self, tmp_path: Path, caplog) -> None:
         """``save_checkpoint`` is a collective call: skipping it on any rank would hang rank 0."""
-        trainer_class = _run(TrainingJobSpec(policy="act"), tmp_path, write_checkpoint=False, global_rank=1)
+        with caplog.at_level("WARNING", logger=JOB):
+            trainer_class = _run(TrainingJobSpec(policy="act"), tmp_path, write_checkpoint=False, global_rank=1)
 
         trainer_class.return_value.save_checkpoint.assert_called_once_with(tmp_path / "cache" / "job" / CHECKPOINT_NAME)
+        assert not caplog.records
+
+    def test_the_snapflow_fallback_warns_only_on_rank_zero(self, tmp_path: Path, caplog) -> None:
+        (tmp_path / CHECKPOINT_NAME).write_text("x")
+        snapflow_callback = MagicMock()
+        snapflow_callback.state_dict.return_value = {"activated": True}
+
+        non_zero = MagicMock(is_global_zero=False)
+        non_zero.strategy.broadcast.side_effect = [False, True]
+        with caplog.at_level("WARNING", logger=JOB):
+            _finalize_checkpoints(non_zero, tmp_path, snapflow_callback=snapflow_callback)
+        assert not caplog.records
+
+        rank_zero = MagicMock(is_global_zero=True)
+        rank_zero.strategy.broadcast.side_effect = [False, True]
+        with caplog.at_level("WARNING", logger=JOB):
+            _finalize_checkpoints(rank_zero, tmp_path, snapflow_callback=snapflow_callback)
+        assert len(caplog.records) == 1
 
     def test_every_rank_follows_rank_zeros_decision_to_save_a_fallback_checkpoint(self, tmp_path: Path) -> None:
         """Rank 0 may write the fallback before another rank looks; that rank must still join the save."""

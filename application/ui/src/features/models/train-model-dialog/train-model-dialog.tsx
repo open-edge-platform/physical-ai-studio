@@ -361,9 +361,13 @@ export const TrainModelDialog = ({ baseModel, close, defaultMaxEpochs = 5 }: Tra
     const targetLabel = selectedTarget?.label ?? 'This machine (local)';
     const summaryDevice =
         isAllGpus && activeDevice
-            ? `${targetLabel} — all ${trainingDeviceCount} GPUs (${activeDevice.name}${
-                  activeDevice.memory ? `, ${formatBytes(activeDevice.memory)} each` : ''
-              })`
+            ? !areAllGpusAlike
+                ? `${targetLabel} — ${trainingDeviceCount} mixed GPUs${
+                      activeDevice.memory ? ` (smallest ${formatBytes(activeDevice.memory)} VRAM)` : ''
+                  }`
+                : `${targetLabel} — all ${trainingDeviceCount} GPUs (${activeDevice.name}${
+                      activeDevice.memory ? `, ${formatBytes(activeDevice.memory)} each` : ''
+                  })`
             : formatSummaryDevice(targetLabel, activeDevice, isModalTarget ? modalGpu : undefined);
     const selectedDatasetName =
         datasets.find((dataset) => dataset.id === selectedDataset?.toString())?.name ?? 'No dataset';

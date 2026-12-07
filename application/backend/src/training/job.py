@@ -99,6 +99,14 @@ Kept to what has run end to end under DDP. SnapFlow, LoRA, and
 rejects them for every policy (see
 ``RemoteTrainingTargetHandler._require_all_devices_options``)."""
 
+_DDP_UNUSED_PARAM_POLICIES = frozenset({"smolvla", "pi05"})
+"""Policies that keep trainable parameters unused on some steps (e.g. SnapFlow's ``target_time_mlp_*``).
+
+Those policies need DDP's ``find_unused_parameters=True``; policies without
+unused trainable parameters (like ACT) run plain ``"ddp"`` to avoid the extra
+autograd graph traversal overhead.
+"""
+
 
 class RunOptions(BaseModel):
     """Runtime-only controls which are not part of the training payload."""
@@ -492,7 +500,12 @@ def run_training_job(
             logger=CSVLogger(cache_dir.parent, name=cache_dir.stem),
             callbacks=callbacks,
             accelerator=accelerator,
-            strategy=resolve_strategy(accelerator, spec.device_index, all_devices=spec.all_devices),
+            strategy=resolve_strategy(
+                accelerator,
+                spec.device_index,
+                all_devices=spec.all_devices,
+                find_unused_parameters=spec.policy.lower() in _DDP_UNUSED_PARAM_POLICIES,
+            ),
             devices=resolve_devices(spec.device_index, all_devices=spec.all_devices),
             max_epochs=spec.max_epochs,
             auto_scale_batch_size=spec.auto_scale_batch_size,
@@ -603,7 +616,8 @@ def _ensure_checkpoint_exists(trainer: Any, cache_dir: Path) -> None:
     """
     checkpoint = cache_dir / CHECKPOINT_NAME
     if _rank_zero_lacks(trainer, checkpoint):
-        logger.warning("ModelCheckpoint callback did not write a checkpoint; saving final weights instead")
+        if trainer.is_global_zero:
+            logger.warning("ModelCheckpoint callback did not write a checkpoint; saving final weights instead")
         trainer.save_checkpoint(checkpoint)
 
 
@@ -641,7 +655,8 @@ def _finalize_checkpoints(trainer: Any, cache_dir: Path, *, snapflow_callback: A
 
     snapflow_checkpoint = cache_dir / SNAPFLOW_CHECKPOINT_NAME
     if _rank_zero_lacks(trainer, snapflow_checkpoint):
-        logger.warning("SnapFlow phase saved no checkpoint; saving final distilled weights instead")
+        if trainer.is_global_zero:
+            logger.warning("SnapFlow phase saved no checkpoint; saving final distilled weights instead")
         trainer.save_checkpoint(snapflow_checkpoint)
 
 
