@@ -1239,3 +1239,51 @@ class TestNoiseInput:
         names = {NOISE, PREV_CHUNK_LEFT_OVER, RTC_INFERENCE_DELAY, RTC_MAX_GUIDANCE_WEIGHT, RTC_EXECUTION_HORIZON}
 
         assert names <= set(args["openvino"].inputs)
+
+
+class TestFullgraphCompilable:
+    """The image/time-embedding paths of ``sample_actions`` must not graph-break."""
+
+    @staticmethod
+    def _embeddings() -> torch.nn.Module:
+        from transformers.models.idefics3.configuration_idefics3 import Idefics3VisionConfig
+        from transformers.models.idefics3.modeling_idefics3 import Idefics3VisionEmbeddings
+
+        torch.manual_seed(0)
+        cfg = Idefics3VisionConfig(hidden_size=32, image_size=64, patch_size=16, num_channels=3)
+        return Idefics3VisionEmbeddings(cfg).eval()
+
+    @pytest.mark.parametrize("shape", [(1, 3, 64, 64), (2, 3, 64, 64), (1, 3, 32, 48), (3, 3, 48, 32)])
+    def test_all_valid_patch_embedding_matches_transformers(self, shape: tuple[int, ...]) -> None:
+        from physicalai.policies.smolvla.model import _embed_patches_all_valid
+
+        emb = self._embeddings()
+        pixels = torch.randn(*shape)
+        mask = torch.ones(shape[0], shape[2] // 16, shape[3] // 16, dtype=torch.bool)
+        with torch.no_grad():
+            assert torch.equal(_embed_patches_all_valid(emb, pixels), emb(pixels, mask))
+
+    def test_all_valid_patch_embedding_compiles_fullgraph(self) -> None:
+        from physicalai.policies.smolvla.model import _embed_patches_all_valid
+
+        emb = self._embeddings()
+        pixels = torch.randn(1, 3, 64, 64)
+        compiled = torch.compile(_embed_patches_all_valid, backend="eager", fullgraph=True)
+        with torch.no_grad():
+            assert torch.equal(compiled(emb, pixels), _embed_patches_all_valid(emb, pixels))
+
+    @pytest.mark.parametrize(("device", "has_fp64", "expected"), [("xpu", False, torch.float32), ("xpu", True, torch.float64)])
+    def test_safe_dtype_follows_xpu_fp64_capability(
+        self, monkeypatch: pytest.MonkeyPatch, device: str, has_fp64: bool, expected: torch.dtype
+    ) -> None:
+        from physicalai.policies.smolvla.model import _get_safe_dtype
+
+        monkeypatch.setattr(torch.xpu, "get_device_capability", lambda *_: {"has_fp64": has_fp64}, raising=False)
+        assert _get_safe_dtype(torch.float64, device) == expected
+        assert _get_safe_dtype(torch.float32, device) == torch.float32
+
+    def test_safe_dtype_other_devices(self) -> None:
+        from physicalai.policies.smolvla.model import _get_safe_dtype
+
+        assert _get_safe_dtype(torch.float64, "cpu") == torch.float64
+        assert _get_safe_dtype(torch.float64, torch.device("mps")) == torch.float32
