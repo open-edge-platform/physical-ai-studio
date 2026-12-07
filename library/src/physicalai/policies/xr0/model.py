@@ -70,6 +70,8 @@ class XR0Model(Model):
         freeze_vision_encoder: bool = False,
         freeze_input_embeddings: bool = False,
         dtype: torch.dtype = torch.bfloat16,
+        compile_model: bool = False,
+        compile_mode: str = "default",
     ) -> None:
         """Assemble the VLM backbone and DiT action expert.
 
@@ -99,6 +101,8 @@ class XR0Model(Model):
             freeze_vision_encoder: Freeze the VLM vision tower parameters.
             freeze_input_embeddings: Freeze the VLM token-embedding table.
             dtype: Model dtype.
+            compile_model: Compile the DiT flow loop with ``torch.compile`` (inference only).
+            compile_mode: ``torch.compile`` mode used when ``compile_model`` is set.
         """
         super().__init__()
         self.state_shape = state_shape
@@ -146,6 +150,9 @@ class XR0Model(Model):
             flow_sampling=flow_sampling,
             dtype=dtype,
         )
+        if compile_model:
+            # Rebound on the instance so export can strip it (see ``_export_ready_model``).
+            self.flow._flow_generate = torch.compile(self.flow._flow_generate, mode=compile_mode)  # type: ignore[method-assign]  # noqa: SLF001
 
         # RoPE continuation into the DiT (same config as the VLM text stack).
         self.rotary_emb = Qwen3VLTextRotaryEmbedding(cast("Any", self.vlm.config.text_config))

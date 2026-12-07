@@ -107,7 +107,7 @@ def _config() -> Qwen3VLConfig:
     )
 
 
-def _build_model(local_window: int = 4) -> XR0Model:
+def _build_model(local_window: int = 4, **kwargs: object) -> XR0Model:
     """Build the assembled model on a tiny injected VLM (no download)."""
     torch.manual_seed(0)
     vlm = XR0Qwen3VL(_config())
@@ -123,6 +123,7 @@ def _build_model(local_window: int = 4) -> XR0Model:
         local_window=local_window,
         training_repeat=1,
         dtype=torch.float32,
+        **kwargs,
     )
 
 
@@ -663,3 +664,24 @@ class TestExportInputAlias:
         model({"input_ids": ids, "attention_mask": mask})
         assert captured.keys() == {"input_ids", "attention_mask"}
         assert torch.equal(captured["input_ids"], ids)
+
+
+class TestCompileFlowLoop:
+    """``compile_model`` compiles the DiT flow loop and leaves the default path untouched."""
+
+    def test_default_is_not_compiled(self, model: XR0Model) -> None:
+        assert not hasattr(vars(model.flow).get("_flow_generate"), "_torchdynamo_orig_callable")
+
+    def test_flag_installs_wrapper_on_instance(self) -> None:
+        compiled = _build_model(compile_model=True)
+        wrapper = vars(compiled.flow).get("_flow_generate")
+        # Export strips instance attributes carrying this marker (see ``_export_ready_model``).
+        assert hasattr(wrapper, "_torchdynamo_orig_callable")
+
+    def test_compiled_matches_eager(self) -> None:
+        eager = _build_model().eval()
+        compiled = _build_model(compile_model=True).eval()
+        with torch.no_grad():
+            expected = eager._run(_batch(), return_loss=False, noise=EVAL_NOISE)
+            actual = compiled._run(_batch(), return_loss=False, noise=EVAL_NOISE)
+        assert torch.allclose(actual, expected, atol=1e-4)

@@ -341,7 +341,7 @@ class XR0(XR0ExportablePolicyMixin, Policy):
         image_key_view_map: dict[str, str] | None = None,
         gradient_checkpointing: bool = True,
         compile_model: bool = False,
-        compile_mode: str = "max-autotune",
+        compile_mode: str = "default",
         freeze_vision_encoder: bool = False,
         freeze_input_embeddings: bool = True,
         normalize_state: bool = False,
@@ -501,6 +501,8 @@ class XR0(XR0ExportablePolicyMixin, Policy):
             freeze_vision_encoder=cfg.freeze_vision_encoder,
             freeze_input_embeddings=cfg.freeze_input_embeddings,
             dtype=_DTYPES[cfg.dtype],
+            compile_model=cfg.compile_model,
+            compile_mode=cfg.compile_mode,
         )
 
         if self._pretrained_path is not None:
