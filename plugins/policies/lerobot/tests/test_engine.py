@@ -51,7 +51,7 @@ def test_engine_is_a_lightweight_framework_specific_engine_class() -> None:
     assert LeRobotEngine.env.owner == "lerobot"
 
 
-def test_lerobot_engine_is_discovered_with_full_policy_catalog_and_unified_env() -> None:
+def test_lerobot_engine_is_discovered_with_full_policy_catalog_and_unified_envs() -> None:
     schema = LeRobotEngine.config_schema("act")
 
     assert Engine.get("lerobot") is LeRobotEngine
@@ -59,9 +59,10 @@ def test_lerobot_engine_is_discovered_with_full_policy_catalog_and_unified_env()
     assert {"act", "diffusion", "smolvla", "pi05", "groot", "xvla", "vqbet", "tdmpc"} <= policies
     assert schema["title"] == "TrainPipelineConfig"
     assert schema["properties"]["policy"]["title"] == "ACTConfig"
-    assert [env.name for env in LeRobotEngine.environments()] == ["train"]
+    assert [env.name for env in LeRobotEngine.environments()] == ["train", "export"]
     assert LeRobotEngine.environment_for_policy("pi0").name == "train"
     assert LeRobotEngine.environment_for_policy("groot").name == "train"
+    assert set(LeRobotEngine.capabilities("groot").export_formats) == {"native", "openvino", "executorch_openvino"}
 
 
 def test_lerobot_engine_import_does_not_import_training_dependencies() -> None:

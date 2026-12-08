@@ -7,13 +7,17 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from physicalai.engine import copy_files, staged_package
 from physicalai_lerobot_policy_plugin.validation import require_supported_policy, validate_processor_configs
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from physicalai.engine import Run
+
+_ACTION_CHUNK_TRIMMER = "physicalai.inference.postprocessors.ActionChunkTrimmer"
 
 
 def package_lerobot_checkpoint(source: Run | str | Path, output_dir: Path) -> Path:
@@ -39,6 +43,69 @@ def package_lerobot_checkpoint(source: Run | str | Path, output_dir: Path) -> Pa
         artifact_name = f"{policy_name}.lerobot"
         copy_files(native_dir, package_root / artifact_name / "pretrained_model")
         _write_native_manifest(package_root, policy_name, artifact_name)
+    return Path(output_dir).expanduser().resolve()
+
+
+def package_lerobot_bundle(
+    bundle_dir: Path,
+    output_dir: Path,
+    *,
+    policy_name: str,
+    export_backend: str,
+    environment: Mapping[str, Any] | None = None,
+    n_action_steps: int | None = None,
+) -> Path:
+    """Wrap an unmodified ``lerobot-export`` bundle folder in a Physical AI Runtime package.
+
+    The original LeRobot bundle folder is placed verbatim under
+    ``<policy>.lerobot-bundle/`` so the same artifact runs under both
+    ``InferenceModel(package)`` and upstream ``lerobot-rollout --bundle.path=...``.
+
+    Args:
+        bundle_dir: Verified bundle folder produced by ``lerobot-export``.
+        output_dir: New directory where the Runtime package will be created.
+        policy_name: Validated LeRobot policy type.
+        export_backend: Export backend name (``"openvino"`` or ``"executorch_openvino"``).
+        environment: Optional ``isolate.environment_record(...)`` for Tier 2 provenance checks.
+        n_action_steps: Optional ``ActionChunkTrimmer`` postprocessor limit.
+
+    Returns:
+        The completed Runtime package directory.
+
+    Raises:
+        FileNotFoundError: If *bundle_dir* does not contain ``export.json``.
+        ValueError: If *n_action_steps* is invalid.
+    """
+    validated_policy = require_supported_policy(policy_name)
+    resolved_bundle = Path(bundle_dir).expanduser().resolve(strict=True)
+    if not resolved_bundle.is_dir() or not (resolved_bundle / "export.json").is_file():
+        msg = f"LeRobot bundle is missing export.json: {resolved_bundle}"
+        raise FileNotFoundError(msg)
+    if n_action_steps is not None and (isinstance(n_action_steps, bool) or n_action_steps < 1):
+        msg = f"n_action_steps must be a positive integer, got {n_action_steps!r}."
+        raise ValueError(msg)
+
+    export_manifest = _read_json_object(resolved_bundle / "export.json")
+    package_metadata: dict[str, object] = {
+        "source_framework": "lerobot",
+        "export_backend": export_backend,
+        "bundle_runtime": export_manifest.get("runtime"),
+        "policy": validated_policy,
+        "tolerance": export_manifest.get("tolerance"),
+    }
+    if environment is not None:
+        package_metadata["environment"] = dict(environment)
+
+    with staged_package(output_dir, sources=(resolved_bundle,)) as package_root:
+        artifact_name = f"{validated_policy}.lerobot-bundle"
+        copy_files(resolved_bundle, package_root / artifact_name)
+        _write_bundle_manifest(
+            package_root,
+            validated_policy,
+            artifact_name,
+            n_action_steps=n_action_steps,
+            extra=package_metadata,
+        )
     return Path(output_dir).expanduser().resolve()
 
 
@@ -149,5 +216,40 @@ def _write_native_manifest(package_root: Path, policy_name: str, artifact_name: 
         policy=PolicySpec(name=policy_name, source=PolicySource()),
         model=ModelSpec(artifacts={"lerobot": artifact_name}),
         metadata=MetadataSpec(created_by="physicalai-lerobot-policy-plugin"),
+    )
+    manifest.save(package_root / "manifest.json")
+
+
+def _write_bundle_manifest(
+    package_root: Path,
+    policy_name: str,
+    artifact_name: str,
+    *,
+    n_action_steps: int | None,
+    extra: dict[str, object],
+) -> None:
+    """Write Runtime's manifest schema for an exported ``.lerobot-bundle`` package."""
+    from physicalai.inference.manifest import (  # ruff: ignore[import-outside-top-level]
+        ComponentSpec,
+        Manifest,
+        MetadataSpec,
+        ModelSpec,
+        PolicySource,
+        PolicySpec,
+    )
+
+    postprocessors = (
+        [ComponentSpec(class_path=_ACTION_CHUNK_TRIMMER, init_args={"n_action_steps": n_action_steps})]
+        if n_action_steps is not None
+        else []
+    )
+    manifest = Manifest(
+        policy=PolicySpec(name=policy_name, source=PolicySource()),
+        model=ModelSpec(
+            artifacts={"lerobot_bundle": artifact_name},
+            postprocessors=postprocessors,
+        ),
+        metadata=MetadataSpec(created_by="physicalai-lerobot-policy-plugin"),
+        lerobot_bundle=extra,
     )
     manifest.save(package_root / "manifest.json")
