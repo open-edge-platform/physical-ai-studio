@@ -127,10 +127,14 @@ export const TrainingParameters = ({
         <h3 className={classes.sectionHeading}>Training settings</h3>
         <div className={classes.batchSizeRow}>
             <Slider
-                label='Batch Size'
+                label={deviceCount > 1 ? 'Batch Size (per GPU)' : 'Batch Size'}
                 value={batchSizeToExponent(batchSize)}
                 onChange={(exponent) => onBatchSizeChange(exponentToBatchSize(exponent))}
-                getValueLabel={(exponent) => `${exponentToBatchSize(exponent)}`}
+                getValueLabel={(exponent) => {
+                    const size = exponentToBatchSize(exponent);
+
+                    return deviceCount > 1 ? `${size} (${(size * deviceCount).toLocaleString()} total)` : `${size}`;
+                }}
                 minValue={MIN_BATCH_SIZE_EXPONENT}
                 maxValue={MAX_BATCH_SIZE_EXPONENT}
                 step={1}
@@ -164,20 +168,12 @@ export const TrainingParameters = ({
                     <Content>
                         <Text>
                             Automatically finds the largest batch size that fits in GPU memory before training starts,
-                            so the batch size slider is ignored. On XPU auto batch size is disabled.
+                            so the batch size slider is ignored. Unavailable on XPU and multi-GPU runs.
                         </Text>
                     </Content>
                 </ContextualHelp>
             </Flex>
         </div>
-        {deviceCount > 1 && !autoScaleBatchSize && (
-            <Text>
-                Batch size is per GPU: each training step uses {(batchSize * deviceCount).toLocaleString()} samples
-                across {deviceCount} GPUs. Every GPU holds a full copy of the model, so this speeds training up but does
-                not help a model fit, and it needs a little more memory per GPU than a single-GPU run. Training on
-                several GPUs does not support Auto batch size.
-            </Text>
-        )}
         <div className={classes.parameterGrid}>
             <NumberField
                 label='Max Epochs'

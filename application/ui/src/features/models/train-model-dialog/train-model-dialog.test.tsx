@@ -945,8 +945,18 @@ describe('TrainModelDialog', () => {
         await user.click(screen.getByRole('button', { name: 'Next' }));
         // Batch size is per GPU, so each step covers twice the samples: half the steps.
         expect(await screen.findByText('Estimated training steps: 30')).toBeInTheDocument();
-        expect(screen.getByText(/each training step uses 16 samples across 2 GPUs/)).toBeInTheDocument();
-        expect(screen.getByRole('switch', { name: 'Auto' })).toBeDisabled();
+        expect(screen.getByRole('slider', { name: 'Batch Size (per GPU)' })).toBeInTheDocument();
+        expect(screen.getByText('8 (16 total)')).toBeInTheDocument();
+        const autoSwitch = screen.getByRole('switch', { name: 'Auto' });
+        expect(autoSwitch).toBeDisabled();
+        const autoHelpButton = autoSwitch.closest('div')?.querySelector('button');
+        expect(autoHelpButton).toBeInstanceOf(HTMLElement);
+        if (autoHelpButton) {
+            await user.click(autoHelpButton);
+        }
+        expect(await screen.findByText(/Unavailable on XPU and multi-GPU runs\./)).toBeInTheDocument();
+        // Close the contextual help popover before navigating on.
+        await user.keyboard('{Escape}');
         // Compilation is not verified under DDP.
         expect(screen.getByRole('checkbox', { name: 'Compile model' })).toBeDisabled();
 
@@ -1056,12 +1066,14 @@ describe('TrainModelDialog', () => {
         await user.click(screen.getByRole('checkbox', { name: /CUDA 3 — RTX 3090/i }));
         await user.click(screen.getByRole('checkbox', { name: /CUDA 1 — RTX 3090/i }));
         expect(next).toBeEnabled();
-        expect(screen.getByText('The job trains on the ticked GPUs together.')).toBeInTheDocument();
+        expect(
+            screen.getByText('Each GPU holds a full copy of the model (faster training, slightly more VRAM per GPU).')
+        ).toBeInTheDocument();
         expect(await screen.findByText(/2 × RTX 3090, .* VRAM each/)).toBeInTheDocument();
 
         await user.click(next);
-        expect(await screen.findByText(/each training step uses 16 samples across 2 GPUs/)).toBeInTheDocument();
-        expect(screen.getByText(/Every GPU holds a full copy of the model/)).toBeInTheDocument();
+        expect(await screen.findByRole('slider', { name: 'Batch Size (per GPU)' })).toBeInTheDocument();
+        expect(screen.getByText('8 (16 total)')).toBeInTheDocument();
         expect(screen.getByRole('switch', { name: 'Auto' })).toBeDisabled();
         expect(screen.getByRole('checkbox', { name: 'Compile model' })).toBeDisabled();
 
@@ -1818,7 +1830,9 @@ describe('TrainModelDialog', () => {
         // ACT has no fixed camera order, so Next lands on the training parameters
         // rather than on a feature-mapping step.
         await user.click(screen.getByRole('button', { name: 'Next' }));
-        expect(await screen.findByRole('slider', { name: /batch size/i })).toBeInTheDocument();
+        expect(await screen.findByRole('slider', { name: 'Batch Size' })).toBeInTheDocument();
+        expect(screen.getByRole('status')).toHaveTextContent('8');
+        expect(screen.queryByText(/total\)/)).not.toBeInTheDocument();
 
         // Every step past the first recaps what the setup step settled.
         expect(screen.getByText('Test dataset')).toBeInTheDocument();

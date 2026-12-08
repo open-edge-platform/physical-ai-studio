@@ -187,7 +187,7 @@ export const SetupStep = ({
                     errorMessage={gpuSelectionError ?? undefined}
                     description={
                         selectedGpuKeys.length > 1 && gpuSelectionError === null
-                            ? 'The job trains on the ticked GPUs together.'
+                            ? 'Each GPU holds a full copy of the model (faster training, slightly more VRAM per GPU).'
                             : undefined
                     }
                 >
