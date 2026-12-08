@@ -17,6 +17,10 @@ interface Range {
 export const HZ_RANGE: Range = { min: 5, max: 100, step: 5 };
 /** The chunk request threshold slider's range, as the fraction of the chunk left. */
 export const THRESHOLD_RANGE: Range = { min: 0, max: 1, step: 0.05 };
+/** The RTC guidance weight slider's range. */
+export const GUIDANCE_RANGE: Range = { min: 0, max: 10, step: 0.5 };
+/** The API's own bound on RTC's execution_horizon (ExecutionConfig). */
+export const MAX_HORIZON = 100;
 
 /** What the next Play runs the model with, as the operator last set it. */
 interface Settings {
@@ -31,6 +35,9 @@ interface Settings {
     threshold: number;
     // shortcut: set by hand, upgrade to the model's training fps once exports record it.
     hz: number;
+    /** RTC's guided actions as the operator set them; null = the default. Each export clamps it to its own limit. */
+    horizon: number | null;
+    guidance: number;
 }
 
 type Field = keyof Settings;
@@ -43,6 +50,9 @@ const DEFAULTS: Settings = {
     mode: 'sync',
     threshold: 0.5,
     hz: 30,
+    horizon: null,
+    // The settings the RTC trials on the reBot ran with: weight 5.
+    guidance: 5,
 };
 const FIELDS = Object.keys(DEFAULTS) as Field[];
 
@@ -63,6 +73,8 @@ const VALID: { [F in Field]: (value: unknown) => value is Settings[F] } = {
     mode: (value): value is Settings['mode'] => value === 'sync' || value === 'async' || value === 'rtc',
     threshold: (value): value is number => fits(value, THRESHOLD_RANGE),
     hz: (value): value is number => fits(value, HZ_RANGE),
+    horizon: (value): value is number | null => value === null || fits(value, { min: 1, max: MAX_HORIZON, step: 1 }),
+    guidance: (value): value is number => fits(value, GUIDANCE_RANGE),
 };
 
 /**
@@ -156,6 +168,10 @@ interface InferenceSettings {
     setThreshold: (threshold: number) => void;
     hz: number;
     setHz: (hz: number) => void;
+    horizon: number | null;
+    setHorizon: (horizon: number) => void;
+    guidance: number;
+    setGuidance: (guidance: number) => void;
 }
 
 const InferenceSettingsContext = createContext<InferenceSettings | null>(null);
@@ -224,6 +240,10 @@ export const InferenceSettingsProvider = ({ children }: { children: ReactNode })
             setThreshold: (threshold) => update({ threshold }),
             hz: settings.hz,
             setHz: (hz) => update({ hz }),
+            horizon: settings.horizon,
+            setHorizon: (horizon) => update({ horizon }),
+            guidance: settings.guidance,
+            setGuidance: (guidance) => update({ guidance }),
         }),
         [update, settings]
     );

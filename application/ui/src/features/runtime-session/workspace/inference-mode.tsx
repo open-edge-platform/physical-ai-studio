@@ -4,7 +4,7 @@ import { Button, Flex, Item, Picker, Slider, Text, TextArea, toast } from '@geti
 
 import { SchemaExecutionConfig, SchemaModelControlConfig } from '../../../api/openapi-spec';
 import { ERROR_TOAST, failureOf, useRuntimeSession } from '../runtime-session-provider';
-import { HZ_RANGE, THRESHOLD_RANGE, useInferenceSettings } from './inference-settings';
+import { GUIDANCE_RANGE, HZ_RANGE, MAX_HORIZON, THRESHOLD_RANGE, useInferenceSettings } from './inference-settings';
 
 type ExecutionMode = SchemaExecutionConfig['mode'];
 
@@ -25,11 +25,8 @@ const RTC_UNCHECKED =
     'For a PyTorch checkpoint Studio cannot check that the policy uses them; ' +
     'if it was exported with RTC by mistake, export it again without RTC.';
 
-// The settings the RTC trials on the reBot ran with: guide 25 of a 50-action chunk, weight 5.
+// The horizon the RTC trials on the reBot ran with: guide 25 of a 50-action chunk.
 const RTC_HORIZON = 25;
-const RTC_GUIDANCE = 5;
-// The API's own bound on execution_horizon (ExecutionConfig).
-const API_MAX_HORIZON = 100;
 
 /** Inference mode's side bar: the task, the action rate and how chunks are requested, then play / stop. */
 export const InferenceMode = () => {
@@ -45,11 +42,16 @@ export const InferenceMode = () => {
         setThreshold,
         hz,
         setHz,
+        horizon: chosenHorizon,
+        setHorizon,
+        guidance,
+        setGuidance,
     } = useInferenceSettings();
     // An export guides at most half its chunk; the default is the reBot trials' 25 when the chunk has room.
-    const maxHorizon = Math.min(state?.model?.rtc_max_horizon ?? RTC_HORIZON, API_MAX_HORIZON);
-    const [horizon, setHorizon] = useState(Math.min(RTC_HORIZON, maxHorizon));
-    const [guidance, setGuidance] = useState(RTC_GUIDANCE);
+    // The operator's horizon is kept as set and clamped to each export's limit, so a short-chunk export in between
+    // does not lower it for the next one.
+    const maxHorizon = Math.min(state?.model?.rtc_max_horizon ?? RTC_HORIZON, MAX_HORIZON);
+    const horizon = Math.min(chosenHorizon ?? RTC_HORIZON, maxHorizon);
     // Unknown until a model is loaded; then its manifest decides which modes it can run in, as in the runtime.
     const modelTakesRtc = state?.model == null ? undefined : state.model.rtc === true;
     // New item objects whenever the export changes: the Picker caches what it rendered for an item object.
@@ -60,8 +62,6 @@ export const InferenceMode = () => {
     const unavailableModes = modeItems.filter((item) => item.isUnavailable).map((item) => item.key);
     const mode = fitsModel(chosenMode, modelTakesRtc) ? chosenMode : modelTakesRtc ? 'rtc' : 'sync';
     const [isPending, setIsPending] = useState(false);
-
-    useEffect(() => setHorizon(Math.min(RTC_HORIZON, maxHorizon)), [maxHorizon]);
 
     // A model trained on a fixed set of tasks only takes one of them.
     const tasks = state?.model?.tasks ?? [];
@@ -103,7 +103,7 @@ export const InferenceMode = () => {
             execution: {
                 mode,
                 request_threshold: threshold,
-                execution_horizon: Math.min(horizon, maxHorizon),
+                execution_horizon: horizon,
                 max_guidance_weight: guidance,
             },
             // The follower eases onto the model's actions, which may start far from where it is.
@@ -180,9 +180,9 @@ export const InferenceMode = () => {
                     <Slider
                         label='Guidance weight'
                         width='100%'
-                        minValue={0}
-                        maxValue={10}
-                        step={0.5}
+                        minValue={GUIDANCE_RANGE.min}
+                        maxValue={GUIDANCE_RANGE.max}
+                        step={GUIDANCE_RANGE.step}
                         value={guidance}
                         onChange={setGuidance}
                         isDisabled={isRunning}

@@ -319,6 +319,53 @@ describe('InferenceMode', () => {
         );
     });
 
+    it('keeps the RTC horizon and guidance across a remount, as a mode switch does', async () => {
+        model = { model_id: 'p', name: 'pi05', backend: 'openvino', device: 'GPU', tasks: [], rtc: true };
+        const first = renderPanel();
+        await chooseRtc();
+        const horizon = screen.getByRole('slider', { name: 'Guided actions (horizon)' });
+        fireEvent.keyDown(horizon, { key: 'Home' });
+        fireEvent.keyDown(horizon, { key: 'ArrowRight' });
+        fireEvent.keyDown(horizon, { key: 'ArrowRight' });
+        fireEvent.keyDown(horizon, { key: 'ArrowRight' });
+        const guidance = screen.getByRole('slider', { name: 'Guidance weight' });
+        fireEvent.keyDown(guidance, { key: 'Home' });
+        fireEvent.keyDown(guidance, { key: 'ArrowRight' });
+        fireEvent.keyDown(guidance, { key: 'ArrowRight' });
+        fireEvent.keyDown(guidance, { key: 'ArrowRight' });
+        fireEvent.keyDown(guidance, { key: 'ArrowRight' });
+        first.unmount();
+
+        renderPanel();
+        expect(await screen.findByRole('slider', { name: 'Guided actions (horizon)' })).toHaveValue('4');
+        expect(screen.getByRole('slider', { name: 'Guidance weight' })).toHaveValue('2');
+        fireEvent.click(screen.getByRole('button', { name: 'Play' }));
+
+        expect(send).toHaveBeenCalledWith(
+            expect.objectContaining({
+                control: expect.objectContaining({
+                    execution: expect.objectContaining({ mode: 'rtc', execution_horizon: 4, max_guidance_weight: 2 }),
+                }),
+            })
+        );
+    });
+
+    it('clamps a kept horizon to a short-chunk export without lowering it for the next export', async () => {
+        const rtcModel = { model_id: 'p', name: 'pi05', backend: 'openvino', device: 'GPU', tasks: [], rtc: true };
+        model = { ...rtcModel, rtc_max_horizon: 30 };
+        renderPanel();
+        await chooseRtc();
+        const horizon = () => screen.getByRole('slider', { name: 'Guided actions (horizon)' });
+        fireEvent.keyDown(horizon(), { key: 'End' });
+        expect(horizon()).toHaveValue('30');
+
+        loadModel({ ...rtcModel, model_id: 's', rtc_max_horizon: 5 });
+        expect(horizon()).toHaveValue('5');
+
+        loadModel({ ...rtcModel, rtc_max_horizon: 30 });
+        expect(horizon()).toHaveValue('30');
+    });
+
     it('runs a multi-task model on one of its tasks, without free text', async () => {
         renderPanel();
 
