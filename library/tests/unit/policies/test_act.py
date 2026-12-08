@@ -3,16 +3,18 @@
 
 import copy
 import tempfile
+from dataclasses import replace
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 import pytest
 import torch
 import numpy as np
 import lightning
 
-from physicalai.data import Observation
+from physicalai.data import Dataset, Feature, FeatureType, NormalizationParameters, Observation
 from physicalai.data.observation import IMAGES
 from physicalai.inference.preprocessors.resize import ResizePreprocessor
-from physicalai.policies import ACT
+from physicalai.policies import ACT, ACTConfig
 from physicalai.policies.act.model import ACT as ACTModel
 from physicalai.policies.act.preprocessor import ACTPreprocessor
 
@@ -146,6 +148,7 @@ class TestACTolicy:
             checkpoint["loops"] = {}
             checkpoint["hparams_name"] = "kwargs"
             checkpoint["hyper_parameters"] = dict(policy.hparams)
+            policy.on_save_checkpoint(checkpoint)
 
             # nosemgrep: trailofbits.python.pickles-in-pytorch.pickles-in-pytorch
             torch.save(checkpoint, checkpoint_path)
@@ -206,9 +209,9 @@ class TestACTolicy:
 
     def test_configure_optimizers_param_groups(self, policy):
         """Test optimizer parameter groups separation and reference defaults."""
-        assert policy.config.optimizer_lr == 1e-5
-        assert policy.config.optimizer_lr_backbone == 1e-5
-        assert policy.config.optimizer_grad_clip_norm == 10.0
+        assert policy.optimizer_lr == 1e-5
+        assert policy.optimizer_lr_backbone == 1e-5
+        assert policy.optimizer_grad_clip_norm == 10.0
 
         opt = policy.configure_optimizers()["optimizer"]
         assert len(opt.param_groups) == 2
@@ -231,8 +234,8 @@ class TestACTolicy:
         assert opt.param_groups[1]["lr"] == 1e-5
 
         # Verify distinct custom learning rates propagate to each group
-        custom_policy = ACT(
-            dataset_stats=policy.hparams["dataset_stats"],
+        custom_policy = ACT.from_config(
+            policy.config,
             optimizer_lr=2e-5,
             optimizer_lr_backbone=5e-6,
         )
@@ -470,10 +473,21 @@ class TestACTMultiTask:
         dataset = MagicMock(spec=Dataset)
         dataset.tasks = tasks
         dataset.stats = _STATS
+        from physicalai.policies.act.policy import _features_from_stats
+        from physicalai.data import FeatureType
+
+        features = _features_from_stats(_STATS)
+        dataset.observation_features = {
+            feature.name: feature for feature in features if feature.ftype is not FeatureType.ACTION
+        }
+        dataset.action_features = {
+            feature.name: feature for feature in features if feature.ftype is FeatureType.ACTION
+        }
         policy.trainer = MagicMock()
         policy.trainer.datamodule.train_dataset = dataset
         with patch("physicalai.policies.act.policy.reformat_dataset_to_match_policy"):
             policy.setup("fit")
+        policy.configure_model()
 
     def test_setup_reads_tasks_from_dataset(self):
         policy = ACT(pretrained_backbone_weights=None)
@@ -571,6 +585,7 @@ class TestACTMultiTask:
     def test_resuming_with_reordered_dataset_tasks_keeps_checkpoint_mapping(self, policy):
         # Trainer.fit(ckpt_path=...) runs setup() on the new dataset before restoring the checkpoint.
         checkpoint = {"hyper_parameters": dict(policy.hparams), "state_dict": policy.state_dict()}
+        policy.on_save_checkpoint(checkpoint)
         resumed = ACT(pretrained_backbone_weights=None)
         self._setup(resumed, list(reversed(self.TASKS)))
         resumed.on_load_checkpoint(checkpoint)
@@ -584,7 +599,9 @@ class TestACTMultiTask:
         resumed = ACT(pretrained_backbone_weights=None)
         self._setup(resumed, ["pick", "stack"])
         with pytest.raises(ValueError, match="Checkpoint was trained on tasks"):
-            resumed.on_load_checkpoint({"hyper_parameters": dict(policy.hparams)})
+            checkpoint = {"hyper_parameters": dict(policy.hparams)}
+            policy.on_save_checkpoint(checkpoint)
+            resumed.on_load_checkpoint(checkpoint)
 
     @pytest.mark.parametrize("backend", ["onnx", "openvino", "torch"])
     def test_exported_model_takes_the_task_prompt(self, policy, tmp_path, backend):
@@ -611,6 +628,218 @@ class TestACTMultiTask:
         obs.task = ["dance"]
         with pytest.raises(ValueError, match="Unknown task"):
             model.predict_action_chunk(obs.to_numpy().to_dict(flatten=False))
+
+
+class TestACTConfigLifecycle:
+    """Feature-based construction and self-contained checkpoint reconstruction."""
+
+    @pytest.fixture
+    def config(self) -> ACTConfig:
+        return ACTConfig(
+            input_features=[
+                Feature(
+                    name=name,
+                    ftype=FeatureType.VISUAL,
+                    shape=(3, 64, 64),
+                    normalization_data=NormalizationParameters(mean=[0.2] * 3, std=[0.5] * 3),
+                )
+                for name in ("images.wrist", "images.front")
+            ]
+            + [
+                Feature(
+                    name="state",
+                    ftype=FeatureType.STATE,
+                    shape=(3,),
+                    normalization_data=NormalizationParameters(mean=[1.0] * 3, std=[2.0] * 3),
+                )
+            ],
+            output_features=[
+                Feature(
+                    name="action",
+                    ftype=FeatureType.ACTION,
+                    shape=(3,),
+                    normalization_data=NormalizationParameters(mean=[-1.0] * 3, std=[0.25] * 3),
+                )
+            ],
+            tasks=["pick", "place"],
+            chunk_size=4,
+            n_action_steps=2,
+            image_size=(64, 64),
+            dim_model=32,
+            n_heads=4,
+            dim_feedforward=64,
+            n_encoder_layers=1,
+            n_vae_encoder_layers=1,
+            latent_dim=8,
+            pretrained_backbone_weights=None,
+            use_imagenet_stats=False,
+        )
+
+    @staticmethod
+    def obs() -> Observation:
+        return Observation(
+            images={"front": torch.ones(2, 3, 64, 64), "wrist": torch.zeros(2, 3, 64, 64)},
+            state=torch.zeros(2, 3),
+            task=["place", "pick"],
+            action=torch.ones(2, 4, 3),
+            extra={"action_is_pad": torch.zeros(2, 4, dtype=torch.bool)},
+        )
+
+    def test_config_round_trip(self, config: ACTConfig) -> None:
+        restored = ACTConfig.from_dict(config.to_dict())
+        assert restored == config
+        assert [feature.name for feature in restored.input_features] == ["images.wrist", "images.front", "state"]
+        assert "optimizer_lr" not in config.to_dict()
+        assert "compile_model" not in config.to_dict()
+        assert ACT.from_config(restored).config == config
+
+    def test_materialization_is_idempotent(self, config: ACTConfig) -> None:
+        policy = ACT.from_config(config)
+        model = policy.model
+        parameters = tuple(policy.parameters())
+        for _ in range(3):
+            policy.configure_model()
+        assert policy.model is model
+        assert all(actual is expected for actual, expected in zip(policy.parameters(), parameters, strict=True))
+        policy.config = replace(config, dim_model=64)
+        with pytest.raises(ValueError, match="initialized model"):
+            policy.configure_model()
+        assert policy.model is model
+
+    def test_new_checkpoint_restores_offline(self, config: ACTConfig, tmp_path: Path) -> None:
+        policy = ACT.from_config(config, optimizer_lr=2e-5).eval()
+        policy.to_torch(tmp_path)
+        with (
+            patch("physicalai.policies.act.policy.get_model_weights", side_effect=AssertionError("No download")),
+            patch("physicalai.policies.act.policy.hf_hub_download", side_effect=AssertionError("No download")),
+        ):
+            restored = ACT.load_from_checkpoint(tmp_path / "act.pt").eval()
+        assert restored.config == config
+        assert restored.optimizer_lr == 2e-5
+        assert restored._action_queue.maxlen == config.n_action_steps
+        assert torch.equal(restored.predict_action_chunk(self.obs()), policy.predict_action_chunk(self.obs()))
+
+    @pytest.mark.parametrize("nested_config", [False, True])
+    def test_legacy_metadata_migrates_without_changing_tensors(
+        self,
+        config: ACTConfig,
+        nested_config: bool,
+        tmp_path: Path,
+    ) -> None:
+        policy = ACT.from_config(config).eval()
+        legacy = config.to_dict()
+        legacy.pop("tasks")
+        legacy.update(input_features={}, output_features={})
+        stats = {
+            feature.name: {
+                "name": feature.name,
+                "type": feature.ftype.value,
+                "shape": feature.shape,
+                "mean": feature.normalization_data.mean,
+                "std": feature.normalization_data.std,
+            }
+            for feature in config.input_features + config.output_features
+        }
+        hparams = {"dataset_stats": stats, "tasks": config.tasks}
+        hparams.update({"config": legacy} if nested_config else legacy)
+        checkpoint = {
+            "state_dict": policy.state_dict(),
+            "hyper_parameters": hparams,
+            "pytorch-lightning_version": lightning.__version__,
+        }
+        path = tmp_path / "legacy.ckpt"
+        torch.save(checkpoint, path)
+        with patch("physicalai.policies.act.policy.get_model_weights", side_effect=AssertionError("No download")):
+            restored = ACT.load_from_checkpoint(path).eval()
+        assert restored.config == config
+        assert torch.equal(restored.predict_action_chunk(self.obs()), policy.predict_action_chunk(self.obs()))
+
+    def test_invalid_checkpoint_metadata_fails(self, config: ACTConfig) -> None:
+        policy = ACT(pretrained_backbone_weights=None)
+        with pytest.raises(TypeError, match="dataset_stats"):
+            policy.on_load_checkpoint({"hyper_parameters": {"config": {}}})
+        with pytest.raises(ValueError, match="policy_config_version"):
+            policy.on_load_checkpoint({"policy_config": config.to_dict(), "policy_config_version": 99})
+        with pytest.raises(ValueError, match="resolved input and output"):
+            policy.on_load_checkpoint({"policy_config": ACTConfig().to_dict(), "policy_config_version": 1})
+
+    def test_unresolved_config_rejected(self) -> None:
+        with pytest.raises(ValueError, match="resolved input and output"):
+            ACT.from_config(ACTConfig())
+
+    def test_lazy_policy_exposes_full_target_horizon(self) -> None:
+        policy = ACT(chunk_size=8, n_action_steps=2, pretrained_backbone_weights=None)
+        assert policy.model is None
+        assert policy.action_delta_indices == list(range(8))
+
+    def test_lazy_materialization_preserves_eval_mode(self, config: ACTConfig) -> None:
+        policy = ACT(pretrained_backbone_weights=None).eval()
+        policy.config = config
+        policy.configure_model()
+        assert not policy.model.training
+        assert not policy._preprocessor.training
+
+    def test_save_rejects_stale_config(self, config: ACTConfig) -> None:
+        policy = ACT.from_config(config)
+        policy.config = replace(config, chunk_size=8)
+        with pytest.raises(ValueError, match="initialized model"):
+            policy.on_save_checkpoint({})
+
+    def test_dataset_mismatch_does_not_replace_model(self, config: ACTConfig) -> None:
+        policy = ACT.from_config(config)
+        model = policy.model
+        dataset = MagicMock(spec=Dataset)
+        dataset.observation_features = {feature.name: feature for feature in reversed(config.input_features)}
+        dataset.action_features = {feature.name: feature for feature in config.output_features}
+        policy.trainer = MagicMock()
+        policy.trainer.datamodule.train_dataset = dataset
+        with pytest.raises(ValueError, match="training dataset features"):
+            policy.setup("fit")
+        assert policy.model is model
+
+    def test_one_lightning_training_step(self, config: ACTConfig) -> None:
+        from torch.utils.data import DataLoader
+
+        batch = self.obs()
+
+        class Data(lightning.LightningDataModule):
+            def __init__(self) -> None:
+                super().__init__()
+                self.train_dataset = MagicMock(spec=Dataset)
+                self.train_dataset.observation_features = {feature.name: feature for feature in config.input_features}
+                self.train_dataset.action_features = {feature.name: feature for feature in config.output_features}
+                self.train_dataset.tasks = config.tasks
+
+            def train_dataloader(self) -> DataLoader:
+                return DataLoader([batch], batch_size=None)
+
+        policy = ACT(
+            chunk_size=4,
+            n_action_steps=2,
+            image_size=(64, 64),
+            dim_model=32,
+            n_heads=4,
+            dim_feedforward=64,
+            n_encoder_layers=1,
+            n_vae_encoder_layers=1,
+            latent_dim=8,
+            pretrained_backbone_weights=None,
+            use_imagenet_stats=False,
+        )
+        trainer = lightning.Trainer(
+            accelerator="cpu",
+            devices=1,
+            max_steps=1,
+            logger=False,
+            enable_checkpointing=False,
+            enable_progress_bar=False,
+            enable_model_summary=False,
+            limit_val_batches=0,
+        )
+        trainer.fit(policy, datamodule=Data())
+        assert trainer.global_step == 1
+        assert policy.config == config
+        assert torch.isfinite(policy.predict_action_chunk(batch)).all()
 
 
 class TestACTPreprocessor:
