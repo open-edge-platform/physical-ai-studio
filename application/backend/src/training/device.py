@@ -122,7 +122,7 @@ def resolve_devices(device_index: int | None = None, *, multi_device: bool = Fal
 
     A multi-device run trains on every *visible* device: for a chosen subset
     (``device_indices``), the launcher sets ``CUDA_VISIBLE_DEVICES`` so only
-    those devices are visible (see :func:`trainer.devices.visible_devices_for`).
+    those devices are visible (see :func:`training.ddp.visible_devices_for`).
 
     Args:
         device_index: Zero-based index of the accelerator to train on, or None
