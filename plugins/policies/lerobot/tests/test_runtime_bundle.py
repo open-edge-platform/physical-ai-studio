@@ -485,3 +485,131 @@ def test_isolated_bundle_executor_uses_isolate_worker_over_pai1(
 
     with pytest.raises(FileNotFoundError):
         IsolatedBundleExecutor(bundle_dir, interpreter="missing-bundle-python")
+
+
+def test_packaging_rejects_non_integer_n_action_steps_and_overflow_action_scale(tmp_path: Path) -> None:
+    bundle_dir = _write_ov_bundle(tmp_path / "bundle_bad_steps", with_history=False)
+    with pytest.raises(ValueError, match="positive integer"):
+        package_lerobot_bundle(
+            bundle_dir,
+            tmp_path / "out_float",
+            policy_name="act",
+            export_backend="openvino",
+            n_action_steps=1.5,  # type: ignore[arg-type]
+        )
+
+    export_json_path = bundle_dir / "export.json"
+    data = json.loads(export_json_path.read_text(encoding="utf-8"))
+    data["action_scale"] = [1e40, 1.0]
+    export_json_path.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(ValueError, match="Invalid bundle action_scale"):
+        BundleManifest.load(bundle_dir)
+
+
+def test_history_bundle_applies_n_action_steps_inside_executors(tmp_path: Path) -> None:
+    from collections import deque
+
+    from physicalai_lerobot_policy_plugin import worker as worker_mod
+
+    # 1. Tier 3 OpenVINOBundleExecutor trims chunk of length 2 to n_action_steps=1 and updates history every tick.
+    bundle_dir = _write_ov_bundle(tmp_path / "hist_bundle", with_history=True)
+    pkg = package_lerobot_bundle(
+        bundle_dir,
+        tmp_path / "hist_pkg",
+        policy_name="diffusion",
+        export_backend="openvino",
+        n_action_steps=1,
+    )
+    adapter = LeRobotBundleAdapter(device="CPU", verify=True)
+    adapter.load(pkg / "diffusion.lerobot-bundle")
+    try:
+        ex = adapter._executor
+        assert isinstance(ex, OpenVINOBundleExecutor)
+        assert ex._n_action_steps == 1
+        out1 = adapter.predict({"observation.state": np.array([1.0, 2.0, 3.0], dtype=np.float32)})
+        assert ex._chunks == 1
+        assert len(ex._actions) == 0  # trimmed from 2 -> 1, then popped 1
+        out2 = adapter.predict({"observation.state": np.array([4.0, 5.0, 6.0], dtype=np.float32)})
+        assert ex._chunks == 2  # replanned on second tick instead of replaying stale second action
+        assert out1["action"].shape == (1, 1, 3)
+        assert out2["action"].shape == (1, 1, 3)
+    finally:
+        adapter.close()
+
+    # 2. Tier 2 BundlePolicy trims BundleEngine._actions to n_action_steps while keeping per-tick get_action().
+    policy = worker_mod.BundlePolicy()
+    plans = 0
+
+    class _FakeBundleEngine:
+        task = ""
+
+        def __init__(self) -> None:
+            self._actions: deque[np.ndarray] = deque()
+            self.observed: list[np.ndarray] = []
+
+        def get_action(self, frame: dict[str, np.ndarray]) -> np.ndarray:
+            nonlocal plans
+            self.observed.append(frame["observation.state"])
+            if not self._actions:
+                plans += 1
+                self._actions.extend([np.array([float(plans), 0.0], dtype=np.float32) for _ in range(4)])
+            return self._actions.popleft()
+
+    fake_engine = _FakeBundleEngine()
+    policy._engine = fake_engine
+    policy._n_action_steps = 2
+    s = np.array([1.0, 2.0, 3.0], dtype=np.float32)
+    a1 = policy.get_action({"observation.state": s})
+    a2 = policy.get_action({"observation.state": s})
+    a3 = policy.get_action({"observation.state": s})
+    assert plans == 2  # planned on tick 1 (steps 1-2), replanned on tick 3
+    assert len(fake_engine.observed) == 3
+    np.testing.assert_allclose(a1, [1.0, 0.0])
+    np.testing.assert_allclose(a2, [1.0, 0.0])
+    np.testing.assert_allclose(a3, [2.0, 0.0])
+
+
+def test_first_runs_parity_requires_exercising_steady_state_graph(tmp_path: Path) -> None:
+    bundle_dir = _write_ov_bundle(tmp_path / "short_first_runs", with_history=True)
+    export_json_path = bundle_dir / "export.json"
+    data = json.loads(export_json_path.read_text(encoding="utf-8"))
+    # Two startup graphs + steady-state graph => requires at least 3 chunks (6 frames for chunk_len=2),
+    # while the test case only holds 2 ticks (1 chunk).
+    data["first_runs"] = [data["runs"], data["runs"]]
+    export_json_path.write_text(json.dumps(data), encoding="utf-8")
+    manifest = BundleManifest.load(bundle_dir)
+    with pytest.raises(RuntimeError, match="required startup \\+ steady-state"):
+        OpenVINOBundleExecutor(bundle_dir, manifest, device="CPU", verify=True)
+
+
+def test_task_encoder_ignores_poisoned_pythonpath_in_bundle_dir(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from physicalai_lerobot_policy_plugin.runtime.bundle import TaskTokensSpec
+    from physicalai_lerobot_policy_plugin.runtime.openvino import _TaskEncoder
+
+    bundle = tmp_path / "bundle"
+    bundle.mkdir()
+    # Poisoned decoy tokenizers.py inside bundle + PYTHONPATH pointing at it.
+    (bundle / "tokenizers.py").write_text("raise RuntimeError('POISONED_TOKENIZERS_IMPORTED')\n", encoding="utf-8")
+    (bundle / "tokenizer.json").write_text("{}", encoding="utf-8")
+    (bundle / "known_tasks.json").write_text('{"known": [1, 2]}', encoding="utf-8")
+    # Write a minimal valid safetensors F32 table header.
+    from safetensors.numpy import save as save_safetensors
+
+    (bundle / "embeddings.safetensors").write_bytes(save_safetensors({"e": np.zeros((4, 2), dtype=np.float32)}))
+    spec = TaskTokensSpec(
+        prompt_ops=(),
+        tokenizer="tokenizer.json",
+        embeddings="embeddings.safetensors",
+        known_tasks="known_tasks.json",
+        max_tokens=4,
+    )
+    enc = _TaskEncoder(bundle, spec)
+    monkeypatch.setenv("PYTHONPATH", str(bundle))
+    monkeypatch.chdir(bundle)
+    # Decoding an invalid tokenizer.json will fail inside the real `tokenizers` package, NOT our decoy!
+    with pytest.raises(RuntimeError) as exc_info:
+        enc.ids("unseen task")
+    assert "POISONED_TOKENIZERS_IMPORTED" not in str(exc_info.value)

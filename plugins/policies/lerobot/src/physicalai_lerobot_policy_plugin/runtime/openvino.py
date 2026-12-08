@@ -12,6 +12,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import logging
+import os
 import subprocess  # ruff: ignore[suspicious-subprocess-import]  # nosec B404
 import sys
 from collections import deque
@@ -114,13 +115,16 @@ class _TaskEncoder:
                 )
                 raise ValueError(msg)
             known, known_ids = next(iter(self._ids.items()))
+            # Run in isolated mode (-I) and drop PYTHONPATH so a bundle/cwd tokenizers.py cannot shadow site-packages.
+            sanitized_env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
             result = subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true]  # nosec B603
-                [sys.executable, "-P", "-c", _TOKENIZE_SCRIPT, str(self._tokenizer_file)],
+                [sys.executable, "-I", "-c", _TOKENIZE_SCRIPT, str(self._tokenizer_file)],
                 input=json.dumps([self._clean(known), self._clean(task)]),
                 capture_output=True,
                 text=True,
                 check=False,
                 shell=False,
+                env=sanitized_env,
             )
             if result.returncode != 0:
                 msg = f"Tokenizing task failed: {result.stderr.strip()}"
@@ -255,6 +259,24 @@ class _CompiledOVProgram:
         return tuple(np.array(results[out], copy=True) for out in self._outputs)
 
 
+def _validated_action_scale(action_scale: tuple[float, ...]) -> np.ndarray:
+    with np.errstate(over="ignore"):
+        scale = np.asarray(action_scale, dtype=np.float32)
+    if scale.size == 0 or not np.isfinite(scale).all() or (scale <= 0).any():
+        msg = f"Bundle action_scale is not finite and strictly positive in float32: {action_scale!r}."
+        raise ValueError(msg)
+    return scale
+
+
+def _validated_n_action_steps(n_action_steps: int | None) -> int | None:
+    if n_action_steps is not None and (
+        isinstance(n_action_steps, bool) or not isinstance(n_action_steps, int) or n_action_steps < 1
+    ):
+        msg = f"n_action_steps must be a positive integer, got {n_action_steps!r}."
+        raise ValueError(msg)
+    return n_action_steps
+
+
 class OpenVINOBundleExecutor:
     """Tier 3 pure ``openvino`` + ``numpy`` + ``safetensors`` executor for ``export.json`` v1."""
 
@@ -267,17 +289,19 @@ class OpenVINOBundleExecutor:
         cache_dir: str | Path | None = None,
         ov_config: Mapping[str, Any] | None = None,
         task: str = "",
+        n_action_steps: int | None = None,
         verify: bool = True,
     ) -> None:
         """Compile OpenVINO IR parts, load constants/tokenizers, and optionally run the parity gate.
 
         Raises:
-            ValueError: If the bundle test case has invalid shapes or leading tick axes.
+            ValueError: If the bundle scale, n_action_steps, or test case has invalid values or shapes.
         """
         import openvino as ov  # ruff: ignore[import-outside-top-level]
 
         self._bundle_dir = bundle_dir
         self._manifest = manifest
+        self._n_action_steps = _validated_n_action_steps(n_action_steps)
         self._fixed_task = manifest.task
         self._task_encoder = None if manifest.task_tokens is None else _TaskEncoder(bundle_dir, manifest.task_tokens)
         self._action_decoder = (
@@ -288,7 +312,7 @@ class OpenVINOBundleExecutor:
         self._constants: dict[str, np.ndarray] = (
             {} if manifest.constants is None else dict(load_safetensors(str(bundle_dir / manifest.constants)))
         )
-        self._scale = np.asarray(manifest.action_scale, dtype=np.float32)
+        self._scale = _validated_action_scale(manifest.action_scale)
         self.action_dim = len(self._scale)
         self._chunks_spec = (*manifest.first_runs, manifest.runs)
         self._host_noise_shape = (
@@ -417,11 +441,26 @@ class OpenVINOBundleExecutor:
             for frame in frames:
                 self._observe(frame)
                 if not self._actions:
+                    if noise is not None and chunks == len(noise):
+                        msg = (
+                            f"OpenVINO bundle test case holds noise for {len(noise)} chunks, "
+                            "but its ticks require more."
+                        )
+                        raise RuntimeError(msg)
                     chunk_noise = None if noise is None else noise[chunks]
                     last_chunk = self._run_chunk(frame, task_values, chunk_noise)
                     self._actions.extend(last_chunk)
                     chunks += 1
                 played.append(self._actions.popleft())
+            if noise is not None and chunks != len(noise):
+                msg = f"OpenVINO bundle test case holds noise for {len(noise)} chunks, but its ticks played {chunks}."
+                raise RuntimeError(msg)
+            if chunks < len(self._chunks_spec):
+                msg = (
+                    f"OpenVINO bundle test case played {chunks} chunk(s) out of {len(self._chunks_spec)} "
+                    "required startup + steady-state graph(s)."
+                )
+                raise RuntimeError(msg)
             actual = np.stack(played)
             chunk_length = len(last_chunk)
         elif self._manifest.carry:
@@ -475,7 +514,10 @@ class OpenVINOBundleExecutor:
         self._set_task_if_needed(task)
         self._observe(frame)
         if not self._actions:
-            self._actions.extend(self._run_chunk(frame, self._task_values))
+            chunk = self._run_chunk(frame, self._task_values)
+            if self._n_action_steps is not None:
+                chunk = chunk[: self._n_action_steps]
+            self._actions.extend(chunk)
         return self._actions.popleft()
 
     def reset(self) -> None:

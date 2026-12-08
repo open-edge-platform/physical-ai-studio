@@ -81,7 +81,9 @@ def package_lerobot_bundle(
     if not resolved_bundle.is_dir() or not (resolved_bundle / "export.json").is_file():
         msg = f"LeRobot bundle is missing export.json: {resolved_bundle}"
         raise FileNotFoundError(msg)
-    if n_action_steps is not None and (isinstance(n_action_steps, bool) or n_action_steps < 1):
+    if n_action_steps is not None and (
+        not isinstance(n_action_steps, int) or isinstance(n_action_steps, bool) or n_action_steps < 1
+    ):
         msg = f"n_action_steps must be a positive integer, got {n_action_steps!r}."
         raise ValueError(msg)
 
@@ -93,6 +95,8 @@ def package_lerobot_bundle(
         "policy": validated_policy,
         "tolerance": export_manifest.get("tolerance"),
     }
+    if n_action_steps is not None:
+        package_metadata["n_action_steps"] = n_action_steps
     if environment is not None:
         package_metadata["environment"] = dict(environment)
 

@@ -281,19 +281,29 @@ class BundlePolicy:
     def __init__(self) -> None:
         """Create an unloaded Tier 2 bundle handler."""
         self._engine: Any = None
+        self._n_action_steps: int | None = None
 
-    def load(self, bundle_dir: str, task: str = "") -> dict[str, Any]:
+    def load(self, bundle_dir: str, task: str = "", n_action_steps: int | None = None) -> dict[str, Any]:
         """Load a LeRobot bundle without importing PyTorch and return its I/O metadata.
 
         Returns:
             Dictionary describing frame shapes/dtypes, action dimensions, task state, and torch load status.
+
+        Raises:
+            ValueError: If *n_action_steps* is not a positive integer.
         """
+        if n_action_steps is not None and (
+            isinstance(n_action_steps, bool) or not isinstance(n_action_steps, int) or n_action_steps < 1
+        ):
+            msg = f"n_action_steps must be a positive integer, got {n_action_steps!r}."
+            raise ValueError(msg)
         from lerobot.bundle.engine import BundleEngine  # ruff: ignore[import-outside-top-level]
         from lerobot.bundle.manifest import Bundle  # ruff: ignore[import-outside-top-level]
 
         bundle = Bundle.read(Path(bundle_dir).expanduser().resolve())
         engine = BundleEngine(bundle, task=task)
         self._engine = engine
+        self._n_action_steps = n_action_steps
         return {
             "frame_shapes": {name: list(shape) for name, shape in engine.frame_shapes.items()},
             "frame_dtypes": dict(engine.frame_dtypes),
@@ -332,10 +342,16 @@ class BundlePolicy:
         engine = self._require_engine()
         if task and task != engine.task:
             engine.set_task(task)
+        was_empty = not getattr(engine, "_actions", None)
         action = engine.get_action(dict(frame))
         if action is None:
             msg = "BundleEngine.get_action returned None."
             raise RuntimeError(msg)
+        if was_empty and self._n_action_steps is not None:
+            actions_queue = getattr(engine, "_actions", None)
+            if actions_queue is not None:
+                while len(actions_queue) > self._n_action_steps - 1:
+                    actions_queue.pop()
         return np.ascontiguousarray(action)
 
     def reset(self) -> None:

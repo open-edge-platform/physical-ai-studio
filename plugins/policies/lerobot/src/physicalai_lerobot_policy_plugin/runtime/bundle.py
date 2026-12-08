@@ -214,7 +214,8 @@ class BundleManifest:
         if not math.isfinite(tolerance) or tolerance < 0:
             msg = f"Invalid bundle tolerance: {tolerance!r}."
             raise ValueError(msg)
-        if not action_scale or not all(math.isfinite(s) and s > 0 for s in action_scale):
+        scale_f32 = np.asarray(action_scale, dtype=np.float32)
+        if not action_scale or not np.isfinite(scale_f32).all() or (scale_f32 <= 0).any():
             msg = f"Invalid bundle action_scale: {action_scale!r}."
             raise ValueError(msg)
 
@@ -305,6 +306,7 @@ class IsolatedBundleExecutor:
         bundle_dir: Path,
         *,
         task: str = "",
+        n_action_steps: int | None = None,
         interpreter: str | Path | None = None,
         offline: bool = False,
     ) -> None:
@@ -328,7 +330,10 @@ class IsolatedBundleExecutor:
             log_label="lerobot-bundle",
         )
         try:
-            ready = worker.call("load", bundle_dir=str(bundle_dir), task=task)
+            load_kwargs: dict[str, object] = {"bundle_dir": str(bundle_dir), "task": task}
+            if n_action_steps is not None:
+                load_kwargs["n_action_steps"] = n_action_steps
+            ready = worker.call("load", **load_kwargs)
         except BaseException:
             worker.close(force=True)
             raise
@@ -427,6 +432,7 @@ class LeRobotBundleAdapter(RuntimeAdapter):
         """
         bundle_dir = _resolve_bundle_directory(Path(model_path).expanduser())
         manifest = BundleManifest.load(bundle_dir)
+        n_action_steps = _read_n_action_steps(bundle_dir)
         executor: _BundleExecutor
         if manifest.runtime == "openvino":
             from .openvino import OpenVINOBundleExecutor  # ruff: ignore[import-outside-top-level]
@@ -438,12 +444,14 @@ class LeRobotBundleAdapter(RuntimeAdapter):
                 cache_dir=self._cache_dir,
                 ov_config=self._ov_config,
                 task=self._task,
+                n_action_steps=n_action_steps,
                 verify=self._verify,
             )
         elif manifest.runtime == "executorch":
             executor = IsolatedBundleExecutor(
                 bundle_dir,
                 task=self._task,
+                n_action_steps=n_action_steps,
                 interpreter=self._interpreter,
                 offline=self._offline,
             )
@@ -509,6 +517,40 @@ class LeRobotBundleAdapter(RuntimeAdapter):
             msg = "LeRobot bundle not loaded. Call load() first."
             raise RuntimeError(msg)
         return ["action"]
+
+
+def _trimmer_n_action_steps(bundle_dir: Path) -> object:
+    manifest_path = bundle_dir.parent / "manifest.json"
+    if not manifest_path.is_file():
+        return None
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    model = manifest.get("model") if isinstance(manifest, Mapping) else None
+    postprocessors = model.get("postprocessors") if isinstance(model, Mapping) else None
+    if not isinstance(postprocessors, list):
+        return None
+    for step in postprocessors:
+        if not isinstance(step, Mapping):
+            continue
+        class_path = step.get("class_path")
+        init_args = step.get("init_args")
+        if isinstance(class_path, str) and class_path.endswith("ActionChunkTrimmer") and isinstance(init_args, Mapping):
+            return init_args.get("n_action_steps")
+    return None
+
+
+def _read_n_action_steps(bundle_dir: Path) -> int | None:
+    raw = _read_package_metadata(bundle_dir).get("n_action_steps")
+    if raw is None:
+        raw = _trimmer_n_action_steps(bundle_dir)
+    if raw is None:
+        return None
+    if isinstance(raw, bool) or not isinstance(raw, int) or raw < 1:
+        msg = f"Invalid n_action_steps in bundle manifest: {raw!r}."
+        raise ValueError(msg)
+    return raw
 
 
 def _normalize_ov_device(device: str) -> str:
