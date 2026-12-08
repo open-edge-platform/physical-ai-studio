@@ -14,4 +14,4 @@ def test_engine_is_a_lightweight_framework_specific_engine_class() -> None:
     assert issubclass(LeRobotEngine, Engine)
     assert LeRobotEngine.framework == "lerobot"
     assert LeRobotEngine.env is not None
-    assert LeRobotEngine.env.framework == "lerobot"
+    assert LeRobotEngine.env.owner == "lerobot"
