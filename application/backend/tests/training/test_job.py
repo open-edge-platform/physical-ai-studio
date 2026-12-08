@@ -79,11 +79,41 @@ class TestTrainingJobSpec:
         with pytest.raises(ValidationError):
             TrainingJobSpec(policy="act", all_devices=True, **invalid)
 
+    def test_device_indices_are_accepted_for_cuda_and_sorted(self) -> None:
+        spec = TrainingJobSpec(policy="act", device_type="cuda", device_indices=[3, 0, 2])
+
+        assert spec.device_indices == [0, 2, 3]
+        assert spec.is_multi_device
+        assert TrainingJobSpec.model_validate_json(spec.model_dump_json()) == spec
+
+    @pytest.mark.parametrize(
+        "invalid",
+        [
+            {"device_type": "xpu", "device_indices": [0, 1]},
+            {"device_type": None, "device_indices": [0, 1]},
+            {"device_type": "cuda", "device_indices": [0]},
+            {"device_type": "cuda", "device_indices": []},
+            {"device_type": "cuda", "device_indices": [0, 0]},
+            {"device_type": "cuda", "device_indices": [-1, 0]},
+            {"device_type": "cuda", "device_indices": [0, 1], "device_index": 0},
+            {"device_type": "cuda", "device_indices": [0, 1], "all_devices": True},
+            {"device_type": "cuda", "device_indices": [0, 1], "auto_scale_batch_size": True},
+        ],
+    )
+    def test_device_indices_rejects_combinations_it_cannot_honour(self, invalid: dict) -> None:
+        with pytest.raises(ValidationError):
+            TrainingJobSpec(policy="act", **invalid)
+
+    def test_single_device_specs_are_not_multi_device(self) -> None:
+        assert not TrainingJobSpec(policy="act", device_type="cuda", device_index=1).is_multi_device
+        assert TrainingJobSpec(policy="act", device_type="cuda", all_devices=True).is_multi_device
+
     def test_a_spec_without_all_devices_still_parses(self) -> None:
         """Older Studios send no ``all_devices``; the trainer must keep accepting them."""
         spec = TrainingJobSpec.model_validate_json('{"policy": "act", "device_type": "cuda", "device_index": 0}')
 
         assert spec.all_devices is False
+        assert spec.device_indices is None
 
     def test_unknown_field_is_rejected(self) -> None:
         """A stray field over the wire is a version mismatch, not a value to drop."""
@@ -445,7 +475,10 @@ class TestRunTrainingJob:
         assert (output_dir / "version_0" / "metrics.csv").read_text() == csv
         export.assert_called_once()
 
-    def test_all_devices_keep_checkpoints_reduces_stop_decision_across_ranks(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize("device_kwargs", [{"all_devices": True}, {"device_indices": [0, 2]}])
+    def test_multi_device_keep_checkpoints_reduces_stop_decision_across_ranks(
+        self, tmp_path: Path, device_kwargs: dict[str, object]
+    ) -> None:
         """Under DDP, keep-checkpoints reduces across ranks once training has started, and short-circuits once set."""
         keep = False
         reduced_result = False
@@ -495,7 +528,7 @@ class TestRunTrainingJob:
             trainer.fit.side_effect = fit
             trainer.save_checkpoint.side_effect = lambda path: Path(path).write_text("weights")
             run_training_job(
-                TrainingJobSpec(policy="act", device_type="cuda", all_devices=True),
+                TrainingJobSpec(policy="act", device_type="cuda", **device_kwargs),
                 dataset_root=tmp_path / "dataset",
                 output_dir=tmp_path / "model",
                 cache_dir=tmp_path / "cache" / "job",
@@ -633,6 +666,22 @@ class TestRunTrainingJob:
             -1,
         )
 
+    @pytest.mark.parametrize(
+        ("policy", "expected_strategy"),
+        [
+            ("act", "ddp"),
+            ("smolvla", "ddp_find_unused_parameters_true"),
+        ],
+    )
+    def test_device_indices_train_on_every_visible_cuda_device(
+        self, tmp_path: Path, policy: str, expected_strategy: str
+    ) -> None:
+        """The launcher limits visibility to the chosen devices, so training asks for all visible ones."""
+        trainer_class = _run(TrainingJobSpec(policy=policy, device_type="cuda", device_indices=[1, 3]), tmp_path)
+
+        kwargs = trainer_class.call_args.kwargs
+        assert (kwargs["accelerator"], kwargs["strategy"], kwargs["devices"]) == ("cuda", expected_strategy, -1)
+
     def test_dataset_is_loaded_from_the_local_root(self, tmp_path: Path) -> None:
         spec = TrainingJobSpec(policy="act", batch_size=16, num_workers=2, val_split=0.25)
         cache_dir = tmp_path / "cache" / "job"
@@ -658,9 +707,12 @@ class TestRunTrainingJob:
         assert (kwargs["train_batch_size"], kwargs["num_workers"], kwargs["val_split"]) == (16, 2, 0.25)
         assert kwargs["val_split_seed"] is None
 
-    def test_every_rank_of_a_multi_device_run_draws_the_same_val_split(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize("device_kwargs", [{"all_devices": True}, {"device_indices": [1, 3]}])
+    def test_every_rank_of_a_multi_device_run_draws_the_same_val_split(
+        self, tmp_path: Path, device_kwargs: dict[str, object]
+    ) -> None:
         """Unseeded, each DDP rank would hold out different episodes and train on the others' val set."""
-        spec = TrainingJobSpec(policy="act", device_type="cuda", all_devices=True)
+        spec = TrainingJobSpec(policy="act", device_type="cuda", **device_kwargs)
 
         with (
             patch("physicalai.data.LeRobotDataModule") as datamodule,
@@ -683,16 +735,20 @@ class TestRunTrainingJob:
         assert datamodule.call_args.kwargs["val_split_seed"] == DDP_VAL_SPLIT_SEED
 
     @pytest.mark.parametrize(
-        ("all_devices", "num_workers", "expected"),
-        [(True, "auto", 2), (True, 3, 3), (False, "auto", "auto")],
+        ("device_kwargs", "num_workers", "expected"),
+        [
+            ({"device_type": "cuda", "all_devices": True}, "auto", 2),
+            ({"device_type": "cuda", "device_indices": [0, 2]}, "auto", 2),
+            ({"device_type": "cuda", "all_devices": True}, 3, 3),
+            ({}, "auto", "auto"),
+        ],
     )
     def test_automatic_dataloader_workers_are_shared_across_the_local_ranks(
-        self, tmp_path: Path, monkeypatch, all_devices: bool, num_workers: int | str, expected: int | str
+        self, tmp_path: Path, monkeypatch, device_kwargs: dict[str, object], num_workers: int | str, expected: int | str
     ) -> None:
         """Without the split, 4 GPUs would each start the auto count: 4x the workers and shared memory."""
         monkeypatch.setenv("LOCAL_WORLD_SIZE", "4")
-        device_type = "cuda" if all_devices else None
-        spec = TrainingJobSpec(policy="act", device_type=device_type, all_devices=all_devices, num_workers=num_workers)
+        spec = TrainingJobSpec(policy="act", num_workers=num_workers, **device_kwargs)
 
         with (
             patch("physicalai.data.LeRobotDataModule") as datamodule,
