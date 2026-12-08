@@ -90,6 +90,21 @@ model = Engine.load(package)
 
 Other engines register through the `physicalai.engines` entry-point group and define their own constructor and methods. A plugin's base install registers its Runtime adapter; `physicalai-train` is needed only for training.
 
+### FLUX 3 Action
+
+`Flux3Engine` (`plugins/policies/flux3/`) is a repository plugin that runs Black Forest Labs' `flux-action` trainer inside its own CUDA-only locked worker environment (`envs/default/`), keeping `flux-action`, PyTorch, and NATTEN off the host.
+
+```bash
+CUDA_VISIBLE_DEVICES=0,1 pai train flux3 \
+  --dataset-path ./data/so101 --output-dir runs/flux3 \
+  --camera scene=observation.images.overview --camera wrist=observation.images.wrist \
+  --max-steps 2000 --global-batch-size 32
+pai train flux3 export-checkpoint --checkpoint runs/flux3/step-2000 --output runs/flux3/export
+pai train flux3 evaluate --checkpoint runs/flux3/export --source-root ./data/so101 --index-dir runs/flux3/index
+```
+
+`pai train flux3` indexes the LeRobot dataset, resolves upstream's SO-101 recipe, and trains across every visible GPU (launching `torchrun` when multiple GPUs are visible); any leading non-option argument such as `export-checkpoint` or `evaluate` runs that native `flux-action` subcommand directly in the worker environment. `Flux3Engine.run()` streams progress and cancellation over `physicalai.isolate.Worker`, and `Flux3Engine.export(..., backend="native")` invokes `flux-action export-checkpoint`. Runtime `InferenceModel` adapter packaging is a follow-up.
+
 ## CLI
 
 ```bash

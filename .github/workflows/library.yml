@@ -141,7 +141,7 @@ jobs:
       - name: Install dependencies
         working-directory: library
         run: |
-          uv sync --frozen --extra tests --extra libero --extra policies --extra cpu --extra loggers --extra lerobot
+          uv sync --frozen --extra tests --extra libero --extra policies --extra cpu --extra loggers --extra lerobot --extra flux3
 
       - name: Run python unit tests
         working-directory: library
@@ -151,6 +151,7 @@ jobs:
           PYOPENGL_PLATFORM: egl
         run: |
           uv run --no-sync pytest -c pyproject.toml tests/unit ../plugins/policies/lerobot/tests
+          uv run --no-sync pytest -c pyproject.toml ../plugins/policies/flux3/tests
 
       - name: Run python regression tests
         working-directory: library

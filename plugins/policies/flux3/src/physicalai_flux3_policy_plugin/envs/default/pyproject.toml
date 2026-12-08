@@ -1,0 +1,33 @@
+[project]
+name = "physicalai-flux-action-worker"
+version = "0.0.0"
+requires-python = "==3.12.*"
+dependencies = [
+    "flux-action[encoders,data] @ git+https://github.com/black-forest-labs/flux-action@aea7863fbbbda1e282fa7bde2054e290bf09b3f8",
+    # NATTEN wheels are built for one exact Torch/CUDA pair, so pin all three together.
+    "torch==2.10.0",
+    "torchvision==0.25.0",
+    "natten==0.21.6+torch2100cu128",
+]
+
+[tool.uv]
+package = false
+environments = ["sys_platform == 'linux'"]
+
+# Same index as upstream's own torch source; declared here too because `uv sync --locked` only trusts
+# indexes this project configures.
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://download.pytorch.org/whl/cu128"
+explicit = true
+
+[[tool.uv.index]]
+name = "natten"
+url = "https://whl.natten.org"
+format = "flat"
+explicit = true
+
+[tool.uv.sources]
+natten = { index = "natten" }
+torch = { index = "pytorch-cu128" }
+torchvision = { index = "pytorch-cu128" }

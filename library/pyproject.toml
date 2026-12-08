@@ -84,6 +84,8 @@ loggers = ["wandb>=0.22", "tensorboard>=2.20"]
 libero = ["hf-libero>=0.1.3,<0.2.0"]
 # LeRobot policies train through the engine in locked worker environments.
 lerobot = ["physicalai-lerobot-policy-plugin[train]"]
+# Black Forest Labs FLUX 3 Action: trains in a pinned worker environment.
+flux3 = ["physicalai-flux3-policy-plugin"]
 diffusion = ["diffusers>=0.38.0"]
 
 # VLA policy dependencies - these are heavy models with specific requirements.
@@ -257,6 +259,7 @@ explicit = false
 # move to the PyPI release once one includes them.
 physicalai = { git = "https://github.com/openvinotoolkit/physicalai.git", rev = "9a1420d7e36d55ee5262c542860fd617e558e8b1" }
 physicalai-lerobot-policy-plugin = { path = "../plugins/policies/lerobot", editable = true }
+physicalai-flux3-policy-plugin = { path = "../plugins/policies/flux3", editable = true }
 torchcodec = [
     { index = "pytorch-cpu", extra = "cpu" },
     { index = "pytorch-cu132", extra = "cu132" },

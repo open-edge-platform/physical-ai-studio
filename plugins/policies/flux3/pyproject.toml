@@ -1,0 +1,64 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "physicalai-flux3-policy-plugin"
+version = "0.1.0"
+description = "Native FLUX 3 Action training for Physical AI"
+readme = "README.md"
+requires-python = ">=3.12, <3.15"
+license = "Apache-2.0"
+# No flux-action, torch or natten here: they live only in the locked worker project under envs/default/.
+# Framework pinned by Git commit, so no version range is declared (the env lock identifies it).
+dependencies = [
+    "physicalai>=0.4.1.dev57,<0.5",
+    # physicalai.engine (TrainingEngine, Environment, run_worker) ships in physicalai-train.
+    # shortcut: base dep while the engine is the plugin's only feature; move to a `train` extra
+    # once a Runtime adapter exists, as in the lerobot plugin.
+    "physicalai-train>=0.3.0",
+]
+
+[project.optional-dependencies]
+tests = ["pytest>=9.0.3"]
+
+[project.entry-points."physicalai.engines"]
+flux3 = "physicalai_flux3_policy_plugin.engine:Flux3Engine"
+
+[tool.hatch.build]
+artifacts = [
+    "src/physicalai_flux3_policy_plugin/envs/*/pyproject.toml",
+    "src/physicalai_flux3_policy_plugin/envs/*/uv.lock",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/physicalai_flux3_policy_plugin"]
+
+[tool.hatch.build.targets.sdist]
+include = [
+    "/README.md",
+    "/pyproject.toml",
+    "/src/physicalai_flux3_policy_plugin/**",
+]
+
+[tool.uv.sources]
+physicalai = { git = "https://github.com/openvinotoolkit/physicalai.git", rev = "9a1420d7e36d55ee5262c542860fd617e558e8b1" }
+physicalai-train = { path = "../../../library", editable = true }
+
+[tool.ruff]
+extend = "../../../pyproject.toml"
+src = ["src", "tests"]
+extend-exclude = ["tests"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**/*.py" = ["undocumented-public-function", "assert", "import-private-name", "private-member-access"]
+# envs/__init__.py declares ENV and WORKER_FILE directly per the canonical minimal plugin layout.
+"src/physicalai_flux3_policy_plugin/envs/__init__.py" = ["non-empty-init-module"]
+# The worker imports flux_action only after the host accepts its handshake.
+"src/physicalai_flux3_policy_plugin/worker.py" = ["import-outside-top-level"]
+
+[tool.mypy]
+python_version = "3.12"
+ignore_missing_imports = true
+show_error_codes = true
+explicit_package_bases = true
