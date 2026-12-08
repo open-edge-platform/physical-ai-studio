@@ -45,8 +45,8 @@ class RemoteTrainingTargetHandler:
         if payload.backend_options is not None and payload.backend_options.type != remote_trainer.connection_mode:
             raise InvalidResourceError("backend_options", "Training options must match the selected training target")
         is_batch = isinstance(remote_trainer.connection, AwsBatchConnection | ModalConnection)
-        if payload.device is not None and payload.device.all_devices:
-            await self._require_all_devices_support(payload, is_batch=is_batch)
+        if payload.device is not None and payload.device.is_multi_device:
+            await self._require_multi_device_support(payload, is_batch=is_batch)
         if isinstance(remote_trainer.connection, AwsBatchConnection):
             try:
                 await asyncio.to_thread(_make_session, remote_trainer.connection)
@@ -76,8 +76,8 @@ class RemoteTrainingTargetHandler:
         )
 
     @staticmethod
-    def _require_all_devices_options(payload: RemoteTrainJobPayload) -> None:
-        """Reject an all-GPU job for a policy or option not yet verified under DDP.
+    def _require_multi_device_options(payload: RemoteTrainJobPayload) -> None:
+        """Reject a multi-GPU job for a policy or option not yet verified under DDP.
 
         Raises:
             RemoteAllDevicesUnsupportedError: For a policy outside
@@ -87,7 +87,7 @@ class RemoteTrainingTargetHandler:
         if payload.policy.lower() not in MULTI_DEVICE_POLICIES:
             supported = ", ".join(sorted(MULTI_DEVICE_POLICIES))
             raise RemoteAllDevicesUnsupportedError(
-                f"Training on all GPUs is not available for {payload.policy!r} yet; it supports {supported}."
+                f"Training on several GPUs is not available for {payload.policy!r} yet; it supports {supported}."
             )
         options = {
             "SnapFlow distillation": payload.snapflow_enabled,
@@ -95,33 +95,47 @@ class RemoteTrainingTargetHandler:
             "model compilation": payload.compile_model,
         }
         if enabled := [name for name, is_enabled in options.items() if is_enabled]:
-            raise RemoteAllDevicesUnsupportedError(f"Training on all GPUs does not support {', '.join(enabled)} yet.")
+            raise RemoteAllDevicesUnsupportedError(
+                f"Training on several GPUs does not support {', '.join(enabled)} yet."
+            )
 
-    async def _require_all_devices_support(self, payload: RemoteTrainJobPayload, *, is_batch: bool) -> None:
-        """Reject an all-GPU job the trainer cannot run, before it is queued.
+    async def _require_multi_device_support(self, payload: RemoteTrainJobPayload, *, is_batch: bool) -> None:
+        """Reject a multi-GPU job (``all_devices`` or ``indices``) the trainer cannot run, before it is queued.
 
         Raises:
             RemoteAllDevicesUnsupportedError: On AWS Batch or Modal (which drop
                 the device and would train on one GPU), for a policy or option not
-                verified under DDP (see :meth:`_require_all_devices_options`),
-                when the trainer's image does not list the ``all_devices``
-                capability, or when its health cannot be confirmed right now.
+                verified under DDP (see :meth:`_require_multi_device_options`),
+                when the trainer's image lacks the needed capability, when its
+                health cannot be confirmed right now, or when it lacks the
+                requested CUDA GPUs.
         """
         if is_batch:
-            msg = "Training on all GPUs is not available on AWS Batch or Modal trainers."
+            msg = "Training on several GPUs is not available on AWS Batch or Modal trainers."
             raise RemoteAllDevicesUnsupportedError(msg)
-        self._require_all_devices_options(payload)
+        self._require_multi_device_options(payload)
+        indices = payload.device.indices if payload.device is not None else None
+        label = "all GPUs" if indices is None else "chosen GPUs"
+        capability = "all_devices" if indices is None else "device_indices"
         health = await self.remote_trainer_service.check_remote_trainer(payload.remote_trainer_id)
         if health.status not in {"healthy", "degraded"}:
             raise RemoteAllDevicesUnsupportedError(
-                "Can't confirm that this trainer supports training on all GPUs because it isn't ready."
+                f"Can't confirm that this trainer supports training on {label} because it isn't ready."
             )
-        if "all_devices" not in health.capabilities:
+        if capability not in health.capabilities:
             raise RemoteAllDevicesUnsupportedError(
-                "This trainer's image doesn't support training on all GPUs yet; update the trainer image."
+                f"This trainer's image doesn't support training on {label} yet; update the trainer image."
             )
-        if sum(1 for device in health.devices if device.type == "cuda") < 2:
-            raise RemoteAllDevicesUnsupportedError("This trainer doesn't have several CUDA GPUs.")
+        reported = {device.index for device in health.devices if device.type == "cuda"}
+        if indices is None:
+            if len(reported) < 2:
+                raise RemoteAllDevicesUnsupportedError("This trainer doesn't have several CUDA GPUs.")
+            return
+        missing = [index for index in indices if index not in reported]
+        if missing:
+            raise RemoteAllDevicesUnsupportedError(
+                f"This trainer has no CUDA GPU {', '.join(str(index) for index in missing)}."
+            )
 
     @staticmethod
     def target_key(payload: TrainJobPayload) -> str:
@@ -134,4 +148,8 @@ class RemoteTrainingTargetHandler:
         # `TrainingJobHandler.resource_is_busy`), so an all-device job takes the whole trainer.
         if payload.device is None or payload.device.all_devices:
             return trainer_key
+        # Chosen GPUs list every index, e.g. `remote:<id>:cuda:0,2,3`; jobs on the same
+        # trainer conflict when their index sets overlap (see `TrainingJobHandler.resource_is_busy`).
+        if payload.device.indices is not None:
+            return f"{trainer_key}:{payload.device.type}:{','.join(str(index) for index in payload.device.indices)}"
         return f"{trainer_key}:{payload.device.type}:{payload.device.index}"

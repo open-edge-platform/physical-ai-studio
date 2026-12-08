@@ -138,9 +138,14 @@ async def test_all_gpus_is_rejected_before_queueing_when_the_trainer_cannot_run_
 
 
 @pytest.mark.asyncio
-async def test_all_gpus_is_rejected_on_modal() -> None:
+@pytest.mark.parametrize(
+    "device",
+    [TrainingDevice(type="cuda", all_devices=True), TrainingDevice(type="cuda", indices=[0, 1])],
+)
+async def test_multi_gpu_is_rejected_on_modal(device: TrainingDevice) -> None:
     """Modal runs each job on the GPU chosen for it, so it would silently train on one."""
-    service, payload = _all_gpus_submission(_health(capabilities=["all_devices"]))
+    service, payload = _all_gpus_submission(_health(capabilities=["all_devices", "device_indices"]))
+    payload.device = device
     service.get_remote_trainer.return_value = RemoteTrainer(
         id=payload.remote_trainer_id, name="modal", connection=ModalConnection()
     )
@@ -155,6 +160,10 @@ async def test_all_gpus_is_rejected_on_modal() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    "device",
+    [TrainingDevice(type="cuda", all_devices=True), TrainingDevice(type="cuda", indices=[0, 1])],
+)
+@pytest.mark.parametrize(
     ("update", "reason"),
     [
         ({"policy": "pi05"}, "not available for 'pi05'"),
@@ -162,11 +171,11 @@ async def test_all_gpus_is_rejected_on_modal() -> None:
         ({"compile_model": True}, "model compilation"),
     ],
 )
-async def test_all_gpus_is_rejected_for_policies_and_options_not_verified_under_ddp(
-    update: dict[str, object], reason: str
+async def test_multi_gpu_is_rejected_for_policies_and_options_not_verified_under_ddp(
+    device: TrainingDevice, update: dict[str, object], reason: str
 ) -> None:
-    service, payload = _all_gpus_submission(_health(capabilities=["all_devices"]))
-    payload = RemoteTrainJobPayload.model_validate({**payload.model_dump(), **update})
+    service, payload = _all_gpus_submission(_health(capabilities=["all_devices", "device_indices"]))
+    payload = RemoteTrainJobPayload.model_validate({**payload.model_dump(), "device": device.model_dump(), **update})
 
     with pytest.raises(RemoteAllDevicesUnsupportedError, match=reason):
         await RemoteTrainingTargetHandler(service).prepare(payload)
@@ -184,6 +193,35 @@ async def test_smolvla_trains_on_all_gpus() -> None:
     prepared = await RemoteTrainingTargetHandler(service).prepare(payload)
 
     assert prepared.device.all_devices is True
+
+
+@pytest.mark.asyncio
+async def test_chosen_gpus_are_accepted_by_a_trainer_that_reports_them() -> None:
+    service, payload = _all_gpus_submission(_health(capabilities=["all_devices", "device_indices"], cuda=4))
+    payload.device = TrainingDevice(type="cuda", indices=[1, 3])
+
+    prepared = await RemoteTrainingTargetHandler(service).prepare(payload)
+
+    assert prepared.device.indices == [1, 3]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status", "capabilities", "cuda", "reason"),
+    [
+        ("healthy", ["all_devices"], 4, "update the trainer image"),
+        ("starting", ["device_indices"], 4, "isn't ready"),
+        ("healthy", ["device_indices"], 3, "no CUDA GPU 3"),
+    ],
+)
+async def test_chosen_gpus_are_rejected_before_queueing_when_the_trainer_cannot_run_them(
+    status: str, capabilities: list[str], cuda: int, reason: str
+) -> None:
+    service, payload = _all_gpus_submission(_health(status=status, capabilities=capabilities, cuda=cuda))
+    payload.device = TrainingDevice(type="cuda", indices=[1, 3])
+
+    with pytest.raises(RemoteAllDevicesUnsupportedError, match=reason):
+        await RemoteTrainingTargetHandler(service).prepare(payload)
 
 
 def test_trainer_reports_its_own_policy_extras(monkeypatch) -> None:
