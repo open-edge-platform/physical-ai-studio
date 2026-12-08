@@ -3550,8 +3550,8 @@ wheels = [
 
 [[package]]
 name = "physicalai"
-version = "0.4.1.dev63+g6ad6a42"
-source = { git = "https://github.com/openvinotoolkit/physicalai.git?rev=6ad6a421ed4a9c486e64ea2ad2ee21e06cf5810e#6ad6a421ed4a9c486e64ea2ad2ee21e06cf5810e" }
+version = "0.4.1.dev58+g40400a1"
+source = { git = "https://github.com/openvinotoolkit/physicalai.git?rev=40400a19386c142d12ad8c255babfb5f2345084c#40400a19386c142d12ad8c255babfb5f2345084c" }
 dependencies = [
     { name = "huggingface-hub" },
     { name = "jsonargparse", extra = ["shtab", "signatures"] },
@@ -3576,27 +3576,31 @@ name = "physicalai-lerobot-policy-plugin"
 version = "0.1.0"
 source = { editable = "../plugins/policies/lerobot" }
 dependencies = [
-    { name = "diffusers" },
-    { name = "lerobot", extra = ["dataset"] },
+    { name = "numpy" },
     { name = "physicalai" },
+    { name = "safetensors" },
 ]
 
 [package.optional-dependencies]
 train = [
+    { name = "diffusers" },
     { name = "lerobot", extra = ["training"] },
     { name = "physicalai-train" },
 ]
 
 [package.metadata]
 requires-dist = [
-    { name = "diffusers", specifier = ">=0.38.0" },
-    { name = "lerobot", extras = ["dataset"], specifier = ">=0.7,<0.8" },
-    { name = "lerobot", extras = ["training"], marker = "extra == 'train'" },
-    { name = "physicalai", git = "https://github.com/openvinotoolkit/physicalai.git?rev=6ad6a421ed4a9c486e64ea2ad2ee21e06cf5810e" },
+    { name = "diffusers", marker = "extra == 'native'", specifier = ">=0.38.0" },
+    { name = "diffusers", marker = "extra == 'train'", specifier = ">=0.38.0" },
+    { name = "lerobot", extras = ["dataset"], marker = "extra == 'native'", specifier = ">=0.7,<0.8" },
+    { name = "lerobot", extras = ["training"], marker = "extra == 'train'", specifier = ">=0.7,<0.8" },
+    { name = "numpy", specifier = ">=1.26" },
+    { name = "physicalai", git = "https://github.com/openvinotoolkit/physicalai.git?rev=40400a19386c142d12ad8c255babfb5f2345084c" },
     { name = "physicalai-train", marker = "extra == 'train'", editable = "." },
     { name = "pytest", marker = "extra == 'tests'", specifier = ">=9.0.3" },
+    { name = "safetensors", specifier = ">=0.4.5" },
 ]
-provides-extras = ["train", "tests"]
+provides-extras = ["native", "train", "tests"]
 
 [[package]]
 name = "physicalai-train"
@@ -3810,7 +3814,7 @@ requires-dist = [
     { name = "peft", marker = "extra == 'cosmos3'", specifier = ">=0.13.0,<1.0.0" },
     { name = "peft", marker = "extra == 'molmoact2'", specifier = ">=0.13.0,<1.0.0" },
     { name = "peft", marker = "extra == 'rldx1'", specifier = ">=0.13.0,<1.0.0" },
-    { name = "physicalai", git = "https://github.com/openvinotoolkit/physicalai.git?rev=6ad6a421ed4a9c486e64ea2ad2ee21e06cf5810e" },
+    { name = "physicalai", git = "https://github.com/openvinotoolkit/physicalai.git?rev=40400a19386c142d12ad8c255babfb5f2345084c" },
     { name = "physicalai-lerobot-policy-plugin", extras = ["train"], marker = "extra == 'lerobot'", editable = "../plugins/policies/lerobot" },
     { name = "physicalai-train", extras = ["cosmos3"], marker = "extra == 'policies'" },
     { name = "physicalai-train", extras = ["diffusion"], marker = "extra == 'policies'" },

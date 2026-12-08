@@ -75,6 +75,7 @@ jobs:
           files_yaml: |
             test:
               - library/**
+              - plugins/**
               - .github/workflows/library.yml
               - '!**/*.md'
               - '!**/docs/**'
@@ -149,7 +150,13 @@ jobs:
           MUJOCO_GL: egl
           PYOPENGL_PLATFORM: egl
         run: |
-          uv run --no-sync pytest tests/unit
+          uv run --no-sync pytest -c pyproject.toml tests/unit ../plugins/policies/lerobot/tests
+
+      - name: Run python regression tests
+        working-directory: library
+        # First-party policies on the fixed dataset and the stand-in framework; CPU, offline, seeded.
+        run: |
+          uv run --no-sync pytest tests/regression -m "regression and not integration"
 
   integration-tests:
     runs-on: [self-hosted, Linux, X64, gpu]
@@ -194,6 +201,28 @@ jobs:
           HF_LEROBOT_HOME: ${{ runner.temp }}/lerobot_test
         run: |
           uv run --no-sync pytest tests/integration -m "not slow"
+
+      - name: Compute plugin worker environment key
+        id: worker-env
+        working-directory: library
+        run: |
+          key=$(uv run --no-sync python -c "from physicalai_lerobot_policy_plugin.engine import LeRobotEngine; print(LeRobotEngine.environment_for_policy('act').key('cpu'))")
+          echo "lerobot=${key}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore plugin worker environments
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/isolate-cache
+          key: physicalai-isolate-${{ runner.os }}-lerobot-cpu-${{ steps.worker-env.outputs.lerobot }}
+
+      - name: Run plugin regression tests
+        working-directory: library
+        env:
+          PHYSICALAI_ISOLATE_CACHE: ${{ runner.temp }}/isolate-cache
+        # Worker locks are resolved without an exclude-newer cutoff; uv rejects them when one is set.
+        run: |
+          unset UV_EXCLUDE_NEWER
+          uv run --no-sync pytest tests/regression -m "regression and integration"
 
   integration-tests-robocasa:
     runs-on: [self-hosted, Linux, X64, gpu]

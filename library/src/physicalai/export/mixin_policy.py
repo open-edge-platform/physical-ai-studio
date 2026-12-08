@@ -230,9 +230,9 @@ class ExportablePolicyMixin:
             preprocessors: Preprocessor component specs to include in the manifest.
             postprocessors: Postprocessor component specs to include in the manifest.
             callbacks: Callback component specs to include in the manifest.
+            observation_history: Optional runtime observation sampling requirements.
             input_names: Optional ordered list of model input names.
             output_names: Optional ordered list of model output names.
-            observation_history: Optional history sampling settings for Runtime PolicySource.
             **extras: Additional keyword arguments to forward to the manifest.
         """
         policy_class = f"{self.__class__.__module__}.{self.__class__.__name__}"

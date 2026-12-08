@@ -48,7 +48,7 @@ dependencies = [
     # Provides the `physicalai` CLI host and the `physicalai.cli._spec`
     # SubcommandSpec contract that the studio subcommands plug into. Must be a
     # release that ships the CLI host; older runtimes lack `physicalai.cli`.
-    "physicalai>=0.4.1.dev0,<0.5",
+    "physicalai>=0.4.1.dev57,<0.5",
 ]
 
 [project.optional-dependencies]
@@ -262,7 +262,7 @@ explicit = false
 # Runtime feat/patch-policy, for Patch Policy preprocessing, temporal resize support, observation history,
 # `physicalai.isolate` with its cache API and external interpreters, and the task_index preprocessor;
 # move to the PyPI release once one includes them.
-physicalai = { git = "https://github.com/openvinotoolkit/physicalai.git", rev = "6ad6a421ed4a9c486e64ea2ad2ee21e06cf5810e" }
+physicalai = { git = "https://github.com/openvinotoolkit/physicalai.git", rev = "40400a19386c142d12ad8c255babfb5f2345084c" }
 physicalai-lerobot-policy-plugin = { path = "../plugins/policies/lerobot", editable = true }
 torchcodec = [
     { index = "pytorch-cpu", extra = "cpu" },
@@ -372,6 +372,7 @@ markers = [
     "slow: marks tests as slow (deselect with '-m \"not slow\"')",
     "requires_download: marks tests that require downloading external datasets",
     "integration: marks tests as integration tests",
+    "regression: CPU, offline, seeded regression suite on the fixed dataset (see tests/regression/README.md)",
 ]
 
 

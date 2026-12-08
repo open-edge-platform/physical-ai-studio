@@ -17,11 +17,11 @@ from uuid import uuid4
 
 import numpy as np
 import pandas as pd
+import physicalai.inference as inference
 import pytest
 import yaml
 from packaging.requirements import Requirement
 from physicalai.config import Config
-from physicalai.inference import InferenceModel
 from tests.integration import simulation_e2e as controls
 from tests.integration import test_simulation_e2e as suite
 
@@ -29,6 +29,13 @@ from services.runtime_export import policy_source_fragment
 
 ROOT = Path(__file__).resolve().parents[4]
 BACKEND = ROOT / "application/backend"
+
+
+class _FakeInferenceModel:
+    model = None
+
+    def __new__(cls, **kwargs):
+        return cls.model
 
 
 def snapshot(count=0, correct=7):
@@ -350,7 +357,9 @@ def test_trial_reconnects_the_application_source_without_replaying_warmup(tmp_pa
         np.ones((100, 6), dtype=np.float32),
         np.full((100, 6), 2, dtype=np.float32),
     ]
-    monkeypatch.setattr(InferenceModel, "__new__", staticmethod(lambda cls, **kwargs: model))
+
+    monkeypatch.setattr(_FakeInferenceModel, "model", model)
+    monkeypatch.setattr(inference, "InferenceModel", _FakeInferenceModel)
     robot = MagicMock()
     robot.joint_names = [f"joint_{index}" for index in range(6)]
     robot.get_observation.return_value = SimpleNamespace(state=np.zeros(6), joint_positions=np.zeros(6), images=None)

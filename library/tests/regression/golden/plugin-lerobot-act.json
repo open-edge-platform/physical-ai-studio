@@ -1,0 +1,41 @@
+{
+  "actions": [
+    [-0.02788243442773819, -0.026181556284427643],
+    [-0.026999127119779587, -0.024402406066656113],
+    [-0.027962002903223038, -0.028992805629968643],
+    [-0.02670666202902794, -0.030427325516939163],
+    [-0.027993667870759964, -0.02630864828824997],
+    [-0.023486537858843803, -0.024098966270685196],
+    [-0.02355586551129818, -0.022242195904254913],
+    [-0.02390189655125141, -0.027047887444496155]
+  ],
+  "files": [
+    "act.lerobot/pretrained_model/config.json",
+    "act.lerobot/pretrained_model/model.safetensors",
+    "act.lerobot/pretrained_model/policy_postprocessor.json",
+    "act.lerobot/pretrained_model/policy_postprocessor_step_0_unnormalizer_processor.safetensors",
+    "act.lerobot/pretrained_model/policy_preprocessor.json",
+    "act.lerobot/pretrained_model/policy_preprocessor_step_3_normalizer_processor.safetensors",
+    "act.lerobot/pretrained_model/train_config.json",
+    "manifest.json"
+  ],
+  "losses": [
+    1.1536940336227417, 1.0403496026992798, 0.9145214557647705,
+    0.4332669675350189, 0.8310381770133972
+  ],
+  "manifest": {
+    "format": "policy_package",
+    "metadata": {
+      "created_by": "physicalai-lerobot-policy-plugin"
+    },
+    "model": {
+      "artifacts": {
+        "lerobot": "act.lerobot"
+      }
+    },
+    "policy": {
+      "name": "act"
+    },
+    "version": "1.1"
+  }
+}

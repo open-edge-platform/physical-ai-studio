@@ -10,7 +10,7 @@ dependencies = [
   "cv2-enumerate-cameras",
   'harvesters; sys_platform != "darwin"',
   "fastapi[standard]<1",
-  "physicalai[capture, transport, observer-rerun]>=0.4.1.dev0,<0.5",
+  "physicalai[capture, transport, observer-rerun]>=0.4.1.dev54,<0.5",
   "rerun-sdk>=0.42.0",
   "physicalai-train[molmoact2,nncf,pi05,rldx1,smolvla,xr0]~=0.3.0",
   "lerobot[dataset,feetech]==0.7",
@@ -140,9 +140,9 @@ url = "https://download.pytorch.org/whl/xpu"
 explicit = false
 
 [tool.uv.sources]
-# Same Runtime feat/patch-policy revision as the library, including Patch Policy preprocessing and observation history.
-# Move to the PyPI release once one includes it.
-physicalai = { git = "https://github.com/openvinotoolkit/physicalai.git", rev = "6ad6a421ed4a9c486e64ea2ad2ee21e06cf5810e" }
+# Same Runtime as the library: main includes Patch Policy preprocessing, observation history,
+# `physicalai.isolate`, and task_index preprocessing. Move to the PyPI release once one includes them.
+physicalai = { git = "https://github.com/openvinotoolkit/physicalai.git", rev = "40400a19386c142d12ad8c255babfb5f2345084c" }
 physicalai-train = { path = "../../library", editable = true }
 torchao = [
     { index = "pytorch-cpu", extra = "cpu" },

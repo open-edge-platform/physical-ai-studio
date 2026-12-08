@@ -16,7 +16,7 @@ from physicalai.inference.adapters.base import RuntimeAdapter
 from physicalai.inference.adapters.registry import adapter_registry
 from physicalai.inference.callbacks.base import Callback
 
-from .policy_support import require_supported_policy, validate_processor_configs
+from physicalai_lerobot_policy_plugin.validation import require_supported_policy, validate_processor_configs
 
 _IMAGE_RANK_2 = 2
 _IMAGE_RANK_3 = 3
@@ -57,7 +57,6 @@ class LeRobotRuntimeAdapter(RuntimeAdapter):
 
         Raises:
             FileNotFoundError: If the artifact, native config, or a processor file is missing.
-            ValueError: If the policy type is not supported or a processor config is unsafe.
         """
         model_path = Path(model_path).expanduser()
         if not model_path.is_dir():
@@ -328,3 +327,6 @@ def _task_batch(value: object) -> object:
 
 class LeRobotResetCallback(Callback):
     """Compatibility callback for packages exported before Runtime reset adapters directly."""
+
+
+__all__ = ["LeRobotResetCallback", "LeRobotRuntimeAdapter"]
