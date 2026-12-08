@@ -41,6 +41,24 @@ print(actions.shape)  # torch.Size([1, 1, 6])
 
 This shows the interface, not a trained controller. The policy resizes and preprocesses images internally. Supply the two history frames oldest first.
 
+## Multi-Task Conditioning
+
+Patch Policy can condition a shared model on a fixed set of task prompts. Pass two or more prompts with `tasks=[...]`, or leave `tasks=None` to read the ordered task list from the training dataset. A single task remains unconditioned because a constant task index carries no information.
+
+During preprocessing, an exact prompt maps to its position in the configured list. The model learns one task embedding per index and adds it to the visual context used by either action head.
+
+```python
+policy = PatchPolicy(
+    input_features=input_features,
+    output_features=output_features,
+    tasks=["pick up the cube", "place the cube in the bin"],
+)
+
+observation = Observation(images={"overview": ..., "wrist": ...}, task="pick up the cube")
+```
+
+Exports declare an integer `task_index` input and include a Runtime `task_index` preprocessor. Text is resolved before model inference, so the prompt must exactly match a prompt saved in the checkpoint. This is fixed-task conditioning, not arbitrary natural-language understanding.
+
 ## Train PushT
 
 From `library/`, use the [DINOv2 VQ-BeT YAML](../../../../configs/physicalai/patch_policy/pusht/dinov2-vqbet.yaml):

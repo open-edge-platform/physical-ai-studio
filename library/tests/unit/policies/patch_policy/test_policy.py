@@ -19,10 +19,11 @@ from physicalai.policies.patch_policy.policy import PatchPolicy
 class FeatureDataset(Dataset):
     """Only dataset metadata is needed by setup; sample access must not occur."""
 
-    def __init__(self, config):
+    def __init__(self, config, tasks: list[str] | None = None):
         self.inputs = {feature.name: feature for feature in config.input_features}
         self.outputs = {feature.name: feature for feature in config.output_features}
-        self._delta_indices = {}
+        self._tasks = list(tasks or [])
+        self._delta_indices: dict[str, list[int]] = {}
 
     def __len__(self):
         return 1
@@ -35,6 +36,7 @@ class FeatureDataset(Dataset):
     action_features = property(lambda self: self.outputs)
     fps = property(lambda self: 10)
     tolerance_s = property(lambda self: 0.01)
+    tasks = property(lambda self: self._tasks)
     delta_indices = property(
         lambda self: self._delta_indices, lambda self, values: setattr(self, "_delta_indices", values)
     )
@@ -107,6 +109,33 @@ def test_vqbet_noise_setting_reaches_head_and_config(tiny_encoder, small_config,
     assert policy.hparams["use_random_noise"] is use_random_noise
     assert policy.model.action_head.use_random_noise is use_random_noise
     assert policy.config.use_random_input_noise is use_random_noise
+
+
+def test_dataset_setup_discovers_tasks_and_enables_conditioning(tiny_encoder, small_config):
+    tasks = ["push the T", "sort conveyor items"]
+    policy = PatchPolicy(encoder_pretrained=False, action_head="diffusion", hidden_dim=8, num_layers=1, num_heads=2)
+    policy.trainer = SimpleNamespace(datamodule=SimpleNamespace(train_dataset=FeatureDataset(small_config, tasks)))
+
+    policy.setup("fit")
+    policy.configure_model()
+
+    assert policy.tasks == tasks
+    assert policy.hparams["tasks"] == tasks
+    assert policy.config.tasks == tasks
+    assert policy.model.task_embedding is not None
+    assert policy.model.task_embedding.num_embeddings == 2
+
+
+def test_dataset_setup_keeps_single_task_unconditioned(tiny_encoder, small_config):
+    policy = PatchPolicy(encoder_pretrained=False, action_head="diffusion", hidden_dim=8, num_layers=1, num_heads=2)
+    policy.trainer = SimpleNamespace(datamodule=SimpleNamespace(train_dataset=FeatureDataset(small_config, ["push"])))
+
+    policy.setup("fit")
+    policy.configure_model()
+
+    assert policy.tasks == []
+    assert policy.config.tasks == []
+    assert policy.model.task_embedding is None
 
 
 def test_dataset_setup_resolves_features_without_building_modules(tiny_encoder, small_config):
@@ -307,6 +336,24 @@ def test_incompatible_features_fail_before_synchronized_state_changes(tiny_encod
     assert policy.model.camera_names == ("front",)
 
 
+def test_checkpoint_preserves_task_order_and_rejects_different_sets(tiny_encoder, small_config):
+    config = replace(small_config, tasks=["pick", "place"])
+    policy = PatchPolicy(
+        tasks=list(reversed(config.tasks)),
+        num_inference_steps=config.num_inference_steps,
+        encoder_pretrained=False,
+    )
+    checkpoint = {"policy_config": config.to_dict()}
+
+    policy.on_load_checkpoint(checkpoint)
+
+    assert policy.tasks == policy.hparams["tasks"] == config.tasks
+    assert policy.model.task_embedding.num_embeddings == 2
+    different = PatchPolicy(tasks=["pick", "stack"], encoder_pretrained=False)
+    with pytest.raises(ValueError, match="Checkpoint was trained on tasks"):
+        different.on_load_checkpoint(checkpoint)
+
+
 @pytest.mark.parametrize("change", ["architecture", "camera_order"])
 def test_incompatible_checkpoint_is_rejected_before_mutation(tiny_encoder, small_config, change):
     second_camera = Feature(name="back", ftype=FeatureType.VISUAL, shape=(3, 4, 4))
@@ -339,6 +386,7 @@ def test_checkpoint_round_trip_restores_weights_statistics_and_execution_horizon
         "use_random_noise",
         "vqvae_iters",
         "vqvae_batch_size",
+        "tasks",
         "optimizer_lr",
         "optimizer_weight_decay",
     }

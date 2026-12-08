@@ -135,6 +135,7 @@ class PatchPolicy(PatchPolicyExportMixin, Policy):
             and VQ-BeT selects each group's most likely code with argmax instead of sampling.
         vqvae_iters: Full passes over unique action windows when fitting a new tokenizer.
         vqvae_batch_size: Tokenizer fitting minibatch size.
+        tasks: Ordered task prompts. With at least two, task text maps to a learned task-index embedding.
         optimizer_lr: AdamW learning rate.
         optimizer_weight_decay: AdamW weight-decay coefficient.
         compile_model: Compile the frozen feature encoder with torch.compile.
@@ -165,6 +166,7 @@ class PatchPolicy(PatchPolicyExportMixin, Policy):
         use_random_noise: bool = True,
         vqvae_iters: int = 1000,
         vqvae_batch_size: int = 1024,
+        tasks: list[str] | None = None,
         optimizer_lr: float = 3e-4,
         optimizer_weight_decay: float = 1e-4,
         compile_model: bool = True,
@@ -207,6 +209,7 @@ class PatchPolicy(PatchPolicyExportMixin, Policy):
         self.use_random_noise = use_random_noise
         self.vqvae_iters = vqvae_iters
         self.vqvae_batch_size = vqvae_batch_size
+        self.tasks = list(tasks) if tasks and len(tasks) > 1 else []
 
         # Extra params for training
         self.optimizer_lr = optimizer_lr
@@ -221,6 +224,7 @@ class PatchPolicy(PatchPolicyExportMixin, Policy):
             "use_random_noise",
             "vqvae_iters",
             "vqvae_batch_size",
+            "tasks",
             "optimizer_lr",
             "optimizer_weight_decay",
         )
@@ -259,6 +263,16 @@ class PatchPolicy(PatchPolicyExportMixin, Policy):
         if not isinstance(train_dataset, Dataset):
             msg = f"Expected physicalai Dataset, got {type(train_dataset)}."
             raise TypeError(msg)
+
+        if self.hparams.get("tasks") is None:
+            tasks = list(train_dataset.tasks)
+            self.tasks = tasks if len(tasks) > 1 else []
+            self.hparams["tasks"] = list(self.tasks)
+            model = cast("PatchPolicyModel | None", self.model)
+            if model is not None and self.tasks:
+                model.enable_task_conditioning(len(self.tasks))
+                if self._config is not None:
+                    self._config = replace(self._config, tasks=list(self.tasks))
 
         dataset_input_features = list(train_dataset.observation_features.values())
         dataset_output_features = list(train_dataset.action_features.values())
@@ -341,6 +355,7 @@ class PatchPolicy(PatchPolicyExportMixin, Policy):
             use_random_noise=config.use_random_input_noise,
             vqvae_iters=vqvae_iters,
             vqvae_batch_size=vqvae_batch_size,
+            tasks=config.tasks,
             optimizer_lr=optimizer_lr,
             optimizer_weight_decay=optimizer_weight_decay,
             compile_model=compile_model,
@@ -461,6 +476,7 @@ class PatchPolicy(PatchPolicyExportMixin, Policy):
             n_obs_steps=self.n_obs_steps,
             chunk_size=self.chunk_size,
             n_action_steps=self.n_action_steps,
+            tasks=list(self.tasks),
             hidden_dim=self.hidden_dim,
             num_layers=self.num_layers,
             num_heads=self.num_heads,
@@ -497,10 +513,12 @@ class PatchPolicy(PatchPolicyExportMixin, Policy):
         self.num_heads = config.num_heads
         self.num_inference_steps = config.num_inference_steps
         self.use_random_noise = config.use_random_input_noise
+        self.tasks = list(config.tasks)
         self.hparams.update(
             n_action_steps=config.n_action_steps,
             num_inference_steps=config.num_inference_steps,
             use_random_noise=config.use_random_input_noise,
+            tasks=list(config.tasks),
         )
 
     def on_save_checkpoint(self, checkpoint: dict[str, Any]) -> None:
@@ -520,12 +538,17 @@ class PatchPolicy(PatchPolicyExportMixin, Policy):
 
         Raises:
             TypeError: If the checkpoint lacks a valid policy configuration.
+            ValueError: If the checkpoint and current policy have different tasks.
         """
         config_data = checkpoint.get("policy_config")
         if not isinstance(config_data, Mapping):
             msg = "Patch Policy checkpoint is missing a valid policy_config."
             raise TypeError(msg)
         config = PatchPolicyConfig.from_dict(config_data)
+        configured_tasks = self.hparams.get("tasks")
+        if configured_tasks is not None and sorted(config.tasks) != sorted(configured_tasks):
+            msg = f"Checkpoint was trained on tasks {config.tasks}, but this policy uses {configured_tasks}."
+            raise ValueError(msg)
         config = replace(
             config,
             n_action_steps=self.n_action_steps,
@@ -539,6 +562,8 @@ class PatchPolicy(PatchPolicyExportMixin, Policy):
             self._config = config
         self.input_features = config.input_features
         self.output_features = config.output_features
+        self.tasks = list(config.tasks)
+        self.hparams["tasks"] = list(config.tasks)
         self.configure_model()
         super().on_load_checkpoint(checkpoint)
 
@@ -648,13 +673,16 @@ class PatchPolicy(PatchPolicyExportMixin, Policy):
                     full_name = f"{module_name}.{name}" if module_name else name
                     group = decay if isinstance(module, torch.nn.Linear) and name == "weight" else no_decay
                     group[full_name] = parameter
+            groups = [
+                {"params": [decay[name] for name in sorted(decay)], "weight_decay": self.optimizer_weight_decay},
+                {"params": [no_decay[name] for name in sorted(no_decay)], "weight_decay": 0.0},
+                {"params": head.code_head.parameters(), "weight_decay": 0.01},
+                {"params": head.offset_head.parameters(), "weight_decay": self.optimizer_weight_decay},
+            ]
+            if model.task_embedding is not None:
+                groups.append({"params": model.task_embedding.parameters(), "weight_decay": 0.0})
             return torch.optim.AdamW(
-                [
-                    {"params": [decay[name] for name in sorted(decay)], "weight_decay": self.optimizer_weight_decay},
-                    {"params": [no_decay[name] for name in sorted(no_decay)], "weight_decay": 0.0},
-                    {"params": head.code_head.parameters(), "weight_decay": 0.01},
-                    {"params": head.offset_head.parameters(), "weight_decay": self.optimizer_weight_decay},
-                ],
+                groups,
                 lr=self.optimizer_lr,
                 betas=(0.9, 0.999),
             )

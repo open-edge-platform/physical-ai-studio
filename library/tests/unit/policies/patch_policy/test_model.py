@@ -35,6 +35,40 @@ def test_model_computes_loss_gradients_and_full_action_chunk(tiny_encoder, small
     assert isinstance(model.action_head, DiffusionHead if action_head == "diffusion" else BehaviourTransformerHead)
 
 
+@pytest.mark.parametrize("action_head", ["diffusion", "behavior_transformer"])
+def test_task_embedding_conditions_context_and_receives_gradients(
+    tiny_encoder,
+    small_config,
+    model_batch,
+    action_head,
+):
+    config = replace(small_config, action_head=action_head, tasks=["push", "sort"])
+    model = PatchPolicyModel.from_config(config)
+    if isinstance(model.action_head, BehaviourTransformerHead):
+        model.action_head.quantizer.fitted.fill_(True)
+    first = model._context({**model_batch, "task_index": torch.tensor([0])})["tokens"]
+    second = model._context({**model_batch, "task_index": torch.tensor([1])})["tokens"]
+
+    assert not torch.allclose(first, second)
+    loss, _ = model({**model_batch, "task_index": torch.tensor([1])})
+    loss.backward()
+
+    assert model.task_embedding is not None
+    assert model.task_embedding.weight.grad is not None
+    assert torch.count_nonzero(model.task_embedding.weight.grad[1]) > 0
+
+
+def test_enabling_task_conditioning_preserves_existing_weights(tiny_encoder, small_config):
+    model = PatchPolicyModel.from_config(small_config)
+    original = {name: value.clone() for name, value in model.state_dict().items()}
+
+    model.enable_task_conditioning(2)
+
+    assert model.task_embedding is not None
+    for name, value in original.items():
+        torch.testing.assert_close(model.state_dict()[name], value)
+
+
 def test_context_preserves_time_camera_and_patch_order(tiny_encoder, small_config):
     config = replace(
         small_config,

@@ -20,7 +20,7 @@ from torch import Tensor, nn
 from torchvision.transforms.v2 import functional as tvf
 
 from physicalai.data import Feature, FeatureType
-from physicalai.data.observation import ACTION, IMAGES, Observation
+from physicalai.data.observation import ACTION, IMAGES, TASK, TASK_INDEX, Observation
 from physicalai.policies.utils.normalization import FeatureNormalizeTransform, NormalizationType
 
 if TYPE_CHECKING:
@@ -163,6 +163,8 @@ class PatchPolicyPreprocessor(nn.Module):
         output_features: Action features and their normalization statistics.
         image_size: Target image height and width.
         n_obs_steps: Required number of temporal observation frames.
+        action_normalization: Normalization applied to action targets.
+        tasks: Ordered task prompts. Empty disables task conditioning.
     """
 
     def __init__(
@@ -172,6 +174,7 @@ class PatchPolicyPreprocessor(nn.Module):
         image_size: tuple[int, int],
         n_obs_steps: int = 1,
         action_normalization: NormalizationType = NormalizationType.MEAN_STD,
+        tasks: list[str] | None = None,
     ) -> None:
         """Initialize camera and action transforms.
 
@@ -189,6 +192,7 @@ class PatchPolicyPreprocessor(nn.Module):
         self.image_size = image_size
         self.n_obs_steps = n_obs_steps
         self.action_normalization = action_normalization
+        self.tasks = list(tasks) if tasks else []
         camera_names = [resolve_camera_name(feature) for feature in self.visual_features]
         if len(camera_names) != len(set(camera_names)):
             msg = f"Patch Policy camera names must be unique, got {camera_names!r}."
@@ -263,6 +267,37 @@ class PatchPolicyPreprocessor(nn.Module):
             raise ValueError(msg)
         return actions
 
+    def _task_input(self, batch: Mapping[str, Any], processed: Mapping[str, Any]) -> dict[str, Tensor]:
+        """Map a prompt to the configured task index or preserve a supplied index.
+
+        Returns:
+            An empty mapping for an unconditioned policy, otherwise ``task_index``.
+
+        Raises:
+            ValueError: If the task is missing or unknown.
+        """
+        if not self.tasks:
+            return {}
+        task = batch.get(TASK)
+        if task is None:
+            task_index = batch.get(TASK_INDEX)
+            if isinstance(task_index, Tensor):
+                return {TASK_INDEX: task_index}
+            msg = f"This policy was trained on multiple tasks; pass `task` as one of {self.tasks}."
+            raise ValueError(msg)
+        prompts = [task] if isinstance(task, str) else list(task)
+        unknown = sorted({str(prompt) for prompt in prompts} - set(self.tasks))
+        if unknown:
+            msg = f"Unknown task(s) {unknown}; this policy only knows {self.tasks}."
+            raise ValueError(msg)
+        reference = next((value for value in processed.values() if isinstance(value, Tensor)), None)
+        indices = torch.tensor(
+            [self.tasks.index(str(prompt)) for prompt in prompts],
+            dtype=torch.long,
+            device=reference.device if reference is not None else None,
+        )
+        return {TASK_INDEX: indices}
+
     def normalize_actions(self, actions: Tensor) -> Tensor:
         """Normalize each action feature with its configured statistics.
 
@@ -313,6 +348,8 @@ class PatchPolicyPreprocessor(nn.Module):
                 antialias=False,
             )
             normalizer(processed)
+
+        processed.update(self._task_input(batch, processed))
 
         # Keep actions as [B, CHUNK, DIM] while normalizing configured features.
         actions = self._actions(batch)
@@ -388,6 +425,7 @@ def make_policy_processors(
             image_size,
             config.n_obs_steps,
             action_normalization,
+            config.tasks,
         ),
         PatchPolicyPostprocessor(config.output_features, config.n_action_steps, action_normalization),
     )

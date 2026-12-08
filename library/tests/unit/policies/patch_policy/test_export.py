@@ -197,6 +197,36 @@ def test_torch_export_round_trip_is_offline(tiny_encoder, small_config, tmp_path
     np.testing.assert_array_equal(restored({"images.front": images})["action"], actual)
 
 
+@pytest.mark.parametrize("backend", ["torch", "openvino"])
+def test_task_prompts_are_exported_and_matched_to_direct_inference(tiny_encoder, small_config, tmp_path, backend):
+    if backend == "openvino":
+        pytest.importorskip("openvino")
+    tasks = ["push the T", "sort conveyor items"]
+    config = replace(small_config, tasks=tasks, use_random_input_noise=False)
+    policy = PatchPolicy.from_config(config, encoder_pretrained=False).cpu().eval()
+    images = np.random.default_rng(42).integers(0, 256, (1, config.n_obs_steps, 3, 7, 9), dtype=np.uint8)
+    expected = policy.predict_action_chunk(
+        Observation(images={"front": torch.from_numpy(images)}, task="sort conveyor items")
+    ).numpy()
+
+    policy.export(tmp_path, backend=backend)
+    manifest = Manifest.load(tmp_path)
+    task_feature = manifest.model.input_features[-1].init_args
+    assert task_feature["name"] == "task_index"
+    assert task_feature["dtype"] == "int64"
+    task_specs = [spec for spec in manifest.model.preprocessors if spec.type == "task_index"]
+    assert [spec.flat_params["tasks"] for spec in task_specs] == [tasks]
+
+    device = "CPU" if backend == "openvino" else "cpu"
+    with InferenceModel(tmp_path, backend=backend, device=device) as model:
+        values = {"images.front": images, "task": "sort conveyor items", "task_index": np.array([[0]], dtype=np.int64)}
+        actual = model(values)["action"]
+        tolerance = 2e-3 if backend == "openvino" else 1e-5
+        np.testing.assert_allclose(actual, expected, rtol=tolerance, atol=tolerance)
+        with pytest.raises(ValueError, match="Unknown task"):
+            model({**values, "task": "dance"})
+
+
 def test_unconfigured_torch_export_fails(tmp_path) -> None:
     policy = PatchPolicy(encoder_pretrained=False)
     export_dir = tmp_path / "unconfigured"

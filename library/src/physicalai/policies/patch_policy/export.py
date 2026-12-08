@@ -14,6 +14,7 @@ from physicalai.inference.data import InferenceFeature, InferenceFeatureDtype, I
 from physicalai.inference.manifest import ComponentSpec, ObservationHistorySpec
 
 from physicalai.data import FeatureType
+from physicalai.data.observation import TASK_INDEX
 from physicalai.export import ExportablePolicyMixin, ExportBackend
 from physicalai.export.backends import ExportParameters, OpenVINOExportParameters, TorchExportParameters
 
@@ -77,6 +78,7 @@ class PatchPolicyExportMixin(ExportablePolicyMixin):
                 mode="stretch",
             ),
         ]
+        preproc_specs += [ComponentSpec(type="task_index", tasks=list(config.tasks))] if config.tasks else []
 
         # Shape per-camera statistics to broadcast over batch, time, and spatial axes.
         image_stats: dict[str, dict[str, Any]] = {}
@@ -183,6 +185,15 @@ class PatchPolicyExportMixin(ExportablePolicyMixin):
                     ftype=InferenceFeatureType.VISUAL,
                     shape=(self.config.n_obs_steps, *feature.shape),
                     dtype=InferenceFeatureDtype.FLOAT32,
+                ),
+            )
+        if self.config.tasks:
+            schema.append(
+                InferenceFeature(
+                    name=TASK_INDEX,
+                    ftype=InferenceFeatureType.COMMON,
+                    shape=(1,),
+                    dtype=InferenceFeatureDtype.INT64,
                 ),
             )
         return schema

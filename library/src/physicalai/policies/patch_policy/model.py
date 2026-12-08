@@ -17,7 +17,7 @@ import torch
 import torch.nn.functional as F  # noqa: N812
 from torch import Tensor
 
-from physicalai.data.observation import IMAGES
+from physicalai.data.observation import IMAGES, TASK_INDEX
 from physicalai.policies.base import Model
 from physicalai.policies.utils import in_episode_bound, reduce_losses
 
@@ -37,6 +37,7 @@ class PatchPolicyModel(Model):
         camera_names: Camera names in their configured view order.
         n_obs_steps: Number of observation timesteps used as context.
         chunk_size: Number of action timesteps predicted per chunk.
+        n_tasks: Number of indexed tasks. Zero disables task conditioning.
         encoder_name: Name of the timm visual encoder architecture.
         encoder_output: Visual representation extracted from the encoder.
         encoder_config: Resolved WebSSL architecture configuration; required for WebSSL.
@@ -72,6 +73,7 @@ class PatchPolicyModel(Model):
         camera_names: list[str],
         n_obs_steps: int = 2,
         chunk_size: int = 5,
+        n_tasks: int = 0,
         encoder_name: FeatureEncoderName = "dinov2",
         encoder_output: EncoderOutput = "patches",
         encoder_config: dict[str, Any] | None = None,
@@ -110,12 +112,14 @@ class PatchPolicyModel(Model):
         self.camera_names = tuple(camera_names)
         self._n_obs_steps = n_obs_steps
         self._chunk_size = chunk_size
+        self.n_tasks = n_tasks
         self.encoder = TimmFeatureEncoder(
             encoder_name,
             encoder_output,
             encoder_config=encoder_config,
             image_size=image_size,
         )
+        self.task_embedding = torch.nn.Embedding(n_tasks, self.encoder.output_dim) if n_tasks else None
         if action_head == "diffusion":
             self.action_head = DiffusionHead(
                 self.encoder.output_dim,
@@ -182,6 +186,7 @@ class PatchPolicyModel(Model):
             camera_names=camera_names,
             n_obs_steps=config.n_obs_steps,
             chunk_size=config.chunk_size,
+            n_tasks=len(config.tasks),
             encoder_name=config.encoder_name,
             encoder_output=config.encoder_output,
             encoder_config=config.encoder_config,
@@ -266,13 +271,45 @@ class PatchPolicyModel(Model):
         tokens = self.encoder(stacked)  # [B, T, V, P, E]
         return tokens.flatten(2, 3)  # [B, T, V * P, E]
 
+    def enable_task_conditioning(self, n_tasks: int) -> None:
+        """Add task conditioning to an already built unconditioned model.
+
+        Args:
+            n_tasks: Number of indexed tasks.
+
+        Raises:
+            ValueError: If task conditioning is already enabled or fewer than two tasks are provided.
+        """
+        if self.task_embedding is not None or n_tasks <= 1:
+            msg = "Task conditioning requires an unconditioned model and at least two tasks."
+            raise ValueError(msg)
+        reference = next(self.parameters())
+        self.task_embedding = torch.nn.Embedding(
+            n_tasks,
+            self.encoder.output_dim,
+            device=reference.device,
+            dtype=reference.dtype,
+        )
+        self.n_tasks = n_tasks
+
     def _context(self, batch: dict[str, Any]) -> dict[str, Tensor]:
-        """Encode the complete observation window into visual context.
+        """Encode the observation window and add optional task conditioning.
 
         Returns:
             Context tokens with temporal and patch dimensions flattened.
+
+        Raises:
+            TypeError: If a conditioned model does not receive a tensor task index.
         """
-        return {"tokens": self._encode_observations(batch).flatten(1, 2)}
+        tokens = self._encode_observations(batch).flatten(1, 2)
+        if self.task_embedding is not None:
+            task_index = batch.get(TASK_INDEX)
+            if not isinstance(task_index, Tensor):
+                msg = "Task-conditioned Patch Policy requires a tensor task_index."
+                raise TypeError(msg)
+            indices = task_index.reshape(-1).long()
+            tokens = torch.add(tokens, self.task_embedding(indices)[:, None])
+        return {"tokens": tokens}
 
     def forward(self, batch: dict[str, Any]) -> Tensor | tuple[Tensor, dict[str, Tensor | float]]:
         """Compute training loss or sample actions according to module mode.

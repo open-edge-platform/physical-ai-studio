@@ -9,7 +9,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from math import prod
 from typing import Any, Literal
 
@@ -20,6 +20,20 @@ from physicalai.data import Feature, FeatureType
 type FeatureEncoderName = Literal["dinov2", "webssl", "resnet18"]
 type EncoderOutput = Literal["patches", "cls", "average"]
 type ActionHeadName = Literal["diffusion", "behavior_transformer"]
+
+
+def _validate_tasks(tasks: list[str]) -> None:
+    """Validate the ordered fixed-task mapping used by a conditioned policy.
+
+    Raises:
+        ValueError: If exactly one task is supplied, or prompts are empty or duplicated.
+    """
+    if len(tasks) == 1:
+        msg = "Task conditioning requires zero or at least two tasks."
+        raise ValueError(msg)
+    if any(not task.strip() for task in tasks) or len(set(tasks)) != len(tasks):
+        msg = "Task prompts must be non-empty and unique."
+        raise ValueError(msg)
 
 
 def resolve_action_dim(output_features: list[Feature]) -> int:
@@ -57,6 +71,7 @@ class PatchPolicyConfig(Config):
         n_obs_steps: Number of observation timesteps used as context.
         chunk_size: Number of action timesteps predicted per chunk.
         n_action_steps: Number of predicted actions executed per invocation.
+        tasks: Ordered task prompts; a prompt's position is its integer task index.
         encoder_name: Name of the timm visual encoder architecture.
         encoder_output: Visual representation extracted from the encoder.
         encoder_config: Resolved encoder architecture metadata for offline reconstruction.
@@ -92,6 +107,7 @@ class PatchPolicyConfig(Config):
     n_obs_steps: int = 2
     chunk_size: int = 5
     n_action_steps: int = 1
+    tasks: list[str] = field(default_factory=list)
 
     encoder_name: FeatureEncoderName = "dinov2"
     encoder_output: EncoderOutput = "patches"
@@ -140,6 +156,7 @@ class PatchPolicyConfig(Config):
         if not 0 < self.n_action_steps <= self.chunk_size:
             msg = "n_action_steps must be in [1, chunk_size]."
             raise ValueError(msg)
+        _validate_tasks(self.tasks)
         if self.hidden_dim <= 0 or self.num_layers <= 0 or self.num_heads <= 0:
             msg = "hidden_dim, num_layers, and num_heads must be positive."
             raise ValueError(msg)

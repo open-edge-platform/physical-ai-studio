@@ -70,6 +70,30 @@ def test_temporal_images_follow_configured_camera_order_not_mapping_order(flatte
     torch.testing.assert_close(result["images.left"][:, :, 0, 0, 0], torch.tensor([[0.0, 1.0]]))
 
 
+def test_task_prompts_map_to_ordered_indices_and_preserve_indices() -> None:
+    processor = PatchPolicyPreprocessor(
+        [_camera()],
+        [],
+        (4, 4),
+        tasks=["push the T", "sort conveyor items"],
+    )
+    images = torch.zeros(2, 3, 8, 8)
+
+    mapped = processor({"images": {"front": images}, "task": ["sort conveyor items", "push the T"]})
+    provided = torch.tensor([1, 0])
+    preserved = processor({"images": {"front": images}, "task_index": provided})
+
+    torch.testing.assert_close(mapped["task_index"], provided)
+    assert preserved["task_index"] is provided
+
+
+@pytest.mark.parametrize("batch", [{}, {"task": ["unknown"]}])
+def test_task_prompt_requires_a_known_mapping(batch: dict) -> None:
+    processor = PatchPolicyPreprocessor([_camera()], [], (4, 4), tasks=["pick", "place"])
+    with pytest.raises(ValueError, match="pass `task`|Unknown task"):
+        processor({"images": {"front": torch.zeros(1, 3, 8, 8)}, **batch})
+
+
 def test_images_use_channelwise_mean_std_normalization() -> None:
     camera = Feature(
         name="front",
