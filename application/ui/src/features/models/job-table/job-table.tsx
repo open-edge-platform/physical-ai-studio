@@ -97,6 +97,8 @@ const TrainerCell = ({ job }: { job: SchemaTrainJob }) => {
                 <Text>GPU · {modalGpu}</Text>
             ) : remoteId && selected?.all_devices ? (
                 <Text>{`All ${allGpuCount > 1 ? `${allGpuCount} ` : ''}${selected.type.toUpperCase()} GPUs`}</Text>
+            ) : remoteId && selected?.indices ? (
+                <Text>{`${selected.type.toUpperCase()} ${selected.indices.join(', ')}`}</Text>
             ) : (
                 showDevice && (
                     <Text>{`${device.type.toUpperCase()} ${device.index}${gpu ? ` · ${gpu.name}` : ''}`}</Text>

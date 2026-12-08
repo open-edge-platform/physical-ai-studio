@@ -9,7 +9,7 @@ interface TrainingDeviceInfoProps {
     remoteHealth: SchemaRemoteTrainerHealth | null;
     localDevice: SchemaDeviceInfo | null;
     remoteDevice: SchemaDeviceInfo | null;
-    /** How many such devices the job trains on together (all GPUs of the trainer). */
+    /** How many such devices the job trains on together (all or chosen GPUs of the trainer). */
     remoteDeviceCount?: number;
     /** Whether those devices are all the same model; `remoteDevice` is then the one with the least memory. */
     areRemoteDevicesAlike?: boolean;
@@ -39,11 +39,13 @@ export const TrainingDeviceInfo = ({
                         {remoteDeviceCount > 1 && !areRemoteDevicesAlike ? (
                             // A mixed set trains at the pace, and within the memory, of its weakest GPU.
                             <>
-                                {remoteDeviceCount} mixed GPUs, smallest {formatBytes(remoteDevice.memory!)} VRAM
+                                {remoteDeviceCount} mixed GPUs
+                                {remoteDevice.memory ? `, smallest ${formatBytes(remoteDevice.memory)} VRAM` : ''}
                             </>
                         ) : remoteDeviceCount > 1 ? (
                             <>
-                                {remoteDeviceCount} × {remoteDevice.name}, {formatBytes(remoteDevice.memory!)} VRAM each
+                                {remoteDeviceCount} × {remoteDevice.name}
+                                {remoteDevice.memory ? `, ${formatBytes(remoteDevice.memory)} VRAM each` : ''}
                             </>
                         ) : (
                             <>

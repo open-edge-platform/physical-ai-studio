@@ -57,7 +57,7 @@ interface TrainingParametersProps {
     precision: Key | null;
     onPrecisionChange: (value: Key | null) => void;
     compileModel: boolean;
-    /** Compilation is not verified under DDP, so it is withdrawn when training on all GPUs. */
+    /** Compilation is not verified under DDP, so it is withdrawn when training on several GPUs. */
     isCompileModelDisabled?: boolean;
     onCompileModelChange: (value: boolean) => void;
     augmentImages: boolean;
@@ -174,8 +174,8 @@ export const TrainingParameters = ({
             <Text>
                 Batch size is per GPU: each training step uses {(batchSize * deviceCount).toLocaleString()} samples
                 across {deviceCount} GPUs. Every GPU holds a full copy of the model, so this speeds training up but does
-                not help a model fit, and it needs a little more memory per GPU than a single-GPU run. Training on all
-                GPUs does not support Auto batch size.
+                not help a model fit, and it needs a little more memory per GPU than a single-GPU run. Training on
+                several GPUs does not support Auto batch size.
             </Text>
         )}
         <div className={classes.parameterGrid}>
@@ -277,7 +277,7 @@ export const TrainingParameters = ({
                     <Content>
                         <Text>
                             Enables torch.compile for all policies. Can significantly speed up training after an initial
-                            compilation warmup, but increases startup time. Not available when training on all GPUs.
+                            compilation warmup, but increases startup time. Not available when training on several GPUs.
                         </Text>
                     </Content>
                 </ContextualHelp>
