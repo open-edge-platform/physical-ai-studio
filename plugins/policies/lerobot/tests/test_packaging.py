@@ -97,16 +97,27 @@ def test_export_rejects_unsafe_policy_directory_component(tmp_path: Path) -> Non
     ("step_overrides", "error"),
     [
         ({"registry_name": "smolvla_new_line_processor"}, None),
-        ({"registry_name": "action_tokenizer_processor"}, None),
+        ({"registry_name": "action_tokenizer_processor"}, "disallowed remote-code processor step"),
+        ({"registry_name": "groot_n1_7_vlm_encode_v1"}, "disallowed remote-code processor step"),
+        ({"registry_name": "wall_x_tokenizer"}, "disallowed remote-code processor step"),
         ({"registry_name": "../bad"}, "invalid processor step name"),
         (
             {"registry_name": None, "class": "lerobot.processor.normalize_processor.NormalizerProcessorStep"},
             None,
         ),
         (
+            {"registry_name": None, "class": "lerobot.processor.tokenizer_processor.ActionTokenizerProcessorStep"},
+            "disallowed processor class",
+        ),
+        (
+            {"registry_name": None, "class": "lerobot.rewards.robometer.processor_robometer.RobometerEncoderStep"},
+            "disallowed processor class",
+        ),
+        (
             {"registry_name": None, "class": "os.system"},
             "disallowed processor class",
         ),
+        ({"config": {"trust_remote_code": True}}, "trust_remote_code"),
         ({"registry_name": "normalizer_processor", "class": "lerobot.processor.X"}, "not both"),
         ({"state_file": "../outside.safetensors"}, "invalid state file"),
         ({"state_file": "a..b.safetensors"}, "invalid state file"),
@@ -152,6 +163,6 @@ def test_export_accepts_newly_unlocked_policy_and_rejects_incomplete_checkpoint(
     assert not (tmp_path / "export-incomplete").exists()
 
     unlocked = tmp_path / "unlocked" / "pretrained_model"
-    _write_native_checkpoint(unlocked, policy="pi0_fast")
+    _write_native_checkpoint(unlocked, policy="vqbet")
     pkg = LeRobotEngine.export(unlocked, output_path=tmp_path / "export-unlocked")
-    assert (pkg / "pi0_fast.lerobot" / "pretrained_model" / "config.json").is_file()
+    assert (pkg / "vqbet.lerobot" / "pretrained_model" / "config.json").is_file()

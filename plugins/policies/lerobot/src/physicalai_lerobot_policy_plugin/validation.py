@@ -24,6 +24,23 @@ logger = logging.getLogger(__name__)
 REMOTE_CODE_POLICIES = frozenset({"fineart_vla", "gaussian_actor", "groot", "pi0_fast", "wall_x"})
 PROCESSOR_CONFIGS = ("policy_preprocessor.json", "policy_postprocessor.json")
 
+# LeRobot 0.7 processor steps that invoke Hugging Face loaders with trust_remote_code=True
+# (and without pinned revisions); block them in checkpoint processor configs until upstream
+# requires explicit authorization and immutable revision pinning.
+_REMOTE_CODE_PROCESSOR_STEPS = frozenset({
+    "action_tokenizer_processor",
+    "groot_n1_7_vlm_encode_v1",
+    "robometer_encoder",
+    "topreward_encoder",
+    "wall_x_tokenizer",
+})
+_REMOTE_CODE_PROCESSOR_CLASSES = frozenset({
+    "lerobot.policies.groot.processor_groot.GrootN17VLMEncodeStep",
+    "lerobot.policies.wall_x.processor_wall_x.WallXTokenizerStep",
+    "lerobot.processor.tokenizer_processor.ActionTokenizerProcessorStep",
+})
+_DISALLOWED_CLASS_PREFIXES = ("lerobot.rewards.",)
+
 _POLICY_NAME_RE = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
 _REGISTRY_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$")
 _LEROBOT_CLASS_RE = re.compile(r"^lerobot(?:\.[A-Za-z_][A-Za-z0-9_]*)+$")
@@ -100,8 +117,20 @@ def _validate_step(model_dir: Path, name: str, index: int, step: object) -> None
         if _REGISTRY_NAME_RE.fullmatch(registry_name) is None:
             msg = f"LeRobot {name} step {index} uses an invalid processor step name: {registry_name!r}."
             raise ValueError(msg)
-    elif not isinstance(class_path, str) or _LEROBOT_CLASS_RE.fullmatch(class_path) is None:
+        if registry_name in _REMOTE_CODE_PROCESSOR_STEPS:
+            msg = f"LeRobot {name} step {index} uses disallowed remote-code processor step: {registry_name!r}."
+            raise ValueError(msg)
+    elif (
+        not isinstance(class_path, str)
+        or _LEROBOT_CLASS_RE.fullmatch(class_path) is None
+        or class_path in _REMOTE_CODE_PROCESSOR_CLASSES
+        or class_path.startswith(_DISALLOWED_CLASS_PREFIXES)
+    ):
         msg = f"LeRobot {name} step {index} names a disallowed processor class: {class_path!r}."
+        raise ValueError(msg)
+    step_config = step.get("config")
+    if isinstance(step_config, dict) and step_config.get("trust_remote_code"):
+        msg = f"LeRobot {name} step {index} cannot enable trust_remote_code in checkpoint processor config."
         raise ValueError(msg)
     state_file = step.get("state_file")
     if state_file is None:

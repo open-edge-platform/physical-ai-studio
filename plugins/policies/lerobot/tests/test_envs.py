@@ -9,7 +9,7 @@ import subprocess
 import sys
 import tomllib
 from importlib import resources
-from importlib.metadata import distribution, entry_points
+from importlib.metadata import distribution, entry_points, metadata
 
 from packaging.requirements import Requirement
 from physicalai.engine._environment import locked_version, supported_versions
@@ -78,6 +78,36 @@ def test_unified_worker_project_locks_all_policy_family_dependencies() -> None:
     assert env.for_accelerator("cpu").profile.extras == ("cpu",)
     assert locked_version(env) in supported_versions(env)
     assert {"num2words", "scipy", "peft", "timm", "qwen-vl-utils", "dm-tree"} <= lock_packages
+
+
+def test_envs_train_declares_every_lerobot_policy_extra() -> None:
+    """Guard against LeRobot upgrades adding a new policy extra missing from envs/train/pyproject.toml."""
+    project = resources.files("physicalai_lerobot_policy_plugin") / "envs" / "train"
+    pyproject = tomllib.loads((project / "pyproject.toml").read_text(encoding="utf-8"))
+    lerobot_req = next(
+        Requirement(item) for item in pyproject["project"]["dependencies"] if Requirement(item).name == "lerobot"
+    )
+    declared_extras = {extra.replace("_", "-").lower() for extra in lerobot_req.extras}
+    available_extras = {
+        extra.replace("_", "-").lower() for extra in (metadata("lerobot").get_all("Provides-Extra") or [])
+    }
+
+    # Policies grouped under a family extra rather than a 1:1 policy-named extra.
+    family_extra = {
+        "cosmos3_edge": "cosmos3",
+        "cosmos3_nano": "cosmos3",
+        "pi0": "pi",
+        "pi05": "pi",
+        "pi0_fast": "pi",
+        "wall_x": "wallx",
+    }
+    expected_extras = {
+        candidate
+        for policy in LeRobotEngine.policies()
+        if (candidate := family_extra.get(policy, policy).replace("_", "-").lower()) in available_extras
+    }
+    missing = sorted(expected_extras - declared_extras)
+    assert not missing, f"envs/train/pyproject.toml is missing LeRobot policy extra(s): {missing}"
 
 
 def test_runtime_registration_import_does_not_load_the_training_engine() -> None:

@@ -10,6 +10,7 @@ Plain Python module executed inside ``envs/train/`` by ``physicalai.isolate.Work
 
 from __future__ import annotations
 
+import logging
 import math
 import re
 import sys
@@ -22,8 +23,12 @@ if TYPE_CHECKING:
 
     from lerobot.configs.train import TrainPipelineConfig
 
+logger = logging.getLogger(__name__)
+
 _NON_METRIC_FIELDS = frozenset({"steps", "samples", "episodes", "epochs"})
 _POLICY_NAME_RE = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
+# Must stay in sync with validation.REMOTE_CODE_POLICIES (worker.py remains stdlib-only).
+_REMOTE_CODE_POLICIES = frozenset({"fineart_vla", "gaussian_actor", "groot", "pi0_fast", "wall_x"})
 # LeRobot trains `reward_model` instead of `policy` when one is set; this engine trains policies only.
 _SUPPORTED_REWARD_MODEL_TYPES: frozenset[str] = frozenset()
 
@@ -46,6 +51,9 @@ def _require_supported_training(config: TrainPipelineConfig) -> None:
     if not isinstance(policy_type, str) or _POLICY_NAME_RE.fullmatch(policy_type.strip()) is None:
         msg = f"LeRobot policy type must match [a-zA-Z0-9_-]{{1,64}}, got {policy_type!r}."
         raise ValueError(msg)
+    normalized = policy_type.strip()
+    if normalized in _REMOTE_CODE_POLICIES:
+        logger.warning("LeRobot policy %r may execute unpinned remote code.", normalized)
 
 
 @contextmanager

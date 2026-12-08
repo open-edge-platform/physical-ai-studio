@@ -8,6 +8,7 @@ Training through the real worker is covered by ``library/tests/regression/test_p
 
 from __future__ import annotations
 
+import logging
 import subprocess
 import sys
 from importlib import resources
@@ -15,7 +16,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from physicalai_lerobot_policy_plugin import worker
+from physicalai_lerobot_policy_plugin import validation, worker
 
 
 def _config(policy: str, reward_model: str | None = None) -> SimpleNamespace:
@@ -44,6 +45,15 @@ def test_worker_validates_resolved_model_and_rejects_reward_models(
     else:
         with pytest.raises(ValueError, match=error):
             worker._require_supported_training(config)
+
+
+def test_worker_warns_for_remote_code_policies_and_stays_in_sync_with_validation(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    assert worker._REMOTE_CODE_POLICIES == validation.REMOTE_CODE_POLICIES
+    with caplog.at_level(logging.WARNING, logger=worker.__name__):
+        worker._require_supported_training(_config("groot"))
+    assert any("unpinned remote code" in record.getMessage() for record in caplog.records)
 
 
 def test_worker_imports_cleanly_under_isolated_python_without_physicalai_or_torch() -> None:
