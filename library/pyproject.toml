@@ -48,7 +48,7 @@ dependencies = [
     # Provides the `physicalai` CLI host and the `physicalai.cli._spec`
     # SubcommandSpec contract that the studio subcommands plug into. Must be a
     # release that ships the CLI host; older runtimes lack `physicalai.cli`.
-    "physicalai>=0.4.1.dev0,<0.5",
+    "physicalai>=0.4.1.dev57,<0.5",
 ]
 
 [project.optional-dependencies]
