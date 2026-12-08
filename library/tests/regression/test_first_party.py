@@ -167,7 +167,9 @@ def test_exported_package_matches_native_policy(
     frames = fixed_frames()
     package = tmp_path / backend
     Trainer.export(policy, package, backend=backend)
-    model = InferenceModel(package)
+    # Pin OpenVINO CPU to f32 so AMX/BF16-capable runners do not auto-downcast past strict FP32 parity.
+    adapter_kwargs = {"INFERENCE_PRECISION_HINT": "f32"} if backend == "openvino" else {}
+    model = InferenceModel(package, **adapter_kwargs)
 
     with torch.inference_mode():
         native = np.stack([policy.predict_action_chunk(_observation(frame))[0].numpy() for frame in frames])
