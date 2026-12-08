@@ -1,5 +1,5 @@
 import { SchemaDeviceInfo } from '../../../api/openapi-spec';
-import { resolveGpuSelection } from './gpu-selection';
+import { LOCAL_MULTI_GPU_CAPABILITIES, resolveGpuSelection } from './gpu-selection';
 
 const cuda = (index: number): SchemaDeviceInfo => ({ type: 'cuda', index, name: `GPU ${index}` });
 const threeGpus = [cuda(0), cuda(1), cuda(2)];
@@ -41,5 +41,12 @@ describe('resolveGpuSelection', () => {
         expect(selection.kind).toBe('invalid');
         expect(selection.kind === 'invalid' && selection.message).toMatch(/isn't available for this policy/);
         expect(resolveGpuSelection(['cuda:0'], threeGpus, both, false).kind).toBe('single');
+    });
+
+    it('resolves both all-GPU and subset selections with LOCAL_MULTI_GPU_CAPABILITIES', () => {
+        expect(resolveGpuSelection(['cuda:0', 'cuda:1', 'cuda:2'], threeGpus, LOCAL_MULTI_GPU_CAPABILITIES).kind).toBe(
+            'all'
+        );
+        expect(resolveGpuSelection(['cuda:0', 'cuda:2'], threeGpus, LOCAL_MULTI_GPU_CAPABILITIES).kind).toBe('indices');
     });
 });

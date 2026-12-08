@@ -53,18 +53,19 @@ interface SetupStepProps {
     selectedLocalGpuKey: Key | null;
     onSelectedLocalGpuKeyChange: (value: Key | null) => void;
     selectedLocalGpuUnavailable: boolean;
-    remoteDevices: SchemaDeviceInfo[];
+    /** Devices shown in the multi-GPU checklist (remote trainer or local multi-CUDA host). */
+    gpuChecklistDevices: SchemaDeviceInfo[];
     busyGpuKeys: Set<string>;
-    /** Whether the remote GPU checklist is shown (the trainer has several GPUs, or one was ticked). */
-    showRemoteGpuSelection: boolean;
-    /** `type:index` keys of the ticked remote GPUs. */
+    /** Whether the GPU checklist is shown instead of the single-GPU picker. */
+    showGpuChecklist: boolean;
+    /** `type:index` keys of the ticked GPUs. */
     selectedGpuKeys: string[];
     onSelectedGpuKeysChange: (keys: string[]) => void;
-    /** Whether "Auto-select all free GPUs" is offered (the trainer and policy can train on a chosen set). */
+    /** Whether "Auto-select all free GPUs" is offered (remote trainer and policy can train on a chosen set). */
     canAutoSelectGpus: boolean;
     autoSelectGpus: boolean;
     onAutoSelectGpusChange: (enabled: boolean) => void;
-    /** Why the ticked remote GPUs can't train, if they can't. */
+    /** Why the ticked GPUs can't train, if they can't. */
     gpuSelectionError: string | null;
     remoteUnavailable: boolean;
     selectedPolicy: string;
@@ -91,9 +92,9 @@ export const SetupStep = ({
     selectedLocalGpuKey,
     onSelectedLocalGpuKeyChange,
     selectedLocalGpuUnavailable,
-    remoteDevices,
+    gpuChecklistDevices,
     busyGpuKeys,
-    showRemoteGpuSelection,
+    showGpuChecklist,
     selectedGpuKeys,
     onSelectedGpuKeysChange,
     canAutoSelectGpus,
@@ -151,7 +152,7 @@ export const SetupStep = ({
 
         {isModalTarget && <ModalGpuPicker selectedKey={modalGpu} onSelectionChange={onModalGpuChange} />}
 
-        {(localTrainingDevices.length > 1 || selectedLocalGpuKey !== null) && (
+        {!showGpuChecklist && (localTrainingDevices.length > 1 || selectedLocalGpuKey !== null) && (
             <Picker
                 label='GPU'
                 selectedKey={selectedLocalGpuKey ?? (activeDevice ? gpuKey(activeDevice) : null)}
@@ -175,7 +176,7 @@ export const SetupStep = ({
             <InlineAlert variant='warning'>The selected GPU is no longer available. Choose another GPU.</InlineAlert>
         )}
 
-        {showRemoteGpuSelection && (
+        {showGpuChecklist && (
             <Flex direction='column' gap='size-50' width='100%'>
                 <CheckboxGroup
                     label='GPUs'
@@ -191,7 +192,7 @@ export const SetupStep = ({
                             : undefined
                     }
                 >
-                    {remoteDevices.map((device) => (
+                    {gpuChecklistDevices.map((device) => (
                         <Checkbox key={gpuKey(device)} value={gpuKey(device)}>
                             {`${device.type.toUpperCase()} ${device.index} — ${device.name}${
                                 device.memory ? ` (${formatBytes(device.memory)})` : ''

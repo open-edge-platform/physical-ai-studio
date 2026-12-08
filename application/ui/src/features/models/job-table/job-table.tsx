@@ -62,6 +62,13 @@ const TrainerCell = ({ job }: { job: SchemaTrainJob }) => {
         {},
         { enabled: remoteId !== null }
     );
+    const selected = payload.device;
+    const { data: localTrainingDevices } = $api.useQuery(
+        'get',
+        '/api/system/devices/training',
+        {},
+        { enabled: remoteId === null && selected?.all_devices === true }
+    );
     const remoteTrainer = remoteTrainers.find((trainer) => trainer.id === remoteId);
     const trainer =
         payload.training_target === 'remote'
@@ -69,8 +76,7 @@ const TrainerCell = ({ job }: { job: SchemaTrainJob }) => {
             : getTrainerLabel(payload);
     const provider = getTrainerProvider(payload, remoteTrainer);
     const ProviderIcon = provider === 'aws_batch' ? AwsIcon : provider === 'modal' ? ModalIcon : undefined;
-    const devices = health?.devices ?? [];
-    const selected = payload.device;
+    const devices = remoteId ? (health?.devices ?? []) : (localTrainingDevices?.devices ?? []);
     const options = payload.training_target === 'remote' ? payload.backend_options : undefined;
     const modalGpu = options?.type === 'modal' ? options.gpu : undefined;
     const gpu = devices.find(
@@ -95,9 +101,9 @@ const TrainerCell = ({ job }: { job: SchemaTrainJob }) => {
             </Flex>
             {modalGpu ? (
                 <Text>GPU · {modalGpu}</Text>
-            ) : remoteId && selected?.all_devices ? (
+            ) : selected?.all_devices ? (
                 <Text>{`All ${allGpuCount > 1 ? `${allGpuCount} ` : ''}${selected.type.toUpperCase()} GPUs`}</Text>
-            ) : remoteId && selected?.indices ? (
+            ) : selected?.indices ? (
                 <Text>{`${selected.type.toUpperCase()} ${selected.indices.join(', ')}`}</Text>
             ) : (
                 showDevice && (

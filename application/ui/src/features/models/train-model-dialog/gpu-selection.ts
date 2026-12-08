@@ -1,13 +1,16 @@
 import { SchemaDeviceInfo } from '../../../api/openapi-spec';
 
-/** How a set of ticked GPUs is sent to a remote trainer, or why it can't be. */
+/** How a set of ticked GPUs is sent to a training target (local or remote), or why it can't be. */
 export type GpuSelection =
     | { kind: 'single'; devices: [SchemaDeviceInfo] }
-    /** Every CUDA GPU of the trainer: sent as `all_devices`, which older trainer images understand too. */
+    /** Every CUDA GPU of the target: sent as `all_devices`, which older remote trainer images understand too. */
     | { kind: 'all'; devices: SchemaDeviceInfo[] }
-    /** Some CUDA GPUs of the trainer: sent as `indices`. */
+    /** Some CUDA GPUs of the target: sent as `indices`. */
     | { kind: 'indices'; devices: SchemaDeviceInfo[] }
     | { kind: 'invalid'; devices: SchemaDeviceInfo[]; message: string };
+
+/** Local Studio hosts always support both all-GPU and chosen-subset DDP training. */
+export const LOCAL_MULTI_GPU_CAPABILITIES: readonly string[] = ['all_devices', 'device_indices'];
 
 export const gpuKey = (device: SchemaDeviceInfo) => `${device.type}:${device.index}`;
 
@@ -15,7 +18,7 @@ export const gpuKey = (device: SchemaDeviceInfo) => `${device.type}:${device.ind
  * Turn the ticked GPU keys into what the job trains on.
  *
  * One GPU trains as before. Several require a DDP-verified policy and all CUDA
- * GPUs: every one of them is `all_devices`, otherwise the trainer must support
+ * GPUs: every one of them is `all_devices`, otherwise the target must support
  * `device_indices`.
  */
 export const resolveGpuSelection = (
