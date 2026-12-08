@@ -37,6 +37,68 @@
       [0.023418184369802475, 0.017557675018906593]
     ]
   ],
+  "executorch.files": ["act.pte", "manifest.json"],
+  "executorch.manifest": {
+    "format": "policy_package",
+    "input_names": ["state", "images"],
+    "model": {
+      "artifacts": {
+        "executorch": "act.pte"
+      },
+      "input_features": [
+        {
+          "class_path": "physicalai.inference.data.features.InferenceFeature",
+          "init_args": {
+            "dtype": "float32",
+            "ftype": "STATE",
+            "name": "state",
+            "shape": [4]
+          }
+        },
+        {
+          "class_path": "physicalai.inference.data.features.InferenceFeature",
+          "init_args": {
+            "dtype": "float32",
+            "ftype": "VISUAL",
+            "name": "images",
+            "shape": [3, 32, 32]
+          }
+        }
+      ],
+      "output_features": [
+        {
+          "class_path": "physicalai.inference.data.features.InferenceFeature",
+          "init_args": {
+            "dtype": "float32",
+            "ftype": "ACTION",
+            "name": "action",
+            "shape": [4, 2]
+          }
+        }
+      ],
+      "preprocessors": [
+        {
+          "type": "to_float_tensor"
+        },
+        {
+          "image_resolution": [32, 32],
+          "mode": "letterbox",
+          "type": "resize"
+        }
+      ],
+      "runner": {
+        "class_path": "physicalai.inference.runners.single_pass.SinglePass"
+      }
+    },
+    "output_names": ["action"],
+    "policy": {
+      "name": "act",
+      "source": {
+        "class_path": "physicalai.policies.act.policy.ACT"
+      }
+    },
+    "version": "1.1"
+  },
   "losses": [
     0.8742572665214539, 1.2934563159942627, 1.6103872060775757,
     1.1593544483184814, 0.6805696487426758

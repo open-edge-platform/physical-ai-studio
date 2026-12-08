@@ -155,7 +155,7 @@ def test_exported_package_matches_native_policy(
 ) -> None:
     """Runtime reproduces the native chunks and the native action queue across a reset."""
     if backend == "executorch":
-        pytest.importorskip("executorch.runtime", reason="needs a working executorch extra")
+        pytest.importorskip("executorch.runtime", reason="needs a working executorch extra", exc_type=ImportError)
     from physicalai.inference import InferenceModel  # noqa: PLC0415
     from physicalai.train import Trainer  # noqa: PLC0415
 

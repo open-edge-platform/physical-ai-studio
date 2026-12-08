@@ -8,6 +8,7 @@ from __future__ import annotations
 import io
 import json
 import shutil
+import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -29,6 +30,12 @@ def _offline() -> Iterator[None]:
     with pytest.MonkeyPatch.context() as patch:
         patch.setenv("HF_HUB_OFFLINE", "1")
         patch.setenv("HF_DATASETS_OFFLINE", "1")
+        # Patch import-time cached flags too in case these libraries were imported during collection.
+        if (hf_constants := sys.modules.get("huggingface_hub.constants")) is not None:
+            patch.setattr(hf_constants, "HF_HUB_OFFLINE", value=True, raising=False)
+        if (datasets_config := sys.modules.get("datasets.config")) is not None:
+            patch.setattr(datasets_config, "HF_HUB_OFFLINE", value=True, raising=False)
+            patch.setattr(datasets_config, "HF_DATASETS_OFFLINE", value=True, raising=False)
         yield
 
 
