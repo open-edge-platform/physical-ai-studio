@@ -670,6 +670,29 @@ class TestToExecutorch:
                 "output_names": ["action"],
             }
 
+    def test_to_executorch_without_optional_transformers(self, tmp_path):
+        """ExecuTorch export remains available without the optional Transformers dependency."""
+        model = ModelWithSampleInput(input_dim=10, output_dim=5)
+        wrapper = ExportWrapper(model)
+        mocks = self._mock_executorch_modules()
+
+        with (
+            patch.dict(
+                "sys.modules",
+                {
+                    **mocks["modules"],
+                    "transformers": None,
+                    "transformers.exporters": None,
+                    "transformers.exporters.utils": None,
+                },
+            ),
+            patch("torch.export.export", return_value=MagicMock()),
+        ):
+            result = wrapper.to_executorch(tmp_path / "model.pte")
+
+        assert result == tmp_path / "model.pte"
+        mocks["mock_exec_program"].write_to_file.assert_called_once()
+
     def test_to_executorch_manifest_records_processors_and_input_names(self, tmp_path):
         """Manifest stores pre/postprocessor specs and the tensor-only input_names."""
         import json

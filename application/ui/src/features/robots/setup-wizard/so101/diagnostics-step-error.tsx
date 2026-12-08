@@ -1,54 +1,8 @@
-import { Button, Flex, Link, View } from '@geti-ui/ui';
+import { Button, Flex } from '@geti-ui/ui';
 import { useNavigate } from 'react-router';
 
 import { InlineAlert } from '../shared/inline-alert';
-
-import classes from '../shared/setup-wizard.module.css';
-
-const LEROBOT_DOCS_URL = 'https://huggingface.co/docs/lerobot/so101';
-
-export const PermissionDeniedError = ({ port }: { port: string | null }) => {
-    const portDisplay = port ?? '/dev/ttyACM*';
-
-    return (
-        <>
-            <InlineAlert variant='error'>
-                <strong>Permission Denied</strong>
-                <br />
-                The application does not have permission to access the robot&apos;s USB port.
-            </InlineAlert>
-            <InlineAlert variant='info'>
-                <strong>How to fix:</strong>
-                <br />
-                <strong>Option 1</strong>: Grant access to the port (temporary, resets on unplug):
-                <View
-                    backgroundColor={'gray-200'}
-                    marginY='size-100'
-                    paddingY='size-100'
-                    paddingX='size-100'
-                    borderRadius={'small'}
-                >
-                    <pre className={classes.codeBlock}>sudo chmod 666 {portDisplay}</pre>
-                </View>
-                <strong>Option 2</strong>: Add your user to the <code>dialout</code> group (permanent, requires logout):
-                <View
-                    backgroundColor={'gray-200'}
-                    marginY='size-100'
-                    paddingY='size-100'
-                    paddingX='size-100'
-                    borderRadius={'small'}
-                >
-                    <pre className={classes.codeBlock}>sudo usermod -aG dialout $USER</pre>
-                </View>
-                See the{' '}
-                <Link href={LEROBOT_DOCS_URL} target='_blank' rel='noopener noreferrer'>
-                    LeRobot SO101 docs
-                </Link>{' '}
-                for more details.
-            </InlineAlert>
-        </>
-    );
-};
+import { SerialPermissionError } from '../shared/serial-permission-error';
 
 const DeviceNotFoundError = ({ error }: { error: string }) => (
     <>
@@ -94,7 +48,7 @@ export const DiagnosticsError = ({ error, errorCode, port }: DiagnosticsErrorPro
     const errorContent = (() => {
         switch (errorCode) {
             case 'permission_denied':
-                return <PermissionDeniedError port={port} />;
+                return <SerialPermissionError port={port} />;
             case 'device_not_found':
                 return <DeviceNotFoundError error={error} />;
             case 'connection_closed':

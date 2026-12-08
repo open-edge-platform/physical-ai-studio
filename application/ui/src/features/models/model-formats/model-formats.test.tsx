@@ -9,6 +9,7 @@ import { createQueryClient } from '../../../query-client/query-client';
 import { getMockedModel } from '../../../test-utils/mocks/mock-model';
 import { getMockedBackendExportDetail, getMockedModelDetail } from '../../../test-utils/mocks/mock-model-detail';
 import { getMockedModelExportJob } from '../../../test-utils/mocks/mock-model-export-job';
+import { getMockedOptimizeModelJob } from '../../../test-utils/mocks/mock-optimize-model-job';
 import { render } from '../../../test-utils/render';
 import { JOBS_QUERY_KEY } from '../../jobs/use-job-cache';
 import { ModelFormats } from './model-formats';
@@ -19,6 +20,7 @@ describe('ModelFormats', () => {
     beforeEach(() => {
         server.use(
             http.get('/api/models/{model_id}', () => HttpResponse.json(getMockedModelDetail())),
+            http.get('/api/system/devices/inference', () => HttpResponse.json([])),
             http.get('/api/jobs', () => HttpResponse.json([]))
         );
     });
@@ -31,7 +33,7 @@ describe('ModelFormats', () => {
         expect(screen.getByRole('radiogroup', { name: 'Model format' })).toBeInTheDocument();
         expect(
             screen.getByText(
-                'Select a model format to export the stored training checkpoint. Existing model formats stay unchanged.'
+                'Export the stored checkpoint or create an optimized model format. Existing model formats stay unchanged.'
             )
         ).toBeInTheDocument();
         expect(screen.getByRole('radio', { name: /PyTorch/ })).toBeChecked();
@@ -94,6 +96,54 @@ describe('ModelFormats', () => {
         expect(screen.getByRole('radio', { name: /OpenVINO/ })).toBeChecked();
         expect(screen.getByRole('radio', { name: /ONNX/ })).toBeInTheDocument();
     });
+
+    it.each(['Optimize', 'Add model format'])(
+        'offers the right formats from %s and submits INT8 optimization',
+        async (entryPoint) => {
+            const optimized = rs.fn();
+            const exported = rs.fn();
+            server.use(
+                http.get('/api/models/{model_id}', () =>
+                    HttpResponse.json(
+                        getMockedModelDetail({
+                            exports: [getMockedBackendExportDetail({ type: 'openvino' })],
+                            available_actions: [
+                                { backend: 'openvino', operation: 'int8_sym' },
+                                { backend: 'onnx', operation: 'export' },
+                                { backend: 'executorch', operation: 'export' },
+                            ],
+                        })
+                    )
+                ),
+                http.post('/api/models/{model_id}/optimize', ({ params }) => {
+                    optimized(params.model_id);
+                    return HttpResponse.json(getMockedOptimizeModelJob(), { status: 202 });
+                }),
+                http.post('/api/models/{model_id}/exports/{backend}', () => {
+                    exported();
+                    return HttpResponse.json(getMockedModelExportJob(), { status: 202 });
+                })
+            );
+            render(<ModelFormats model={model} />);
+            const user = userEvent.setup();
+            const trigger = await screen.findByRole('button', { name: entryPoint });
+            await waitFor(() => expect(trigger).toBeEnabled());
+            await user.click(trigger);
+            const dialog = screen.getByRole('dialog', { name: 'Add model format' });
+            expect(within(dialog).getByRole('radio', { name: /OpenVINO · INT8/ })).toBeChecked();
+            expect(
+                within(dialog)
+                    .getAllByRole('radio')
+                    .map((item) => item.getAttribute('value'))
+            ).toEqual(entryPoint === 'Optimize' ? ['openvino'] : ['openvino', 'onnx', 'executorch']);
+            expect(within(dialog).queryByText('INT8 compresses weights, not activations.')).not.toBeInTheDocument();
+            expect(optimized).not.toHaveBeenCalled();
+            await user.click(within(dialog).getByRole('button', { name: 'Optimize to INT8' }));
+            await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+            expect(optimized).toHaveBeenCalledExactlyOnceWith(model.id);
+            expect(exported).not.toHaveBeenCalled();
+        }
+    );
 
     it('sorts model format cards by backend rather than API response order', async () => {
         server.use(
@@ -245,7 +295,7 @@ describe('ModelFormats', () => {
             );
             queryClient.setQueryData(JOBS_QUERY_KEY, [getMockedModelExportJob({ status: 'completed', progress: 100 })]);
         });
-        expect(await screen.findByRole('button', { name: 'Download PyTorch export' })).toBeInTheDocument();
+        expect(await screen.findByRole('button', { name: 'Actions for PyTorch Original' })).toBeInTheDocument();
         expect(within(card).queryByRole('progressbar')).not.toBeInTheDocument();
         expect(card).toHaveAttribute('aria-busy', 'false');
         expect(within(card).getByText('Size')).toBeInTheDocument();
@@ -305,7 +355,7 @@ describe('ModelFormats', () => {
         );
         render(<ModelFormats model={model} />);
         const card = await screen.findByRole('region', { name: 'PyTorch model format' });
-        expect(within(card).getByRole('button', { name: 'Download PyTorch export' })).toBeEnabled();
+        expect(within(card).getByRole('button', { name: 'Actions for PyTorch Original' })).toBeEnabled();
         expect(within(card).queryByRole('button', { name: 'Retry export' })).not.toBeInTheDocument();
         expect(card).toHaveAttribute('aria-busy', 'false');
     });
@@ -321,7 +371,7 @@ describe('ModelFormats', () => {
                     getMockedModelDetail({
                         model: getMockedModel({ available_backends: ['onnx'] }),
                         exports: [
-                            getMockedBackendExportDetail({ type: backend, size_bytes: 0, file_count: 0 }),
+                            getMockedBackendExportDetail({ type: backend, size_bytes: 0, file_count: 0, variants: [] }),
                             getMockedBackendExportDetail({ type: 'onnx' }),
                         ],
                         available_actions: [{ backend, operation: 'export' }],
@@ -342,9 +392,10 @@ describe('ModelFormats', () => {
         const card = await screen.findByRole('region', { name: `${label} model format` });
         expect(within(card).getByRole('status')).toHaveTextContent('Export failed');
         expect(within(card).getByText('Size')).toBeInTheDocument();
+        expect(within(card).queryByRole('button', { name: /Actions for/ })).not.toBeInTheDocument();
         expect(within(card).queryByRole('button', { name: /Download/ })).not.toBeInTheDocument();
         expect(within(card).queryByRole('button', { name: /runtime export/ })).not.toBeInTheDocument();
-        expect(screen.getByRole('button', { name: 'Download ONNX export' })).toBeEnabled();
+        expect(screen.getByRole('button', { name: 'Actions for ONNX Original' })).toBeEnabled();
         await waitFor(() => expect(within(card).getByRole('button', { name: 'Retry export' })).toBeEnabled());
         await userEvent.setup().click(within(card).getByRole('button', { name: 'Retry export' }));
         expect(await within(card).findByText('Export queued')).toBeInTheDocument();
@@ -365,7 +416,7 @@ describe('ModelFormats', () => {
         );
         render(<ModelFormats model={model} />);
         const card = await screen.findByRole('region', { name: 'ONNX model format' });
-        expect(within(card).getByRole('button', { name: 'Download ONNX export' })).toBeEnabled();
+        expect(within(card).getByRole('button', { name: 'Actions for ONNX Original' })).toBeEnabled();
         expect(within(card).queryByRole('status')).not.toBeInTheDocument();
         expect(card).toHaveAttribute('aria-busy', 'false');
         expect(await screen.findByRole('region', { name: 'PyTorch model format' })).toHaveAttribute(

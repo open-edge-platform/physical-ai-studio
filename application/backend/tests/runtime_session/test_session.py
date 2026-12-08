@@ -429,10 +429,14 @@ async def test_a_failed_follow_says_so_before_a_reload_that_recovers(new_session
     await asyncio.wait_for(following, 10)
     await asyncio.wait_for(reloading, 10)
 
-    environment_states = []
-    while (status := statuses.poll()) is not None:
-        if status.component == "environment":
-            environment_states.append(status.state)
+    environment_states: list[str] = []
+    # The command reply and statuses arrive on separate subscriptions. The reply
+    # does not guarantee that the final status has reached this subscriber yet.
+    async with asyncio.timeout(10):
+        while not environment_states or environment_states[-1] != "running":
+            status = await statuses.next()
+            if status.component == "environment":
+                environment_states.append(status.state)
     assert environment_states[-1] == "running"
     assert environment_states.index("failed") < environment_states.index("running")
     assert _streamed_from(fake_cameras) == f"{SIM_B}/cameras/cam0/mjpeg"

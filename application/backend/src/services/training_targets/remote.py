@@ -41,8 +41,8 @@ class RemoteTrainingTargetHandler:
         remote_trainer = await self.remote_trainer_service.get_remote_trainer(payload.remote_trainer_id)
         if isinstance(remote_trainer.connection, ModalConnection):
             require_modal_loopback()
-        if payload.modal_gpu is not None and not isinstance(remote_trainer.connection, ModalConnection):
-            raise InvalidResourceError("modal_gpu", "GPU overrides are only supported on Modal training targets")
+        if payload.backend_options is not None and payload.backend_options.type != remote_trainer.connection_mode:
+            raise InvalidResourceError("backend_options", "Training options must match the selected training target")
         is_batch = isinstance(remote_trainer.connection, AwsBatchConnection | ModalConnection)
         if isinstance(remote_trainer.connection, AwsBatchConnection):
             try:

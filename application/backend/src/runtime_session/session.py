@@ -28,7 +28,6 @@ import datetime
 import time
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, replace
-from pathlib import Path
 from typing import TYPE_CHECKING, Any, Self, cast
 from uuid import UUID, uuid4
 
@@ -66,7 +65,8 @@ from runtime_session.model import COMPONENT as MODEL
 from runtime_session.model import ProcessModel, model_inputs
 from runtime_session.rerun import RerunObserver
 from runtime_session.slot import Slot
-from runtime_session.store import ACTION, STATE, FeatureSpecMismatchError, Store
+from runtime_session.store import ACTION, STATE, FeatureSpecMismatchError, Mismatch, Store
+from schemas.model_export import VariantId
 from schemas.runtime_session import (
     AutopilotControlConfig,
     CommandDone,
@@ -111,7 +111,7 @@ if TYPE_CHECKING:
     from runtime_session.controls import Control
     from runtime_session.environment import EnvironmentDescription
     from runtime_session.registry import RuntimeSessionRegistry
-    from runtime_session.store import FeatureSpec, Mismatch
+    from runtime_session.store import FeatureSpec
     from schemas.dataset import Dataset
     from schemas.environment import EnvironmentWithRelations
     from schemas.model import Model
@@ -313,7 +313,9 @@ class RuntimeSession:
         await self.load_dataset(await self._resolve.dataset(dataset_id), fps)
 
     async def _load_model_command(self, command: LoadModelCommand) -> None:
-        await self.load_model(await self._resolve.model(command.model_id), command.backend, command.device)
+        await self.load_model(
+            await self._resolve.model(command.model_id), command.backend, command.device, command.variant
+        )
 
     @property
     def label(self) -> str:
@@ -454,7 +456,13 @@ class RuntimeSession:
         if recorded is None and loaded is not None and loaded.status.episodes_recorded and self.store is not None:
             # A new dataset gets its shape from the episodes this session recorded into it.
             recorded = self.store.spec
-        return spec.check_compatible(recorded) if recorded is not None else []
+        if recorded is not None:
+            mismatches = spec.check_compatible(recorded)
+            if mismatches:
+                return mismatches
+        if not spec.observations:
+            return [Mismatch("cameras", "at least one camera", "no cameras")]
+        return []
 
     async def _reload_dataset(self, dataset: Dataset, robot_type: str, fps: int | None) -> None:
         """Hold the lock. Load ``dataset`` again on a new store at its rate; a failure is reported, not raised."""
@@ -474,7 +482,9 @@ class RuntimeSession:
     async def _reload_model(self, model: ProcessModel) -> None:
         """Hold the lock. Load ``model`` again on a new store; a failure is reported, not raised."""
         try:
-            await self._model.load(self._process_model(model.model, model.backend, model.device))
+            await self._model.load(
+                self._leased_model(self._process_model(model.model, model.backend, model.device, model.variant))
+            )
         except Exception as error:
             logger.opt(exception=error).error("Session {} could not load model {!r} again", self.id, model.model.name)
             self._emit(
@@ -958,7 +968,7 @@ class RuntimeSession:
         # The store is there with any environment, even one that failed to connect.
         return Recording(dataset, self.id, cast("Store", self._store), robot_type, fps)
 
-    async def load_model(self, model: Model, backend: str, device: str) -> None:
+    async def load_model(self, model: Model, backend: str, device: str, variant: VariantId = "original") -> None:
         """Load one of ``model``'s exports in its own process, replacing a loaded model.
 
         Raises:
@@ -968,14 +978,22 @@ class RuntimeSession:
         """
         async with self._lock:
             environment = self._environment.require("Load an environment first.")
-            await self._unload_model(environment.environment)
-            await self._model.load(self._process_model(model, backend, device))
+            with self._registry.reading_model_export(model.id, backend, variant):
+                candidate = self._process_model(model, backend, device, variant)
+                await self._unload_model(environment.environment)
+                await self._model.load(self._leased_model(candidate))
             logger.info("Session {} loaded model {!r} ({}, {})", self.id, model.name, backend, device)
         self._emit(StateMessage(data=self.state()))
 
-    def _process_model(self, model: Model, backend: str, device: str) -> ProcessModel:
+    def _process_model(self, model: Model, backend: str, device: str, variant: VariantId = "original") -> ProcessModel:
         # The store is there with any environment, even one that failed to connect.
-        return ProcessModel(model, self.id, cast("Store", self._store), backend=backend, device=device)
+        return ProcessModel(model, self.id, cast("Store", self._store), backend=backend, device=device, variant=variant)
+
+    @asynccontextmanager
+    async def _leased_model(self, model: ProcessModel) -> AsyncIterator[ProcessModel]:
+        with self._registry.reading_model_export(model.model.id, model.backend, model.variant):
+            async with model:
+                yield model
 
     async def unload_model(self) -> None:
         """Stop a model control, then the model. A no-op when none is loaded."""
@@ -1190,7 +1208,7 @@ def _hold(store: Store) -> None:
 def _model_mismatch(model: ProcessModel, spec: FeatureSpec) -> str | None:
     """Why the loaded model would not fit a store with ``spec``, or ``None``."""
     try:
-        model_inputs(Path(model.model.path) / "exports" / model.backend, spec)
+        model_inputs(model.export_dir, spec)
     except ValueError as error:
         return str(error)
     return None

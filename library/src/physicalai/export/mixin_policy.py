@@ -7,7 +7,7 @@ import inspect
 import logging
 import tempfile
 from collections.abc import Callable, Generator, Iterable
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from os import PathLike
 from pathlib import Path
 from typing import Any, cast
@@ -614,6 +614,7 @@ class ExportablePolicyMixin:
                 implement ``sample_input`` property.
             ImportError: If the required ``executorch`` package (or selected delegate
                 dependencies) is not installed.
+            ModuleNotFoundError: If a dependency of the Transformers export helper is missing.
             ValueError: If an unsupported delegate is specified, or if ``input_sample``
                 contains non-tensor entries.
         """
@@ -662,21 +663,31 @@ class ExportablePolicyMixin:
             msg = "executorch package is required for ExecuTorch export. Install with: pip install executorch"
             raise ImportError(msg) from e
 
+        try:
+            from transformers.exporters.utils import apply_patches  # noqa: PLC0415
+        except ModuleNotFoundError as e:
+            if e.name not in {"transformers", "transformers.exporters", "transformers.exporters.utils"}:
+                raise
+            export_patch_context = nullcontext()
+        else:
+            export_patch_context = apply_patches("executorch")
+
         # ExecuTorch doesn't support CUDA/XPU tensors (segfaults instead of
         # raising), so trace on CPU. The original device is always restored;
         # train mode is restored by _export_ready_model().
         original_device = self.device
         self.model.to("cpu")
         try:
-            self._export_ready_model()(self._export_executorch_pte)(
-                model_path=model_path,
-                input_sample=input_sample,
-                output_names=extra_model_args.output_names,
-                extra_export_kwargs=extra_export_kwargs,
-                delegate=delegate,
-                delegate_config=delegate_config,
-                to_edge_transform_and_lower=to_edge_transform_and_lower,
-            )
+            with export_patch_context:
+                self._export_ready_model()(self._export_executorch_pte)(
+                    model_path=model_path,
+                    input_sample=input_sample,
+                    output_names=extra_model_args.output_names,
+                    extra_export_kwargs=extra_export_kwargs,
+                    delegate=delegate,
+                    delegate_config=delegate_config,
+                    to_edge_transform_and_lower=to_edge_transform_and_lower,
+                )
         finally:
             self.model.to(original_device)
 

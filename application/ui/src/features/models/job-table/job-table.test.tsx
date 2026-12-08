@@ -1,5 +1,5 @@
 import { rs } from '@rstest/core';
-import { screen, waitFor } from '@testing-library/react';
+import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { HttpResponse } from 'msw';
 
@@ -258,7 +258,7 @@ describe('TrainingRow', () => {
                 training_target: 'remote',
                 remote_trainer_id: remoteTrainer.id,
                 remote_trainer_name: 'Modal',
-                modal_gpu: modalGpu,
+                backend_options: { type: 'modal', gpu: modalGpu },
                 device: { type: 'cuda', index: 0 },
             },
         });
@@ -277,7 +277,7 @@ describe('TrainingRow', () => {
                 training_target: 'remote',
                 remote_trainer_id: remoteTrainer.id,
                 remote_trainer_name: 'Modal',
-                modal_gpu: modalGpu,
+                backend_options: modalGpu,
             },
         });
 
@@ -559,13 +559,39 @@ describe('TrainingRow', () => {
         expect(screen.getByRole('menuitem', { name: 'Delete' }).closest('[aria-disabled]')).toBeNull();
     });
 
-    it.each(['running', 'pending'] as const)('allows stopping a %s job', async (status) => {
+    it('stops a pending job without offering to keep weights', async () => {
         const user = userEvent.setup();
         const onInterrupt = rs.fn();
-        renderTrainingRow({ status }, { onInterrupt });
+        renderTrainingRow({ status: 'pending' }, { onInterrupt });
         await user.click(screen.getByRole('button', { name: 'Stop' }));
+        const dialog = within(screen.getByRole('alertdialog'));
+        expect(dialog.queryByRole('checkbox')).not.toBeInTheDocument();
+        await user.click(dialog.getByRole('button', { name: 'Stop' }));
+        expect(onInterrupt).toHaveBeenCalledExactlyOnceWith(false);
+    });
+
+    it.each([true, false])('stops a running job with keep weights set to %s', async (keepWeights) => {
+        const user = userEvent.setup();
+        const onInterrupt = rs.fn();
+        renderTrainingRow({ status: 'running' }, { onInterrupt });
         await user.click(screen.getByRole('button', { name: 'Stop' }));
-        expect(onInterrupt).toHaveBeenCalledOnce();
+        const dialog = within(screen.getByRole('alertdialog'));
+        const weights = dialog.getByRole('checkbox', { name: 'Keep model weights' });
+        expect(weights).toBeChecked();
+        if (!keepWeights) await user.click(weights);
+        await user.click(dialog.getByRole('button', { name: 'Stop' }));
+        expect(onInterrupt).toHaveBeenCalledExactlyOnceWith(keepWeights);
+    });
+
+    it('defaults to keeping weights again after dismissing the dialog', async () => {
+        const user = userEvent.setup();
+        renderTrainingRow({ status: 'running' });
+        const stop = screen.getByRole('button', { name: 'Stop' });
+        await user.click(stop);
+        await user.click(screen.getByRole('checkbox', { name: 'Keep model weights' }));
+        await user.click(screen.getByRole('button', { name: 'Cancel' }));
+        await user.click(stop);
+        expect(screen.getByRole('checkbox', { name: 'Keep model weights' })).toBeChecked();
     });
 
     it('warns that stopping an unreachable remote job may not stop the remote work', async () => {
@@ -585,7 +611,7 @@ describe('TrainingRow', () => {
             payload: getMockedTrainJobPayload({
                 training_target: 'remote',
                 remote_trainer_id: remoteTrainer.id,
-                remote_job_id: '86cf47a8-7b18-4236-98b4-2980eafcfd2b',
+                remote_job_id: { type: 'http', id: '86cf47a8-7b18-4236-98b4-2980eafcfd2b' },
             }),
         });
         await user.click(screen.getByRole('button', { name: 'Stop' }));

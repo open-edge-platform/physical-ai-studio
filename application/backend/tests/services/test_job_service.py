@@ -6,7 +6,7 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
-from exceptions import InvalidResourceError, ResourceInUseError, ResourceNotFoundError
+from exceptions import InvalidJobStateError, InvalidResourceError, ResourceInUseError, ResourceNotFoundError
 from schemas.aws_auth import AwsAuthenticationIssue
 from schemas.base_job import JobStatus
 from schemas.job import LocalTrainJobPayload, RemoteTrainJobPayload, TrainJob
@@ -260,6 +260,37 @@ async def test_only_one_pending_train_job_transition_wins(first: JobStatus) -> N
             assert status == first.value
             assert bool(start_time) == (first is JobStatus.RUNNING)
             assert bool(end_time) == (first is JobStatus.CANCELED)
+            if first is JobStatus.RUNNING:
+                await service.mark_training_started(job_id, snapshot_id=None)
+                result = await session.execute(text("SELECT start_time FROM jobs WHERE id = :id"), {"id": str(job_id)})
+                assert result.scalar_one() == start_time
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("status", [JobStatus.RUNNING, JobStatus.PENDING])
+async def test_stop_and_keep_only_records_running_training_jobs(status: JobStatus) -> None:
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    job = _job(status=status)
+    try:
+        async with engine.begin() as connection:
+            await connection.execute(text("CREATE TABLE jobs (id TEXT, type TEXT, status TEXT, payload JSON)"))
+            await connection.execute(
+                text("INSERT INTO jobs VALUES (:id, 'training', :status, '{}')"),
+                {"id": str(job.id), "status": status.value},
+            )
+        async with AsyncSession(engine) as session:
+            service = JobService(session)
+            signal_cancel = MagicMock()
+            with patch.object(service.repo, "get_by_id", AsyncMock(return_value=job)):
+                if status is JobStatus.RUNNING:
+                    assert await service.interrupt_job(job.id, signal_cancel, keep_checkpoints=True) == job
+                else:
+                    with pytest.raises(InvalidJobStateError):
+                        await service.interrupt_job(job.id, signal_cancel, keep_checkpoints=True)
+            assert await service.keep_checkpoints_requested(job.id) is (status is JobStatus.RUNNING)
+            signal_cancel.assert_not_called()
     finally:
         await engine.dispose()
 

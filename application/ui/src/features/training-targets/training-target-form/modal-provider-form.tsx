@@ -47,7 +47,7 @@ export const ModalProviderForm = ({ remoteTrainer, close }: ModalProviderFormPro
     const update = $api.useMutation('patch', '/api/remote-trainers/{remote_trainer_id}', {
         meta: { invalidates: [['get', '/api/remote-trainers']] },
     });
-    const deploy = $api.useMutation('post', '/api/remote-trainers/providers/modal/deploy', {
+    const deploy = $api.useMutation('post', '/api/remote-trainers/providers/deploy', {
         meta: { invalidates: [['get', '/api/remote-trainers']] },
     });
     const health = $api.useQuery(
@@ -84,6 +84,7 @@ export const ModalProviderForm = ({ remoteTrainer, close }: ModalProviderFormPro
                         name: name.trim(),
                         environment_name: environmentName.trim(),
                         hf_secret_name: hfSecretName.trim() || null,
+                        type: 'modal',
                         confirm_deployment: true,
                     },
                 });
