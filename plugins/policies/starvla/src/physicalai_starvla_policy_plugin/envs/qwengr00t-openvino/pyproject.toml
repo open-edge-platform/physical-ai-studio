@@ -1,0 +1,44 @@
+[project]
+name = "physicalai-starvla-openvino-export-worker"
+version = "0.0.0"
+requires-python = ">=3.11,<3.12"
+dependencies = [
+    "starvla==1.0.1",
+    "transformers==5.10.4",
+    "accelerate==1.16.0",
+    "numpy==1.26.4",
+    "pydantic==2.10.6",
+    "numpydantic==1.6.9",
+    "pyarrow==14.0.1",
+    "av==12.3.0",
+    "albumentations==1.4.18",
+    "pipablepytorch3d==0.7.6",
+    "omegaconf>=2.3,<2.4",
+    "qwen-vl-utils",
+    "diffusers>=0.38,<0.39",
+    "einops", "scipy", "pandas", "pillow", "tqdm", "rich", "wandb", "timm",
+    # OpenVINO export only: IR conversion and optional INT8 weight compression.
+    "openvino==2026.5.0",
+    "nncf>=2.19",
+]
+
+[project.optional-dependencies]
+cu132 = ["torch==2.15.0", "torchvision"]
+
+[tool.uv]
+package = false
+# The platforms with CUDA 13.2 torch wheels; on Linux, torch's pinned triton exists for x86-64 only.
+environments = [
+    "platform_python_implementation == 'CPython' and sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "platform_python_implementation == 'CPython' and sys_platform == 'win32'",
+]
+
+[[tool.uv.index]]
+name = "pytorch-cu132"
+url = "https://download.pytorch.org/whl/cu132"
+explicit = true
+
+[tool.uv.sources]
+starvla = { git = "https://github.com/starVLA/starVLA", rev = "13d8ad43eb4128554c57227507055ecf9c3a62a2" }
+torch = { index = "pytorch-cu132", extra = "cu132" }
+torchvision = { index = "pytorch-cu132", extra = "cu132" }

@@ -18,6 +18,7 @@ Python API / pai CLI / Studio
 Engine registry (`physicalai.engines`)
   ├── Trainer: first-party Lightning training, in-process
   ├── LeRobotEngine: LeRobot's own config, CLI and trainer, in a locked worker environment
+  ├── StarVLAEngine: StarVLA's YAML configs, CLI, multi-GPU torchrun, and OpenVINO export
   └── other framework or repository engines, added as plugins
             │
 locked worker environments (`physicalai.isolate`)
@@ -87,6 +88,36 @@ run = engine.train(config)
 package = engine.export(run, "exports/act", backend="native")
 model = Engine.load(package)
 ```
+
+### StarVLA
+
+`StarVLAEngine` trains StarVLA's VLM and world-model frameworks (`QwenGR00T`, `QwenPI`, `QwenOFT`, `QwenFast`, `CosmoPredict2*`, `Wan*`) using StarVLA's own YAML configs and `KEY=VALUE` dotlist overrides in locked CUDA worker environments declared via `policy_envs` (with no default fallback environment). Setting `all_devices=True` with `device="cuda"` supervises multi-GPU data-parallel `torchrun` training across all visible GPUs while relaying rank-0 progress events and coordinated cancellation across ranks.
+
+```python
+from pathlib import Path
+from physicalai.engine import Engine
+
+starvla = Engine.get("starvla")
+run = starvla.run(
+    {"config_yaml": "plugins/policies/starvla/configs/qwengroot_libero.yaml", "all_devices": False},
+    dataset=Path("/path/to/datasets"),
+    output_dir=Path("/path/to/runs/starvla"),
+    device="cuda:0",
+)
+native_pkg = starvla.export(run, "exports/starvla-native", backend="native")
+ov_pkg = starvla.export(run, "exports/starvla-ov", backend="openvino")  # QwenGR00T/QwenPI/QwenOFT on Qwen3-VL
+model = Engine.load(ov_pkg)
+```
+
+`StarVLAEngine.export()` accepts `io` as an `IoSpec`, `ModalityIoSpec`, or JSON file path (such as `configs/libero_io.json`) and produces two package formats:
+
+- **Native packages (`.starvla`)**: safetensors checkpoint, local backbone weights, and `package.json`, executed by the plugin's native adapter in an isolated CUDA worker.
+- **OpenVINO packages (`.starvla_ov`)**: converted on CPU in the `qwengr00t-openvino` enablement environment and run in-process by the Tier-3 pure-NumPy + OpenVINO adapter with zero `physicalai.isolate`, `torch`, or StarVLA imports.
+
+The plugin also ships two optional bridges:
+
+- **`physicalai_starvla_policy_plugin.serve`** (`[serve]` extra): exposes any native or OpenVINO Runtime package over StarVLA's msgpack-over-WebSocket policy-server protocol so upstream benchmark clients run unchanged.
+- **`physicalai_starvla_policy_plugin.rlinf`**: exports plugin runs into StarVLA's checkpoint layout for RLinf post-training and validates/imports RLinf's safetensors weights back into a plugin run for Runtime packaging.
 
 Other engines register through the `physicalai.engines` entry-point group and define their own constructor and methods. A plugin's base install registers its Runtime adapter; `physicalai-train` is needed only for training.
 
