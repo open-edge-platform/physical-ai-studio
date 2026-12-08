@@ -81,9 +81,9 @@ class TestAllDevices:
         )
         assert payload.device.all_devices is True
 
-    def test_a_local_job_may_not(self) -> None:
-        with pytest.raises(ValidationError, match="only available on a remote trainer"):
-            LocalTrainJobPayload(**_base_kwargs(), device={"type": "cuda", "all_devices": True})
+    def test_a_local_job_may_train_on_all_devices(self) -> None:
+        payload = LocalTrainJobPayload(**_base_kwargs(), device={"type": "cuda", "all_devices": True})
+        assert (payload.device.type, payload.device.index, payload.device.all_devices) == ("cuda", None, True)
 
 
 class TestDeviceIndices:
@@ -106,9 +106,9 @@ class TestDeviceIndices:
         with pytest.raises(ValidationError):
             TrainingDevice(**invalid)
 
-    def test_a_local_job_may_not_list_several_indices(self) -> None:
-        with pytest.raises(ValidationError, match="only available on a remote trainer"):
-            LocalTrainJobPayload(**_base_kwargs(), device={"type": "cuda", "indices": [0, 1]})
+    def test_a_local_job_may_list_several_indices(self) -> None:
+        payload = LocalTrainJobPayload(**_base_kwargs(), device={"type": "cuda", "indices": [2, 0]})
+        assert (payload.device.type, payload.device.index, payload.device.indices) == ("cuda", None, [0, 2])
 
 
 class TestCameraMapping:
