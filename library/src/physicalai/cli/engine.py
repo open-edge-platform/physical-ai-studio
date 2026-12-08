@@ -10,6 +10,7 @@ from jsonargparse import ArgumentParser, Namespace
 from physicalai.cli._spec import SubcommandSpec  # noqa: PLC2701
 
 from physicalai.engine import Engine, list_prepared, prepare, prune
+from physicalai.engine._environment import environment_identity  # noqa: PLC2701
 
 HELP = "Prepare, inspect, and prune isolated framework worker environments."
 _SIZE_BASE = 1024
@@ -76,8 +77,9 @@ def run(parser: ArgumentParser, cfg: Namespace) -> int:
         if not environments:
             print("No prepared worker environments.")  # noqa: T201
         for environment in environments:
+            owner, name, accelerator = environment_identity(environment)
             print(  # noqa: T201
-                f"{environment.owner}\t{environment.name or 'default'}\t{environment.accelerator or 'default'}\t"
+                f"{owner}\t{name}\t{accelerator}\t"
                 f"{environment.key[:12]}\t{_format_size(environment.size_bytes())}\t{environment.path}",
             )
         return 0

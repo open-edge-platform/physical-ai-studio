@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -14,7 +15,7 @@ from physicalai.isolate import WorkerProtocolError
 
 from physicalai import isolate
 
-from ._environment import supported_versions
+from ._environment import prepare, supported_versions
 from ._types import Environment, Run, TrainHooks, TrainingCancelledError
 
 if TYPE_CHECKING:
@@ -36,6 +37,7 @@ def run_job(
     hooks: TrainHooks | None = None,
     accelerator: str = "auto",
     interpreter: str | Path | None = None,
+    project: str | Path | None = None,
     expected_version: str | Version | None = None,
     extra_env: Mapping[str, str] | None = None,
 ) -> Any:  # ruff: ignore[any-type]  # Worker jobs return framework-defined structured values.
@@ -53,27 +55,32 @@ def run_job(
         TrainingCancelledError: If *hooks* requested cancellation.
         RuntimeError: If the worker handler raised an exception.
     """
-    extra = dict(extra_env or {})
+    variables = {**os.environ, **(extra_env or {})}
     if device is not None:
-        extra["PHYSICALAI_WORKER_DEVICE"] = device
+        variables["PHYSICALAI_WORKER_DEVICE"] = device
+    target = _resolve_target(env, accelerator, interpreter, variables, project=project)
 
     supported = supported_versions(env)
     version_check = _version_predicate(supported) if supported is not None else None
     required = str(expected_version) if expected_version is not None else None
     framework = env.owner or env.name or "engine"
+    last_step: int | None = None
 
     def on_event(name: str, data: dict[str, Any]) -> None:
+        nonlocal last_step
         if name == "progress" and hooks is not None:
-            hooks.on_step(int(data["step"]), data.get("total"), dict(data.get("metrics", {})))
+            step = int(data["step"])
+            last_step = step
+            hooks.on_step(step, data.get("total"), dict(data.get("metrics", {})))
 
-    with env.worker(
+    with isolate.Worker(
+        target,
         entrypoint,
         handler=handler,
-        accelerator=accelerator,
-        interpreter=interpreter,
-        extra_env=extra or None,
+        package=env.package,
         expected_version=required,
         supported_versions=version_check,
+        env=variables,
         capture_stderr=True,
         log_label=f"{framework} worker",
     ) as worker:
@@ -85,7 +92,7 @@ def run_job(
                 **dict(kwargs or {}),
             )
         except isolate.WorkerCancelledError as exc:
-            raise TrainingCancelledError(exc.step) from exc
+            raise TrainingCancelledError(exc.step if exc.step is not None else last_step) from exc
         except isolate.WorkerError as exc:
             msg = f"{framework} worker raised {exc.error}: {exc.detail}"
             raise RuntimeError(msg) from exc
@@ -103,6 +110,7 @@ def run_worker(
     hooks: TrainHooks | None = None,
     accelerator: str = "auto",
     interpreter: str | Path | None = None,
+    project: str | Path | None = None,
     expected_version: str | Version | None = None,
     extra_env: Mapping[str, str] | None = None,
 ) -> Run:
@@ -121,6 +129,7 @@ def run_worker(
         hooks=hooks,
         accelerator=accelerator,
         interpreter=interpreter,
+        project=project,
         expected_version=expected_version,
         extra_env=extra_env,
     )
@@ -144,6 +153,7 @@ def run_cli(
     kwargs: Mapping[str, Any] | None = None,
     accelerator: str = "auto",
     interpreter: str | Path | None = None,
+    project: str | Path | None = None,
     extra_env: Mapping[str, str] | None = None,
 ) -> int:
     """Run a native command or worker handler with inherited terminal streams.
@@ -154,10 +164,8 @@ def run_cli(
     Returns:
         The native exit status.
     """
-    target: isolate.PreparedEnvironment | isolate.ExternalInterpreter = (
-        isolate.ExternalInterpreter(interpreter) if interpreter is not None else env.prepare(accelerator)
-    )
     variables = {**os.environ, **(extra_env or {})}
+    target = _resolve_target(env, accelerator, interpreter, variables, project=project)
     if entrypoint is None:
         return isolate.run_command(target, command, env=variables)
     call_kwargs = dict(kwargs) if kwargs is not None else {"argv": list(command)}
@@ -191,6 +199,26 @@ def visible_devices(device: str) -> dict[str, str]:
         msg = f"{device} is outside CUDA_VISIBLE_DEVICES={mask!r}, which exposes {len(visible)} device(s)."
         raise ValueError(msg)
     return {"CUDA_VISIBLE_DEVICES": visible[int(index)]}
+
+
+def _resolve_target(
+    env: Environment,
+    accelerator: str,
+    interpreter: str | Path | None,
+    variables: Mapping[str, str],
+    *,
+    project: str | Path | None = None,
+) -> isolate.PreparedEnvironment | isolate.ExternalInterpreter:
+    if interpreter is None:
+        return prepare(env, accelerator)
+    candidate = Path(interpreter)
+    if candidate.parent == Path() and not candidate.is_absolute():
+        resolved = shutil.which(str(interpreter), path=variables.get("PATH"))
+        if resolved is None:
+            msg = f"Interpreter {interpreter!r} was not found on PATH."
+            raise FileNotFoundError(msg)
+        candidate = Path(resolved)
+    return isolate.ExternalInterpreter(candidate, project=project)
 
 
 def _version_predicate(supported: Any) -> Any:  # ruff: ignore[any-type]

@@ -178,15 +178,19 @@ def test_engine_prepare_list_and_prune_manage_real_worker_environments(
         prepared[framework] = python.parents[2]
     assert prepared["demo"] != prepared["gone"]
 
-    # Runtime shares the cache; Engine must neither list nor prune environments it did not prepare.
+    # Runtime shares the cache; Engine must neither list nor prune environments it did not prepare,
+    # even when Runtime recorded an env.owner label of its own.
     runtime_only = isolate.prepare(
         isolate.Environment(
             isolate.BundledProject(_empty_worker_project(tmp_path, "runtime-only")),
             isolate.SyncProfile(python=_PYTHON),
+            owner="runtime-app",
+            name="inference",
         ),
         provider=isolate.UvProvider(uv=find_uv_bin()),
         offline=True,
     )
+    assert runtime_only.owner == "runtime-app"
     assert runtime_only.path.is_relative_to(cache.resolve())
 
     rows = [line.split("\t") for line in cli("list")]
@@ -209,3 +213,48 @@ def test_engine_prepare_list_and_prune_manage_real_worker_environments(
     assert runtime_only.python.is_file()
     assert cli("list") == ["No prepared worker environments."]
     assert cli("prune") == ["No stale worker environments."]
+
+
+def test_engine_list_and_prune_handle_legacy_labels_and_renamed_environments(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Legacy engine.* labels remain manageable and renamed environments survive prune by canonical key."""
+    from physicalai.engine import prune_prepared
+
+    cache = tmp_path / "cache"
+    monkeypatch.setenv("PHYSICALAI_ISOLATE_CACHE", str(cache))
+    monkeypatch.setenv("UV_PYTHON_DOWNLOADS", "never")
+    monkeypatch.delenv("UV_EXCLUDE_NEWER", raising=False)
+
+    project = _empty_worker_project(tmp_path, "shared-worker")
+    legacy_prepared = isolate.prepare(
+        isolate.Environment(BundledProject(project), SyncProfile(python=_PYTHON)),
+        provider=isolate.UvProvider(uv=find_uv_bin()),
+        offline=True,
+        labels={"engine.framework": "legacy", "engine.name": "default", "engine.accelerator": "cpu"},
+    )
+    assert legacy_prepared.owner is None
+
+    parser = engine_cli.build_parser()
+    assert engine_cli.run(parser, parser.parse_args(["list"])) == 0
+    rows = [line.split("\t") for line in capsys.readouterr().out.splitlines()]
+    assert len(rows) == 1
+    assert rows[0][:3] == ["legacy", "default", "cpu"]
+    assert Path(rows[0][5]) == legacy_prepared.path
+
+    # Renaming the declared environment keeps the same canonical key and must preserve the cache entry.
+    renamed = Environment(
+        source=BundledProject(project),
+        profiles={"cpu": SyncProfile(python=_PYTHON)},
+        name="train",
+        owner="renamed-engine",
+    )
+    assert renamed.key("cpu") == legacy_prepared.key
+    assert prune_prepared([renamed]) == []
+    assert legacy_prepared.python.is_file()
+
+    # Once no current environment declares that canonical key, prune cleans up the legacy entry.
+    assert prune_prepared([]) == [legacy_prepared.path]
+    assert not legacy_prepared.path.exists()

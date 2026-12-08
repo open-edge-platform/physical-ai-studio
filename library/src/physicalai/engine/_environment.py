@@ -81,34 +81,72 @@ def supported_versions(env: Environment) -> SpecifierSet | None:
     return SpecifierSet(next(iter(extra_specifiers)))
 
 
+_ENGINE_MANAGER_LABEL = "engine.managed_by"
+_ENGINE_MANAGER_VALUE = "physicalai.engine"
+_LEGACY_FRAMEWORK_LABEL = "engine.framework"
+_LEGACY_NAME_LABEL = "engine.name"
+_LEGACY_ACCELERATOR_LABEL = "engine.accelerator"
+
+
+def _is_engine_managed(environment: PreparedEnvironment) -> bool:
+    return (
+        environment.labels.get(_ENGINE_MANAGER_LABEL) == _ENGINE_MANAGER_VALUE
+        or _LEGACY_FRAMEWORK_LABEL in environment.labels
+    )
+
+
+def environment_identity(environment: PreparedEnvironment) -> tuple[str, str, str]:
+    """Return ``(owner, name, accelerator)`` reading current or legacy engine cache labels.
+
+    Returns:
+        Tuple of ``(owner, name, accelerator)`` strings for display and sorting.
+    """
+    owner = environment.owner or environment.labels.get(_LEGACY_FRAMEWORK_LABEL) or ""
+    name = environment.name or environment.labels.get(_LEGACY_NAME_LABEL) or "default"
+    accelerator = environment.accelerator or environment.labels.get(_LEGACY_ACCELERATOR_LABEL) or "default"
+    return (owner, name, accelerator)
+
+
 def prepare(env: Environment, accelerator: str = "auto", *, offline: bool = False) -> PreparedEnvironment:
     """Prepare or reuse the cached ``physicalai.isolate`` environment for *env*.
+
+    Records a Studio-management label so :func:`list_prepared` and :func:`prune`
+    only manage environments provisioned by Studio engines without touching
+    environments prepared by Runtime-only applications.
 
     Returns:
         The prepared environment.
     """
-    return env.prepare(accelerator, offline=offline)
+    return env.prepare(
+        accelerator,
+        offline=offline,
+        labels={_ENGINE_MANAGER_LABEL: _ENGINE_MANAGER_VALUE},
+    )
 
 
 def list_prepared() -> list[PreparedEnvironment]:
-    """List engine-owned environments in the isolate cache.
+    """List Studio engine-managed environments in the isolate cache.
 
-    Environments prepared without an ``env.owner`` label are left untouched and not listed.
+    Recognizes both current ``engine.managed_by`` entries and legacy
+    ``engine.framework`` entries created before the isolate unification.
+    Environments prepared by Runtime-only applications are left untouched.
 
     Returns:
         Prepared environments sorted by owner, name, accelerator, and path.
     """
-    owned = [environment for environment in isolate.list_prepared() if environment.owner is not None]
+    managed = [environment for environment in isolate.list_prepared() if _is_engine_managed(environment)]
     return sorted(
-        owned,
-        key=lambda item: (item.owner or "", item.name or "default", item.accelerator or "default", str(item.path)),
+        managed,
+        key=lambda item: (*environment_identity(item), str(item.path)),
     )
 
 
 def prune_prepared(current: Iterable[Environment]) -> list[Path]:
-    """Remove cached engine-owned environments no current engine or enablement declares.
+    """Remove Studio-managed cached environments whose canonical key is no longer declared.
 
-    Environments prepared without an ``env.owner`` label are left untouched.
+    Matches by canonical ``Environment.key()`` across *current* so renaming an
+    environment or retiring an enablement alias does not delete a still-current
+    cache entry. Environments not managed by Studio are left untouched.
 
     Args:
         current: Every environment declared by installed engines and their enablements.
@@ -116,32 +154,33 @@ def prune_prepared(current: Iterable[Environment]) -> list[Path]:
     Returns:
         Paths of removed worker environments.
     """
-    valid_keys: dict[tuple[str, str], set[str]] = {}
+    valid_keys: set[str] = set()
     for env in current:
-        name = env.name or "default"
-        identity = (env.owner or name, name)
-        keys = {env.key(accel) for accel in env.accelerators} if env.accelerators else {env.key()}
-        valid_keys.setdefault(identity, set()).update(keys)
+        if env.accelerators:
+            valid_keys.update(env.key(accel) for accel in env.accelerators)
+        else:
+            valid_keys.add(env.key())
 
     removed = []
     for environment in list_prepared():
-        allowed = valid_keys.get((environment.owner or "", environment.name or "default"), set())
-        if environment.key not in allowed:
+        if environment.key not in valid_keys:
             isolate.remove_prepared(environment)
             removed.append(environment.path)
     return sorted(removed)
 
 
 def prune() -> list[Path]:
-    """Prune cached environments that installed engines and enablements no longer declare.
+    """Prune Studio-managed cached environments that installed engines no longer declare.
 
     Returns:
         Paths of removed worker environments.
     """
     from . import Engine  # ruff: ignore[import-outside-top-level]  # Avoid import cycle during package init.
 
+    frameworks = {owner for environment in list_prepared() if (owner := environment_identity(environment)[0])}
+    frameworks.update(Engine.names())
     current: list[Environment] = []
-    for owner in {environment.owner for environment in list_prepared() if environment.owner is not None}:
+    for owner in frameworks:
         try:
             current.extend(Engine.get(owner).environments())
         except ValueError:
