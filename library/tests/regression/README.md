@@ -4,8 +4,10 @@ CPU-only, seeded, offline checks that training, export and Runtime loading stay 
 input data. Run from `library/`:
 
 ```bash
-# Offline, seeded CPU checks on the fixed dataset (unit CI job).
+# First-party policies, the fixed dataset and the stand-in framework (unit CI job).
 uv run pytest tests/regression -m "regression and not integration"
+# Plugin policies in their prepared worker environments (integration CI job).
+uv run pytest tests/regression -m "regression and integration"
 ```
 
 ## What it checks
@@ -17,6 +19,12 @@ uv run pytest tests/regression -m "regression and not integration"
   seeded steps with `Trainer`, then every installed export backend the policy supports (`torch`,
   `openvino`, `onnx`, `executorch`) must reproduce the native policy's action chunks and action
   queue across `reset()` in Runtime.
+- `test_plugin.py`: each `(engine, policy)` case trains through `Engine.run` and
+  `physicalai train <engine>` (same weights), exports, and loads with `Engine.load`; Runtime
+  actions must equal the native policy's across a reset. A second run is cancelled after two steps
+  and must stop in process, at the step it last reported, without the host terminating it.
+- `test_standin_framework.py`: worker protocol edge cases (version mismatch, cancellation, a crash
+  before the handshake, a failed command, progress, command-line runs) against a stand-in framework.
 
 Parity between native and exported or Runtime actions is strict and never recorded. Goldens in
 `golden/<case>.json` catch drift in what both sides compute: per-step losses, native actions on the
@@ -45,5 +53,9 @@ uv run python tests/assets/make_regression_dataset.py
 
 ## Adding a case
 
-Add an entry to `CASES` in `test_first_party.py` (builder callable, Runtime input mapping, and
-tolerances) and record its golden with `--update-golden`.
+- **First-party:** add an entry to `CASES` in `test_first_party.py` (builder callable, Runtime
+  input mapping, and tolerances) and record its golden with `--update-golden`.
+- **Plugin:** add an entry to `CASES` in `test_plugin.py` (native settings, native reference
+  policy, Runtime input mapping, weights file, settings for a long run), make sure its engine
+  declares the worker environment, and record its golden with `--update-golden`. The first run
+  prepares the environment; later runs reuse the isolate cache (`PHYSICALAI_ISOLATE_CACHE`).

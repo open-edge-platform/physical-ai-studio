@@ -5,20 +5,14 @@
 
 from __future__ import annotations
 
-import hashlib
-import json
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Protocol
 
-from physicalai.isolate import BundledProject, ProjectSource
+from physicalai.isolate import Environment
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
-    from importlib.resources.abc import Traversable  # nosemgrep  # Python 3.10+ only.
     from pathlib import Path
-
-    from packaging.specifiers import SpecifierSet
-    from packaging.version import Version
 
 
 class TrainingCancelledError(RuntimeError):
@@ -63,116 +57,29 @@ class Enablement:
     """Validated capabilities that an engine adds beyond its stock framework.
 
     An enablement that needs different framework code or dependencies declares
-    its own :class:`WorkerEnv` in ``env``; for example, an upstream checkout with
-    a verified downstream patch series. Capabilities are listed only after they
-    pass validation.
+    its own :class:`~physicalai.isolate.Environment` in ``env``; for example, an
+    upstream checkout with a verified downstream patch series. Capabilities are
+    listed only after they pass validation. A ``"*"`` key in ``provides`` applies
+    to every policy reported by the engine.
 
     Attributes:
         name: Enablement identifier, unique within its engine.
         provides: Per-policy operations and formats, such as ``{"act": {"export": ("openvino",)}}``.
         upstream: Human-readable reference of the code providing the capability.
-        env: Worker environment providing the capability, if it differs from the engine's.
+        env: Environment providing the capability, if it differs from the engine's.
     """
 
     name: str
     provides: Mapping[str, Mapping[str, tuple[str, ...]]] = field(default_factory=dict)
     upstream: str | None = None
-    env: WorkerEnv | None = None
-
-
-@dataclass(frozen=True)
-class WorkerEnv:
-    """Locked, isolated Python project used by an engine worker.
-
-    ``project`` is a :class:`~physicalai.engine.ProjectSource`, or a directory
-    containing ``pyproject.toml`` and ``uv.lock`` (shorthand for
-    :class:`~physicalai.engine.BundledProject`). ``worker`` is the default
-    standard-library-compatible script executed by the environment's interpreter.
-
-    Attributes:
-        framework: Engine identifier that owns the environment.
-        project: Source of the uv project.
-        worker: Default worker script.
-        distribution: Plugin distribution that declares the environment.
-        package: Framework distribution installed in the environment; workers report its version.
-        accelerators: Accelerator profiles the environment supports.
-        name: Environment name, unique within its framework. Enablements use their own names.
-        python: Python version requested from uv, or ``None`` to follow the project.
-        extras: uv extras per accelerator profile, for example ``{"cuda": ("cu132",)}``. Without it,
-            a profile installs the extra named like the declared profile.
-    """
-
-    framework: str
-    project: Path | Traversable | ProjectSource
-    worker: Path | Traversable
-    distribution: str
-    package: str
-    accelerators: tuple[str, ...] = ("cpu", "cuda", "xpu")
-    name: str = "default"
-    python: str | None = None
-    extras: Mapping[str, tuple[str, ...]] | None = field(default=None, hash=False)
-
-    @property
-    def source(self) -> ProjectSource:
-        """The project source, wrapping a plain directory as a bundled project."""
-        if isinstance(self.project, ProjectSource):
-            return self.project
-        return BundledProject(self.project)
-
-    def extras_for(self, accelerator: str) -> tuple[str, ...]:
-        """Return the uv extras that select *accelerator*.
-
-        Profiles match by canonical name, so ``cuda`` and ``cu128`` name the same CUDA profile.
-
-        Returns:
-            Extra names passed to ``uv sync``.
-        """
-        from ._environment import _canonical_accelerator  # ruff: ignore[import-outside-top-level]  # Lazy to avoid an import cycle.
-
-        wanted = _canonical_accelerator(accelerator)
-        if self.extras is None:
-            declared = (name for name in self.accelerators if _canonical_accelerator(name) == wanted)
-            return (next(declared, accelerator),)
-        for name, extras in self.extras.items():
-            if _canonical_accelerator(name) == wanted:
-                return tuple(extras)
-        return ()
-
-    def key(self) -> str:
-        """Hash every input that determines the environment's contents.
-
-        Returns:
-            Hexadecimal SHA-256 key.
-        """
-        identity = {
-            "format": 2,
-            "framework": self.framework,
-            "name": self.name,
-            "python": self.python,
-            "extras": {accelerator: list(self.extras_for(accelerator)) for accelerator in sorted(self.accelerators)},
-            "source": self.source.identity(),
-        }
-        payload = json.dumps(identity, sort_keys=True, separators=(",", ":")).encode("utf-8")
-        return hashlib.sha256(payload).hexdigest()
-
-    def supported(self) -> SpecifierSet | None:
-        """Return the package range declared by the plugin, if any."""
-        from ._environment import supported_versions  # ruff: ignore[import-outside-top-level]  # Lazy to avoid an import cycle.
-
-        return supported_versions(self)
-
-    def pinned(self) -> Version:
-        """Return the exact package version from a bundled worker lock."""
-        from ._environment import locked_version  # ruff: ignore[import-outside-top-level]  # Lazy to avoid an import cycle.
-
-        return locked_version(self)
+    env: Environment | None = None
 
 
 __all__ = [
     "Capabilities",
     "Enablement",
+    "Environment",
     "Run",
     "TrainHooks",
     "TrainingCancelledError",
-    "WorkerEnv",
 ]

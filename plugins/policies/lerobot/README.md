@@ -74,6 +74,13 @@ uv run --project library --extra cu132 --extra tests --extra lerobot \
     pytest library/tests/unit/engine plugins/policies/lerobot/tests
 ```
 
+The regression suite trains, exports and loads a tiny ACT through the real worker environment on a committed dataset, on CPU and offline once the environment is prepared:
+
+```bash
+uv run --project library --extra cpu --extra tests --extra lerobot \
+    pytest library/tests/regression -m "regression and integration"
+```
+
 uv also reads this plugin's `[tool.uv.sources]` when it resolves the library, so its `physicalai` pin must match the ones in `library/pyproject.toml` and `application/backend/pyproject.toml`; move all three together.
 
 Optional public-dataset training checks are gated because they download data and start the isolated worker:

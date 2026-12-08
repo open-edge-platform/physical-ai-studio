@@ -7,9 +7,7 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import re
-import subprocess  # ruff: ignore[suspicious-subprocess-import]  # Executes the framework's installed native script with shell=False.  # nosec B404
 import tempfile
 from collections.abc import Mapping, Sequence
 from importlib import import_module, metadata, resources  # nosemgrep  # Python 3.10+ only.
@@ -19,15 +17,16 @@ from typing import TYPE_CHECKING, Any, ClassVar
 
 from packaging.version import Version
 from physicalai.engine import (
+    BundledProject,
+    Environment,
     Run,
+    SyncProfile,
     TrainHooks,
     TrainingEngine,
-    WorkerEnv,
-    interpreter_for,
     locked_version,
     resolve_accelerator,
+    run_cli,
     run_worker,
-    scripts_dir,
     supported_versions,
 )
 
@@ -42,8 +41,6 @@ _MAX_SETTING_DEPTH = 10
 _PLUGIN_DISTRIBUTION = "physicalai-lerobot-policy-plugin"
 _PLUGIN_ROOT = resources.files(__package__)
 _HUB_REPO_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*")
-# Tells the worker script to run lerobot-train with inherited streams instead of the host protocol.
-_NATIVE_CLI_VARIABLE = "PHYSICALAI_LEROBOT_NATIVE_CLI"
 # LeRobot trains `reward_model` instead of `policy` when one is set; the worker also checks this.
 _REWARD_MODEL_UNSUPPORTED = "LeRobot reward-model training is not supported; set only `policy` options."
 
@@ -51,32 +48,35 @@ logger = logging.getLogger(__name__)
 
 
 _ACCELERATOR_EXTRAS = {"cpu": "cpu", "cuda": "cu132", "xpu": "xpu"}
+_WORKER = _PLUGIN_ROOT / "_worker.py"
 
 
-def _worker_env(name: str = "default") -> WorkerEnv:
-    """Declare a LeRobot worker environment from the bundled, locked ``env/`` project.
+def _lerobot_env(name: str = "default") -> Environment:
+    """Declare a LeRobot isolated environment from the bundled, locked ``env/`` project.
 
     ``default`` installs the project as is; a policy family also installs its own extra, so
     each family gets its own environment while all of them share one lock.
 
     Returns:
-        The worker environment declaration.
+        The environment declaration.
     """
     family = () if name == "default" else (name,)
-    return WorkerEnv(
-        framework="lerobot",
-        project=_PLUGIN_ROOT / "env",
-        worker=_PLUGIN_ROOT / "_worker.py",
-        distribution=_PLUGIN_DISTRIBUTION,
-        package="lerobot",
+    return Environment(
+        source=BundledProject(_PLUGIN_ROOT / "env"),
+        profiles={
+            accelerator: SyncProfile(extras=(extra, *family)) for accelerator, extra in _ACCELERATOR_EXTRAS.items()
+        },
         name=name,
-        extras={accelerator: (extra, *family) for accelerator, extra in _ACCELERATOR_EXTRAS.items()},
+        owner="lerobot",
+        package="lerobot",
+        version_spec=">=0.7,<0.8",
+        distribution=_PLUGIN_DISTRIBUTION,
     )
 
 
-_SMOLVLA_ENV = _worker_env("smolvla")
-_PI_ENV = _worker_env("pi")
-_MOLMOACT2_ENV = _worker_env("molmoact2")
+_SMOLVLA_ENV = _lerobot_env("smolvla")
+_PI_ENV = _lerobot_env("pi")
+_MOLMOACT2_ENV = _lerobot_env("molmoact2")
 
 
 class LeRobotEngine(TrainingEngine):
@@ -88,8 +88,8 @@ class LeRobotEngine(TrainingEngine):
     """
 
     framework: ClassVar[str] = "lerobot"
-    env: ClassVar[WorkerEnv] = _worker_env()
-    policy_envs: ClassVar[Mapping[str, WorkerEnv]] = MappingProxyType(
+    env: ClassVar[Environment] = _lerobot_env()
+    policy_envs: ClassVar[Mapping[str, Environment]] = MappingProxyType(
         {
             "smolvla": _SMOLVLA_ENV,
             "pi0": _PI_ENV,
@@ -99,6 +99,7 @@ class LeRobotEngine(TrainingEngine):
         },
     )
     stock_export_formats: ClassVar[tuple[str, ...]] = ("native",)
+    native_cli: ClassVar[str | None] = "lerobot-train"
 
     def __init__(self, *, interpreter: str | Path | None = None) -> None:
         """Create a LeRobot engine with a managed or explicitly supplied interpreter."""
@@ -142,7 +143,8 @@ class LeRobotEngine(TrainingEngine):
                 raise FileNotFoundError(msg)
             return run_worker(
                 env,
-                [f"--config_path={config_path}"],
+                _WORKER,
+                kwargs={"argv": [f"--config_path={config_path}"]},
                 device=device,
                 hooks=hooks,
                 accelerator=worker_accelerator,
@@ -167,40 +169,24 @@ class LeRobotEngine(TrainingEngine):
             The native command's exit status.
 
         Raises:
-            RuntimeError: If the engine does not declare a worker environment.
             ValueError: If the command line sets a reward model or an unsupported policy, or the
                 native device has no matching worker extra.
         """
         if interpreter is not None:
             # A user-managed environment: run its LeRobot as given, without choosing a managed
             # environment (no Hub lookups) or checking the device against managed profiles.
-            python = Path(interpreter).expanduser()
-            script_name = "lerobot-train.exe" if os.name == "nt" else "lerobot-train"
-            return subprocess.call(  # ruff: ignore[subprocess-without-shell-equals-true]  # Native CLI passthrough; arguments are never shell-evaluated.  # nosec B603
-                [str(scripts_dir(python) / script_name), *argv],
-                shell=False,
-            )
-        if cls.env is None:
-            msg = "LeRobotEngine requires a worker environment."
-            raise RuntimeError(msg)
+            return super().cli(argv, interpreter=interpreter)
         if any(argument.startswith("--reward_model.") for argument in argv):
             raise ValueError(_REWARD_MODEL_UNSUPPORTED)
         policy_type = _policy_type_from_cli(argv)
         if policy_type is not None or not _asks_for_help(argv):
             require_supported_policy(policy_type)
         env = cls.environment_for_policy(policy_type)
-        requested_device = _device_from_cli(argv)
-        _, accelerator = _resolve_worker_device(requested_device, allowed=env.accelerators)
-        python = interpreter_for(env, accelerator=accelerator, interpreter=None)
+        _, accelerator = _resolve_worker_device(_device_from_cli(argv), allowed=env.accelerators)
         # The host only reads the command line to choose an environment. The worker script checks
         # what LeRobot resolves (a config file's `policy.path`, repeated flags, a Hub revision)
-        # before training. `-P` keeps the plugin folder off the worker's sys.path.
-        with resources.as_file(env.worker) as worker:
-            return subprocess.call(  # ruff: ignore[subprocess-without-shell-equals-true]  # Native CLI passthrough; arguments are never shell-evaluated.  # nosec B603
-                [str(python), "-P", str(worker), *argv],
-                env={**os.environ, _NATIVE_CLI_VARIABLE: "1"},
-                shell=False,
-            )
+        # before training.
+        return run_cli(env, argv, entrypoint=_WORKER, accelerator=accelerator)
 
     @classmethod
     def run(
@@ -252,7 +238,8 @@ class LeRobotEngine(TrainingEngine):
         flags = [f"--{name}={_native_value(value)}" for name, value in flattened.items()]
         return run_worker(
             env,
-            flags,
+            _WORKER,
+            kwargs={"argv": flags},
             device=resolved_device,
             hooks=hooks,
             accelerator=accelerator,
@@ -598,7 +585,10 @@ def _load_native_config(path: Path) -> object:
         return None
 
 
-def _host_lerobot_version(env: WorkerEnv) -> Version:
+def _host_lerobot_version(env: Environment) -> Version:
+    if env.package is None:
+        msg = f"Environment {env.name!r} has no package configured."
+        raise RuntimeError(msg)
     try:
         host_version = Version(metadata.version(env.package))
     except (metadata.PackageNotFoundError, ValueError) as exc:

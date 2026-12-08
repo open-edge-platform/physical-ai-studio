@@ -67,8 +67,8 @@ def run(parser: ArgumentParser, cfg: Namespace) -> int:
                 msg = f"{engine_class.framework} has no policy {policy!r}; choose one of: {', '.join(sorted(known))}."
                 raise ValueError(msg)
             env = engine_class.environment_for_policy(policy)
-        python = prepare(env, cfg.accelerator, offline=cfg.offline)
-        print(f"Prepared {engine_class.framework} {getattr(env, 'name', 'default')} worker environment: {python}")  # noqa: T201
+        prepared = prepare(env, cfg.accelerator, offline=cfg.offline)
+        print(f"Prepared {engine_class.framework} {env.name or 'default'} worker environment: {prepared.python}")  # noqa: T201
         return 0
 
     if cfg.action == "list":
@@ -77,8 +77,8 @@ def run(parser: ArgumentParser, cfg: Namespace) -> int:
             print("No prepared worker environments.")  # noqa: T201
         for environment in environments:
             print(  # noqa: T201
-                f"{environment.framework}\t{environment.name}\t{environment.accelerator}\t"
-                f"{environment.key[:12]}\t{_format_size(environment.size_bytes)}\t{environment.path}",
+                f"{environment.owner}\t{environment.name or 'default'}\t{environment.accelerator or 'default'}\t"
+                f"{environment.key[:12]}\t{_format_size(environment.size_bytes())}\t{environment.path}",
             )
         return 0
 

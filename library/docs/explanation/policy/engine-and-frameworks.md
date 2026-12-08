@@ -34,17 +34,20 @@ Engines and plugins do not import Studio. Studio owns presentation, projects, tr
 ```python
 class Engine(ABC):
     framework: ClassVar[str]
-    env: ClassVar[WorkerEnv | None] = None                       # the engine's own environment
-    policy_envs: ClassVar[Mapping[str, WorkerEnv]] = {}           # environments for specific policies
+    env: ClassVar[Environment | None] = None                          # the engine's own environment
+    policy_envs: ClassVar[Mapping[str, Environment]] = {}              # environments for specific policies
     enablements: ClassVar[tuple[Enablement, ...]] = ()
 
-    def export(self, source, output_path, backend=None) -> Path: ...   # abstract
-    def policies(self) -> list[str]: ...                               # abstract
+    def export(self, source, output_path, backend=None, **options) -> Path: ...   # abstract
+    def policies(self) -> list[str]: ...                                          # abstract
     def capabilities(self, policy: str) -> Capabilities: ...
+    def checkpoint_path(self, source: Run | str | Path) -> Path: ...              # a run of this engine, or a path
 
 
 class TrainingEngine(Engine):
-    def cli(self, argv: Sequence[str], *, interpreter: Path | None = None) -> int: ...   # abstract
+    native_cli: ClassVar[str | None] = None                                             # e.g. "lerobot-train"
+    def cli(self, argv: Sequence[str], *, interpreter: Path | None = None) -> int: ...   # runs native_cli by default
+    def train(self, config, hooks=None) -> Run: ...
     def run(self, settings, *, dataset, output_dir, device, hooks=None, interpreter=None) -> Run: ...
     def config_schema(self, policy: str) -> dict: ...                                   # abstract
 ```
@@ -99,16 +102,28 @@ Everything after the framework name goes to the framework's own CLI unchanged, w
 
 ## Worker environments
 
-Conflicting framework and Runtime dependencies are never installed into one interpreter. `physicalai.isolate` prepares, caches and launches locked environments; the engine adds accelerator selection, version checks and the training protocol.
+Conflicting framework and Runtime dependencies are never installed into one interpreter. `physicalai.isolate` owns
+both locked environment declarations (`Environment`) and the unified cross-process worker primitive (`Worker`), so
+Studio training/export and Runtime share one environment model, one canonical cache key, and one
+pickle-free framed protocol (`PAI1`):
 
-| `WorkerEnv` field  | Purpose                                                                                                                                            |
-| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `project`          | `BundledProject` (a project and lock shipped in the plugin) or `GitProject` (a framework's own project at a commit, optionally with patch series). |
-| `name`             | The engine's own environment (`default`), a policy family's, or an enablement's.                                                                   |
-| `python`, `extras` | uv `--python` version and the uv extras for each accelerator profile (`cpu`, `cuda`, `xpu`), for example `{"cuda": ("cu132",)}`.                   |
-| `worker`           | Worker script; `run_worker(..., worker=...)` selects another, such as an export worker.                                                            |
+| `Environment` field | Purpose                                                                                                                                            |
+| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `source`            | `BundledProject` (a project and lock shipped in the plugin) or `GitProject` (a framework's own project at a commit, optionally with patch series). |
+| `name`, `owner`     | Environment identifier (`default`, a policy family, or an enablement) and owning engine name recorded as isolate cache labels.                     |
+| `profiles`          | Mapping from accelerator profile (`cpu`, `cuda`, `xpu`) to `SyncProfile(python=..., extras=...)`.                                                  |
+| `package`           | Primary framework distribution whose installed version `Worker` verifies against `uv.lock` before importing any handler code.                      |
 
-Environments are cached by source and sync profile under `~/.cache/physicalai/isolate/<key>` (`PHYSICALAI_ISOLATE_CACHE` overrides it), a cache Studio shares with Runtime. The engine records its framework, environment name and accelerator on each environment it prepares, so `engine list` and `engine prune` see only those. A bundled project's lock must be current (`uv sync --locked`); an upstream Git project's lock is installed as is (`uv sync --frozen`). The worker reports its framework version, which must match the lock and the plugin's declared range; the host then acknowledges, and only then does training start.
+Worker handlers are plain Python functions or classes with zero `physicalai` imports:
+
+- `run_worker` and `run_job` launch `physicalai.isolate.Worker`, which isolates protocol streams onto private `O_CLOEXEC` descriptors (redirecting framework `print()` and child processes to `stderr`) and injects `ctx` (`ctx.progress(...)`, `ctx.raise_if_cancelled(...)`, `ctx.run_subprocess(...)`) into handlers that accept it.
+- `run_cli(env, command, entrypoint=...)` runs a native command or worker handler through `isolate.run()` with inherited terminal streams and foreground terminal hand-over so prompts and Ctrl+C work naturally; `TrainingEngine.cli()` uses it for `native_cli`.
+- `visible_devices(device)` returns the `CUDA_VISIBLE_DEVICES` setting for `cuda:N` relative to the caller's own mask.
+- Runtime's `InferenceModel` and `RuntimeAdapter` stay pure, atomic, and in-process (zero `isolate` dependency); `Engine` orchestrates isolated environments for training, export, and any Day-1 native evaluation before a standalone OpenVINO/ONNX export exists.
+
+[Add a Model Plugin](../../how-to/engine/add-a-model-plugin.md) lists the pieces a new plugin writes.
+
+Environments are cached by source and sync profile under `~/.cache/physicalai/isolate/<key>` (`PHYSICALAI_ISOLATE_CACHE` overrides it), a cache Studio shares with Runtime. `Environment.prepare()` records `env.*` labels on every named environment it prepares, so `engine list` and `engine prune` manage those environments while leaving unlabeled environments untouched. A bundled project's lock must be current (`uv sync --locked`); an upstream Git project's lock is installed as is (`uv sync --frozen`). The worker verifies its framework version during the `hello` handshake before importing any handler code.
 
 The LeRobot plugin ships one worker project, `env/`, built for CPU, CUDA 13.2 (`cu132`) and XPU, matching Studio's host build. Policy families with their own LeRobot extras (`smolvla`, the `pi` family, `molmoact2`) are mutually exclusive extras of that project: each trains in its own environment, every other policy uses the project without one, and all share one lock.
 
@@ -133,7 +148,13 @@ An engine declares capabilities it has validated for each policy. An enablement 
 Enablement(
     name="openvino",
     provides={"acme_policy": {"export": ("openvino",)}},
-    env=WorkerEnv(..., name="openvino", project=GitProject(upstream, commit, patches=series)),
+    env=Environment(
+        source=GitProject(upstream, commit, patches=series),
+        profiles={"cpu": SyncProfile(python="3.12")},
+        name="openvino",
+        owner="acme",
+        package="acme",
+    ),
 )
 ```
 

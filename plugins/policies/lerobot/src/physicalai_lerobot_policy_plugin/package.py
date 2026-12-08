@@ -7,10 +7,10 @@ from __future__ import annotations
 
 import json
 import re
-import shutil
-import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING
+
+from physicalai.engine import copy_files, staged_package
 
 from .policy_support import require_supported_policy, validate_processor_configs
 
@@ -44,26 +44,11 @@ def package_lerobot_checkpoint(source: Run | str | Path, output_dir: Path) -> Pa
     policy_name = require_supported_policy(_policy_name(native_dir))
     # Runtime loads these processors; fail here rather than when the package is loaded.
     validate_processor_configs(native_dir)
-    output_candidate = Path(output_dir).expanduser()
-    if output_candidate.exists() or output_candidate.is_symlink():
-        msg = f"Export directory already exists: {output_candidate}"
-        raise FileExistsError(msg)
-    package_root = output_candidate.resolve()
-    if package_root.is_relative_to(native_dir) or native_dir.is_relative_to(package_root):
-        msg = "Export directory and native checkpoint must not contain one another."
-        raise ValueError(msg)
-
-    package_root.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix=f".{package_root.name}.", dir=package_root.parent) as temporary:
-        staged_package = Path(temporary) / "package"
-        staged_package.mkdir()
+    with staged_package(output_dir, sources=(native_dir,)) as package_root:
         artifact_name = f"{policy_name}.lerobot"
-        staged_native_dir = staged_package / artifact_name / "pretrained_model"
-        _copy_native_tree(native_dir, staged_native_dir)
-        _write_manifest(staged_package, policy_name, artifact_name)
-        staged_package.rename(package_root)
-
-    return package_root
+        copy_files(native_dir, package_root / artifact_name / "pretrained_model")
+        _write_manifest(package_root, policy_name, artifact_name)
+    return Path(output_dir).expanduser().resolve()
 
 
 def _native_model_directory(source: Run | str | Path) -> Path:
@@ -186,23 +171,6 @@ def _validate_policy_name(value: object) -> str:
         msg = f"LeRobot policy type must match [a-zA-Z0-9_-]{{1,64}}, got {value!r}."
         raise ValueError(msg)
     return value
-
-
-def _copy_native_tree(source: Path, destination: Path) -> None:
-    """Copy a native model tree after rejecting symbolic links.
-
-    Args:
-        source: Validated native LeRobot model directory.
-        destination: New package directory for the native files.
-
-    Raises:
-        ValueError: If the checkpoint contains symbolic links.
-    """
-    for path in source.rglob("*"):
-        if path.is_symlink():
-            msg = "LeRobot checkpoint contains symbolic links; materialize the checkpoint before export."
-            raise ValueError(msg)
-    shutil.copytree(source, destination)
 
 
 def _write_manifest(package_root: Path, policy_name: str, artifact_name: str) -> None:
