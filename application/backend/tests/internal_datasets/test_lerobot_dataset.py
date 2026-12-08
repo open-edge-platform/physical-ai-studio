@@ -296,3 +296,14 @@ def test_explicit_unusable_vcodec_raises_when_nothing_usable() -> None:
         pytest.raises(RuntimeError, match="No usable video encoder"),
     ):
         StudioRGBEncoderConfig(vcodec="auto").resolve_vcodec()
+
+
+def test_prepare_for_writing_without_cameras_raises_clear_error() -> None:
+    dataset = InternalLeRobotDataset.__new__(InternalLeRobotDataset)
+    dataset._dataset = MagicMock()
+    dataset._dataset.writer._streaming_encoder = None
+    dataset._dataset.meta.camera_keys = []
+
+    with pytest.raises(ValueError, match="no cameras"):
+        dataset.prepare_for_writing()
+    dataset._dataset.writer.start_image_writer.assert_not_called()

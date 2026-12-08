@@ -4,6 +4,7 @@ import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, cast
 
+from physicalai.capture.frame import Frame
 from physicalai.runtime import (
     AsyncExecution,
     ChunkedActionQueue,
@@ -33,7 +34,7 @@ if TYPE_CHECKING:
 
 @dataclass
 class _Observation:
-    """The follower's state as ``PolicySource`` takes it; the model worker adds the frames from the store."""
+    """The follower's state as ``PolicySource`` takes it; selected cameras are passed separately."""
 
     joint_positions: np.ndarray
     timestamp: float
@@ -74,6 +75,7 @@ class ModelControl(Control):
         self._rtc = isinstance(execution, RTCExecution)
         self._queue = queue
         self.source = PolicySource(cast("Any", model), execution, queue, task=config.task or None)
+        self._cameras = tuple(dict.fromkeys(model.inputs.images.values())) if model.inputs.observation_history else ()
         self.step = 0
         self.grace_s = config.grace_s
         self.started_at = 0.0
@@ -97,10 +99,16 @@ class ModelControl(Control):
         if state is None:
             return  # nothing to infer from until the follower is measured
         observation = _Observation(state.value, state.timestamp)
+        frames = {}
+        for camera in self._cameras:
+            sample = self.store.read_observation(camera)
+            if sample is None:
+                raise RuntimeError(f"Camera {camera!r} has no frame yet")
+            frames[camera] = Frame(sample.value, sample.timestamp, self.step)
         if self._events is not None:
             self._events.step = self.step
         try:
-            action = self.source.update(observation, {}, self.step)
+            action = self.source.update(observation, frames, self.step)
         except Exception as error:
             # RTC runs the model on its own thread and fails with its own summary; say what the model said.
             # Sync and Async report the model's error themselves, so theirs is left as it is.

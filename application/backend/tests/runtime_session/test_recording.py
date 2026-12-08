@@ -336,13 +336,32 @@ async def test_a_real_recording_lands_in_the_dataset(new_session, fake_cameras) 
 async def test_swapping_the_environment_keeps_a_dataset_that_fits(new_session, fake_cameras, fake_worker) -> None:
     dataset = _dataset()
     session = await new_session()
-    await session.load_environment(make_environment())
+    await session.load_environment(make_environment(cameras=2))
     await session.load_dataset(dataset)
     # Fewer cameras: another store, so the dataset is finished and loaded again on it.
-    await session.load_environment(make_environment(cameras=0))  # the same rig again: the dataset still fits
+    await session.load_environment(make_environment(cameras=1))  # the same rig again: the dataset still fits
     assert session.state().dataset is not None
     events = [event["event"] for event in recording_log(Path(dataset.path) / "recording.jsonl")]
     assert events == ["teardown"]  # finished (copied back) once, before the reload
+
+
+async def test_swapping_to_an_environment_without_cameras_asks_to_unload_a_new_dataset(
+    new_session, fake_cameras, fake_worker
+) -> None:
+    dataset = _dataset()
+    session = await new_session()
+    await session.load_environment(make_environment())
+    await session.load_dataset(dataset)
+
+    with pytest.raises(IncompatiblePartsError) as refused:
+        await session.load_environment(make_environment(cameras=0))
+    [part] = refused.value.data["parts"]
+    assert part["part"] == "dataset" and part["name"] == "Blocks"
+    assert part["reasons"] == ["cameras: expected at least one camera, got no cameras"]
+
+    await session.load_environment(make_environment(cameras=0), unload_incompatible=True)
+    assert session.environment is not None and session.environment.cameras == []
+    assert session.state().dataset is None
 
 
 async def test_swapping_to_an_environment_a_dataset_does_not_fit_asks_first(
@@ -429,6 +448,20 @@ async def test_a_dataset_being_edited_is_not_opened_for_recording(new_session, f
     with editing(dataset.id), pytest.raises(RuntimeSessionCommandError, match="is being edited"):
         await session.load_dataset(dataset)
 
+    assert session.state().dataset is None
+    assert sessions_recording_into(dataset.id) == []
+    await session.stop()
+
+
+async def test_a_dataset_is_not_opened_for_recording_without_cameras(new_session, fake_cameras, fake_worker) -> None:
+    dataset = _dataset()
+    session = await new_session()
+    await session.load_environment(make_environment(cameras=0))
+
+    with pytest.raises(RuntimeSessionCommandError, match="no cameras") as raised:
+        await session.load_dataset(dataset)
+
+    assert raised.value.error_code == "no_cameras"
     assert session.state().dataset is None
     assert sessions_recording_into(dataset.id) == []
     await session.stop()

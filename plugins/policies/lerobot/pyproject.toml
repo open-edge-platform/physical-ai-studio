@@ -49,7 +49,7 @@ include = [
 "src/physicalai_lerobot_policy_plugin/env/uv.lock" = "src/physicalai_lerobot_policy_plugin/env/uv.lock"
 
 [tool.uv.sources]
-physicalai = { git = "https://github.com/openvinotoolkit/physicalai.git", rev = "b399fb72f67b2fa74fe7dba459d01bb05b938f07" }
+physicalai = { git = "https://github.com/openvinotoolkit/physicalai.git", rev = "975c5ff47445a48680391dfa22cd4f9d386f58df" }
 # Keep the optional train extra on this checkout's Runtime source.
 physicalai-train = { path = "../../../library", editable = true }
 

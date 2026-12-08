@@ -356,17 +356,33 @@ const ProjectRuntimeSession = ({
             setLoading('environment');
             await send({ command: 'unload_environment' });
             if (draft !== null && draft.robots.length > 0 && !cancelled) {
-                let ack = await send({ command: 'load_environment', environment: draft, unload_incompatible: false });
-                if (ack.ok && loadDataset && dataset_id !== undefined && !cancelled) {
-                    setLoading('dataset');
-                    ack = await send({ command: 'load_dataset', dataset_id });
-                }
-                if (ack.ok && loadModel && toLoad !== null && !cancelled) {
-                    setLoading('model');
-                    ack = await send({ command: 'load_model', ...toLoad });
-                }
-                if (!cancelled) {
-                    setError(ack.ok ? null : commandError(ack));
+                const envAck = await send({
+                    command: 'load_environment',
+                    environment: draft,
+                    unload_incompatible: false,
+                });
+                if (!envAck.ok) {
+                    if (!cancelled) {
+                        setError(commandError(envAck));
+                    }
+                } else {
+                    if (!cancelled) {
+                        setError(null);
+                    }
+                    if (loadDataset && dataset_id !== undefined && !cancelled) {
+                        setLoading('dataset');
+                        const datasetAck = await send({ command: 'load_dataset', dataset_id });
+                        if (!datasetAck.ok && !cancelled) {
+                            toast.negative(datasetAck.error?.message ?? 'Could not load the dataset.', ERROR_TOAST);
+                        }
+                    }
+                    if (loadModel && toLoad !== null && !cancelled) {
+                        setLoading('model');
+                        const modelAck = await send({ command: 'load_model', ...toLoad });
+                        if (!modelAck.ok && !cancelled) {
+                            toast.negative(modelAck.error?.message ?? 'Could not load the model.', ERROR_TOAST);
+                        }
+                    }
                 }
             }
             if (!cancelled) {
