@@ -865,30 +865,30 @@ class TestRunTrainingJob:
         assert not (tmp_path / "model").exists()
         assert (tmp_path / "cache" / "job" / CHECKPOINT_NAME).is_file()
 
-    def test_a_non_zero_rank_joins_the_collective_fallback_save(self, tmp_path: Path, caplog) -> None:
+    def test_a_non_zero_rank_joins_the_collective_fallback_save(self, tmp_path: Path) -> None:
         """``save_checkpoint`` is a collective call: skipping it on any rank would hang rank 0."""
-        with caplog.at_level("WARNING", logger=JOB):
+        with patch(f"{JOB}.logger.warning") as warn:
             trainer_class = _run(TrainingJobSpec(policy="act"), tmp_path, write_checkpoint=False, global_rank=1)
 
         trainer_class.return_value.save_checkpoint.assert_called_once_with(tmp_path / "cache" / "job" / CHECKPOINT_NAME)
-        assert not caplog.records
+        warn.assert_not_called()
 
-    def test_the_snapflow_fallback_warns_only_on_rank_zero(self, tmp_path: Path, caplog) -> None:
+    def test_the_snapflow_fallback_warns_only_on_rank_zero(self, tmp_path: Path) -> None:
         (tmp_path / CHECKPOINT_NAME).write_text("x")
         snapflow_callback = MagicMock()
         snapflow_callback.state_dict.return_value = {"activated": True}
 
         non_zero = MagicMock(is_global_zero=False)
         non_zero.strategy.broadcast.side_effect = [False, True]
-        with caplog.at_level("WARNING", logger=JOB):
+        with patch(f"{JOB}.logger.warning") as warn:
             _finalize_checkpoints(non_zero, tmp_path, snapflow_callback=snapflow_callback)
-        assert not caplog.records
+            warn.assert_not_called()
 
         rank_zero = MagicMock(is_global_zero=True)
         rank_zero.strategy.broadcast.side_effect = [False, True]
-        with caplog.at_level("WARNING", logger=JOB):
+        with patch(f"{JOB}.logger.warning") as warn:
             _finalize_checkpoints(rank_zero, tmp_path, snapflow_callback=snapflow_callback)
-        assert len(caplog.records) == 1
+            warn.assert_called_once()
 
     def test_every_rank_follows_rank_zeros_decision_to_save_a_fallback_checkpoint(self, tmp_path: Path) -> None:
         """Rank 0 may write the fallback before another rank looks; that rank must still join the save."""
