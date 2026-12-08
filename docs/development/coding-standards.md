@@ -45,7 +45,7 @@ The methodology demonstrates significant improvements in terms of performance me
 ## Testing
 
 - Run Python tests with `uv run pytest` from the relevant project directory.
-- Keep Python tests under `tests/unit/` and `tests/integration/`.
+- Keep Python tests under `tests/unit/`, `tests/integration/` and, for the library's seeded regression suite, `tests/regression/`.
 - Mock external services and hardware unless a test is explicitly marked as integration or download-dependent.
 - Use Vitest for frontend unit tests and Playwright for end-to-end tests.
 

@@ -151,6 +151,12 @@ jobs:
         run: |
           uv run --no-sync pytest tests/unit
 
+      - name: Run python regression tests
+        working-directory: library
+        # First-party policies on the fixed dataset; CPU, offline, seeded.
+        run: |
+          uv run --no-sync pytest tests/regression -m "regression and not integration"
+
   integration-tests:
     runs-on: [self-hosted, Linux, X64, gpu]
     needs: check-paths
