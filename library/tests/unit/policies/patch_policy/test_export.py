@@ -6,15 +6,18 @@
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import numpy as np
 import pytest
 import torch
+from physicalai.capture import Frame
 from physicalai.inference.component_factory import instantiate_component, resolve_artifact
 from physicalai.inference.manifest import ComponentSpec, Manifest, ObservationHistorySpec
 from physicalai.inference.postprocessors.base import Postprocessor
 from physicalai.inference.preprocessors.base import Preprocessor
-from physicalai.runtime.action_sources.observation_history import ObservationHistory
+from physicalai.inference.preprocessors.observation_history import StackObservationHistory
+from physicalai.runtime import ChunkedActionQueue, PolicySource, SyncExecution
 
 from physicalai import policies
 from physicalai.data import Feature, FeatureType, NormalizationParameters, Observation
@@ -169,6 +172,10 @@ def test_torch_export_round_trip_is_offline(tiny_encoder, small_config, tmp_path
     assert manifest.policy.name == "patchpolicy"
     assert manifest.model.artifacts == {"torch": "patchpolicy.pt"}
     assert (export_dir / manifest.model.artifacts["torch"]).is_file()
+    assert manifest.model.observation_history == ObservationHistorySpec(
+        n_obs_steps=small_config.n_obs_steps,
+        stride=1,
+    )
     assert manifest.model.preprocessors[0].type == "stack_observation_history"
     assert manifest.model.preprocessors[1].flat_params["n_obs_steps"] == small_config.n_obs_steps
     assert not manifest.model.postprocessors
@@ -208,6 +215,10 @@ def test_openvino_export_matches_torch(tiny_encoder, small_config, tmp_path, act
     policy.export(tmp_path, backend="openvino")
     manifest = Manifest.load(tmp_path)
     assert manifest.model.artifacts == {"openvino": "patchpolicy.xml"}
+    assert manifest.model.observation_history == ObservationHistorySpec(
+        n_obs_steps=config.n_obs_steps,
+        stride=1,
+    )
     graph = ov.Core().read_model(tmp_path / "patchpolicy.xml")
     assert graph.input(0).get_names() == {"images.front"}
     assert graph.output(0).get_names() == {"action"}
@@ -215,23 +226,49 @@ def test_openvino_export_matches_torch(tiny_encoder, small_config, tmp_path, act
         actual = model({"images.front": images})["action"]
         np.testing.assert_array_equal(model({"images.front": images})["action"], actual)
         assert sum(spec.type == "stack_observation_history" for spec in model.manifest.model.preprocessors) == 1
-        history = ObservationHistory(ObservationHistorySpec(n_obs_steps=config.n_obs_steps))
-        for _ in range(2):
-            history.reset()
-            for index in range(config.n_obs_steps):
-                frame = images[:, index].transpose(0, 2, 3, 1)
-                deferred = history.window(
-                    {"images.front": frame},
-                    record=True,
-                    camera_names=("front",),
-                    stack=False,
-                )
-                indices = [max(0, index - offset) for offset in reversed(range(config.n_obs_steps))]
-                window = torch.from_numpy(images[:, indices])
-                reference = policy.predict_action_chunk(Observation(images={"front": window})).numpy()
-                np.testing.assert_allclose(model(deferred)["action"], reference, rtol=1e-4, atol=1e-5)
     assert actual.shape == expected.shape
     np.testing.assert_allclose(actual, expected, rtol=1e-4, atol=1e-5)
+
+
+def test_openvino_policy_source_collects_observation_history(tiny_encoder, small_config, tmp_path, monkeypatch) -> None:
+    pytest.importorskip("openvino")
+    config = replace(
+        small_config,
+        action_head="behavior_transformer",
+        n_obs_steps=3,
+        use_random_input_noise=False,
+    )
+    policy = PatchPolicy.from_config(config, encoder_pretrained=False).eval()
+    images = np.random.default_rng(42).integers(0, 256, (1, config.n_obs_steps, 3, 7, 9), dtype=np.uint8)
+    policy.export(tmp_path, backend="openvino")
+
+    with InferenceModel(tmp_path, device="CPU", INFERENCE_PRECISION_HINT="f32") as model:
+        received_inputs: list[dict[str, np.ndarray]] = []
+        predict_action_chunk = model.predict_action_chunk
+
+        def record_and_predict(observation: dict) -> np.ndarray:
+            received_inputs.append(StackObservationHistory()(observation))
+            return predict_action_chunk(observation)[:1]
+
+        monkeypatch.setattr(model, "predict_action_chunk", record_and_predict)
+        source = PolicySource(
+            model,
+            execution=SyncExecution(request_threshold=1.0),
+            action_queue=ChunkedActionQueue(),
+        )
+        robot_observation = SimpleNamespace(state=np.empty(0, dtype=np.float32), images=None)
+        source.connect(bus=MagicMock(), session_id="patch-policy-history")
+        try:
+            for index in range(config.n_obs_steps):
+                frame = Frame(images[0, index].transpose(1, 2, 0), timestamp=float(index), sequence=index)
+                action = source.update(robot_observation, {"front": frame}, step=index)
+                indices = [max(0, index - offset) for offset in reversed(range(config.n_obs_steps))]
+                window = images[:, indices]
+                reference = policy.predict_action_chunk(Observation(images={"front": torch.from_numpy(window)})).numpy()
+                np.testing.assert_allclose(received_inputs[-1]["images"], window.transpose(0, 1, 3, 4, 2))
+                np.testing.assert_allclose(action, reference[0, 0], rtol=1e-4, atol=1e-5)
+        finally:
+            source.disconnect()
 
 
 def test_package_exports_policy_config_and_model_classes() -> None:

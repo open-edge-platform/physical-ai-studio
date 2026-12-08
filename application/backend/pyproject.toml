@@ -140,9 +140,9 @@ url = "https://download.pytorch.org/whl/xpu"
 explicit = false
 
 [tool.uv.sources]
-# Same Runtime as the library: main, for `physicalai.isolate` with its cache API (openvinotoolkit/physicalai#490);
-# move to the PyPI release once one includes it.
-physicalai = { git = "https://github.com/openvinotoolkit/physicalai.git", rev = "c2535de38a38950f4ad0f4b73178ba53429efa16" }
+# Same Runtime feat/patch-policy revision as the library, including Patch Policy preprocessing and observation history.
+# Move to the PyPI release once one includes it.
+physicalai = { git = "https://github.com/openvinotoolkit/physicalai.git", rev = "6ad6a421ed4a9c486e64ea2ad2ee21e06cf5810e" }
 physicalai-train = { path = "../../library", editable = true }
 torchao = [
     { index = "pytorch-cpu", extra = "cpu" },

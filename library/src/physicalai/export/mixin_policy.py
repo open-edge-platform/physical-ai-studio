@@ -21,6 +21,7 @@ from physicalai.inference.manifest import (
     ComponentSpec,
     Manifest,
     ModelSpec,
+    ObservationHistorySpec,
     PolicySource,
     PolicySpec,
 )
@@ -217,6 +218,7 @@ class ExportablePolicyMixin:
         input_names: list[str] | None = None,
         output_names: list[str] | None = None,
         callbacks: list[ComponentSpec] | None = None,
+        observation_history: ObservationHistorySpec | None = None,
         **extras: Any,  # noqa: ANN401
     ) -> None:
         """Create ``manifest.json`` for an exported model.
@@ -230,6 +232,7 @@ class ExportablePolicyMixin:
             callbacks: Callback component specs to include in the manifest.
             input_names: Optional ordered list of model input names.
             output_names: Optional ordered list of model output names.
+            observation_history: Optional history sampling settings for Runtime PolicySource.
             **extras: Additional keyword arguments to forward to the manifest.
         """
         policy_class = f"{self.__class__.__module__}.{self.__class__.__name__}"
@@ -254,6 +257,7 @@ class ExportablePolicyMixin:
                 callbacks=callbacks or [],
                 input_features=extras.pop("input_features", []),
                 output_features=extras.pop("output_features", []),
+                observation_history=observation_history,
             ),
             **extras,
         )
@@ -371,6 +375,7 @@ class ExportablePolicyMixin:
             preprocessors=extra_model_args.preprocessors_specs,
             postprocessors=extra_model_args.postprocessors_specs,
             callbacks=extra_model_args.callbacks_specs,
+            observation_history=extra_model_args.observation_history,
             input_features=self._to_component_specs(self.inputs_schema or []),
             output_features=self._to_component_specs(self.outputs_schema or []),
         )
@@ -444,6 +449,7 @@ class ExportablePolicyMixin:
             preprocessors=extra_model_args.preprocessors_specs,
             postprocessors=extra_model_args.postprocessors_specs,
             callbacks=extra_model_args.callbacks_specs,
+            observation_history=extra_model_args.observation_history,
             input_features=self._to_component_specs(self.inputs_schema or []),
             output_features=self._to_component_specs(self.outputs_schema or []),
         )
@@ -562,6 +568,7 @@ class ExportablePolicyMixin:
             preprocessors=extra_model_args.preprocessors_specs,
             postprocessors=extra_model_args.postprocessors_specs,
             callbacks=extra_model_args.callbacks_specs,
+            observation_history=extra_model_args.observation_history,
             input_features=self._to_component_specs(self.inputs_schema or []),
             output_features=self._to_component_specs(self.outputs_schema or []),
         )
@@ -682,6 +689,7 @@ class ExportablePolicyMixin:
             callbacks=extra_model_args.callbacks_specs,
             input_names=list(input_sample.keys()),
             output_names=extra_model_args.output_names,
+            observation_history=extra_model_args.observation_history,
             input_features=self._to_component_specs(self.inputs_schema or []),
             output_features=self._to_component_specs(self.outputs_schema or []),
         )

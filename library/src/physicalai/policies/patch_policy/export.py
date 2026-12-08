@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 from physicalai.inference.data import InferenceFeature, InferenceFeatureDtype, InferenceFeatureType
-from physicalai.inference.manifest import ComponentSpec
+from physicalai.inference.manifest import ComponentSpec, ObservationHistorySpec
 
 from physicalai.data import FeatureType
 from physicalai.export import ExportablePolicyMixin, ExportBackend
@@ -147,12 +147,17 @@ class PatchPolicyExportMixin(ExportablePolicyMixin):
             postprocessors.append(ComponentSpec(type="action_chunk_trimmer", n_action_steps=config.n_action_steps))
 
         # Torch calls the whole policy; only model-only backends need external normalization/postprocessing.
+        observation_history = ObservationHistorySpec(n_obs_steps=config.n_obs_steps, stride=1)
         return {
-            "torch": TorchExportParameters(preprocessors_specs=preproc_specs),
+            "torch": TorchExportParameters(
+                preprocessors_specs=preproc_specs,
+                observation_history=observation_history,
+            ),
             "openvino": OpenVINOExportParameters(
                 inputs=[feature.name for feature in (self.inputs_schema or [])],
                 preprocessors_specs=model_preproc_specs,
                 postprocessors_specs=postprocessors,
+                observation_history=observation_history,
             ),
         }
 
