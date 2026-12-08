@@ -1,87 +1,70 @@
 # Copyright (C) 2026 Intel Corporation
 # SPDX-License-Identifier: Apache-2.0
 
-"""LeRobot policy types and saved processors the plugin accepts.
+"""Structural and security validation for LeRobot policy types and processor pipelines.
 
-Only policy types whose training, packaging and Runtime inference have been checked are
-allowed; add a type here after checking it. Several LeRobot 0.7 policies (``fineart_vla``,
-``gaussian_actor``, ``groot``, ``pi0_fast``, ``wall_x``) load remote code without a pinned
-revision and must stay out until that is reviewed.
+Stdlib-only so both Studio (``engine/``) and Runtime (``runtime/``) can enforce the same
+safety checks without importing heavy dependencies: valid policy identifiers, ``lerobot.*``
+processor namespaces for checkpoints, and plain ``.safetensors`` state files without
+symlinks or path traversal.
 """
 
 from __future__ import annotations
 
 import json
+import logging
 import re
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from pathlib import Path
 
-SUPPORTED_POLICY_TYPES = frozenset({"act", "diffusion", "pi05", "smolvla"})
-PROCESSOR_CONFIGS = ("policy_preprocessor.json", "policy_postprocessor.json")
-ALLOWED_PROCESSOR_STEPS = frozenset(
-    {
-        "absolute_actions_processor",
-        "device_processor",
-        "normalizer_processor",
-        "pi05_prepare_state_tokenizer_processor_step",
-        "relative_actions_processor",
-        "rename_observations_processor",
-        "smolvla_new_line_processor",
-        "to_batch_processor",
-        "tokenizer_processor",
-        "unnormalizer_processor",
-    },
-)
-ALLOWED_PROCESSOR_CLASSES = frozenset(
-    {
-        "lerobot.policies.pi05.processor_pi05.Pi05PrepareStateTokenizerProcessorStep",
-        "lerobot.processor.batch_processor.AddBatchDimensionProcessorStep",
-        "lerobot.processor.device_processor.DeviceProcessorStep",
-        "lerobot.processor.newline_task_processor.NewLineTaskProcessorStep",
-        "lerobot.processor.normalize_processor.NormalizerProcessorStep",
-        "lerobot.processor.normalize_processor.UnnormalizerProcessorStep",
-        "lerobot.processor.relative_action_processor.AbsoluteActionsProcessorStep",
-        "lerobot.processor.relative_action_processor.RelativeActionsProcessorStep",
-        "lerobot.processor.rename_processor.RenameObservationsProcessorStep",
-        "lerobot.processor.tokenizer_processor.TokenizerProcessorStep",
-    },
-)
+logger = logging.getLogger(__name__)
 
+REMOTE_CODE_POLICIES = frozenset({"fineart_vla", "gaussian_actor", "groot", "pi0_fast", "wall_x"})
+PROCESSOR_CONFIGS = ("policy_preprocessor.json", "policy_postprocessor.json")
+
+_POLICY_NAME_RE = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
+_REGISTRY_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$")
+_LEROBOT_CLASS_RE = re.compile(r"^lerobot(?:\.[A-Za-z_][A-Za-z0-9_]*)+$")
 _STATE_FILE_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*\.safetensors")
 
 
 def require_supported_policy(policy_type: object) -> str:
-    """Return *policy_type* if the plugin supports it.
+    """Validate *policy_type* syntax for training, native packaging, and inference.
 
     Returns:
-        The policy type.
+        The validated policy type.
 
     Raises:
-        ValueError: If the policy type is unknown or not supported.
+        ValueError: If the policy type is missing or not a valid identifier.
     """
     if not isinstance(policy_type, str) or not policy_type.strip():
         msg = "Cannot determine the LeRobot policy type; set `policy.type`."
         raise ValueError(msg)
-    if policy_type not in SUPPORTED_POLICY_TYPES:
-        supported = ", ".join(sorted(SUPPORTED_POLICY_TYPES))
-        msg = f"LeRobot policy {policy_type!r} is not supported; supported policies: {supported}."
+    normalized = policy_type.strip()
+    if _POLICY_NAME_RE.fullmatch(normalized) is None:
+        msg = f"LeRobot policy type must match [a-zA-Z0-9_-]{{1,64}}, got {policy_type!r}."
         raise ValueError(msg)
-    return policy_type
+    if normalized in REMOTE_CODE_POLICIES:
+        logger.warning(
+            "LeRobot policy %r may execute unpinned remote code.",
+            normalized,
+        )
+    return normalized
 
 
 def validate_processor_configs(model_dir: Path) -> None:
     """Check a checkpoint's saved processor pipelines before LeRobot loads them.
 
-    LeRobot instantiates any registered step or ``class`` path named in these files, and
-    loads each step's ``state_file`` from the model directory. Allow only the processor
-    steps used by supported policies, and plain ``.safetensors`` state files inside
-    *model_dir*.
+    LeRobot instantiates registered steps or ``class`` paths named in these files, and
+    loads each step's ``state_file`` from the model directory. Allow registered LeRobot
+    steps, classes strictly under the ``lerobot.*`` namespace, and plain ``.safetensors``
+    state files inside *model_dir*.
 
     Raises:
         FileNotFoundError: If a processor config or one of its state files is missing.
-        ValueError: If a processor config is malformed or names a disallowed step or file.
+        ValueError: If a processor config is malformed or names an unsafe class or file.
     """
     for name in PROCESSOR_CONFIGS:
         path = model_dir / name
@@ -99,7 +82,7 @@ def validate_processor_configs(model_dir: Path) -> None:
         steps = config.get("steps") if isinstance(config, dict) else None
         if not isinstance(steps, list):
             msg = f"LeRobot {name} must contain a list of steps."
-            raise ValueError(msg)
+            raise ValueError(msg)  # ruff: ignore[type-check-without-type-error]
         for index, step in enumerate(steps):
             _validate_step(model_dir, name, index, step)
 
@@ -107,17 +90,17 @@ def validate_processor_configs(model_dir: Path) -> None:
 def _validate_step(model_dir: Path, name: str, index: int, step: object) -> None:
     if not isinstance(step, dict):
         msg = f"LeRobot {name} step {index} must be an object."
-        raise ValueError(msg)
+        raise ValueError(msg)  # ruff: ignore[type-check-without-type-error]
     registry_name = step.get("registry_name")
     class_path = step.get("class")
     if registry_name is not None:
         if not isinstance(registry_name, str) or class_path is not None:
             msg = f"LeRobot {name} step {index} must name a registered step or a class, not both."
             raise ValueError(msg)
-        if registry_name not in ALLOWED_PROCESSOR_STEPS:
-            msg = f"LeRobot {name} step {index} uses a disallowed processor step: {registry_name!r}."
+        if _REGISTRY_NAME_RE.fullmatch(registry_name) is None:
+            msg = f"LeRobot {name} step {index} uses an invalid processor step name: {registry_name!r}."
             raise ValueError(msg)
-    elif not isinstance(class_path, str) or class_path not in ALLOWED_PROCESSOR_CLASSES:
+    elif not isinstance(class_path, str) or _LEROBOT_CLASS_RE.fullmatch(class_path) is None:
         msg = f"LeRobot {name} step {index} names a disallowed processor class: {class_path!r}."
         raise ValueError(msg)
     state_file = step.get("state_file")
@@ -128,7 +111,7 @@ def _validate_step(model_dir: Path, name: str, index: int, step: object) -> None
         raise ValueError(msg)
     state_path = model_dir / state_file
     if state_path.is_symlink():
-        msg = f"LeRobot {name} step {index} state file cannot be a symbolic link: {state_file}"
+        msg = f"LeRobot {name} step {index} state file cannot be a symbolic link: {state_path}"
         raise ValueError(msg)
     if not state_path.is_file():
         msg = f"LeRobot {name} step {index} state file is missing: {state_file}"

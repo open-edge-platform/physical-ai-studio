@@ -125,11 +125,10 @@ Worker handlers are plain Python functions or classes with zero `physicalai` imp
 
 Environments are cached by source and sync profile under `~/.cache/physicalai/isolate/<key>` (`PHYSICALAI_ISOLATE_CACHE` overrides it), a cache Studio shares with Runtime. `Environment.prepare()` records `env.*` labels on every named environment it prepares, so `engine list` and `engine prune` manage those environments while leaving unlabeled environments untouched. A bundled project's lock must be current (`uv sync --locked`); an upstream Git project's lock is installed as is (`uv sync --frozen`). The worker verifies its framework version during the `hello` handshake before importing any handler code.
 
-The LeRobot plugin ships one worker project, `env/`, built for CPU, CUDA 13.2 (`cu132`) and XPU, matching Studio's host build. Policy families with their own LeRobot extras (`smolvla`, the `pi` family, `molmoact2`) are mutually exclusive extras of that project: each trains in its own environment, every other policy uses the project without one, and all share one lock.
+The LeRobot plugin ships a unified worker project under `envs/train/`, built for CPU, CUDA 13.2 (`cu132`) and XPU, matching Studio's host build. Because LeRobot 0.7 shares one non-conflicting dependency pin set across all compatible policy extras, every policy trains in the single locked `envs/train/` environment (per accelerator). `Engine.policy_envs` remains available if a future policy family requires conflicting dependencies.
 
 ```bash
-pai engine prepare lerobot --accelerator cuda   # pre-provision an environment
-pai engine prepare lerobot --policy smolvla     # a policy family's environment
+pai engine prepare lerobot --accelerator cuda   # pre-provision the training environment
 pai engine list                                 # show the engine's cached environments
 pai engine prune                                # remove those no installed engine declares
 ```
@@ -138,7 +137,7 @@ pai engine prune                                # remove those no installed engi
 
 The LeRobot engine packages the native `pretrained_model/` folder with a Runtime manifest. The plugin's Runtime adapter runs LeRobot's own preprocessor, `select_action()`, postprocessor and reset, one step at a time; executable code stays in the installed plugin, not the package.
 
-The plugin supports only policy types whose training, packaging and Runtime inference have been checked: ACT, Diffusion, SmolVLA and Pi0.5. Training, the CLI, export and the Runtime adapter reject other types before any LeRobot code runs; several LeRobot policies load remote code without a pinned revision. Policies that need a different inference loop than `select_action()` are out of scope until checked. Before LeRobot loads a checkpoint's saved processors, each step must be a registered LeRobot step or a class under `lerobot.`, and each state file a `.safetensors` file in the checkpoint.
+The plugin exposes the full LeRobot 0.7 policy catalog across training, the CLI, and native packaging while enforcing structural safety checks: policy identifiers must be well-formed, reward-model training is rejected, and saved checkpoint processors must use registered steps or `lerobot.*` classes with plain `.safetensors` state files (no symlinks or path traversal). Policy families that may fetch unpinned remote code log a warning.
 
 ## Enablements
 
