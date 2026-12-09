@@ -296,9 +296,7 @@ class ACT(ExportablePolicyMixin, Policy):
         if not config.input_features or not config.output_features:
             msg = "from_config requires resolved input and output features."
             raise ValueError(msg)
-        return cls(
-            input_features=config.input_features,
-            output_features=config.output_features,
+        policy = cls(
             tasks=config.tasks,
             n_obs_steps=config.n_obs_steps,
             chunk_size=config.chunk_size,
@@ -327,6 +325,11 @@ class ACT(ExportablePolicyMixin, Policy):
             optimizer_grad_clip_norm=optimizer_grad_clip_norm,
             compile_model=compile_model,
         )
+        # Features are already resolved; going through _resolve_config would re-apply ImageNet stats.
+        policy.config = copy.deepcopy(config)
+        policy._resolve_backbone_weights()
+        policy.configure_model()
+        return policy
 
     @classmethod
     def load_from_checkpoint(

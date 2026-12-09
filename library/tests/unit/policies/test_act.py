@@ -772,6 +772,10 @@ class TestACTConfigLifecycle:
         assert "compile_model" not in config.to_dict()
         assert ACT.from_config(restored).config == config
 
+    def test_from_config_keeps_resolved_rgb_stats_with_imagenet_flag(self, config: ACTConfig) -> None:
+        config = replace(config, use_imagenet_stats=True)
+        assert ACT.from_config(config).config == config
+
     def test_constructor_does_not_expose_legacy_loading(self) -> None:
         parameters = signature(ACT).parameters
         assert list(parameters)[:2] == ["input_features", "output_features"]
