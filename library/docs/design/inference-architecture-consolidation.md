@@ -1,23 +1,26 @@
-# Consolidating `InferenceModel`, `Execution`, and `PolicySource` for `inferencekit` and Physical AI
+# Inference & Runtime Architecture Consolidation (`inferencekit`, `physicalai.graph`, and `RobotRuntime`)
 
-Design proposal addressing user confusion between `InferenceModel` and `PolicySource`, auditing the current inference/runtime component boundaries, and establishing a clean, five-component `InferenceModel` architecture that supports extracting a domain-agnostic **`inferencekit`** package (shared across Vision, Audio, and Robotics) while removing user-facing `PolicySource` boilerplate from `RobotRuntime`.
+> **Status:** Agreed (Option B — Graph-Centric Execution with a lean `RobotRuntime` facade).
 
-Related documents:
+Design decision resolving user confusion between `InferenceModel` and `PolicySource`, cleaning up component boundaries in `physicalai.inference` ahead of extracting a standalone **`inferencekit`** package, and aligning inference execution with **`physicalai.graph`** (`openvinotoolkit/physicalai#543`).
+
+Related documents and PRs:
 
 - [Policy Plugin Robot Deployment Execution Plan](./policy-plugin/robot-deployment-plan.md)
 - [ADR 0004 — Official checkpoints and Runtime inference adapters](./policy-plugin/0004-official-checkpoints-and-runtime-inference.md)
+- Graph runtime PR: `openvinotoolkit/physicalai#543` (`feat: runtime nodes and grouping`)
 - Runtime Inference Core design: `openvinotoolkit/physicalai` (`docs/design/components/inferencekit.md`, `docs/design/components/runtime-system/`)
 
 ---
 
-## 1. The Problem: Why `PolicySource` vs. `InferenceModel` Confuses Users
+## 1. The Problem: `PolicySource` vs. `InferenceModel` Confusion & Overlapping Layers
 
 A user's mental model for deploying a policy is simple: *"I have a `robot`, `cameras`, and a `model`. Run the model on the robot."*
 
-Today, running one model on a robot requires assembling **five nested concepts** across `physicalai.inference` and `physicalai.runtime`:
+Before consolidation, running one model on a robot required assembling **five nested concepts** across `physicalai.inference` and `physicalai.runtime` — and even `physicalai.graph` (`#543`) had to wrap `PolicySource` inside `PolicyNode` with a private `_CallbackBus(())` workaround:
 
 ```python
-# Current API — wrapper tax and split responsibilities
+# Legacy API — wrapper tax and split responsibilities
 model = InferenceModel("./exports/smolvla_ov", device="GPU")
 source = PolicySource(
     model=model,
@@ -28,248 +31,208 @@ source = PolicySource(
 runtime = RobotRuntime(robot=so101, cameras=cams, action_source=source, fps=30)
 ```
 
-This creates concrete confusion for users and maintainers:
+Auditing the actual codebase surfaced **four overlapping abstractions**:
 
-1. **Wrapper tax:** Users already hold an `InferenceModel` and do not expect to wrap it in a separate `PolicySource` just to pass it to `RobotRuntime`. The same friction bloats `runtime.yaml` with an extra indentation layer.
-2. **Duplicated action queues:** `InferenceModel.select_action()` already maintains a hidden `self._action_buffer` deque, while `PolicySource` maintains a separate `ChunkedActionQueue`.
-3. **Conflicting execution concepts:** `InferenceModel` owns `runner` (*"how inference runs"*), while `PolicySource` owns `execution` (*"how inference runs"*).
-4. **Split ownership of `task` and `observation_history`:** `InferenceModel(obs)` reads `obs["task"]` and `manifest.observation_history`, yet `PolicySource` separately owns `task=`, `set_task()`, and `ObservationHistory`.
-
----
-
-## 2. First-Principles Component Audit
-
-Before consolidating `PolicySource` into `InferenceModel`, every existing abstraction in `physicalai.inference` and `physicalai.runtime` must justify its boundary. Auditing the actual codebase reveals **two structural smells** that must be fixed first:
-
-### Finding A: `InferenceRunner` is a redundant ghost abstraction → replace with `Execution`
-- Across both `openvinotoolkit/physicalai` and `physical-ai-studio` (including all policy plugins: LeRobot, GR00T, StarVLA), there is **only one** `InferenceRunner` implementation: `SinglePass` (4 lines: `return dict(adapter.predict(inputs))`).
-- Every multi-graph or iterative model built in practice (`OpenVINOBundleExecutor` 18-part DAGs, `StarVLAOpenVINOAdapter` 3-graph flow matching, `Gr00tRuntimeAdapter`) lives inside **`RuntimeAdapter`**, because `InferenceRunner` only receives a single adapter and cannot hold multiple compiled graphs, constants, or KV caches.
-- The original intent of `Runner` — customizing execution beyond a single forward pass — overlaps directly with `Execution`. Keeping both `Runner` and `Execution` creates ambiguity.
-- **Decision:** Replace `InferenceRunner` with **`Execution`**.
-
-### Finding B: `Callback` is overloaded with stateful functional transforms → make strictly read-only
-- Today `Callback.on_predict_start` and `on_predict_end` can rewrite input/output dicts.
-- Because `Preprocessor` lacked `reset()`, stateful functional transforms leaked into `Callback` (e.g., `Rldx1VtcWindowCallback` for temporal image windowing, and legacy `*ResetCallback` shims prior to `RuntimeAdapter.reset()`).
-- Consequently, passing `callbacks=[]` to disable telemetry silently breaks model correctness.
-- **Decision:** Make `Callback` **strictly read-only observability** (latency, throughput, logging, tracing) and add an optional no-op `reset()` hook to `Preprocessor` and `Postprocessor`.
+1. **`PolicySource` wrapper tax & split brain:** Users already hold an `InferenceModel` and do not expect to wrap it in `PolicySource` just to hand it to `RobotRuntime` or `PolicyNode`. Meanwhile, `InferenceModel.select_action()` had its own hidden `_action_buffer` deque duplicating `PolicySource`'s `ChunkedActionQueue`, and `task` / `observation_history` were split across both classes.
+2. **`InferenceRunner` is a dead passthrough layer:** Across both `openvinotoolkit/physicalai` and `physical-ai-studio` (including all policy plugins: LeRobot, GR00T, StarVLA), only `SinglePass` (4 lines: `return dict(adapter.predict(inputs))`) exists. Real multi-graph/iterative pipelines (`OpenVINOBundleExecutor`, `StarVLAOpenVINOAdapter`, `Gr00tRuntimeAdapter`) live inside `RuntimeAdapter` because `InferenceRunner` only receives one adapter.
+3. **`Callback` is overloaded with functional transforms:** `Callback.on_predict_start` / `on_predict_end` could mutate dicts, so stateful transforms (e.g., `Rldx1VtcWindowCallback`, legacy `*ResetCallback`) leaked into `Callback` because `Preprocessor` lacked `reset()`. Disabling telemetry (`callbacks=[]`) silently broke model correctness.
+4. **Competing schedulers (`AsyncExecution`/`RTCExecution` threads vs. `physicalai.graph` threads):** Hand-rolled daemon threads inside `AsyncExecution` / `RTCExecution` duplicate what `physicalai.graph`'s executor is designed to schedule, creating hidden "threads inside threads" when composed inside a multi-rate graph.
 
 ---
 
-## 3. Target Architecture: 5 Orthogonal Components in `InferenceModel`
+## 2. Architectural Decision: Option A vs. Option B
 
-Removing `InferenceRunner`, fixing `Callback`, and moving `Execution` into `InferenceModel` leaves **five strictly orthogonal components** in domain-agnostic **`inferencekit`**:
+Two clean architectures were evaluated (analogous to **Ultralytics `model.predict()`** vs. **PyTorch Lightning `Trainer(model)` / ROS 2 Graph**):
+
+| Dimension | Option A: Model-Centric *(not chosen)* | **Option B: Graph-Centric + Lean `RobotRuntime` *(Agreed)*** |
+| --- | --- | --- |
+| **Where threads, queues, smoothing & RTC live** | Inside `InferenceModel(execution=...)` | Inside **`physicalai.graph`** (`InferenceNode`, `ActionQueueNode`, `ObservationHistoryNode`, `RTCNode`) |
+| **What `InferenceModel` is** | Smart stateful predictor owning background threads and action queues | **Pure, passive, thread-free compute** (`obs → outputs` / `obs → chunk`), plus optional backend-level `predict_async` / OpenVINO `AsyncInferQueue` for Vision throughput |
+| **Thread & rate ownership** | Hidden worker threads inside `model`; Graph cannot schedule or inspect them | **One scheduler (`Graph`) owns all threads, rates, deadlines, queues, and teardown** — zero "threads inside threads" |
+| **User ergonomics** | Pass `InferenceModel` directly | **Lean `RobotRuntime` wraps `Graph`**, giving simple users a 2-line API (`RobotRuntime(robot, cameras, model, ...)`) while power users compose `Graph` directly |
+| **`inferencekit` purity** | Must define robotics-friendly `OutputQueue` / `InputBuffer` protocols | **100% pure & minimal** — zero robotics scheduling concepts |
+| **Studio alignment** | Still single-rate in `RobotRuntime` | Multi-rate natively (e.g., 100 Hz robot, 30 Hz cameras, async inference, 30 Hz recording), aligning with Studio's `RuntimeSession` requirements |
+
+### Agreed Decision (**Option B**)
+- **`physicalai.graph` owns all runtime execution, threads, action queues, smoothing (`LerpSmoother`), tick-rate `ObservationHistory`, and `RTC`.**
+- **`PolicySource` is removed.**
+- **A new, lean `RobotRuntime` wraps `physicalai.graph`** so standard users never have to construct a `Graph` manually — eliminating massive legacy boilerplate (`RobotRuntime` loop + `PolicySource` + separate `Sync`/`Async`/`RTC` thread managers) while keeping full `Graph` power underneath.
+- **`inferencekit.InferenceModel` stays pure, passive, and zero-thread** (for robotics control loops), making it trivially reusable across Vision (`model_api`), Audio, Robotics, Gym evals, `InferenceServer`, Studio `ModelWorker`, and `physicalai.graph`.
+
+---
+
+## 3. Clean 4-Layer Target Architecture
 
 ```text
-model(inputs)
-  │
-  ▼
 ┌────────────────────────────────────────────────────────────────────────────┐
-│ Execution.__call__(inputs, step_fn)          ◄── inferencekit ABC          │
+│ Layer 1: inferencekit  (100% domain-agnostic — Vision, Audio, Robotics)    │
 │                                                                            │
-│  • SyncExecution(input_buffer=..., output_queue=...)                       │
-│  • AsyncExecution(input_buffer=..., output_queue=...)                      │
-│  • RTCExecution(AsyncExecution)              ◄── physicalai.inference      │
-│                                                                            │
-│   Only when a new forward pass is needed (sync or on background worker)    │
-│   ──────────────────────────────────► step_fn(obs):                        │
-│                                         1. callbacks.on_predict_start (RO) │
-│                                         2. preprocessors (resettable)      │
-│                                         3. adapter.predict(prepared)       │
-│                                         4. postprocessors (resettable)     │
-│                                         5. callbacks.on_predict_end (RO)   │
-└────────────────────────────────────────────────────────────────────────────┘
+│  InferenceModel(export_dir, backend="auto", device="auto", ...)            │
+│    4 strictly orthogonal components (NO InferenceRunner, NO robot threads):│
+│      1. Adapter (RuntimeAdapter)  — load / predict / reset / close         │
+│                                     (+ optional predict_async / OV         │
+│                                      AsyncInferQueue for Vision throughput)│
+│      2. Preprocessor              — input transform (__call__, reset)      │
+│      3. Postprocessor             — output transform (__call__, reset)     │
+│      4. Callback                  — strictly read-only observability       │
+│    Remote serving: InferenceServer + RemoteZenohAdapter (domain-agnostic)  │
+└───────────────────┬──────────────────────────────────┬─────────────────────┘
+                    │                                  │
+     ┌──────────────▼──────────────┐    ┌──────────────▼─────────────────────┐
+     │ Layer 2a: model_api (Vision)│    │ Layer 2b: physicalai.inference     │
+     │                             │    │                                    │
+     │  DetectionModel(_Model)     │    │  InferenceModel(_InferenceModel)   │
+     │  • Resize / NMS / Masks     │    │  • 100% backward-compatible name   │
+     │  • optional AsyncInferQueue │    │  • predict_action_chunk(obs)       │
+     │    for batch/video FPS      │    │  • set_task(), chunk_size,         │
+     │                             │    │    camera ordering                 │
+     │                             │    │  • Robotics Pre/Postprocessors:    │
+     │                             │    │    JointFrame, BinaryGripper,      │
+     │                             │    │    ActionChunkTrimmer,             │
+     │                             │    │    ModalityIoSpec                  │
+     │                             │    │  • Policy plugins: LeRobot, GR00T, │
+     │                             │    │    StarVLA (zero control threads!) │
+     └─────────────────────────────┘    └──────────────┬─────────────────────┘
+                                                       │
+                                        ┌──────────────▼─────────────────────┐
+                                        │ Layer 3: physicalai.graph          │
+                                        │ (Single owner of threads & queues) │
+                                        │                                    │
+                                        │  • CameraNode, RobotObservationNode│
+                                        │    RobotActionNode, RobotResource  │
+                                        │  • TeleopNode                      │
+                                        │  • InferenceNode(model)            │
+                                        │    (sync in group OR async worker) │
+                                        │  • ActionQueueNode(smoother=...)   │
+                                        │    (ChunkedActionQueue + Lerp)     │
+                                        │  • ObservationHistoryNode(spec)    │
+                                        │  • RTCNode / RTCActionQueue        │
+                                        │  • SafetyNode / InterpolatorNode   │
+                                        └──────────────┬─────────────────────┘
+                                                       │
+                                        ┌──────────────▼─────────────────────┐
+                                        │ Layer 4: RobotRuntime (Lean Facade)│
+                                        │                                    │
+                                        │  • Wraps Graph for 90% of users    │
+                                        │  • Takes (robot, cameras, model,   │
+                                        │    mode="sync"|"async"|"rtc", ...) │
+                                        │  • NO PolicySource!                │
+                                        │  • Parity Mode matches upstream    │
+                                        │    (e.g., lerobot-rollout 1:1)     │
+                                        └────────────────────────────────────┘
 ```
 
-### Component Boundaries (Zero Overlap)
+---
 
-| Component | Single Responsibility | Mutates Data? | Stateful? | Owned by Manifest vs. Deployment? |
+## 4. Component Boundaries (Zero Overlap)
+
+### Inside `inferencekit.InferenceModel` (4 Pure Components)
+
+| Component | Single Responsibility | Mutates Data? | Stateful? | Owned by Manifest vs. Caller? |
 | --- | --- | --- | --- | --- |
 | **`Adapter`** (`RuntimeAdapter`) | **What & where compute runs:** loads model artifact(s) on a backend/device (OpenVINO, ONNX, Torch, plugin bundle/worker, or `RemoteZenohAdapter`) and runs one forward pass (`load`, `predict`, `reset`, `close`, optional `predict_async`). | Model compute | Optional (KV cache, worker) | **Manifest** (`artifacts`) + `device` at load |
 | **`Preprocessor`** | **Input transform** per forward pass (`__call__`, optional `reset`). | Yes (inputs) | Optional (e.g., frame window) | **Manifest** (model-intrinsic) + optional override |
 | **`Postprocessor`** | **Output transform** per forward pass (`__call__`, optional `reset`). | Yes (outputs) | Optional | **Manifest** (model-intrinsic) + optional override |
-| **`Execution`** | **When & how calls are scheduled** across caller invocations, wrapping `step_fn` (sync, async, pipelined futures, tick-rate `input_buffer`, `output_queue` + smoothing, RTC). | Orchestrates timing/buffering | Yes (threads, queues, history) | **Deployment / Caller** (`SyncExecution()` default; manifest may hint) |
-| **`Callback`** | **Read-only observability** (`on_load`, `on_predict_start`, `on_predict_end`, `on_reset`, `on_close`) for timing, throughput, logging, and telemetry forwarding. | **Never** | Telemetry only | **Caller / Deployment** |
+| **`Callback`** | **Read-only observability** (`on_load`, `on_predict_start`, `on_predict_end`, `on_reset`, `on_close`) for timing, throughput, logging, tracing. | **Never** | Telemetry only | **Caller / Deployment** |
 
-### Why Placing `Execution` *Around* `step_fn` Works Everywhere
+What is **explicitly removed** from `InferenceModel`:
+- **`InferenceRunner` (`SinglePass`)** — deleted; `InferenceModel` calls `adapter.predict(prepared)` directly.
+- **`self._action_buffer` / hidden queuing** — deleted from `inferencekit`; real-time action queueing lives in `physicalai.graph` (`ActionQueueNode` / `RTCActionQueue`). *(A minimal sync `select_action()` helper on `physicalai.inference.InferenceModel` may remain solely for simple single-threaded Gym/notebook loops if needed, or delegate to a lightweight `ActionQueue`.)*
+- **Mutating `Callback` hooks** — `on_predict_start` / `on_predict_end` are read-only; stateful transforms like `Rldx1VtcWindowCallback` become `Preprocessor` subclasses implementing `reset()`.
 
-1. **Tick-rate `ObservationHistory` without wasting CPU on heavy preprocessors:**
-   While popping cached actions on ticks $1 \dots K-1$, `Execution` updates its lightweight `input_buffer` (`ObservationHistory`) and returns immediately. Heavy `preprocessors` (resize, normalization, VLM tokenization) run inside `step_fn` only when a new chunk is inferred — and off the control thread under `AsyncExecution`.
-2. **One action queue, never two:**
-   `InferenceModel._action_buffer` is removed. Single-step robotics stepping (`select_action`) and real-time control (`RobotRuntime`) share the exact same `ActionQueue` mechanism inside `Execution`.
-3. **Clean thread & worker teardown:**
-   `InferenceModel.close()` stops `execution` (joining background threads) before closing `adapter` (shutting down `isolate.Worker` / OpenVINO / Zenoh). `InferenceModel.reset()` invalidates in-flight async work, clears buffers/queues, and resets preprocessors, postprocessors, and adapter atomically under one lock.
-4. **Remote GPU serving and Studio `ModelWorker` remain cleanly separated:**
-   Because remote/IPC transport is a `RuntimeAdapter` (`RemoteZenohAdapter` or Studio's `BusWorkerAdapter`), the process/network boundary stays intact without duplicating `InferenceModel`:
-   - **GPU server / Studio `ModelWorker`:** `InferenceModel(export_dir, execution=SyncExecution())` — runs `manifest.json` preprocessors + neural network + postprocessors when an RPC request arrives.
-   - **Robot SBC / Studio `ModelControl`:** `InferenceModel(adapter=RemoteZenohAdapter(...), preprocessors=[], postprocessors=[], execution=AsyncExecution(input_buffer=..., output_queue=ActionQueue(...)))` — runs real-time observation history, chunk queueing, and `LerpSmoother` locally at 30–100 Hz while `step_fn` calls the remote GPU over Zenoh.
+### Naming & Backward Compatibility
 
----
-
-## 4. Composable `Execution` (Avoiding `Chunked*` Class Explosion)
-
-Rather than multiplying classes (`DirectExecution`, `SyncExecution`, `AsyncExecution`, `ChunkedSyncExecution`, `ChunkedAsyncExecution`, `LatestFrameExecution`), separate **concurrency** (owned by `inferencekit`) from **buffering/queueing** (composable arguments):
-
-### In `inferencekit` (100% Domain-Agnostic)
-- **`SyncExecution(input_buffer=None, output_queue=None)`** *(default)*:
-  - With `output_queue=None` (default): calls `step_fn(inputs)` synchronously and returns the output dict (zero overhead — covers Vision batch, `InferenceServer`, and latency benchmarks).
-  - With `output_queue=...`: calls `step_fn` only when `output_queue.needs_refill()`, pushes the result, and returns `output_queue.pop()`.
-- **`AsyncExecution(input_buffer=None, output_queue=None, watchdog_timeout_s=30.0)`**:
-  - Exposes `submit(inputs) -> Future[dict]` for Vision throughput pipelining (delegating to `adapter.predict_async` / OpenVINO `AsyncInferQueue` when supported, or a background worker thread).
-  - For real-time streaming (`__call__(inputs)`), updates `input_buffer`, checks `output_queue.needs_refill()`, records a `request_token = output_queue.begin_request()`, runs `step_fn` off-thread, pushes `(result, request_token=...)` when complete, and pops the next output without blocking.
-- **Tiny protocols in `inferencekit`:**
-  - `InputBuffer` (`record(inputs) -> dict`, `reset()`) — e.g., sliding video window or robotics `ObservationHistory`.
-  - `OutputQueue` (`needs_refill()`, `begin_request() -> int`, `push(output, *, request_token: int)`, `pop() -> dict`, `reset()`) — built-in `LatestResultQueue` for non-blocking Vision live overlays.
-
-### In `physicalai.inference` (Robotics Implementations)
-- **`ActionQueue(request_threshold=0.5, smoother=LerpSmoother(5))`** — implements `inferencekit.OutputQueue`: handles `offset = total_pops - request_token` chunk slicing, `LerpSmoother` / `ReplaceSmoother` blending, and hold-last safety.
-- **`ObservationHistory(spec)`** — implements `inferencekit.InputBuffer` (auto-wired from `manifest.observation_history` when not overridden).
-- **`RTCExecution(AsyncExecution)`** — dedicated subclass for Real-Time Chunking, because RTC is a distinct algorithmic inpainting loop (`execution_horizon`, `max_guidance_weight`, `fps`, injecting `prev_chunk_left_over` + `inference_delay` into `step_fn` via `RTCActionQueue`).
-
-### Resulting User API Across Domains
+Keep **`physicalai.inference.InferenceModel`** as a thin subclass of **`inferencekit.InferenceModel`**:
 
 ```python
-# 1. Vision — batch / single-frame (default SyncExecution)
-detector = inferencekit.InferenceModel("./exports/yolo_ov", device="GPU")
-detections = detector({"image": frame})
-
-# 2. Vision — live webcam overlay (non-blocking latest detections)
-detector = inferencekit.InferenceModel(
-    "./exports/yolo_ov",
-    device="GPU",
-    execution=AsyncExecution(output_queue=LatestResultQueue()),
-)
-
-# 3. Vision — high-throughput video pipeline (OpenVINO AsyncInferQueue)
-detector = inferencekit.InferenceModel("./exports/yolo_ov", device="GPU", execution=AsyncExecution())
-future = detector.submit({"image": frame})
-
-# 4. Robotics — Parity Mode (exact 1:1 match with lerobot-rollout)
-model = physicalai.inference.InferenceModel(
-    "./exports/smolvla_ov",
-    device="GPU",
-    execution=SyncExecution(output_queue=ActionQueue(request_threshold=0.0, smoother=None)),
-)
-
-# 5. Robotics — Smooth Async (recommended real-robot default)
-model = physicalai.inference.InferenceModel(
-    "./exports/smolvla_ov",
-    device="GPU",
-    execution=AsyncExecution(output_queue=ActionQueue(request_threshold=0.5, smoother=LerpSmoother(5))),
-)
-
-# 6. Robotics — RTC (slow VLA)
-model = physicalai.inference.InferenceModel(
-    "./exports/pi05_ov",
-    device="GPU",
-    execution=RTCExecution(execution_horizon=15, max_guidance_weight=5.0, fps=30.0),
-)
-```
-
----
-
-## 5. Naming & Backward Compatibility
-
-Keep the public robotics class name **`physicalai.inference.InferenceModel`** by subclassing `inferencekit.InferenceModel`:
-
-```python
-# physicalai/inference/model.py
 from inferencekit import InferenceModel as _InferenceModel
 
 
 class InferenceModel(_InferenceModel):
-    """Robotics specialization of inferencekit.InferenceModel."""
+    """Robotics specialization of inferencekit.InferenceModel (pure obs -> chunk)."""
 
     def set_task(self, task: str | None) -> None: ...
     def predict_action_chunk(self, observation: dict[str, Any]) -> np.ndarray: ...
-    def select_action(self, observation: dict[str, Any]) -> np.ndarray: ...
     @property
     def chunk_size(self) -> int: ...
 ```
 
-Why `physicalai.inference.InferenceModel(_InferenceModel)` is preferred over introducing a new `PolicyModel` / `Policy` name:
-
-- **100% backward compatible** with all existing Python code, docs, skills, Studio `ModelWorker`, and `runtime.yaml` (`class_path: physicalai.inference.InferenceModel`).
+- **100% backward compatible** with existing Python scripts, docs, Studio `ModelWorker`, `InferenceServer`, and `runtime.yaml` (`class_path: physicalai.inference.InferenceModel`).
 - **Avoids collision** with `physicalai.policies.Policy` (Lightning training class in `physicalai-train`).
-- **Domain subclasses stay natural** in other ecosystems (`model_api.DetectionModel(_InferenceModel)` for Vision; `physicalai.inference.InferenceModel(_InferenceModel)` for Robotics).
+- **Works identically for local and remote inference:** `InferenceServer` runs `InferenceModel(export_dir)` on the GPU host; the robot's `InferenceNode` runs `InferenceModel(adapter=RemoteZenohAdapter(...))` (or `RemoteInferenceModel`) while `ActionQueueNode` + `LerpSmoother` + `ObservationHistoryNode` run locally on the robot's `Graph`!
 
 ---
 
-## 6. Eliminating User-Facing `PolicySource` in `RobotRuntime`
+## 5. User Experience: Lean `RobotRuntime` Facade vs. Direct `Graph`
 
-Once `Execution`, `ActionQueue`, `LerpSmoother`, `ObservationHistory`, and `set_task()` live on `InferenceModel`, only ~30 lines of glue remain between `InferenceModel` and `RobotRuntime`:
+### Standard Users (90% of Deployments — Zero Graph Boilerplate, Zero `PolicySource`)
 
-1. Converting `(RobotObservation, Mapping[str, Frame]) → dict` and extracting `output["action"]`.
-2. Attaching a read-only `Callback` forwarding inference/queue metrics to `RobotRuntime`'s `_CallbackBus`.
-3. Calling `model.reset()` on `connect` and `model.close()` on `disconnect`.
-
-Instead of exposing a mandatory `PolicySource` wrapper to users, **`RobotRuntime` accepts `action_source: ActionSource | InferenceModel` directly** and uses that ~30-line bridge privately when given an `InferenceModel` (while keeping `ActionSource` public for `TeleopSource` and custom controllers):
+`RobotRuntime` builds and executes the underlying `physicalai.graph.Graph` for you:
 
 ```python
-# After — two concepts only: Model and RobotRuntime
-model = InferenceModel(
-    "./exports/smolvla_ov",
-    device="GPU",
-    task="pick up cube",
-    execution=AsyncExecution(output_queue=ActionQueue(request_threshold=0.5, smoother=LerpSmoother(5))),
-)
+# Simple, Ultralytics-clean UX — backed by physicalai.graph under the hood
+model = InferenceModel("./exports/smolvla_ov", device="GPU", task="pick up cube")
 
-with RobotRuntime(robot=so101, cameras=cams, action_source=model, fps=30) as runtime:
+with RobotRuntime(
+    robot=so101,
+    cameras=cams,
+    model=model,              # or teleop=leader — no PolicySource wrapper!
+    fps=30,
+    mode="async",             # "sync" | "async" | "rtc"
+) as runtime:
     runtime.run(duration_s=60)
 ```
 
-And `runtime.yaml` drops an entire layer of nesting:
+For **Parity Mode** (verifying exact 1:1 closed-loop equivalence against `lerobot-rollout` — see [Robot Deployment Plan](./policy-plugin/robot-deployment-plan.md)):
 
-```yaml
-class_path: physicalai.runtime.RobotRuntime
-init_args:
-  robot: { ... }
-  cameras: { ... }
-  fps: 30.0
-  action_source:
-    class_path: physicalai.inference.InferenceModel
-    init_args:
-      export_dir: ./exports/smolvla_ov
-      device: GPU
-      task: "pick up cube"
-      execution:
-        class_path: inferencekit.AsyncExecution
-        init_args:
-          output_queue:
-            class_path: physicalai.inference.ActionQueue
-            init_args:
-              request_threshold: 0.5
-              smoother:
-                class_path: physicalai.inference.LerpSmoother
-                init_args: { duration_frames: 5 }
+```python
+with RobotRuntime(
+    robot=so101,
+    cameras=cams,
+    model=model,
+    fps=30,
+    mode="sync",
+    request_threshold=0.0,
+    smoother=None,
+    interpolator=None,
+) as runtime:
+    runtime.run(duration_s=60)
 ```
 
-*(For backward compatibility during migration, `PolicySource` can be kept as a deprecated thin alias/shim before removal in a later minor release.)*
+### Power Users & Multi-Rate Systems (Direct `physicalai.graph`)
+
+Users needing custom multi-rate topologies (100 Hz robot control, 30 Hz cameras, async VLA inference, concurrent dataset recording, Vision safety detectors, or human-in-the-loop takeover) wire `Graph` directly using the exact same pure `InferenceModel`:
+
+```text
+CameraNode (30 Hz) ──────────┐
+                             ├─► ObservationHistoryNode ─► InferenceNode(model) [worker thread]
+RobotObservationNode (100 Hz)┘                                    │ (action chunk)
+                                                                  ▼
+                                                     ActionQueueNode(LerpSmoother) [100 Hz group]
+                                                                  │ (single action)
+                                                                  ▼
+                                                          SafetyNode ─► RobotActionNode
+```
 
 ---
 
-## 7. Manifest vs. Deployment Config Rule
+## 6. Manifest vs. Deployment Config Rule
 
-Wiring everything through the same `ComponentSpec` / `Config` mechanism does **not** mean baking deployment choices into `manifest.json`:
+- **`manifest.json` (model-intrinsic truth):** `artifacts`, `input_features`, `output_features`, model-intrinsic `preprocessors` & `postprocessors` (normalizers, tokenizers, `ActionChunkTrimmer`, `BinaryGripper`), `chunk_size`, and `observation_history` spec. Never hard-locks sync/async/RTC or smoothing policy.
+- **`runtime.yaml` / `RobotRuntime` / `Graph` (deployment-time policy):** `mode` (`sync` / `async` / `rtc`), `request_threshold`, `smoother`, `interpolator`, `device`, `task`, `robot`, `cameras`, `fps`, and safety/telemetry nodes.
 
-- **`manifest.json` (model-intrinsic truth + optional defaults):** `artifacts`, `input_features`, `output_features`, model-intrinsic `preprocessors` & `postprocessors` (normalizers, tokenizers, `ActionChunkTrimmer`, `BinaryGripper`), `chunk_size`, `observation_history` spec, and an optional default `execution` (usually `SyncExecution()`).
-- **`runtime.yaml` / constructor kwargs (deployment-time policy):** `execution` (`SyncExecution`, `AsyncExecution`, `RTCExecution`, `ActionQueue`, `LerpSmoother`), `device`, `task`, `callbacks`, `robot`, `cameras`, `fps`, `interpolator`, and safety callbacks.
-
-This ensures the **exact same exported package** runs unchanged across `InferenceServer` (`SyncExecution()`), Parity Mode (`SyncExecution(output_queue=ActionQueue(0.0, None))`), smooth real-robot deployment (`AsyncExecution(...)`), and Vision pipelines.
+The **exact same exported package** runs unchanged across `InferenceServer`, Studio `ModelWorker`, Gym benchmarks, `lerobot-rollout` Parity Mode, and smooth async/RTC `Graph` deployments.
 
 ---
 
-## 8. Phased Execution (Aligned with Two-Tier Deployment Plan)
+## 7. Phased Execution (Aligned with Tier-1 / Tier-2 Deployment Plan)
 
-This consolidation is **decoupled from and complementary to** the [Two-Tier Robot Deployment Execution Plan](./policy-plugin/robot-deployment-plan.md):
-
-1. **Phase 0 (Do not block Tier-1 robot parity):** Complete Tier-1 plugin manifest features, LeRobot 1-camera/chunking fixes, and closed-loop parity against `lerobot-rollout` / GR00T / StarVLA on the current Runtime API.
-2. **Phase 1 (Clean internal boundaries in `openvinotoolkit/physicalai`):**
-   - Add optional `reset()` to `Preprocessor` / `Postprocessor`; migrate `Rldx1VtcWindowCallback` to a `Preprocessor`; make `Callback` strictly read-only.
-   - Introduce `Execution`, `InputBuffer`, and `OutputQueue` ABCs inside `physicalai.inference` (decoupled from `physicalai.runtime._callback_bus`, using `Callback` hooks instead).
-   - Replace `InferenceRunner` (`SinglePass`) with `Execution` (`SyncExecution` default) and remove `InferenceModel._action_buffer`.
-   - Move `ActionQueue`, `LerpSmoother`, `ObservationHistory`, and `RTCExecution` to compose with `SyncExecution` / `AsyncExecution` inside `physicalai.inference`.
-   - Update `RobotRuntime` to accept `InferenceModel` directly (with a private ~30-line bridge and deprecated `PolicySource` shim); update `RemoteInferenceModel` / `InferenceServer` to use `RemoteZenohAdapter` + `SyncExecution()`.
-3. **Phase 2 (Extract standalone `inferencekit` package):**
-   - Move the domain-agnostic core (`InferenceModel`, `Manifest`, `RuntimeAdapter`, `Preprocessor`, `Postprocessor`, `Execution`, `SyncExecution`, `AsyncExecution`, `InputBuffer`, `OutputQueue`, `LatestResultQueue`, `Callback`, `RemoteZenohAdapter`, OpenVINO/ONNX adapters) into standalone `inferencekit`.
-   - Keep `physicalai.inference.InferenceModel(inferencekit.InferenceModel)` plus robotics adapters, pre/postprocessors, `ActionQueue`, `LerpSmoother`, `ObservationHistory`, and `RTCExecution` in `physicalai`.
-   - Consume `inferencekit` directly from Vision (`model_api`) and Robotics (`physicalai`) with zero duplicated infrastructure.
+1. **In parallel with Tier-1 plugin parity (`T1.1`–`T1.6`):**
+   - Complete plugin `manifest.json` `input_features`/`output_features`, LeRobot single-camera & full-chunk fixes, and closed-loop parity against `lerobot-rollout` / GR00T / StarVLA — all of which directly feed into the pure `InferenceModel` contract.
+2. **In `openvinotoolkit/physicalai` (`#543` follow-ups):**
+   - Move `ActionQueue` / `LerpSmoother`, `ObservationHistory`, and `Sync`/`Async`/`RTC` worker scheduling into `physicalai.graph` nodes (`InferenceNode`, `ActionQueueNode`, `ObservationHistoryNode`, `RTCNode`), removing `PolicySource` and the `_CallbackBus(())` workaround.
+   - Replace legacy single-loop `RobotRuntime` with the lean `Graph`-backed `RobotRuntime` facade.
+   - Clean up `physicalai.inference`: remove `InferenceRunner` (`SinglePass`), add optional `reset()` to `Preprocessor`/`Postprocessor`, migrate `Rldx1VtcWindowCallback` to a `Preprocessor`, and make `Callback` strictly read-only.
+3. **Standalone `inferencekit` extraction:**
+   - Extract the 4-component domain-agnostic core (`InferenceModel`, `Manifest`, `RuntimeAdapter`, `Preprocessor`, `Postprocessor`, `Callback`, `RemoteZenohAdapter`, OpenVINO/ONNX adapters, optional `AsyncInferQueue` support for Vision) into standalone `inferencekit`.
+   - Keep `physicalai.inference.InferenceModel(_InferenceModel)` and robotics adapters/processors in `physicalai`.
