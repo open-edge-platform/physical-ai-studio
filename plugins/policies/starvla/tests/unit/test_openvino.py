@@ -137,7 +137,7 @@ def test_bfloat16_embeddings_are_exact(tmp_path: Path) -> None:
 
 def test_export_image_size_is_only_read_once_resolved(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.syspath_prepend(str(environments.WORKER_DIR))
-    worker = importlib.import_module("starvla_openvino_export")
+    worker = importlib.import_module("starvla_export_worker")
 
     export = worker.Export(tmp_path, tmp_path / "out", "fp16", image_size=None)
     with pytest.raises(worker.ExportError, match="image size"):
@@ -396,7 +396,7 @@ def test_openvino_export_keeps_only_graphs_and_records_provenance(
     assert env is environments.QWENGR00T_OPENVINO_ENV
     assert entrypoint == environments.WORKER_DIR
     assert method == "export"
-    assert kwargs["handler"] == "starvla_openvino_export"
+    assert kwargs["handler"] == "starvla_export_worker"
     assert kwargs["device"] == "cpu"
     assert kwargs["kwargs"]["weights"] == "int8"
     assert kwargs["kwargs"]["image_size"] == [4, 4]
@@ -451,7 +451,7 @@ def test_openvino_export_runs_through_real_isolate_run_job(
 
     worker_dir = tmp_path / "standin_ov_worker"
     worker_dir.mkdir()
-    (worker_dir / "starvla_openvino_export.py").write_text(
+    (worker_dir / "starvla_export_worker.py").write_text(
         f"""
 from __future__ import annotations
 
@@ -714,7 +714,7 @@ def test_qwenpi_and_qwenoft_convert_in_the_shared_openvino_environment(
 
     spec = environments.for_openvino_export(framework)
     assert spec.name == environments.QWENGR00T_OPENVINO.name
-    assert calls[0][1]["handler"] == "starvla_openvino_export"
+    assert calls[0][1]["handler"] == "starvla_export_worker"
     artifact = output / openvino_package.OPENVINO_ARTIFACT
     assert json.loads((artifact / "package.json").read_text())["export_environment"] == spec.provenance()
     assert json.loads((output / "manifest.json").read_text())["policy"]["name"] == framework

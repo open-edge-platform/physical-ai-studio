@@ -209,7 +209,7 @@ def test_workers_reject_shallow_checkpoint_paths(
 ) -> None:
     del train_worker
     infer_worker = importlib.import_module("starvla_infer_worker")
-    ov_worker = importlib.import_module("starvla_openvino_export")
+    ov_worker = importlib.import_module("starvla_export_worker")
     monkeypatch.setattr(infer_worker, "restrict_remote_code", lambda: None)
     monkeypatch.setattr(infer_worker, "restore_qwen3_vl_hidden_states", lambda: None)
     monkeypatch.setattr(ov_worker, "restrict_remote_code", lambda: None)
@@ -872,7 +872,7 @@ def test_mapping_check_follows_the_state_the_checkpoint_was_trained_on(train_wor
     [
         "starvla_train_worker",
         "starvla_infer_worker",
-        "starvla_openvino_export",
+        "starvla_export_worker",
     ],
 )
 def test_workers_import_with_only_worker_dir_on_sys_path(

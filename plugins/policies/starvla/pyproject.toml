@@ -52,4 +52,4 @@ extend-exclude = ["src/physicalai_starvla_policy_plugin/worker/remote_code/fast/
 # Upstream exposes no public callbacks; hooks wrap its pinned trainer methods.
 "src/physicalai_starvla_policy_plugin/worker/starvla_train_worker.py" = ["private-member-access"]
 # Converts untyped upstream torch/StarVLA objects and reads their private normalizer and wrapper state.
-"src/physicalai_starvla_policy_plugin/worker/starvla_openvino_export.py" = ["any-type", "private-member-access", "import-private-name"]
+"src/physicalai_starvla_policy_plugin/worker/starvla_export_worker.py" = ["any-type", "private-member-access", "import-private-name"]

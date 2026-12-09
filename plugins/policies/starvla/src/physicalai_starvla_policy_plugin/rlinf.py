@@ -45,7 +45,7 @@ from .models import DEFAULT_BACKBONE
 from .runtime.descriptor import RUN_INFO, copy_config, framework_from_config, parse_config_overrides
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Sequence
+    from collections.abc import Generator, Sequence
 
 # StarVLA frameworks RLinf's StarVLA wrapper runs (its OFT and flow-matching handlers, on a VLM).
 RLINF_FRAMEWORKS = frozenset({"QwenGR00T", "QwenOFT", "QwenPI"})
@@ -58,7 +58,7 @@ _CONFIGS = frozenset({"config.yaml", "config.full.yaml"})
 
 
 @contextlib.contextmanager
-def _staged_output(output: Path) -> Iterator[Path]:
+def _staged_output(output: Path) -> Generator[Path, None, None]:
     """Populate a sibling temporary directory and rename it onto ``output`` on success.
 
     Yields:

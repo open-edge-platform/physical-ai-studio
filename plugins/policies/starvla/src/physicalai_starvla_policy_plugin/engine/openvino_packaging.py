@@ -106,7 +106,7 @@ def write_openvino_package(
                 spec.env,
                 envs.WORKER_DIR,
                 "export",
-                handler="starvla_openvino_export",
+                handler="starvla_export_worker",
                 kwargs={
                     "artifact": str(native / ARTIFACT),
                     "output": str(artifact),

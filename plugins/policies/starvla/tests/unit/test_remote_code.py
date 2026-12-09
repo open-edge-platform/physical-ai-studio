@@ -98,7 +98,7 @@ def test_guard_remote_code_refuses_all_by_default(monkeypatch: pytest.MonkeyPatc
 
 @pytest.mark.usefixtures("worker_path")
 def test_openvino_export_load_restricts_remote_code_first(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    worker = importlib.import_module("starvla_openvino_export")
+    worker = importlib.import_module("starvla_export_worker")
     order: list[str] = []
 
     def fake_restrict() -> None:
