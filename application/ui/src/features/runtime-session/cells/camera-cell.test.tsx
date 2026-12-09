@@ -49,4 +49,17 @@ describe('CameraCell', () => {
         expect(await screen.findByLabelText('Camera: gripper')).toBeInTheDocument();
         expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     });
+
+    it('offers the alignment overlay inside a project only', async () => {
+        statuses = {
+            'environment/gripper': { type: 'status', component: 'environment/gripper', state: 'running' },
+        };
+        const { unmount } = render(<CameraCell camera_id='c1' />);
+        expect(await screen.findByLabelText('Camera: gripper')).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'Align gripper' })).not.toBeInTheDocument();
+        unmount();
+
+        render(<CameraCell camera_id='c1' />, { route: '/projects/p1/run', path: '/projects/:project_id/run' });
+        expect(await screen.findByRole('button', { name: 'Align gripper' })).toBeInTheDocument();
+    });
 });

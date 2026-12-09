@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { ReactNode, useEffect, useRef, useState } from 'react';
 
 import { Flex, ProgressCircle } from '@geti-ui/ui';
 import { AlertCircle } from '@geti-ui/ui/icons';
@@ -89,6 +89,8 @@ export const CameraView = ({
     height,
     error,
     warning,
+    overlay,
+    toolbar,
 }: {
     source: FrameSource;
     label: string;
@@ -97,6 +99,10 @@ export const CameraView = ({
     error?: string | null;
     /** Shown over the image, which stays visible: the last frame, when the camera has gone quiet. */
     warning?: string | null;
+    /** Drawn exactly over the image (same box), e.g. an alignment reference. */
+    overlay?: ReactNode;
+    /** Small controls in the top right corner of the view. */
+    toolbar?: ReactNode;
 }) => {
     const fitted = useFittedMediaSize(Number(width), Number(height));
 
@@ -111,6 +117,12 @@ export const CameraView = ({
     return (
         <div ref={fitted.containerRef} style={{ height: '100%', width: '100%', position: 'relative' }}>
             <CameraCanvas source={source} label={label} width={fitted.width} height={fitted.height} />
+            {overlay && (
+                <div style={{ position: 'absolute', left: 0, top: 0, width: fitted.width, height: fitted.height }}>
+                    {overlay}
+                </div>
+            )}
+            {toolbar && <div style={{ position: 'absolute', top: 4, right: 4 }}>{toolbar}</div>}
             {warning && (
                 <>
                     <div className={classes.frozenScrim} />
