@@ -34,8 +34,8 @@ runtime = RobotRuntime(robot=so101, cameras=cams, action_source=source, fps=30)
 Auditing the actual codebase surfaced **four overlapping abstractions**:
 
 1. **`PolicySource` wrapper tax & split brain:** Users already hold an `InferenceModel` and do not expect to wrap it in `PolicySource` just to hand it to `RobotRuntime` or `PolicyNode`. Meanwhile, `InferenceModel.select_action()` had its own hidden `_action_buffer` deque duplicating `PolicySource`'s `ChunkedActionQueue`, and `task` / `observation_history` were split across both classes.
-2. **`InferenceRunner` is a dead passthrough layer:** Across both `openvinotoolkit/physicalai` and `physical-ai-studio` (including all policy plugins: LeRobot, GR00T, StarVLA), only `SinglePass` (4 lines: `return dict(adapter.predict(inputs))`) exists. Real multi-graph/iterative pipelines (`OpenVINOBundleExecutor`, `StarVLAOpenVINOAdapter`, `Gr00tRuntimeAdapter`) live inside `RuntimeAdapter` because `InferenceRunner` only receives one adapter.
-3. **`Callback` is overloaded with functional transforms:** `Callback.on_predict_start` / `on_predict_end` could mutate dicts, so stateful transforms (e.g., `Rldx1VtcWindowCallback`, legacy `*ResetCallback`) leaked into `Callback` because `Preprocessor` lacked `reset()`. Disabling telemetry (`callbacks=[]`) silently broke model correctness.
+2. **`InferenceRunner` is currently unused beyond `SinglePass` *(open for team discussion)*:** Across both `openvinotoolkit/physicalai` and `physical-ai-studio` (including all policy plugins: LeRobot, GR00T, StarVLA), only `SinglePass` (4 lines: `return dict(adapter.predict(inputs))`) exists today. Real multi-graph/iterative pipelines (`OpenVINOBundleExecutor`, `StarVLAOpenVINOAdapter`, `Gr00tRuntimeAdapter`) currently live inside `RuntimeAdapter` because `InferenceRunner` only receives one adapter. Whether to drop `InferenceRunner` or keep it strictly for backend-agnostic multi-pass loops is tracked as an open discussion in Section 4.
+3. **`Callback` is overloaded with data transforms:** `Callback.on_predict_start` / `on_predict_end` could return replacement dicts, so stateful transforms (e.g., `Rldx1VtcWindowCallback`, legacy `*ResetCallback`) leaked into `Callback` because `Preprocessor` lacked `reset()`. Disabling telemetry (`callbacks=[]`) silently broke model correctness.
 4. **Competing schedulers (`AsyncExecution`/`RTCExecution` threads vs. `physicalai.graph` threads):** Hand-rolled daemon threads inside `AsyncExecution` / `RTCExecution` duplicate what `physicalai.graph`'s executor is designed to schedule, creating hidden "threads inside threads" when composed inside a multi-rate graph.
 
 ---
@@ -68,13 +68,15 @@ Two clean architectures were evaluated (analogous to **Ultralytics `model.predic
 │ Layer 1: inferencekit  (100% domain-agnostic — Vision, Audio, Robotics)    │
 │                                                                            │
 │  InferenceModel(export_dir, backend="auto", device="auto", ...)            │
-│    4 strictly orthogonal components (NO InferenceRunner, NO robot threads):│
+│    Core components (NO robot threads/queues; Runner open for discussion):  │
 │      1. Adapter (RuntimeAdapter)  — load / predict / reset / close         │
 │                                     (+ optional predict_async / OV         │
 │                                      AsyncInferQueue for Vision throughput)│
 │      2. Preprocessor              — input transform (__call__, reset)      │
 │      3. Postprocessor             — output transform (__call__, reset)     │
-│      4. Callback                  — strictly read-only observability       │
+│      4. Callback                  — non-mutating on data (return None;     │
+│                                     callbacks=[] is always safe)           │
+│      5. [TBD] Runner              — open team discussion (see Section 4)   │
 │    Remote serving: InferenceServer + RemoteZenohAdapter (domain-agnostic)  │
 └───────────────────┬──────────────────────────────────┬─────────────────────┘
                     │                                  │
@@ -126,19 +128,32 @@ Two clean architectures were evaluated (analogous to **Ultralytics `model.predic
 
 ## 4. Component Boundaries (Zero Overlap)
 
-### Inside `inferencekit.InferenceModel` (4 Pure Components)
+### Inside `inferencekit.InferenceModel`
 
-| Component | Single Responsibility | Mutates Data? | Stateful? | Owned by Manifest vs. Caller? |
+| Component | Single Responsibility | Mutates Pipeline Data? | Stateful? | Owned by Manifest vs. Caller? |
 | --- | --- | --- | --- | --- |
 | **`Adapter`** (`RuntimeAdapter`) | **What & where compute runs:** loads model artifact(s) on a backend/device (OpenVINO, ONNX, Torch, plugin bundle/worker, or `RemoteZenohAdapter`) and runs one forward pass (`load`, `predict`, `reset`, `close`, optional `predict_async`). | Model compute | Optional (KV cache, worker) | **Manifest** (`artifacts`) + `device` at load |
 | **`Preprocessor`** | **Input transform** per forward pass (`__call__`, optional `reset`). | Yes (inputs) | Optional (e.g., frame window) | **Manifest** (model-intrinsic) + optional override |
 | **`Postprocessor`** | **Output transform** per forward pass (`__call__`, optional `reset`). | Yes (outputs) | Optional | **Manifest** (model-intrinsic) + optional override |
-| **`Callback`** | **Read-only observability** (`on_load`, `on_predict_start`, `on_predict_end`, `on_reset`, `on_close`) for timing, throughput, logging, tracing. | **Never** | Telemetry only | **Caller / Deployment** |
+| **`Callback`** | **Instrumentation & lifecycle side effects** (`on_load`, `on_predict_start`, `on_predict_end`, `on_reset`, `on_close`) for timing, throughput, profiling, logging, tracing, and telemetry. | **Never (`return None`)** | Telemetry / side effects | **Caller / Deployment** |
+| **`Runner`** *(TBD)* | **Open team discussion** — see below. | — | — | **Manifest** (if kept) |
+
+#### Clarification on `Callback` (Alignment with PyTorch Lightning)
+Like PyTorch Lightning callbacks, `Callback` hooks may perform side effects (profiling, logging, telemetry, lifecycle notifications, external stop signals) rather than being strictly read-only on external state. However — also like Lightning — **`on_predict_start` and `on_predict_end` must return `None` and must never act as a data-transform pipeline**:
+- Input/output transforms belong exclusively in `Preprocessor` and `Postprocessor` (with optional `reset()` for stateful transforms such as `Rldx1VtcWindow`).
+- Passing `callbacks=[]` must **always** be safe and never alter model outputs.
+- Action filtering / safety clamping in robot control belongs in a `physicalai.graph` node (e.g., `SafetyNode`), not a model callback.
+
+#### Open Team Discussion: Keep or Drop `InferenceRunner`?
+We should align with the team before making a final call on `InferenceRunner`:
+
+- **Case for dropping `InferenceRunner`:** Today only `SinglePass` exists across both repos and all plugins. Multi-graph and iterative models (`OpenVINOBundleExecutor`, `StarVLAOpenVINOAdapter`, `Gr00tRuntimeAdapter`) live inside `RuntimeAdapter` because they manage multiple compiled sub-models, constants, and KV caches. Removing `InferenceRunner` simplifies `InferenceModel`, `manifest.json`, and `inferencekit`.
+- **Case for keeping `InferenceRunner` (strictly scoped):** Keep `InferenceRunner` if we expect **backend-agnostic multi-pass algorithms** shared across OpenVINO, ONNX, and Torch without duplicating the loop in every adapter (e.g., an iterative denoising/diffusion loop, autoregressive token decoding, or tiled Vision inference — potentially accepting multiple named adapters if needed).
+- **Non-negotiable boundary either way:** If `InferenceRunner` stays, its scope is strictly **within a single `model(inputs)` call** — cross-tick robot scheduling, threads, `ActionQueue`, `LerpSmoother`, and `RTC` belong solely in `physicalai.graph`.
 
 What is **explicitly removed** from `InferenceModel`:
-- **`InferenceRunner` (`SinglePass`)** — deleted; `InferenceModel` calls `adapter.predict(prepared)` directly.
-- **`self._action_buffer` / hidden queuing** — deleted from `inferencekit`; real-time action queueing lives in `physicalai.graph` (`ActionQueueNode` / `RTCActionQueue`). *(A minimal sync `select_action()` helper on `physicalai.inference.InferenceModel` may remain solely for simple single-threaded Gym/notebook loops if needed, or delegate to a lightweight `ActionQueue`.)*
-- **Mutating `Callback` hooks** — `on_predict_start` / `on_predict_end` are read-only; stateful transforms like `Rldx1VtcWindowCallback` become `Preprocessor` subclasses implementing `reset()`.
+- **`self._action_buffer` / hidden queuing** — removed from `inferencekit`; real-time action queueing lives in `physicalai.graph` (`ActionQueueNode` / `RTCActionQueue`). *(A minimal sync `select_action()` helper on `physicalai.inference.InferenceModel` may remain solely for simple single-threaded Gym/notebook loops if needed, or delegate to a lightweight `ActionQueue`.)*
+- **Data-mutating `Callback` hooks** — `on_predict_start` / `on_predict_end` return `None`; stateful transforms like `Rldx1VtcWindowCallback` move to `Preprocessor` subclasses implementing `reset()`.
 
 ### Naming & Backward Compatibility
 
@@ -232,7 +247,7 @@ The **exact same exported package** runs unchanged across `InferenceServer`, Stu
 2. **In `openvinotoolkit/physicalai` (`#543` follow-ups):**
    - Move `ActionQueue` / `LerpSmoother`, `ObservationHistory`, and `Sync`/`Async`/`RTC` worker scheduling into `physicalai.graph` nodes (`InferenceNode`, `ActionQueueNode`, `ObservationHistoryNode`, `RTCNode`), removing `PolicySource` and the `_CallbackBus(())` workaround.
    - Replace legacy single-loop `RobotRuntime` with the lean `Graph`-backed `RobotRuntime` facade.
-   - Clean up `physicalai.inference`: remove `InferenceRunner` (`SinglePass`), add optional `reset()` to `Preprocessor`/`Postprocessor`, migrate `Rldx1VtcWindowCallback` to a `Preprocessor`, and make `Callback` strictly read-only.
+   - Clean up `physicalai.inference`: add optional `reset()` to `Preprocessor`/`Postprocessor`, migrate `Rldx1VtcWindowCallback` to a `Preprocessor`, make `Callback` hooks non-mutating on data (`return None`), and resolve the open team discussion on whether to drop or keep `InferenceRunner`.
 3. **Standalone `inferencekit` extraction:**
-   - Extract the 4-component domain-agnostic core (`InferenceModel`, `Manifest`, `RuntimeAdapter`, `Preprocessor`, `Postprocessor`, `Callback`, `RemoteZenohAdapter`, OpenVINO/ONNX adapters, optional `AsyncInferQueue` support for Vision) into standalone `inferencekit`.
+   - Extract the domain-agnostic core (`InferenceModel`, `Manifest`, `RuntimeAdapter`, `Preprocessor`, `Postprocessor`, `Callback`, `[TBD] InferenceRunner`, `RemoteZenohAdapter`, OpenVINO/ONNX adapters, optional `AsyncInferQueue` support for Vision) into standalone `inferencekit`.
    - Keep `physicalai.inference.InferenceModel(_InferenceModel)` and robotics adapters/processors in `physicalai`.
