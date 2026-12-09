@@ -88,7 +88,6 @@ class ACT(ExportablePolicyMixin, Policy):
             multi-task policy. An empty or single-task list keeps ACT unconditioned.
         input_features: Ordered observation features for eager construction. Otherwise resolved from the dataset.
         output_features: Ordered action features for eager construction. Otherwise resolved from the dataset.
-        dataset_stats: Legacy feature metadata, accepted for historical artifact compatibility.
 
     Examples:
         Create a policy with default parameters (model built lazily during training):
@@ -147,16 +146,13 @@ class ACT(ExportablePolicyMixin, Policy):
         use_imagenet_stats: bool = True,
         tasks: list[str] | None = None,
         pretrained_revision: str | None = None,
-        # Eager initialization (for checkpoint loading)
-        dataset_stats: dict[str, Any] | None = None,
-        _checkpoint_restore: bool = False,
     ) -> None:
         """Initialize ACT policy.
 
-        Creates ACTConfig from explicit args and saves it as hyperparameters.
+        Store recipe settings and resolve the ordered model config before materialization.
 
         Raises:
-            ValueError: If both ``pretrained_name_or_path`` and ``dataset_stats`` are provided.
+            ValueError: If explicit features do not match the pretrained artifact.
         """
         super().__init__(n_action_steps=n_action_steps)
         self.optimizer_lr = optimizer_lr
@@ -164,19 +160,9 @@ class ACT(ExportablePolicyMixin, Policy):
         self.optimizer_weight_decay = optimizer_weight_decay
         self.optimizer_grad_clip_norm = optimizer_grad_clip_norm
         self.compile_model = compile_model
+        self.tasks: list[str] = list(tasks) if tasks and len(tasks) > 1 else []
         self._weights_file: Path | None = None
         self._backbone_weights: dict[str, torch.Tensor] | None = None
-
-        if pretrained_name_or_path is not None and dataset_stats is not None:
-            msg = "Pass either pretrained_name_or_path or dataset_stats, not both."
-            raise ValueError(msg)
-        if (
-            not _checkpoint_restore
-            and dataset_stats is not None
-            and (input_features is not None or output_features is not None)
-        ):
-            msg = "Pass either explicit features or legacy dataset_stats, not both."
-            raise ValueError(msg)
 
         weights_file = None
         if pretrained_name_or_path is not None:
@@ -184,7 +170,7 @@ class ACT(ExportablePolicyMixin, Policy):
                 pretrained_name_or_path,
                 revision=pretrained_revision,
             )
-            self.config = replace(self.config, tasks=list(tasks) if tasks and len(tasks) > 1 else [])
+            self.config = replace(self.config, tasks=self.tasks)
             for requested, resolved in (
                 (input_features, self.config.input_features),
                 (output_features, self.config.output_features),
@@ -194,9 +180,13 @@ class ACT(ExportablePolicyMixin, Policy):
                     raise ValueError(msg)
         else:
             self.config = ACTConfig(
-                input_features=list(input_features or []),
+                input_features=(
+                    _with_feature_imagenet_stats(list(input_features or []))
+                    if use_imagenet_stats
+                    else list(input_features or [])
+                ),
                 output_features=list(output_features or []),
-                tasks=list(tasks) if tasks and len(tasks) > 1 else [],
+                tasks=self.tasks,
                 n_obs_steps=n_obs_steps,
                 chunk_size=chunk_size,
                 n_action_steps=n_action_steps,
@@ -231,33 +221,26 @@ class ACT(ExportablePolicyMixin, Policy):
 
         self.model: ACTModel | None = None
 
-        # A single task needs no conditioning.
-        self.tasks: list[str] = list(tasks) if tasks and len(tasks) > 1 else []
         self._preprocessor: ACTPreprocessor | None = None
         self._postprocessor = None
 
-        # Eager initialization if dataset_stats is provided
-        if dataset_stats is not None and not _checkpoint_restore:
-            if self.config.use_imagenet_stats and weights_file is None:
-                dataset_stats = _with_imagenet_stats(dataset_stats)
-            features = _features_from_stats(dataset_stats)
-            self.config = replace(
-                self.config,
-                input_features=[
-                    feature for feature in features if feature.ftype in {FeatureType.STATE, FeatureType.VISUAL}
-                ],
-                output_features=[feature for feature in features if feature.ftype is FeatureType.ACTION],
-                tasks=self.tasks,
-            )
-
-        self._dataset_stats = dataset_stats
         self._weights_file = weights_file
-        if not _checkpoint_restore:
-            if self.config.pretrained_backbone_weights is not None and weights_file is None:
-                weights_enum = get_model_weights(self.config.vision_backbone)
-                weights = weights_enum[self.config.pretrained_backbone_weights.rsplit(".", 1)[-1]]
-                self._backbone_weights = weights.get_state_dict(progress=False, check_hash=True)
-            self.configure_model()
+        self._resolve_backbone_weights()
+        self.configure_model()
+
+    def _resolve_backbone_weights(self) -> None:
+        """Resolve optional backbone assets only when fresh model features are available."""
+        if (
+            self.model is not None
+            or not self.config.input_features
+            or not self.config.output_features
+            or self.config.pretrained_backbone_weights is None
+            or self._weights_file is not None
+        ):
+            return
+        weights_enum = get_model_weights(self.config.vision_backbone)
+        weights = weights_enum[self.config.pretrained_backbone_weights.rsplit(".", 1)[-1]]
+        self._backbone_weights = weights.get_state_dict(progress=False, check_hash=True)
 
     @classmethod
     def from_config(
@@ -324,7 +307,7 @@ class ACT(ExportablePolicyMixin, Policy):
         Returns:
             The policy reconstructed from the checkpoint's saved config and tensors.
         """
-        kwargs.update(_checkpoint_restore=True)
+        kwargs.update(input_features=None, output_features=None)
         return super().load_from_checkpoint(checkpoint_path, **kwargs)
 
     @staticmethod
@@ -494,10 +477,11 @@ class ACT(ExportablePolicyMixin, Policy):
                 logger.warning(msg)
             if self.tasks:
                 self.model.enable_task_conditioning(len(self.tasks))
+            self.config = _config_with_model_normalization(self.config, self.model)
         self._preprocessor = ACTPreprocessor(image_resolution=self.config.image_size, tasks=self.tasks)
         self.model.train(self.training)
         self._preprocessor.train(self.training)
-        self._materialized_config = self.config
+        self._materialized_config = copy.deepcopy(self.config)
         self._backbone_weights = None
         self._weights_file = None
 
@@ -548,10 +532,10 @@ class ACT(ExportablePolicyMixin, Policy):
         self._weights_file = None
         self._backbone_weights = None
         if self.model is not None:
-            self._materialized_config = config
+            self._materialized_config = copy.deepcopy(config)
         self.configure_model()
         self._preprocessor = ACTPreprocessor(image_resolution=config.image_size, tasks=self.tasks)
-        self._materialized_config = config
+        self._materialized_config = copy.deepcopy(config)
         super().on_load_checkpoint(checkpoint)
 
     def setup(self, stage: str) -> None:
@@ -604,8 +588,9 @@ class ACT(ExportablePolicyMixin, Policy):
         elif self.tasks != self.config.tasks:
             self.model.enable_task_conditioning(len(self.tasks))
             self.config = replace(self.config, tasks=self.tasks)
-            self._materialized_config = self.config
+            self._materialized_config = copy.deepcopy(self.config)
             self._preprocessor = ACTPreprocessor(image_resolution=self.config.image_size, tasks=self.tasks)
+        self._resolve_backbone_weights()
         reformat_dataset_to_match_policy(self, datamodule)
 
     @property
@@ -998,6 +983,51 @@ def _feature_contract(features: list[Feature]) -> list[tuple[str | None, Feature
     return [(feature.name, feature.ftype, feature.shape) for feature in features]
 
 
+def _config_with_model_normalization(config: ACTConfig, model: ACTModel) -> ACTConfig:
+    """Store the loaded model's actual mean/std buffers in its feature config.
+
+    Returns:
+        Config with normalization metadata copied from the model.
+    """
+    visual_features = [feature for feature in config.input_features if feature.ftype is FeatureType.VISUAL]
+    input_features = []
+    for feature in config.input_features:
+        if feature.ftype is FeatureType.STATE:
+            key = STATE
+        elif feature.ftype is FeatureType.VISUAL:
+            key = IMAGES if len(visual_features) == 1 else str(feature.name)
+        else:
+            input_features.append(feature)
+            continue
+        input_features.append(_feature_from_normalizer(feature, key, model._input_normalizer))  # noqa: SLF001
+
+    action_feature = config.output_features[0]
+    output_feature = _feature_from_normalizer(action_feature, ACTION, model._output_denormalizer)  # noqa: SLF001
+    return replace(config, input_features=input_features, output_features=[output_feature])
+
+
+def _feature_from_normalizer(feature: Feature, key: str, normalizer: Any) -> Feature:  # noqa: ANN401
+    """Copy the normalizer's concrete buffers into the feature metadata.
+
+    Returns:
+        The feature with normalization values read from the model.
+
+    Raises:
+        RuntimeError: If the normalizer lacks mean or standard deviation buffers.
+    """
+    buffers = normalizer.buffers_lookup.get(key)
+    if buffers is None or "mean" not in buffers or "std" not in buffers:
+        msg = f"ACT normalizer is missing mean/std buffers for feature {feature.name!r}."
+        raise RuntimeError(msg)
+    mask = buffers["mask"].detach().cpu().reshape(-1).tolist() if "mask" in buffers else None
+    normalization = NormalizationParameters(
+        mean=buffers["mean"].detach().cpu().reshape(-1).tolist(),
+        std=buffers["std"].detach().cpu().reshape(-1).tolist(),
+        mask=mask,
+    )
+    return replace(feature, normalization_data=normalization)
+
+
 def _model_contract(config: ACTConfig) -> ACTConfig:
     """Separate reconstruction identity from statistics and task ordering.
 
@@ -1041,7 +1071,11 @@ def _legacy_checkpoint_config(checkpoint: Mapping[str, Any]) -> ACTConfig:
         raise TypeError(msg)
     config_data = hparams.get("config")
     if not isinstance(config_data, Mapping):
-        config_data = {field.name: hparams[field.name] for field in fields(ACTModelConfig) if field.name in hparams}
+        config_data = {
+            field.name: hparams[field.name]
+            for field in fields(ACTModelConfig)
+            if field.name in hparams and field.name not in {"input_features", "output_features"}
+        }
     legacy = ACTModelConfig.from_dict(config_data)
     stats = hparams.get("dataset_stats")
     if not isinstance(stats, Mapping) or not stats:
@@ -1109,24 +1143,3 @@ def _remap_lerobot_act_state_dict(
                 new_key = f"_input_normalizer.{image_key}.{suffix}"
         remapped[new_key] = value
     return remapped
-
-
-def _with_imagenet_stats(dataset_stats: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
-    """Return a copy of ``dataset_stats`` with ImageNet mean/std applied to RGB visual features.
-
-    Args:
-        dataset_stats: Per-feature normalization statistics.
-
-    Returns:
-        A deep copy of ``dataset_stats`` with RGB visual feature stats replaced.
-    """
-    stats = copy.deepcopy(dataset_stats)
-    for stat in stats.values():
-        shape = stat["shape"]
-        if (
-            FeatureType(stat["type"]) == FeatureType.VISUAL
-            and len(shape) >= _RGB_CHANNELS
-            and shape[0] == _RGB_CHANNELS
-        ):
-            stat["mean"], stat["std"] = list(_IMAGENET_MEAN), list(_IMAGENET_STD)
-    return stats

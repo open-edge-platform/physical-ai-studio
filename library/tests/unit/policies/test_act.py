@@ -4,7 +4,9 @@
 import copy
 import tempfile
 from dataclasses import replace
+from inspect import signature
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock, patch
 import pytest
 import torch
@@ -19,12 +21,28 @@ from physicalai.policies.act.model import ACT as ACTModel
 from physicalai.policies.act.preprocessor import ACTPreprocessor
 
 
+def _act_from_features(stats: dict[str, Any], **kwargs: Any) -> ACT:
+    """Construct test policies using explicit feature metadata."""
+    features = [
+        Feature(
+            name=stat["name"], ftype=FeatureType(stat["type"]), shape=tuple(stat["shape"]),
+            normalization_data=NormalizationParameters(mean=stat["mean"], std=stat["std"]),
+        )
+        for stat in stats.values()
+    ]
+    return ACT(
+        [feature for feature in features if feature.ftype is not FeatureType.ACTION],
+        [feature for feature in features if feature.ftype is FeatureType.ACTION],
+        **kwargs,
+    )
+
+
 class TestACTolicy:
     """Tests for ACTPolicy and ACTModel."""
 
     @pytest.fixture
     def policy(self):
-        policy = ACT(dataset_stats={"image": {"mean": [0.0]*3, "std": [1.0]*3, "type": "VISUAL", "name": "image", "shape": (3, 64, 64)},
+        policy = _act_from_features({"image": {"mean": [0.0]*3, "std": [1.0]*3, "type": "VISUAL", "name": "image", "shape": (3, 64, 64)},
                                     "state": {"mean": [0.0]*3, "std": [1.0]*3, "type": "STATE", "name": "state", "shape": (3,)},
                                     "action": {"mean": [0.0]*3, "std": [1.0]*3, "type": "ACTION", "name": "action", "shape": (3,)}},)
         return policy
@@ -271,7 +289,7 @@ class TestACTolicy:
                 "std": [1.0] * 3,
             },
         }
-        policy = ACT(dataset_stats=dataset_stats)
+        policy = _act_from_features(dataset_stats)
         batch = {
             "images.wrist": torch.ones(1, 3, 64, 64),
             "state": torch.zeros(1, 3),
@@ -318,7 +336,7 @@ class TestACTolicy:
                 "std": [1.0] * 3,
             },
         }
-        policy = ACT(dataset_stats=dataset_stats, use_imagenet_stats=False)
+        policy = _act_from_features(dataset_stats, use_imagenet_stats=False)
         batch = {
             "images.wrist": torch.ones(1, 3, 64, 64),
             "images.overhead": torch.ones(1, 3, 64, 64),
@@ -361,13 +379,14 @@ class TestACTolicy:
                 "std": [1.0] * 3,
             },
         }
-        policy = ACT(dataset_stats=dataset_stats)
+        policy = _act_from_features(dataset_stats)
         assert policy.config.use_imagenet_stats is True
         # Visual stats should be overridden to ImageNet values
-        assert policy._dataset_stats["observation.images.top"]["mean"] == imagenet_mean
-        assert policy._dataset_stats["observation.images.top"]["std"] == imagenet_std
+        camera, state = policy.config.input_features
+        assert camera.normalization_data.mean == imagenet_mean
+        assert camera.normalization_data.std == imagenet_std
         # State stats should remain intact
-        assert policy._dataset_stats["observation.state"]["mean"] == [1.0, 2.0, 3.0]
+        assert state.normalization_data.mean == [1.0, 2.0, 3.0]
 
         batch = {
             "images.top": torch.ones(1, 3, 64, 64),
@@ -381,9 +400,9 @@ class TestACTolicy:
         assert torch.allclose(normed["state"], torch.zeros(1, 3), atol=1e-4)
 
         # When use_imagenet_stats is False, empirical stats are preserved
-        policy_empirical = ACT(dataset_stats=dataset_stats, use_imagenet_stats=False)
+        policy_empirical = _act_from_features(dataset_stats, use_imagenet_stats=False)
         assert policy_empirical.config.use_imagenet_stats is False
-        assert policy_empirical._dataset_stats["observation.images.top"]["mean"] == [0.1, 0.2, 0.3]
+        assert policy_empirical.config.input_features[0].normalization_data.mean == [0.1, 0.2, 0.3]
         normed_empirical = policy_empirical.model._input_normalizer(dict(batch))
         expected_top_emp = (1.0 - 0.1) / 0.01
         assert torch.isclose(normed_empirical["images.top"][0, 0, 0, 0], torch.tensor(expected_top_emp), atol=1e-4)
@@ -403,7 +422,7 @@ class TestACTMultiTask:
 
     @pytest.fixture
     def policy(self):
-        return ACT(dataset_stats=_STATS, tasks=self.TASKS, pretrained_backbone_weights=None)
+        return _act_from_features(_STATS, tasks=self.TASKS, pretrained_backbone_weights=None)
 
     @staticmethod
     def _obs(task, bs=1):
@@ -411,7 +430,7 @@ class TestACTMultiTask:
         return Observation(images=torch.randn(bs, 3, 64, 64), state=torch.randn(bs, 3), task=task)
 
     def test_single_task_is_not_conditioned(self):
-        policy = ACT(dataset_stats=_STATS, tasks=["only"], pretrained_backbone_weights=None)
+        policy = _act_from_features(_STATS, tasks=["only"], pretrained_backbone_weights=None)
         assert policy.tasks == []
         assert not hasattr(policy.model._model, "encoder_task_embed")
         assert "task_index" not in [f.name for f in policy.inputs_schema]
@@ -445,8 +464,8 @@ class TestACTMultiTask:
 
     @pytest.fixture
     def unconditioned_policy(self):
-        return ACT(
-            dataset_stats=_STATS, pretrained_backbone_weights=None,
+        return _act_from_features(
+            _STATS, pretrained_backbone_weights=None,
             dim_model=32, n_heads=4, dim_feedforward=64, n_encoder_layers=1, n_vae_encoder_layers=1,
         )
 
@@ -499,7 +518,10 @@ class TestACTMultiTask:
     @pytest.mark.parametrize("tasks", [[], ["only"]])
     @pytest.mark.parametrize("eager", [False, True])
     def test_setup_respects_explicit_unconditioned_tasks(self, tasks, eager):
-        policy = ACT(tasks=tasks, dataset_stats=_STATS if eager else None, pretrained_backbone_weights=None)
+        policy = (
+            _act_from_features(_STATS, tasks=tasks, pretrained_backbone_weights=None)
+            if eager else ACT(tasks=tasks, pretrained_backbone_weights=None)
+        )
         self._setup(policy, self.TASKS)
         assert policy.tasks == []
         assert policy.hparams["tasks"] == tasks
@@ -546,6 +568,63 @@ class TestACTMultiTask:
                 loaded = loaded[:-1]
             assert torch.equal(loaded, value), key
         assert policy.model._model.encoder_task_embed.num_embeddings == 2
+
+    def test_pretrained_config_matches_loaded_normalizers(self, tmp_path):
+        import json
+
+        from safetensors.torch import save_file
+
+        stats = copy.deepcopy(_STATS)
+        stats["image"].update(mean=[0.2, 0.3, 0.4], std=[0.5, 0.6, 0.7])
+        stats["state"].update(mean=[1.0, -2.0, 3.0], std=[0.5, 1.5, 2.0])
+        stats["action"].update(mean=[-1.0, 2.0, 0.5], std=[0.25, 0.75, 1.25])
+        source = _act_from_features(
+            stats,
+            pretrained_backbone_weights=None,
+            dim_model=32,
+            n_heads=4,
+            dim_feedforward=64,
+            n_encoder_layers=1,
+            n_vae_encoder_layers=1,
+        ).eval()
+        artifact_config = source.config.to_dict()
+        input_features = {
+            feature.name: {"type": feature.ftype.value, "shape": feature.shape}
+            for feature in source.config.input_features
+        }
+        output_features = {
+            feature.name: {"type": feature.ftype.value, "shape": feature.shape}
+            for feature in source.config.output_features
+        }
+        artifact_config["input_features"] = input_features
+        artifact_config["output_features"] = output_features
+        (tmp_path / "config.json").write_text(json.dumps(artifact_config), encoding="utf-8")
+        save_file({key: value.clone().contiguous() for key, value in source.model.state_dict().items()}, tmp_path / "model.safetensors")
+
+        loaded = ACT(pretrained_name_or_path=tmp_path).eval()
+        for loaded_features, source_features in (
+            (loaded.config.input_features, source.config.input_features),
+            (loaded.config.output_features, source.config.output_features),
+        ):
+            for loaded_feature, source_feature in zip(loaded_features, source_features, strict=True):
+                assert loaded_feature.name == source_feature.name
+                np.testing.assert_allclose(
+                    loaded_feature.normalization_data.mean,
+                    source_feature.normalization_data.mean,
+                )
+                np.testing.assert_allclose(
+                    loaded_feature.normalization_data.std,
+                    source_feature.normalization_data.std,
+                )
+
+        reconstructed = ACT.from_config(loaded.config).eval()
+        reconstructed.model.load_state_dict(loaded.model.state_dict())
+        observation = TestACTMultiTask._obs("pick")
+        with torch.inference_mode():
+            torch.testing.assert_close(
+                reconstructed.predict_action_chunk(observation),
+                loaded.predict_action_chunk(observation),
+            )
 
     def test_discovered_tasks_survive_checkpoint_round_trip(self, unconditioned_policy, tmp_path):
         self._setup(unconditioned_policy, self.TASKS)
@@ -693,6 +772,14 @@ class TestACTConfigLifecycle:
         assert "compile_model" not in config.to_dict()
         assert ACT.from_config(restored).config == config
 
+    def test_constructor_does_not_expose_legacy_loading(self) -> None:
+        parameters = signature(ACT).parameters
+        assert list(parameters)[:2] == ["input_features", "output_features"]
+        assert "dataset_stats" not in parameters
+        assert "_checkpoint_restore" not in parameters
+        with patch("physicalai.policies.act.policy.get_model_weights", side_effect=AssertionError("No download")):
+            assert ACT().model is None
+
     def test_materialization_is_idempotent(self, config: ACTConfig) -> None:
         policy = ACT.from_config(config)
         model = policy.model
@@ -708,13 +795,16 @@ class TestACTConfigLifecycle:
 
     def test_new_checkpoint_restores_offline(self, config: ACTConfig, tmp_path: Path) -> None:
         policy = ACT.from_config(config, optimizer_lr=2e-5).eval()
+        saved_config = replace(config, pretrained_backbone_weights="ResNet18_Weights.IMAGENET1K_V1")
+        policy.config = saved_config
+        policy._materialized_config = saved_config
         policy.to_torch(tmp_path)
         with (
             patch("physicalai.policies.act.policy.get_model_weights", side_effect=AssertionError("No download")),
             patch("physicalai.policies.act.policy.hf_hub_download", side_effect=AssertionError("No download")),
         ):
             restored = ACT.load_from_checkpoint(tmp_path / "act.pt").eval()
-        assert restored.config == config
+        assert restored.config == saved_config
         assert restored.optimizer_lr == 2e-5
         assert restored._action_queue.maxlen == config.n_action_steps
         assert torch.equal(restored.predict_action_chunk(self.obs()), policy.predict_action_chunk(self.obs()))
@@ -782,6 +872,18 @@ class TestACTConfigLifecycle:
     def test_save_rejects_stale_config(self, config: ACTConfig) -> None:
         policy = ACT.from_config(config)
         policy.config = replace(config, chunk_size=8)
+        with pytest.raises(ValueError, match="initialized model"):
+            policy.on_save_checkpoint({})
+
+    @pytest.mark.parametrize("mutation", ["tasks", "normalization"])
+    def test_in_place_config_mutation_is_detected_before_save(self, config: ACTConfig, mutation: str) -> None:
+        policy = ACT.from_config(config)
+        materialized_config = policy._materialized_config
+        if mutation == "tasks":
+            policy.config.tasks.reverse()
+        else:
+            policy.config.input_features[0].normalization_data.mean[0] = 9.0
+        assert policy._materialized_config == materialized_config
         with pytest.raises(ValueError, match="initialized model"):
             policy.on_save_checkpoint({})
 
