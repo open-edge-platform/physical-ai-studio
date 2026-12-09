@@ -6,6 +6,7 @@ This directory records Physical AI Studio's agreed design for integrating first-
 
 - [User experience and architecture](policy-integration-experience.md)
 - [Research and evidence](policy-integration-research.md)
+- [Robot deployment execution plan](robot-deployment-plan.md) — two-tier plan (`physicalai` `RobotRuntime` first, Studio application second) with closed-loop parity against upstream deployment routes
 
 ## Decisions
 
