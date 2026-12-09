@@ -584,7 +584,7 @@ class ACT(ExportablePolicyMixin, Policy):
             TypeError: If the train_dataset is not a physicalai.data.Dataset.
             ValueError: If the ordered dataset feature contract differs from the config.
         """
-        if stage != "fit":
+        if stage not in {"fit", "validate"}:
             return
 
         datamodule = self.trainer.datamodule  # type: ignore[union-attr]

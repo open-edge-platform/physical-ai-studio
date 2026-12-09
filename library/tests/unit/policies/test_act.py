@@ -899,6 +899,20 @@ class TestACTConfigLifecycle:
             policy.setup("fit")
         assert policy.model is model
 
+    def test_validate_setup_resolves_features_and_action_horizon(self, config: ACTConfig) -> None:
+        policy = ACT(chunk_size=4, n_action_steps=2, pretrained_backbone_weights=None)
+        dataset = MagicMock(spec=Dataset)
+        dataset.tasks = []
+        dataset.observation_features = {feature.name: feature for feature in config.input_features}
+        dataset.action_features = {feature.name: feature for feature in config.output_features}
+        policy.trainer = MagicMock()
+        policy.trainer.datamodule.train_dataset = dataset
+        with patch("physicalai.policies.act.policy.reformat_dataset_to_match_policy") as reformat:
+            policy.setup("validate")
+        reformat.assert_called_once_with(policy, policy.trainer.datamodule)
+        assert [f.name for f in policy.config.input_features] == [f.name for f in config.input_features]
+        assert [f.name for f in policy.config.output_features] == [f.name for f in config.output_features]
+
     def test_one_lightning_training_step(self, config: ACTConfig) -> None:
         from torch.utils.data import DataLoader
 
