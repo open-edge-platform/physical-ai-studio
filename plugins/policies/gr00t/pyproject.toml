@@ -43,6 +43,8 @@ physicalai-train = { path = "../../../library", editable = true }
 [tool.ruff]
 extend = "../../../pyproject.toml"
 src = ["src", "tests"]
+# NVIDIA's FinetuneConfig, vendored verbatim from the pinned Isaac-GR00T commit.
+extend-exclude = ["src/physicalai_gr00t_policy_plugin/engine/finetune_config.py"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**/*.py" = ["implicit-namespace-package", "undocumented-public-function", "assert", "magic-value-comparison", "import-private-name", "private-member-access"]

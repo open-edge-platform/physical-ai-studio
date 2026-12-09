@@ -53,11 +53,12 @@ patches = (
 
 ```python
 from physicalai.engine import Engine
-from physicalai_gr00t_policy_plugin.engine.config import Gr00tTrainConfig
+from physicalai_gr00t_policy_plugin.engine import FinetuneConfig
 
 engine = Engine.create("gr00t")
 run = engine.train(
-    Gr00tTrainConfig(
+    FinetuneConfig(
+        base_model_path="nvidia/GR00T-N1.7-3B",
         dataset_path="/data/libero_demo",  # LeRobot v2.1 or v3.0, with meta/modality.json
         embodiment_tag="LIBERO_PANDA",
         output_dir="runs/gr00t-libero",
@@ -88,7 +89,7 @@ physicalai engine prepare gr00t                                          # optio
 physicalai engine prepare gr00t --enablement robotics-ai-suite-openvino
 ```
 
-`Gr00tTrainConfig` is a plugin-owned host-side convenience type; it is **not** NVIDIA's `FinetuneConfig`. The official class is `gr00t.configs.finetune_config.FinetuneConfig`, which upstream's launcher constructs inside the isolated GR00T worker. We do not import GR00T into the host because its Python/Torch/Transformers dependencies conflict with Runtime. For the exact official interface, use the native CLI above; its flags are forwarded unchanged. The Python settings type exposes common fields for Engine/Studio and `extra_args` for other native flags.
+`FinetuneConfig` is NVIDIA's own `gr00t.configs.finetune_config.FinetuneConfig`, the dataclass upstream's launcher parses with `tyro`. It imports only `dataclasses`, so the plugin vendors it verbatim from the pinned Isaac-GR00T commit (`engine/finetune_config.py`, guarded by a revision and SHA-256 pin) instead of importing GR00T, whose Python/Torch/Transformers dependencies conflict with Runtime. `engine.train()` renders every field as the native flags the worker passes to `launch_finetune.py`, so the Python and CLI interfaces are the same. Studio's settings schema is `FinetuneConfig` without `dataset_path` and `output_dir`, which Studio owns, and with `base_model_path` defaulting to `nvidia/GR00T-N1.7-3B`.
 
 Training runs on one GPU. `device="cuda:N"` picks it; otherwise the worker keeps the first GPU that `CUDA_VISIBLE_DEVICES` lists, because GR00T cannot run under the `DataParallel` wrapper that Transformers' `Trainer` uses when it sees several. Each checkpoint holds the fp32 weights (about 12.6 GB) and, by default, the optimizer state (about 9 GB more with the diffusion head tuned), and upstream keeps five. `save_only_model=True` (`--save-only-model`) drops the optimizer state, so that checkpoint cannot resume training; `save_total_limit` (`--save-total-limit`) caps how many are kept.
 
@@ -178,7 +179,7 @@ GR00T normalizes with each feature's mean, std, min, max, q01, and q99. Current 
 
 `nvidia/GR00T-N1.7-3B` and `nvidia/GR00T-N1.7-LIBERO` are public. Their backbone repository, `nvidia/Cosmos-Reason2-2B`, is gated: accept its license on Hugging Face before training or inference. GR00T builds the backbone from that repository's configuration and processor files, then overwrites every backbone weight with the checkpoint's.
 
-For development without that access, `Gr00tTrainConfig(backbone_source="Qwen/Qwen3-VL-2B-Instruct")` (or `PHYSICALAI_GR00T_BACKBONE_SOURCE`) builds the identically shaped public Qwen3-VL-2B architecture instead. Tokenization and image preprocessing then differ from NVIDIA's model, so packages record the substitution and Runtime warns when loading them. Do not deploy such packages.
+For development without that access, `Gr00tEngine(backbone_source="Qwen/Qwen3-VL-2B-Instruct")` (or `PHYSICALAI_GR00T_BACKBONE_SOURCE=Qwen/Qwen3-VL-2B-Instruct`) builds the identically shaped public Qwen3-VL-2B architecture instead. Tokenization and image preprocessing then differ from NVIDIA's model, so packages record the substitution and Runtime warns when loading them. Do not deploy such packages.
 
 ## Security
 

@@ -42,7 +42,7 @@ from physicalai_gr00t_policy_plugin.runtime.descriptor import (
     IoSpec,
 )
 
-from .config import Gr00tTrainConfig
+from .config import FinetuneConfig, config_schema, from_settings, to_argv
 from .packaging import read_run, record_run, write_native_package, write_openvino_package
 
 if TYPE_CHECKING:
@@ -79,6 +79,7 @@ class Gr00tEngine(TrainingEngine):
         interpreter: str | Path | None = None,
         project: str | Path | None = None,
         device: str = "auto",
+        backbone_source: str | None = None,
     ) -> None:
         """Create an engine.
 
@@ -87,28 +88,28 @@ class Gr00tEngine(TrainingEngine):
             project: Isaac-GR00T checkout used by *interpreter*.
             device: ``auto``, ``cuda``, or ``cuda:N``; GR00T fine-tuning requires CUDA and
                 runs on one GPU: ``cuda:N``, or else the first one ``CUDA_VISIBLE_DEVICES`` lists.
+            backbone_source: Development-only replacement for the checkpoint's backbone
+                repository, for when the upstream backbone repository is unavailable;
+                packages record the substitution. ``PHYSICALAI_GR00T_BACKBONE_SOURCE``
+                also sets it.
         """
         self._interpreter = interpreter
         self._project = project
         self._env = visible_devices(device)
+        if backbone_source:
+            self._env[BACKBONE_SOURCE_ENV] = backbone_source
 
-    def train(self, config: Gr00tTrainConfig | Sequence[str], hooks: TrainHooks | None = None) -> Run:
+    def train(self, config: FinetuneConfig | Sequence[str], hooks: TrainHooks | None = None) -> Run:
         """Fine-tune with upstream ``launch_finetune.py`` in the ``default`` environment.
 
         Args:
-            config: Typed settings, or native ``launch_finetune.py`` argument tokens.
+            config: Upstream ``FinetuneConfig``, or native ``launch_finetune.py`` argument tokens.
             hooks: Optional progress and cancellation hooks.
 
         Returns:
             The native output directory and final checkpoint.
         """
-        variables = dict(self._env)
-        if isinstance(config, Gr00tTrainConfig):
-            argv = config.to_argv()
-            if config.backbone_source:
-                variables[BACKBONE_SOURCE_ENV] = config.backbone_source
-        else:
-            argv = [str(token) for token in config]
+        argv = to_argv(config) if isinstance(config, FinetuneConfig) else [str(token) for token in config]
         run = run_worker(
             NATIVE,
             WORKER_DIR,
@@ -119,7 +120,7 @@ class Gr00tEngine(TrainingEngine):
             accelerator="cuda",
             interpreter=self._interpreter,
             project=self._project,
-            extra_env=variables,
+            extra_env=dict(self._env),
         )
         if run.checkpoint is not None and (run.checkpoint / RUN_INFO_NAME).is_file():
             record_run(run.checkpoint, {"environment": envs.provenance(NATIVE)}, filename=RUN_INFO_NAME)
@@ -157,7 +158,7 @@ class Gr00tEngine(TrainingEngine):
         Returns:
             The native output directory and final checkpoint.
         """
-        config = Gr00tTrainConfig.from_settings(settings, dataset=dataset, output_dir=output_dir)
+        config = from_settings(settings, dataset=dataset, output_dir=output_dir)
         return cls(interpreter=interpreter, device=device).train(config, hooks)
 
     @classmethod
@@ -314,7 +315,7 @@ class Gr00tEngine(TrainingEngine):
         """Return the JSON schema of the native fine-tuning settings.
 
         Returns:
-            JSON schema for :class:`Gr00tTrainConfig`.
+            JSON schema for upstream ``FinetuneConfig`` without Studio-owned paths.
 
         Raises:
             ValueError: If *policy* is not provided by this engine.
@@ -322,7 +323,7 @@ class Gr00tEngine(TrainingEngine):
         if policy != POLICY:
             msg = f"Unknown {FRAMEWORK} policy {policy!r}."
             raise ValueError(msg)
-        return Gr00tTrainConfig.json_schema()
+        return config_schema()
 
 
 def _checkpoint(source: Run | str | Path) -> Path:
@@ -394,4 +395,4 @@ def _processor_video_keys(checkpoint: Path, embodiment_tag: str) -> list[str] | 
     return keys if isinstance(keys, list) and all(isinstance(key, str) for key in keys) else None
 
 
-__all__ = ["BACKBONE_SOURCE_ENV", "NATIVE", "OPENVINO", "OPENVINO_ENABLEMENT", "Gr00tEngine", "Gr00tTrainConfig"]
+__all__ = ["BACKBONE_SOURCE_ENV", "NATIVE", "OPENVINO", "OPENVINO_ENABLEMENT", "FinetuneConfig", "Gr00tEngine"]

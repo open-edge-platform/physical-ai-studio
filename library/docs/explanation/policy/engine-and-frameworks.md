@@ -147,7 +147,7 @@ The plugin exposes the full LeRobot 0.7 policy catalog across training, the CLI,
 
 ```python
 engine = Engine.create("gr00t")
-run = engine.train(Gr00tTrainConfig(dataset_path=..., embodiment_tag="LIBERO_PANDA", output_dir=...))
+run = engine.train(FinetuneConfig(base_model_path=..., dataset_path=..., embodiment_tag="LIBERO_PANDA", output_dir=...))
 native = engine.export(run, "exports/native")                          # PyTorch package
 openvino = engine.export(run, "exports/openvino", backend="openvino")  # Robotics AI Suite patches
 with Engine.load(openvino) as model:
