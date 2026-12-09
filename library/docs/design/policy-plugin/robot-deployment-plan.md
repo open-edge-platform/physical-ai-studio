@@ -6,6 +6,7 @@ Related design documents and PRs:
 
 - [Policy Integration Experience](./policy-integration-experience.md)
 - [ADR 0004 — Official checkpoints and Runtime inference adapters](./0004-official-checkpoints-and-runtime-inference.md)
+- [Consolidating `InferenceModel`, `Execution`, and `PolicySource` for `inferencekit`](../inference-architecture-consolidation.md)
 - Studio PRs: `#1557` (`physicalai.isolate.Worker`), `#1558` (LeRobot 29 policies), `#1559` (LeRobot direct OpenVINO Tier-3 + ExecuTorch OpenVINO Tier-2), `#1560` (Isaac-GR00T N1.7), `#1561` (StarVLA multi-GPU + Tier-3 OpenVINO)
 - Runtime repo: [`openvinotoolkit/physicalai`](https://github.com/openvinotoolkit/physicalai) (`RobotRuntime`, `PolicySource`, `InferenceModel`, `RemoteInferenceModel`, `physicalai#506`, `#510`, `#512`)
 
