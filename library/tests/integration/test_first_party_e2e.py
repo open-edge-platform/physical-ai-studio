@@ -67,11 +67,19 @@ class CoreE2ETests:
     @pytest.fixture(scope="class")
     def initialized_policy(self, policy_name: str, datamodule: LeRobotDataModule) -> Policy:
         """Create first-party policy instance for export/inference."""
+        train_dataset = datamodule.train_dataset
+        if policy_name == "act":
+            return get_policy(
+                policy_name,
+                source="physicalai",
+                input_features=list(train_dataset.observation_features.values()),
+                output_features=list(train_dataset.action_features.values()),
+            ).eval()
         return get_policy(
             policy_name,
             source="physicalai",
             pretrained_name_or_path=None,
-            dataset_stats=datamodule.train_dataset.stats,
+            dataset_stats=train_dataset.stats,
         ).eval()
 
     def test_train_policy(self, trained_policy: Policy, trainer: Trainer) -> None:
