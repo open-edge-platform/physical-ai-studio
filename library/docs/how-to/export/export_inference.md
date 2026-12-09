@@ -55,6 +55,24 @@ exports/
 └── metadata.json
 ```
 
+### Observation History
+
+```python test="skip" reason="policy-specific export parameters"
+from physicalai.export.backends import OpenVINOExportParameters
+from physicalai.inference.manifest import ComponentSpec, ObservationHistorySpec
+
+parameters = OpenVINOExportParameters(
+    observation_history=ObservationHistorySpec(n_obs_steps=3, stride=2),
+    preprocessors_specs=[
+        ComponentSpec(type="stack_observation_history"),
+        # Policy preprocessing follows.
+    ],
+)
+```
+
+Return these parameters under `"openvino"` in `extra_export_args`; export writes `model.observation_history` and the explicitly declared preprocessors.
+`PolicySource` reads the history settings from `InferenceModel`; direct inference requires complete windows.
+
 ### ExecuTorch
 
 Install the optional ExecuTorch dependencies to export a policy as a `.pte` model.
