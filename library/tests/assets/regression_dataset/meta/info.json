@@ -1,0 +1,58 @@
+{
+  "codebase_version": "v3.0",
+  "fps": 10,
+  "features": {
+    "observation.state": {
+      "dtype": "float32",
+      "shape": [4],
+      "names": ["x", "y", "vx", "vy"]
+    },
+    "observation.images.top": {
+      "dtype": "image",
+      "shape": [32, 32, 3],
+      "names": ["height", "width", "channels"]
+    },
+    "action": {
+      "dtype": "float32",
+      "shape": [2],
+      "names": ["ax", "ay"]
+    },
+    "timestamp": {
+      "dtype": "float32",
+      "shape": [1],
+      "names": null
+    },
+    "frame_index": {
+      "dtype": "int64",
+      "shape": [1],
+      "names": null
+    },
+    "episode_index": {
+      "dtype": "int64",
+      "shape": [1],
+      "names": null
+    },
+    "index": {
+      "dtype": "int64",
+      "shape": [1],
+      "names": null
+    },
+    "task_index": {
+      "dtype": "int64",
+      "shape": [1],
+      "names": null
+    }
+  },
+  "total_episodes": 4,
+  "total_frames": 80,
+  "total_tasks": 1,
+  "chunks_size": 1000,
+  "data_files_size_in_mb": 100,
+  "video_files_size_in_mb": 200,
+  "data_path": "data/chunk-{chunk_index:03d}/file-{file_index:03d}.parquet",
+  "video_path": null,
+  "robot_type": "toy_dot",
+  "splits": {
+    "train": "0:4"
+  }
+}
