@@ -1,7 +1,7 @@
 # Copyright (C) 2026 Intel Corporation
 # SPDX-License-Identifier: Apache-2.0
 
-"""Runtime adapter trust-boundary tests."""
+"""Native LeRobot Runtime adapter trust-boundary tests."""
 
 from __future__ import annotations
 
@@ -12,10 +12,22 @@ import numpy as np
 import pytest
 import torch
 
+from physicalai_lerobot_policy_plugin.runtime import native
+from physicalai_lerobot_policy_plugin.runtime.native import (
+    LeRobotResetCallback,
+    LeRobotRuntimeAdapter,
+    _to_lerobot_batch,  # ruff: ignore[import-private-name]
+)
+
 if TYPE_CHECKING:
     from pathlib import Path
 
-from physicalai_lerobot_policy_plugin.runtime import LeRobotRuntimeAdapter, _to_lerobot_batch  # ruff: ignore[import-private-name]
+
+def test_legacy_reset_callback_reexport_resolves_lazily() -> None:
+    import physicalai_lerobot_policy_plugin.runtime as runtime_pkg
+
+    assert runtime_pkg.LeRobotResetCallback is LeRobotResetCallback
+    assert native.LeRobotResetCallback is LeRobotResetCallback
 
 
 def test_uint8_channel_last_camera_frames_become_unit_float_channel_first() -> None:
@@ -155,21 +167,21 @@ def test_unsafe_package_is_rejected_before_lerobot_loads_it(
     get_policy_class = Mock(side_effect=AssertionError("get_policy_class must not run"))
     monkeypatch.setattr(factory, "get_policy_class", get_policy_class)
 
-    groot = tmp_path / "groot-model"
-    groot.mkdir()
-    (groot / "config.json").write_text('{"type":"groot"}', encoding="utf-8")
-    with pytest.raises(ValueError, match="LeRobot policy 'groot' is not supported"):
-        LeRobotRuntimeAdapter().load(groot)
+    bad = tmp_path / "bad-model"
+    bad.mkdir()
+    (bad / "config.json").write_text('{"type":"../escape"}', encoding="utf-8")
+    with pytest.raises(ValueError, match="LeRobot policy type must match"):
+        LeRobotRuntimeAdapter().load(bad)
 
     act = tmp_path / "act-model"
     act.mkdir()
     (act / "config.json").write_text('{"type":"act"}', encoding="utf-8")
     (act / "policy_preprocessor.json").write_text(
-        '{"name":"pre","steps":[{"registry_name":"action_tokenizer_processor"}]}',
+        '{"name":"pre","steps":[{"class":"os.system"}]}',
         encoding="utf-8",
     )
     (act / "policy_postprocessor.json").write_text('{"name":"post","steps":[]}', encoding="utf-8")
-    with pytest.raises(ValueError, match="disallowed processor step"):
+    with pytest.raises(ValueError, match="disallowed processor class"):
         LeRobotRuntimeAdapter().load(act)
 
     config_load.assert_not_called()

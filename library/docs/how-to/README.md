@@ -17,6 +17,12 @@ Goal-oriented guides for specific tasks. Each guide assumes you've completed the
 | [Image Augmentations](training/image_augmentations.md)     | Configure image transforms for training                   |
 | Distributed Training                                       | TBA - Multi-GPU and multi-node training                   |
 
+## Engines
+
+| Guide                                              | Description                                                          |
+| -------------------------------------------------- | -------------------------------------------------------------------- |
+| [Add a Model Plugin](engine/add-a-model-plugin.md) | Train a framework's model with its own trainer and run it in Runtime |
+
 ## Benchmark
 
 | Guide                                     | Description                                    |
