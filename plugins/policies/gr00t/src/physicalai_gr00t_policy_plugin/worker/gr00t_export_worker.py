@@ -3,26 +3,21 @@
 
 """Export a GR00T checkpoint with the Robotics AI Suite OpenVINO patches.
 
-This worker runs inside the patched ``openvino`` environment via
-``physicalai.isolate.Worker`` and calls the Suite's single-IR exporter
-(``scripts/deployment/export_ov_n1d7_single_ov.py``) directly. It returns the
-exporter's own OpenVINO-versus-PyTorch verification metrics over ``PAI1`` so
+Runs inside the patched ``openvino`` environment and calls the Suite's
+single-IR exporter (``scripts/deployment/export_ov_n1d7_single_ov.py``). The
+exporter's own OpenVINO-versus-PyTorch verification metrics are returned so
 the Runtime package carries that evidence.
 """
 
 from __future__ import annotations
 
-import math
-import sys
 from typing import Any
-from unittest.mock import patch
 
-import gr00t_lerobot_v3 as lerobot_v3
-from gr00t_worker_common import guard_remote_code, project_dir
+import gr00t_patches as patches
 
 
 def export(
-    ctx: Any,  # ruff: ignore[any-type]
+    ctx: Any,
     *,
     model_path: str,
     embodiment_tag: str,
@@ -37,24 +32,10 @@ def export(
     Returns:
         Export metadata and OpenVINO-versus-PyTorch verification metrics.
     """
-    guard_remote_code()
-    lerobot_v3.install()  # The exporter reads dataset samples to capture and verify the model.
-    deployment = project_dir(ctx) / "scripts" / "deployment"
-    if str(deployment) not in sys.path:
-        sys.path.insert(0, str(deployment))
-    import export_ov_n1d7_single_ov as exporter
-    from gr00t.data.embodiment_tags import EmbodimentTag
+    with patches.suite_exporter(ctx) as suite:
+        from gr00t.data.embodiment_tags import EmbodimentTag
 
-    captured: dict[str, Any] = {}
-    native_verify = exporter.verify_openvino_single_ov
-
-    def verify(*args: Any, **kwargs: Any) -> Any:  # ruff: ignore[any-type]
-        metrics = native_verify(*args, **kwargs)
-        captured["verification"] = metrics
-        return metrics
-
-    with patch.object(exporter, "verify_openvino_single_ov", verify):
-        config = exporter.ExportConfig(
+        config = suite.exporter.ExportConfig(
             model_path=model_path,
             dataset_path=dataset_path,
             embodiment_tag=EmbodimentTag.resolve(embodiment_tag),
@@ -63,20 +44,10 @@ def export(
             device=device,
             llm_lang_tokens=llm_lang_tokens,
         )
-        exporter.main(config)
+        suite.exporter.main(config)
     return {
         "output_name": config.output_name,
         "precision": config.precision,
         "llm_lang_tokens": config.llm_lang_tokens,
-        "verification": _numbers(captured.get("verification")),
-    }
-
-
-def _numbers(metrics: Any) -> dict[str, float] | None:  # ruff: ignore[any-type]
-    if not isinstance(metrics, dict):
-        return None
-    return {
-        str(key): float(value)
-        for key, value in metrics.items()
-        if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+        "verification": suite.verification,
     }

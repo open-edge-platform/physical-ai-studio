@@ -27,7 +27,7 @@ def workers(monkeypatch: pytest.MonkeyPatch) -> dict[str, ModuleType]:
         The imported worker modules by name.
     """
     monkeypatch.syspath_prepend(str(_WORKER_DIR))
-    names = ("gr00t_worker_common", "gr00t_infer_worker", "gr00t_export_worker", "gr00t_train_worker")
+    names = ("gr00t_patches", "gr00t_infer_worker", "gr00t_export_worker", "gr00t_train_worker")
     return {name: importlib.import_module(name) for name in names}
 
 
@@ -58,8 +58,8 @@ def test_worker_common_has_no_physicalai_or_ml_top_level_imports() -> None:
 import sys
 sys.path.insert(0, {str(_WORKER_DIR)!r})
 before = set(sys.modules)
-import gr00t_worker_common
-after = set(sys.modules) - before - {{"gr00t_worker_common"}}
+import gr00t_patches
+after = set(sys.modules) - before - {{"gr00t_patches"}}
 forbidden = [m for m in after if m == "physicalai" or m.startswith(("physicalai.", "torch", "transformers", "numpy"))]
 assert not forbidden, forbidden
 """
@@ -83,7 +83,7 @@ def test_remote_code_is_refused_after_hardening(workers: dict[str, ModuleType]) 
         and "get_class_from_dynamic_module" in getattr(module, "__dict__", {})
     }
     try:
-        workers["gr00t_worker_common"].guard_remote_code()
+        workers["gr00t_patches"].guard_remote_code()
         with pytest.raises(RuntimeError, match="disabled by Physical AI"):
             dynamic.get_class_from_dynamic_module("x.Y", "repo")
         with pytest.raises(RuntimeError, match="disabled"):
@@ -100,23 +100,23 @@ def test_guard_remote_code_fails_closed_when_symbol_missing(
     name = "transformers.dynamic_module_utils"
     monkeypatch.setitem(sys.modules, name, ModuleType(name))
     with pytest.raises(AttributeError, match="get_class_from_dynamic_module"):
-        workers["gr00t_worker_common"].guard_remote_code()
+        workers["gr00t_patches"].guard_remote_code()
 
 
 def test_seeded_noise_is_identical_across_call_styles_devices_and_dtypes(workers: dict[str, ModuleType]) -> None:
     torch = pytest.importorskip("torch")
-    seed_torch_rng = workers["gr00t_infer_worker"].seed_torch_rng
-    with seed_torch_rng(7):
+    seeded_noise = workers["gr00t_patches"].seeded_noise
+    with seeded_noise(7):
         native_style = torch.randn(size=(1, 4, 3), dtype=torch.bfloat16, device="cpu")
-    with seed_torch_rng(7):
+    with seeded_noise(7):
         openvino_style = torch.randn(1, 4, 3, dtype=torch.float32)
-    with seed_torch_rng(8):
+    with seeded_noise(8):
         other_seed = torch.randn(1, 4, 3)
     assert native_style.dtype == torch.bfloat16
     torch.testing.assert_close(native_style.float(), openvino_style.bfloat16().float())
     assert not torch.equal(openvino_style, other_seed)
 
-    with seed_torch_rng(None):
+    with seeded_noise(None):
         assert torch.randn(2).shape == (2,)
 
 
@@ -126,7 +126,7 @@ def test_inference_server_loads_predicts_and_resets_directly(
     tmp_path: Path,
 ) -> None:
     infer = workers["gr00t_infer_worker"]
-    monkeypatch.setattr(infer, "guard_remote_code", lambda: None)
+    monkeypatch.setattr(workers["gr00t_patches"], "guard_remote_code", lambda: None)
     monkeypatch.setattr(infer, "_torch_device", lambda requested: "cpu" if requested == "auto" else requested)
 
     resets: list[bool] = []
@@ -197,7 +197,7 @@ def test_openvino_cache_view_keeps_the_package_unchanged(workers: dict[str, Modu
     package_b.mkdir(parents=True)
     (package_a / "model.xml").write_text("<net-a/>", encoding="utf-8")
     (package_b / "model.xml").write_text("<net-b/>", encoding="utf-8")
-    cache_view = workers["gr00t_infer_worker"]._cache_view
+    cache_view = workers["gr00t_patches"].openvino_cache_view
     shared_view = tmp_path / "cache" / "view"
 
     link_a = cache_view(package_a, shared_view)
@@ -225,7 +225,7 @@ def test_export_worker_returns_verification_record_directly_without_sidecar(
 ) -> None:
     export_worker = workers["gr00t_export_worker"]
     lerobot_v3 = importlib.import_module("gr00t_lerobot_v3")
-    monkeypatch.setattr(export_worker, "guard_remote_code", lambda: None)
+    monkeypatch.setattr(workers["gr00t_patches"], "guard_remote_code", lambda: None)
     monkeypatch.setattr(lerobot_v3, "install", lambda: None)
 
     deployment = tmp_path / "scripts" / "deployment"
@@ -289,7 +289,7 @@ def test_export_worker_returns_verification_record_directly_without_sidecar(
     assert exporter_mod.verify_openvino_single_ov is verify_openvino_single_ov
 
 
-def _progress_callback(workers: dict[str, ModuleType], ctx: _FakeContext, state: dict[str, Any]) -> Any:  # ruff: ignore[any-type]
+def _progress_callback(workers: dict[str, ModuleType], ctx: _FakeContext, run: Any) -> Any:  # ruff: ignore[any-type]
     class Trainer:
         def __init__(self) -> None:
             self.callbacks: list[Any] = []
@@ -297,19 +297,19 @@ def _progress_callback(workers: dict[str, ModuleType], ctx: _FakeContext, state:
         def add_callback(self, callback: Any) -> None:  # ruff: ignore[any-type]
             self.callbacks.append(callback)
 
-    progress_trainer = workers["gr00t_train_worker"].install_hf_progress(
+    progress_trainer = workers["gr00t_patches"].progress_trainer(
         Trainer,
         ctx,
+        run,
         callback_base=type("Callback", (), {}),
-        state=state,
     )
     return progress_trainer().callbacks[0]
 
 
 def test_training_progress_reports_steps_metrics_and_cancellation(workers: dict[str, ModuleType]) -> None:
     ctx = _FakeContext(hosted=True)
-    state: dict[str, Any] = {}
-    callback = _progress_callback(workers, ctx, state)
+    run = workers["gr00t_patches"].TrainRun()
+    callback = _progress_callback(workers, ctx, run)
     control = SimpleNamespace(should_training_stop=False, should_log=True)
 
     # On a logging step Transformers calls on_log after on_step_end; the step is reported with its metrics.
@@ -326,7 +326,7 @@ def test_training_progress_reports_steps_metrics_and_cancellation(workers: dict[
     callback.on_log(None, SimpleNamespace(global_step=3, max_steps=3), control, logs={"train_runtime": 1.0})
     assert [step for step, _, _ in ctx.events] == [1, 2, 3]
     assert control.should_training_stop is True
-    assert state == {"global_step": 3, "cancelled_step": 3}
+    assert (run.global_step, run.cancelled_step) == (3, 3)
 
 
 def test_hf_progress_records_cancelled_step_when_cancel_arrives_before_on_log(
@@ -334,18 +334,18 @@ def test_hf_progress_records_cancelled_step_when_cancel_arrives_before_on_log(
 ) -> None:
     """Cancellation arriving between ``on_step_end`` and ``on_log`` must still set ``cancelled_step``."""
     ctx = _FakeContext(hosted=True)
-    state: dict[str, Any] = {}
-    callback = _progress_callback(workers, ctx, state)
+    run = workers["gr00t_patches"].TrainRun()
+    callback = _progress_callback(workers, ctx, run)
     control: Any = SimpleNamespace(should_training_stop=False, should_log=True)
 
     callback.on_step_end(None, SimpleNamespace(global_step=4, max_steps=10), control)
     assert control.should_training_stop is False
-    assert "cancelled_step" not in state
+    assert run.cancelled_step is None
 
     ctx.cancelled.set()
     callback.on_log(None, SimpleNamespace(global_step=4, max_steps=10), control, logs={"loss": 0.25})
     assert control.should_training_stop is True
-    assert state == {"global_step": 4, "cancelled_step": 4}
+    assert (run.global_step, run.cancelled_step) == (4, 4)
     assert ctx.events == [(4, 10, {"loss": 0.25})]
 
 
@@ -356,7 +356,7 @@ def test_train_worker_handles_hosted_and_direct_cli_modes(
 ) -> None:
     train_worker = workers["gr00t_train_worker"]
     lerobot_v3 = importlib.import_module("gr00t_lerobot_v3")
-    monkeypatch.setattr(train_worker, "guard_remote_code", lambda: None)
+    monkeypatch.setattr(workers["gr00t_patches"], "guard_remote_code", lambda: None)
     monkeypatch.setattr(lerobot_v3, "install", lambda: None)
     monkeypatch.setattr("importlib.metadata.version", lambda _name: "0.1.0")
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
@@ -393,7 +393,13 @@ experiment.run(cfg)
     )
 
     experiment_mod = ModuleType("gr00t.experiment.experiment")
-    experiment_mod.run = lambda _cfg: None  # type: ignore[attr-defined]
+    recorded_before_training: list[bool] = []
+
+    def native_run(cfg: Any) -> None:  # ruff: ignore[any-type]
+        # A run killed during its final save must still have its run info.
+        recorded_before_training.append((Path(cfg.training.output_dir) / "physicalai_run.json").is_file())
+
+    experiment_mod.run = native_run  # type: ignore[attr-defined]
     experiment_mod.Gr00tTrainer = type("Gr00tTrainer", (), {"add_callback": lambda _self, _cb: None})  # type: ignore[attr-defined]
     gr00t_exp_pkg = ModuleType("gr00t.experiment")
     gr00t_exp_pkg.experiment = experiment_mod  # type: ignore[attr-defined]
@@ -421,7 +427,8 @@ experiment.run(cfg)
     out = tmp_path / "run_out"
     result = train_worker.train(_FakeContext(hosted=True, project=tmp_path), ["--output-dir", str(out)])
     assert result == {"output_dir": str(out.resolve()), "checkpoint": str(out.resolve())}
-    assert (out / train_worker.RUN_INFO_NAME).is_file()
+    assert (out / workers["gr00t_patches"].RUN_INFO_NAME).is_file()
+    assert recorded_before_training == [True]
 
     # Multi-GPU guard refuses num_gpus > 1 without a distributed launcher.
     with pytest.raises(ValueError, match="num_gpus=2"):
@@ -457,11 +464,11 @@ def test_run_info_records_the_dataset_embodiment_and_backbone(
             ],
         ),
     )
-    train_worker = workers["gr00t_train_worker"]
-    output_dir = train_worker._output_dir(config)
-    assert output_dir == (tmp_path / "exp").resolve()
-    train_worker._write_run_info(output_dir, {"config": config, "global_step": 3}, "Qwen/Qwen3-VL-2B-Instruct")
-    info = (output_dir / train_worker.RUN_INFO_NAME).read_text(encoding="utf-8")
+    patches = workers["gr00t_patches"]
+    run = patches.TrainRun(backbone="Qwen/Qwen3-VL-2B-Instruct", config=config, global_step=3)
+    assert run.output_dir == (tmp_path / "exp").resolve()
+    run.record()
+    info = (run.output_dir / patches.RUN_INFO_NAME).read_text(encoding="utf-8")
     assert '"embodiment_tag": "libero_sim"' in info
     assert '"backbone_override": true' in info
     assert '"global_step": 3' in info
@@ -489,5 +496,5 @@ def test_training_keeps_only_the_first_visible_gpu(
     """Several visible GPUs make Transformers' Trainer wrap GR00T in DataParallel, which GR00T can't run in."""
     environ = {"CUDA_VISIBLE_DEVICES": visible, "WORLD_SIZE": world_size}
     environ = {name: value for name, value in environ.items() if value is not None}
-    assert workers["gr00t_train_worker"].single_gpu(environ) == kept
+    assert workers["gr00t_patches"].use_one_gpu(environ) == kept
     assert environ["CUDA_VISIBLE_DEVICES"] == after

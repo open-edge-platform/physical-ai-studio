@@ -245,25 +245,25 @@ def install() -> None:
     if getattr(loader, _INSTALLED, False):
         return
     # The upstream methods being extended.
-    native_metadata = loader._load_metadata  # ruff: ignore[private-member-access]
-    native_rows = loader._load_parquet_data  # ruff: ignore[private-member-access]
-    native_video = loader._load_video_data  # ruff: ignore[private-member-access]
+    native_metadata = loader._load_metadata
+    native_rows = loader._load_parquet_data
+    native_video = loader._load_video_data
     native_stats = stats.generate_stats
 
-    def load_metadata(self: Any) -> None:  # ruff: ignore[any-type]
+    def load_metadata(self: Any) -> None:
         if is_v3(self.dataset_path):
             _load_v3_metadata(self)
         else:
             native_metadata(self)
 
-    def load_rows(self: Any, episode_index: int) -> pd.DataFrame:  # ruff: ignore[any-type]
+    def load_rows(self: Any, episode_index: int) -> pd.DataFrame:
         episodes = getattr(self, _EPISODES, None)
         if episodes is None:
             return native_rows(self, episode_index)
         rows = read_episode_rows(self.dataset_path, self.data_path_pattern, episodes[episode_index])
         return _modality_columns(self, rows, upstream.LANG_KEYS)
 
-    def load_video(self: Any, episode_index: int, indices: np.ndarray) -> dict[str, np.ndarray]:  # ruff: ignore[any-type]
+    def load_video(self: Any, episode_index: int, indices: np.ndarray) -> dict[str, np.ndarray]:
         episodes = getattr(self, _EPISODES, None)
         if episodes is None:
             return native_video(self, episode_index, indices)
@@ -302,15 +302,15 @@ def install() -> None:
             added = add_statistics(dataset_path, stats.calculate_dataset_statistics(files, missing))
             print(f"Added GR00T's {', '.join(added)} to {Path(dataset_path) / 'meta' / 'stats.json'}.")
 
-    loader._load_metadata = load_metadata  # ruff: ignore[private-member-access]
-    loader._load_parquet_data = load_rows  # ruff: ignore[private-member-access]
-    loader._load_video_data = load_video  # ruff: ignore[private-member-access]
+    loader._load_metadata = load_metadata
+    loader._load_parquet_data = load_rows
+    loader._load_video_data = load_video
     stats.generate_stats = generate_stats
     factory.generate_stats = generate_stats  # The factory imported the function by name.
     setattr(loader, _INSTALLED, True)
 
 
-def _load_v3_metadata(loader: Any) -> None:  # ruff: ignore[any-type]
+def _load_v3_metadata(loader: Any) -> None:
     """Set the attributes upstream's ``_load_metadata`` sets, from the v3.0 tables.
 
     Raises:
@@ -344,7 +344,7 @@ def _load_v3_metadata(loader: Any) -> None:  # ruff: ignore[any-type]
     loader.fps = loader.info_meta.get("fps", 30)
 
 
-def _modality_columns(loader: Any, rows: pd.DataFrame, lang_keys: list[str]) -> pd.DataFrame:  # ruff: ignore[any-type]
+def _modality_columns(loader: Any, rows: pd.DataFrame, lang_keys: list[str]) -> pd.DataFrame:
     """Select the language, state, and action columns as upstream's ``_load_parquet_data`` does.
 
     Returns:
@@ -367,7 +367,7 @@ def _modality_columns(loader: Any, rows: pd.DataFrame, lang_keys: list[str]) -> 
     for modality in ("state", "action"):
         if modality not in loader.modality_configs:
             continue
-        groups = loader._extract_joint_groups(rows, loader.modality_configs[modality].modality_keys, modality)  # ruff: ignore[private-member-access]
+        groups = loader._extract_joint_groups(rows, loader.modality_configs[modality].modality_keys, modality)
         for group in groups.columns:
             loaded[f"{modality}.{group}"] = groups[group]
     return loaded

@@ -47,7 +47,8 @@ src = ["src", "tests"]
 [tool.ruff.lint.per-file-ignores]
 "tests/**/*.py" = ["implicit-namespace-package", "undocumented-public-function", "assert", "magic-value-comparison", "import-private-name", "private-member-access"]
 "src/physicalai_gr00t_policy_plugin/*/__init__.py" = ["non-empty-init-module"]
-"src/physicalai_gr00t_policy_plugin/worker/*.py" = ["implicit-namespace-package", "print", "import-outside-top-level"]
+# Workers adapt untyped upstream code, including its private members.
+"src/physicalai_gr00t_policy_plugin/worker/*.py" = ["implicit-namespace-package", "print", "import-outside-top-level", "any-type", "private-member-access"]
 
 [tool.mypy]
 python_version = "3.12"
