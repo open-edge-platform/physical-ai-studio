@@ -16,8 +16,8 @@ Web interface for:
 
 ### Prerequisites
 
-- Node.js 18+
-- npm or pnpm
+- Node.js 26.3.0 or later (run `nvm install` from this directory to use the version in `.nvmrc`)
+- npm 11.14.0 or later
 - Backend server running (see [Backend README](../backend/README.md))
 
 ### Install Dependencies

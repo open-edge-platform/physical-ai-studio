@@ -97,7 +97,7 @@ the UI. See [Hugging Face Integration](../backend/docs/huggingface_integration.m
 
 ### Frontend
 
-Install [Node.js v24](https://nodejs.org/en/download) (we recommend using nvm), then run:
+Use [Node.js 26.3.0 or later](https://nodejs.org/en/download) and npm 11.14.0 or later. If you use nvm, run `nvm install` from `ui/` to install and use the version pinned in `.nvmrc`. Then run:
 
 ```bash
 cd ui

@@ -42,7 +42,7 @@ Open <http://localhost:7860>. See the [Docker guide](./application/docker/README
 <details>
 <summary>Native development commands</summary>
 
-Native setup is for contributors and requires OS-level libraries, [uv](https://docs.astral.sh/uv/getting-started/installation/), and [Node.js v24](https://nodejs.org/en/download). See the [prerequisites](./application/docs/01-installation.md#prerequisites).
+Native setup is for contributors and requires OS-level libraries, [uv](https://docs.astral.sh/uv/getting-started/installation/), and [Node.js 26.3.0 or later](https://nodejs.org/en/download). See the [prerequisites](./application/docs/01-installation.md#prerequisites).
 
 In one terminal, from the repository root:
 
