@@ -10,6 +10,8 @@ paths, pinned against small reference values.
 
 from __future__ import annotations
 
+import random
+
 import pytest
 import torch
 from transformers.models.qwen3_vl.configuration_qwen3_vl import (
@@ -685,3 +687,19 @@ class TestCompileFlowLoop:
             expected = eager._run(_batch(), return_loss=False, noise=EVAL_NOISE)
             actual = compiled._run(_batch(), return_loss=False, noise=EVAL_NOISE)
         assert torch.allclose(actual, expected, atol=1e-4)
+
+    def test_training_prefix_path_stays_eager(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # The async_train prefix pass must not hit the compiled wrapper: its varying prefix_length
+        # would recompile per value during training.
+        compiled = _build_model(compile_model=True, async_train=True).train()
+        compiled.freq_coefficient = 0.0
+
+        def _fail(*_args: object, **_kwargs: object) -> None:
+            msg = "compiled flow wrapper used in training"
+            raise AssertionError(msg)
+
+        monkeypatch.setattr(compiled.flow, "_flow_generate", _fail)
+        monkeypatch.setattr(random, "random", lambda: 0.0)
+        monkeypatch.setattr(random, "randint", lambda _a, _b: 2)
+        out = compiled._run(_batch(), return_loss=True)
+        assert torch.isfinite(out["loss"])

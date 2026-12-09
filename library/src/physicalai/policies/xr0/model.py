@@ -629,7 +629,9 @@ class XR0Model(Model):
 
         if prefix_length > 0:
             with torch.no_grad():
-                pred_prefix = self.flow._flow_generate(  # noqa: SLF001
+                # Unbound call keeps training on the eager loop, bypassing the compiled instance wrapper.
+                pred_prefix = XR0FlowModel._flow_generate(  # noqa: SLF001
+                    self.flow,
                     torch.cat([prefix, noise[:, prefix_length:]], dim=1),
                     dit_kwargs,
                 )
