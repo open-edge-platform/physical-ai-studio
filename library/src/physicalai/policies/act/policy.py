@@ -181,7 +181,7 @@ class ACT(ExportablePolicyMixin, Policy):
                 vision_backbone=vision_backbone,
                 pretrained_backbone_weights=pretrained_backbone_weights,
                 replace_final_stride_with_dilation=replace_final_stride_with_dilation,
-                image_size=image_size,
+                image_size=tuple(image_size),
                 pre_norm=pre_norm,
                 dim_model=dim_model,
                 n_heads=n_heads,
@@ -335,6 +335,7 @@ class ACT(ExportablePolicyMixin, Policy):
     def load_from_checkpoint(
         cls,
         checkpoint_path: str | Path | IO[bytes],
+        *args: Any,  # noqa: ANN401
         **kwargs: Any,  # noqa: ANN401
     ) -> "ACT":
         """Restore config and tensors without eagerly constructing from legacy hparams.
@@ -343,7 +344,7 @@ class ACT(ExportablePolicyMixin, Policy):
             The policy reconstructed from the checkpoint's saved config and tensors.
         """
         kwargs.update(input_features=None, output_features=None)
-        return super().load_from_checkpoint(checkpoint_path, **kwargs)
+        return super().load_from_checkpoint(checkpoint_path, *args, **kwargs)
 
     @staticmethod
     def _from_hf(

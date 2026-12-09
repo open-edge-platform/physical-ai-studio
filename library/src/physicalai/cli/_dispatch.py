@@ -159,7 +159,11 @@ def _instantiate_checkpoint_policy(
             weights_only=True,
             mmap=is_zipfile(checkpoint_file),
         )
-        hparams = checkpoint.get("hyper_parameters", {})
+        hparams = dict(checkpoint.get("hyper_parameters", {}))
+        # Policies such as ACT save their architecture in a versioned policy_config instead of hparams.
+        policy_config = checkpoint.get("policy_config")
+        if isinstance(policy_config, dict):
+            hparams.update(policy_config)
         defaults = {name: param.default for name, param in inspect.signature(policy_class.__init__).parameters.items()}
         for key in init_args.keys() & hparams.keys():
             if key in {"dataset_stats", "input_features", "output_features"}:

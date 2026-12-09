@@ -106,6 +106,17 @@ def test_act_checkpoint_loading_skips_pretrained_path_and_features() -> None:
     assert kwargs["output_features"] is None
 
 
+def test_act_checkpoint_loading_accepts_positional_arguments() -> None:
+    """Keep the inherited positional loading options on ACT's override."""
+    with patch.object(LightningModule, "load_from_checkpoint") as lightning_load:
+        ACT.load_from_checkpoint("policy.ckpt", "cpu", None, False, True)  # noqa: FBT003
+
+    kwargs = lightning_load.call_args.kwargs
+    assert kwargs["map_location"] == "cpu"
+    assert kwargs["strict"] is False
+    assert kwargs["weights_only"] is True
+
+
 @pytest.mark.parametrize(("policy_cls", "config_cls"), [(Pi05, Pi05Config), (SmolVLA, SmolVLAConfig)])
 @pytest.mark.parametrize("explicit_stats", [False, True])
 def test_pretrained_policy_prefers_explicit_dataset_stats(
