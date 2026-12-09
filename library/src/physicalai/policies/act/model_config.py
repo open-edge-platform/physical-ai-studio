@@ -1,3 +1,6 @@
+# Copyright (C) 2026 Intel Corporation
+# SPDX-License-Identifier: Apache-2.0
+
 """Internal ACT model configuration, preserving the historical model contract."""
 
 from __future__ import annotations
