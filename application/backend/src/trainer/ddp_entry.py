@@ -43,11 +43,9 @@ Example:
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import sys
 from pathlib import Path
-from typing import Any
 
 from loguru import logger
 from pydantic import SecretStr
@@ -55,65 +53,11 @@ from pydantic import SecretStr
 from trainer.log_setup import setup_logging
 from trainer.runner import StopFn, TrainerRunner
 from trainer.schemas import SubmitJobRequest
+from training.ddp import EventLog, EventReader, build_torchrun_command
 
+TRAINER_DDP_ENTRY_MODULE = "trainer.ddp_entry"
 
-class EventLog:
-    """Append-only JSON-lines sink for a job's events; ranks append to it concurrently."""
-
-    def __init__(self, path: Path) -> None:
-        """Bind the log to ``path``; the file is created on the first event."""
-        self._path = path
-
-    def _write(self, event: dict[str, Any]) -> None:
-        # One short append per line, so a reader polling the file never sees a
-        # partial line and lines from different ranks never interleave.
-        with self._path.open("a", encoding="utf-8") as events:
-            events.write(json.dumps(event, default=str) + "\n")
-
-    def progress(self, progress: int, message: str | None, extra_info: dict[str, Any] | None) -> None:
-        """Record a progress update; matches :data:`trainer.runner.ProgressFn`."""
-        self._write({"type": "progress", "progress": progress, "message": message, "extra_info": extra_info})
-
-    def completed(self, archive: Path) -> None:
-        """Record that the job finished and its model archive is at ``archive``."""
-        self._write({"type": "completed", "archive": str(archive)})
-
-    def failed(self, error: str, *, rank: int) -> None:
-        """Record that global rank ``rank`` failed with ``error``."""
-        self._write({"type": "failed", "error": error, "rank": rank})
-
-
-class EventReader:
-    """Incrementally read the events an :class:`EventLog` appended, from the launching process."""
-
-    def __init__(self, path: Path) -> None:
-        """Start reading ``path`` from its beginning; the file may not exist yet."""
-        self._path = path
-        self._offset = 0
-
-    def read_new(self) -> list[dict[str, Any]]:
-        """Return the events appended since the last call.
-
-        Only complete lines are consumed: a line still being written is left
-        for the next call. A line that is not valid JSON is logged and skipped.
-        """
-        try:
-            with self._path.open("rb") as events:
-                events.seek(self._offset)
-                chunk = events.read()
-        except FileNotFoundError:
-            return []
-        complete, _, _partial = chunk.rpartition(b"\n")
-        if not complete and not chunk.endswith(b"\n"):
-            return []
-        self._offset += len(complete) + 1
-        parsed = []
-        for line in complete.splitlines():
-            try:
-                parsed.append(json.loads(line))
-            except json.JSONDecodeError:
-                logger.warning("Skipping malformed DDP event line: {!r}", line[:200])
-        return parsed
+__all__ = ["TRAINER_DDP_ENTRY_MODULE", "EventLog", "EventReader", "build_command", "load_request", "main", "run"]
 
 
 def build_command(
@@ -137,24 +81,14 @@ def build_command(
     Returns:
         The argv to execute, using the current Python interpreter.
     """
-    command = [
-        sys.executable,
-        "-m",
-        "torch.distributed.run",
-        "--standalone",
-        f"--nproc_per_node={nproc}",
-        "-m",
-        "trainer.ddp_entry",
-        "--job-id",
+    return build_torchrun_command(
+        TRAINER_DDP_ENTRY_MODULE,
         job_id,
-        "--request",
-        str(request_path),
-        "--events",
-        str(events_path),
-    ]
-    if keep_stop_path is not None:
-        command.extend(["--keep-stop-file", str(keep_stop_path)])
-    return command
+        request_path,
+        events_path,
+        nproc=nproc,
+        keep_stop_path=keep_stop_path,
+    )
 
 
 def load_request(path: Path) -> SubmitJobRequest:

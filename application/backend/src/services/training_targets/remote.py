@@ -16,7 +16,7 @@ from services.aws_auth_service import AwsAuthenticationRequiredError, get_creden
 from services.aws_batch import _make_session, aws_batch_trainer_url
 from services.modal.training import modal_trainer_url, require_modal_loopback
 from services.remote_trainer_service import RemoteTrainerService
-from training.job import MULTI_DEVICE_POLICIES
+from services.training_targets.base import require_multi_device_options
 
 
 class RemoteTrainingTargetHandler:
@@ -77,27 +77,8 @@ class RemoteTrainingTargetHandler:
 
     @staticmethod
     def _require_multi_device_options(payload: RemoteTrainJobPayload) -> None:
-        """Reject a multi-GPU job for a policy or option not yet verified under DDP.
-
-        Raises:
-            RemoteAllDevicesUnsupportedError: For a policy outside
-                :data:`~training.job.MULTI_DEVICE_POLICIES`, or with SnapFlow,
-                LoRA, or ``compile_model`` enabled.
-        """
-        if payload.policy.lower() not in MULTI_DEVICE_POLICIES:
-            supported = ", ".join(sorted(MULTI_DEVICE_POLICIES))
-            raise RemoteAllDevicesUnsupportedError(
-                f"Training on several GPUs is not available for {payload.policy!r} yet; it supports {supported}."
-            )
-        options = {
-            "SnapFlow distillation": payload.snapflow_enabled,
-            "LoRA": payload.lora_enabled,
-            "model compilation": payload.compile_model,
-        }
-        if enabled := [name for name, is_enabled in options.items() if is_enabled]:
-            raise RemoteAllDevicesUnsupportedError(
-                f"Training on several GPUs does not support {', '.join(enabled)} yet."
-            )
+        """Reject a multi-GPU job for a policy or option not yet verified under DDP."""
+        require_multi_device_options(payload, error_cls=RemoteAllDevicesUnsupportedError)
 
     async def _require_multi_device_support(self, payload: RemoteTrainJobPayload, *, is_batch: bool) -> None:
         """Reject a multi-GPU job (``all_devices`` or ``indices``) the trainer cannot run, before it is queued.

@@ -21,6 +21,8 @@ from services.health_service import HealthService
 from services.remote_trainer_service import RemoteTrainerService
 from services.simulation_manager import SimulationManager
 from settings import get_settings
+from training.ddp import reap_orphaned_ddp_jobs
+from training.ddp_entry import LOCAL_DDP_ENTRY_MODULE
 from utils.multiprocessing import ensure_spawn_start_method
 from utils.serial_robot_tools import RobotConnectionManager
 
@@ -109,6 +111,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     ensure_spawn_start_method()
     # No session is live yet, so any session block in shared memory is left over from a crash.
     sweep_stale_blocks()
+    # No local DDP job is live yet, so any leftover torchrun ranks from a crash should release their GPUs.
+    reap_orphaned_ddp_jobs(settings.cache_dir / "ddp", entry_module=LOCAL_DDP_ENTRY_MODULE)
     app_scheduler = Scheduler()
     app_scheduler.start_workers()
 

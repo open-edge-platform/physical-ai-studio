@@ -13,11 +13,9 @@ GPUs it trains on (or every GPU) and runs as its own ``torchrun`` process group
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import multiprocessing as mp
 import os
 import shutil
-import signal
 from pathlib import Path
 from queue import Empty
 from typing import Any
@@ -30,11 +28,12 @@ from trainer.runner import JobCanceledError, TrainerRunner
 from trainer.schemas import SubmitJobRequest, TrainerJobStatus
 from trainer.settings import get_settings
 from trainer.store import JobStore
+from training.ddp import DDP_POLL_S, DDP_TERMINATE_GRACE_S, DdpRunConfig, reap_orphaned_ddp_jobs, run_ddp_subprocess
 
-_DDP_POLL_S = 0.5
+_DDP_POLL_S = DDP_POLL_S
 """How often a running multi-device job's events file is polled."""
 
-_DDP_TERMINATE_GRACE_S = 30.0
+_DDP_TERMINATE_GRACE_S = DDP_TERMINATE_GRACE_S
 """How long a canceled multi-device job gets to exit after SIGTERM before SIGKILL."""
 
 
@@ -101,67 +100,6 @@ def _ddp_launch(request: SubmitJobRequest) -> tuple[int, dict[str, str]]:
     return len(indices), env
 
 
-def _job_processes(job_id: str) -> dict[int, int]:
-    """Return ``{pid: process group id}`` for every live process of multi-device job ``job_id``.
-
-    ``torchrun`` starts each rank in a session of its own, so a job spans one
-    process group per rank besides ``torchrun``'s. What they all share, forked
-    dataloader workers included, is the ``trainer.ddp_entry --job-id`` command
-    line, and the job id is a UUID no other process carries.
-    """
-    marker, job = b"trainer.ddp_entry", job_id.encode()
-    found: dict[int, int] = {}
-    for proc in Path("/proc").glob("[0-9]*"):
-        try:
-            argv = (proc / "cmdline").read_bytes().split(b"\0")
-            if marker not in argv or job not in argv:
-                continue
-            stat = (proc / "stat").read_text(encoding="utf-8")
-            found[int(proc.name)] = int(stat.rsplit(")", 1)[1].split()[2])
-        except (OSError, IndexError, ValueError):
-            continue
-    found.pop(os.getpid(), None)
-    return found
-
-
-def _kill_job(job_id: str) -> bool:
-    """SIGKILL every process of multi-device job ``job_id``; return whether there were any.
-
-    Groups led by one of the job's processes are killed whole, so a rank's
-    children go with it even when their command line differs.
-    """
-    processes = _job_processes(job_id)
-    for pgid in set(processes.values()) & processes.keys():
-        with contextlib.suppress(ProcessLookupError, PermissionError):
-            os.killpg(pgid, signal.SIGKILL)
-    for pid in processes:
-        with contextlib.suppress(ProcessLookupError, PermissionError):
-            os.kill(pid, signal.SIGKILL)
-    return bool(processes)
-
-
-async def _terminate_job(process: asyncio.subprocess.Process, job_id: str, grace_s: float) -> None:
-    """Stop multi-device job ``job_id``: ``torchrun``, every rank, and their dataloader workers.
-
-    ``torchrun`` gets SIGTERM and passes it on to each rank's session; whatever
-    is left of the job after ``grace_s`` gets SIGKILL. ``torchrun`` exiting is
-    not enough: a rank it failed to stop, or that outlived it, would keep its
-    GPU after the job's reservation is released.
-    """
-    with contextlib.suppress(ProcessLookupError):
-        os.killpg(process.pid, signal.SIGTERM)
-    loop = asyncio.get_running_loop()
-    deadline = loop.time() + grace_s
-    with contextlib.suppress(TimeoutError):
-        await asyncio.wait_for(process.wait(), grace_s)
-    # Nothing signals when the last rank exits, so poll.
-    while _job_processes(job_id) and loop.time() < deadline:  # noqa: ASYNC110
-        await asyncio.sleep(_DDP_POLL_S)
-    if _kill_job(job_id):
-        logger.warning("Multi-device job {} did not exit within {}s of SIGTERM; killed it", job_id, grace_s)
-    await process.wait()
-
-
 def _train_in_process(job_id: str, request: SubmitJobRequest, updates: Any, stop: Any, keep: Any) -> None:
     """Run one job in an isolated process; communicate progress over a queue."""
     try:
@@ -216,25 +154,17 @@ class QueueManager:
         logger.info("Queue manager stopped")
 
     def _reap_orphaned_ddp_jobs(self) -> None:
-        """Stop multi-device jobs a previous trainer process left running, and remove their files.
+        """Stop multi-device jobs a previous trainer process left running, and remove their files."""
 
-        A multi-device job runs in a session of its own (see :meth:`_run_ddp`),
-        so it outlives a trainer process that dies without the container
-        stopping. Left alone it would hold every GPU until it finished, for a
-        result nobody collects. Its job directory only exists until
-        :meth:`_run_ddp` returns, so any directory found here is an orphan.
-        """
-        if not self._ddp_dir.is_dir():
-            return
-        for job_dir in self._ddp_dir.iterdir():
-            if not job_dir.is_dir():
-                continue
-            job_id = job_dir.name
-            if _kill_job(job_id):
-                logger.warning("Killed multi-device job {} left running by a previous trainer process", job_id)
-            shutil.rmtree(job_dir, ignore_errors=True)
+        def _cleanup(job_id: str) -> None:
             self._runner.cleanup_uploaded_dataset(job_id)
             self._runner.cleanup_job_outputs(job_id)
+
+        reap_orphaned_ddp_jobs(
+            self._ddp_dir,
+            entry_module=ddp_entry.TRAINER_DDP_ENTRY_MODULE,
+            on_reap=_cleanup,
+        )
 
     def request_cancel(self, job_id: str) -> None:
         """Flag a job for cooperative cancellation."""
@@ -404,9 +334,7 @@ class QueueManager:
             updates.join_thread()
 
     @staticmethod
-    def _prepare_ddp_job_dir(
-        job_dir: Path, request: SubmitJobRequest, env: dict[str, str], *, keep_requested: bool
-    ) -> tuple[Path, Path, Path]:
+    def _prepare_ddp_job_dir(job_dir: Path, request: SubmitJobRequest, env: dict[str, str]) -> tuple[Path, Path, Path]:
         """Create a DDP job's control directory, serialized request, and child HF token."""
         job_dir.mkdir(parents=True, exist_ok=True)
         request_path, events_path, keep_stop_path = (
@@ -418,9 +346,6 @@ class QueueManager:
             request.model_dump_json(exclude={"spec": {"run_options": {"hf_token"}}}), encoding="utf-8"
         )
         events_path.unlink(missing_ok=True)
-        keep_stop_path.unlink(missing_ok=True)
-        if keep_requested:
-            keep_stop_path.touch()
         if request.spec.run_options.hf_token is not None:
             env["HF_TOKEN"] = request.spec.run_options.hf_token.get_secret_value()
         return request_path, events_path, keep_stop_path
@@ -452,28 +377,9 @@ class QueueManager:
                 or the job fails.
         """
         job_dir = self._ddp_dir / job_id
-        process: asyncio.subprocess.Process | None = None
-        archive: Path | None = None
-        error: str | None = None
-
-        def handle(new_events: list[dict[str, Any]]) -> None:
-            nonlocal archive, error
-            for event in new_events:
-                if event.get("type") == "progress":
-                    report(event.get("progress", 0), event.get("message"), event.get("extra_info"))
-                elif event.get("type") == "completed":
-                    archive = Path(event["archive"])
-                elif event.get("type") == "failed" and error is None:
-                    # The first failure is the cause; later ones are ranks torn down after it.
-                    rank, reason = event.get("rank"), event.get("error")
-                    error = f"GPU rank {rank}: {reason}" if rank not in {None, 0} else reason
-
         try:
             nproc, env = _ddp_launch(request)
-            keep_signaled = should_keep_checkpoints()
-            request_path, events_path, keep_stop_path = self._prepare_ddp_job_dir(
-                job_dir, request, env, keep_requested=keep_signaled
-            )
+            request_path, events_path, keep_stop_path = self._prepare_ddp_job_dir(job_dir, request, env)
             command = ddp_entry.build_command(
                 job_id, request_path, events_path, nproc=nproc, keep_stop_path=keep_stop_path
             )
@@ -484,28 +390,24 @@ class QueueManager:
                 if request.spec.device_indices is not None
                 else "",
             )
-            process = await asyncio.create_subprocess_exec(*command, env=env, start_new_session=True)
-            events = ddp_entry.EventReader(events_path)
-
-            while process.returncode is None:
-                if should_stop():
-                    await _terminate_job(process, job_id, _DDP_TERMINATE_GRACE_S)
-                    raise JobCanceledError("Training canceled")
-                if not keep_signaled and should_keep_checkpoints():
-                    keep_stop_path.touch()
-                    keep_signaled = True
-                with contextlib.suppress(TimeoutError):
-                    await asyncio.wait_for(process.wait(), _DDP_POLL_S)
-                handle(events.read_new())
-            handle(events.read_new())
-            if process.returncode == 0 and archive is not None:
-                return archive
-            msg = error or f"Multi-device training exited with code {process.returncode}"
-            raise RuntimeError(msg)
+            completed = await run_ddp_subprocess(
+                DdpRunConfig(
+                    job_id=job_id,
+                    entry_module=ddp_entry.TRAINER_DDP_ENTRY_MODULE,
+                    command=command,
+                    events_path=events_path,
+                    env=env,
+                    keep_stop_path=keep_stop_path,
+                    poll_s=_DDP_POLL_S,
+                    grace_s=_DDP_TERMINATE_GRACE_S,
+                ),
+                report=report,
+                should_stop=should_stop,
+                should_keep_checkpoints=should_keep_checkpoints,
+                canceled_error=JobCanceledError,
+            )
+            return Path(completed["archive"])
         finally:
-            # Also stops ranks that outlived torchrun.
-            if process is not None:
-                await _terminate_job(process, job_id, _DDP_TERMINATE_GRACE_S)
             shutil.rmtree(job_dir, ignore_errors=True)
             # Rank 0 normally removes it; a killed or failed rank 0 may not have.
             self._runner.cleanup_uploaded_dataset(job_id)

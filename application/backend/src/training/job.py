@@ -92,12 +92,12 @@ PEFT_POLICIES = frozenset({"pi05", "molmoact2"})
 support LoRA/DoRA fine-tuning."""
 
 MULTI_DEVICE_POLICIES = frozenset({"act", "smolvla"})
-"""Policies verified to train on several GPUs of a remote trainer (``all_devices`` or ``device_indices``).
+"""Policies verified to train on several CUDA GPUs with DDP (``all_devices`` or ``device_indices``).
 
 Kept to what has run end to end under DDP. SnapFlow, LoRA, and
 ``compile_model`` are not verified under DDP either, so a multi-device run
 rejects them for every policy (see
-``RemoteTrainingTargetHandler._require_multi_device_options``)."""
+:func:`services.training_targets.base.require_multi_device_options`)."""
 
 _DDP_UNUSED_PARAM_POLICIES = frozenset({"smolvla", "pi05"})
 """Policies that keep trainable parameters unused on some steps (e.g. SnapFlow's ``target_time_mlp_*``).

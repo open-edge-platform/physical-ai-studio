@@ -110,7 +110,7 @@ class TrainingDevice(BaseModel):
     all_devices: bool = Field(
         default=False,
         description=(
-            "Train on every CUDA device of a remote trainer with DDP. Requires type 'cuda' and no index; "
+            "Train on every CUDA device with DDP (local or remote trainer). Requires type 'cuda' and no index; "
             "batch size then applies per device."
         ),
     )
@@ -118,8 +118,8 @@ class TrainingDevice(BaseModel):
         default=None,
         min_length=2,
         description=(
-            "Train on these CUDA devices of a remote trainer (two or more indices) with DDP. Requires type 'cuda', "
-            "no index, and not all_devices; batch size then applies per device."
+            "Train on these CUDA devices (two or more indices) with DDP (local or remote trainer). Requires type "
+            "'cuda', no index, and not all_devices; batch size then applies per device."
         ),
     )
 
@@ -375,16 +375,9 @@ class TrainJobPayloadBase(BaseModel):
 
 
 class LocalTrainJobPayload(TrainJobPayloadBase):
-    """Trains in the Studio process on a local device."""
+    """Trains on local device(s) on the Studio host."""
 
     training_target: Literal[TrainingTarget.LOCAL] = TrainingTarget.LOCAL
-
-    @model_validator(mode="after")
-    def reject_multi_device(self) -> "LocalTrainJobPayload":
-        """Multi-device training needs a launcher Studio's own process does not provide."""
-        if self.device is not None and self.device.is_multi_device:
-            raise ValueError("Training on several GPUs is only available on a remote trainer")
-        return self
 
 
 class RemoteTrainJobPayload(TrainJobPayloadBase):

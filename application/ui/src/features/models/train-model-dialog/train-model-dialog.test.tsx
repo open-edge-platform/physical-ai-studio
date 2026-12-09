@@ -671,10 +671,10 @@ describe('TrainModelDialog', () => {
     });
 
     it.each([
-        { type: 'cuda' as const, model: undefined },
-        { type: 'xpu' as const, model: undefined },
-        { type: 'cuda' as const, model: baseModel },
-    ])('selects a local $type GPU for training or retraining ($model)', async ({ type, model }) => {
+        { type: 'cuda' as const, model: undefined, checklist: true },
+        { type: 'xpu' as const, model: undefined, checklist: false },
+        { type: 'cuda' as const, model: baseModel, checklist: false },
+    ])('selects a local $type GPU for training or retraining ($model)', async ({ type, model, checklist }) => {
         const user = userEvent.setup();
         let submitted: Record<string, unknown> | undefined;
         mockProjectWithRemoteTrainer([testDataset]);
@@ -697,9 +697,16 @@ describe('TrainModelDialog', () => {
         );
 
         renderDialog({ baseModel: model });
-        await user.click(await screen.findByRole('button', { name: /(?:CUDA|XPU) 5 — Large GPU/i }));
-        expect(screen.queryByRole('option', { name: /CPU/i })).not.toBeInTheDocument();
-        await user.click(screen.getByRole('option', { name: /Small GPU/i }));
+        if (checklist) {
+            expect(await screen.findByRole('checkbox', { name: /CUDA 5 — Large GPU/i })).toBeChecked();
+            expect(screen.queryByRole('checkbox', { name: /CPU/i })).not.toBeInTheDocument();
+            await user.click(screen.getByRole('checkbox', { name: /CUDA 5 — Large GPU/i }));
+            await user.click(screen.getByRole('checkbox', { name: /CUDA 3 — Small GPU/i }));
+        } else {
+            await user.click(await screen.findByRole('button', { name: /(?:CUDA|XPU) 5 — Large GPU/i }));
+            expect(screen.queryByRole('option', { name: /CPU/i })).not.toBeInTheDocument();
+            await user.click(screen.getByRole('option', { name: /Small GPU/i }));
+        }
         const gpuLabel = `${type.toUpperCase()} 3 — Small GPU`;
         expect(screen.getByText(`${gpuLabel}, 8 GB VRAM`)).toBeInTheDocument();
         await waitFor(() => expect(screen.getByRole('button', { name: 'Next' })).toBeEnabled());
@@ -783,15 +790,16 @@ describe('TrainModelDialog', () => {
         );
 
         renderDialog();
-        await user.click(await screen.findByRole('button', { name: /CUDA 5 — Local large GPU/i }));
-        await user.click(screen.getByRole('option', { name: /Local small GPU/i }));
+        await user.click(await screen.findByRole('checkbox', { name: /CUDA 5 — Local large GPU/i }));
+        await user.click(screen.getByRole('checkbox', { name: /CUDA 3 — Local small GPU/i }));
         await user.click(screen.getByRole('button', { name: /this machine \(local\)/i }));
         await user.click(await screen.findByRole('option', { name: remoteTrainer.name }));
         await user.click(await screen.findByRole('checkbox', { name: /CUDA 0 — Remote GPU zero/i }));
         await user.click(screen.getByRole('checkbox', { name: /CUDA 1 — Remote GPU one/i }));
         await user.click(screen.getByRole('button', { name: new RegExp(remoteTrainer.name) }));
         await user.click(screen.getByRole('option', { name: /this machine \(local\)/i }));
-        expect(await screen.findByRole('button', { name: /CUDA 5 — Local large GPU/i })).toBeInTheDocument();
+        expect(await screen.findByRole('checkbox', { name: /CUDA 5 — Local large GPU/i })).toBeChecked();
+        expect(screen.getByRole('checkbox', { name: /CUDA 3 — Local small GPU/i })).not.toBeChecked();
         expect(screen.queryByText(/selected GPU is no longer available/i)).not.toBeInTheDocument();
     });
 
@@ -811,8 +819,8 @@ describe('TrainModelDialog', () => {
             queryClient,
         });
 
-        await user.click(await screen.findByRole('button', { name: /CUDA 0 — Test GPU/i }));
-        await user.click(screen.getByRole('option', { name: /Second GPU/i }));
+        await user.click(await screen.findByRole('checkbox', { name: /CUDA 0 — Test GPU/i }));
+        await user.click(screen.getByRole('checkbox', { name: /CUDA 1 — Second GPU/i }));
         await waitFor(() => expect(screen.getByRole('button', { name: 'Next' })).toBeEnabled());
         await goToLastStep(user);
         act(() => {
@@ -823,6 +831,146 @@ describe('TrainModelDialog', () => {
             });
         });
         await waitFor(() => expect(screen.getByRole('button', { name: 'Train' })).toBeDisabled());
+    });
+
+    it('trains on all local CUDA GPUs when all are ticked and disables incompatible options', async () => {
+        const user = userEvent.setup();
+        mockProjectWithRemoteTrainer([testDataset]);
+        twoEpisodes();
+        server.use(
+            http.get('/api/system/devices/training', () =>
+                HttpResponse.json({
+                    mode: 'local',
+                    remote_available: true,
+                    devices: [
+                        getMockedDeviceInfo({ type: 'cpu', index: null, name: 'CPU', memory: null }),
+                        getMockedDeviceInfo({ type: 'cuda', index: 0, name: 'RTX 3090', memory: 24_000_000_000 }),
+                        getMockedDeviceInfo({ type: 'cuda', index: 1, name: 'RTX 3090', memory: 24_000_000_000 }),
+                    ],
+                })
+            )
+        );
+        const submitted = captureSubmission();
+
+        renderDialog();
+        expect(await screen.findByRole('checkbox', { name: /CUDA 0 — RTX 3090/i })).toBeChecked();
+        expect(screen.getByRole('checkbox', { name: /CUDA 1 — RTX 3090/i })).not.toBeChecked();
+        expect(screen.queryByRole('checkbox', { name: /Auto-select/i })).not.toBeInTheDocument();
+
+        await user.click(screen.getByRole('checkbox', { name: /CUDA 1 — RTX 3090/i }));
+        expect(await screen.findByText(/2 × RTX 3090, .* VRAM each/)).toBeInTheDocument();
+
+        await user.click(screen.getByRole('button', { name: 'Next' }));
+        expect(await screen.findByText('Estimated training steps: 30')).toBeInTheDocument();
+        expect(screen.getByRole('slider', { name: 'Batch Size (per GPU)' })).toBeInTheDocument();
+        expect(screen.getByText('8 (16 total)')).toBeInTheDocument();
+        expect(screen.getByRole('switch', { name: 'Auto' })).toBeDisabled();
+        expect(screen.getByRole('checkbox', { name: 'Compile model' })).toBeDisabled();
+
+        await goToLastStep(user);
+        await user.click(screen.getByRole('button', { name: 'Train' }));
+        await waitFor(() =>
+            expect(submitted.body).toMatchObject({
+                training_target: 'local',
+                device: { type: 'cuda', index: null, all_devices: true },
+                auto_scale_batch_size: false,
+                compile_model: false,
+            })
+        );
+    });
+
+    it('trains on a chosen subset of local CUDA GPUs and uses mixed wording when GPUs differ', async () => {
+        const user = userEvent.setup();
+        mockProjectWithRemoteTrainer([testDataset]);
+        twoEpisodes();
+        server.use(
+            http.get('/api/system/devices/training', () =>
+                HttpResponse.json({
+                    mode: 'local',
+                    remote_available: true,
+                    devices: [
+                        getMockedDeviceInfo({ type: 'cuda', index: 0, name: 'RTX 3090', memory: 24_000_000_000 }),
+                        getMockedDeviceInfo({ type: 'cuda', index: 1, name: 'RTX 3060', memory: 12_000_000_000 }),
+                        getMockedDeviceInfo({ type: 'cuda', index: 2, name: 'RTX 3090', memory: 24_000_000_000 }),
+                    ],
+                })
+            )
+        );
+        const submitted = captureSubmission();
+
+        renderDialog();
+        // Best GPU (CUDA 0, 24 GB) is ticked by default; add CUDA 1 (12 GB) for a mixed subset.
+        expect(await screen.findByRole('checkbox', { name: /CUDA 0 — RTX 3090/i })).toBeChecked();
+        await user.click(screen.getByRole('checkbox', { name: /CUDA 1 — RTX 3060/i }));
+        expect(await screen.findByText(/2 mixed GPUs, smallest .* VRAM/)).toBeInTheDocument();
+
+        await user.click(screen.getByRole('button', { name: 'Next' }));
+        expect(
+            await screen.findByText(/This machine \(local\) — GPUs 0, 1 \(mixed, smallest .* VRAM\)/)
+        ).toBeInTheDocument();
+        expect(screen.getByRole('switch', { name: 'Auto' })).toBeDisabled();
+        expect(screen.getByRole('checkbox', { name: 'Compile model' })).toBeDisabled();
+
+        await goToLastStep(user);
+        await user.click(screen.getByRole('button', { name: 'Train' }));
+        await waitFor(() =>
+            expect(submitted.body).toMatchObject({
+                training_target: 'local',
+                device: { type: 'cuda', index: null, all_devices: false, indices: [0, 1] },
+                auto_scale_batch_size: false,
+                compile_model: false,
+            })
+        );
+    });
+
+    it('falls back to a single-GPU picker locally for XPU-only devices, unsupported policies, and retraining', async () => {
+        const user = userEvent.setup();
+        mockProjectWithRemoteTrainer([testDataset]);
+        server.use(
+            http.get('/api/system/devices/training', () =>
+                HttpResponse.json({
+                    mode: 'local',
+                    remote_available: true,
+                    devices: [
+                        getMockedDeviceInfo({ type: 'xpu', index: 0, name: 'Arc A', memory: 16_000_000_000 }),
+                        getMockedDeviceInfo({ type: 'xpu', index: 1, name: 'Arc B', memory: 16_000_000_000 }),
+                    ],
+                })
+            )
+        );
+
+        const first = renderDialog();
+        await user.click(await screen.findByRole('button', { name: /XPU 0 — Arc A/i }));
+        expect(await screen.findByRole('option', { name: /XPU 1 — Arc B/i })).toBeInTheDocument();
+        expect(screen.queryByRole('checkbox', { name: /XPU 0/i })).not.toBeInTheDocument();
+        first.unmount();
+
+        // Two local CUDA GPUs: switching to an unsupported policy falls back to single-GPU picker.
+        server.use(
+            http.get('/api/system/devices/training', () =>
+                HttpResponse.json({
+                    mode: 'local',
+                    remote_available: true,
+                    devices: [
+                        getMockedDeviceInfo({ type: 'cuda', index: 0, name: 'RTX 3090', memory: 24_000_000_000 }),
+                        getMockedDeviceInfo({ type: 'cuda', index: 1, name: 'RTX 3090', memory: 24_000_000_000 }),
+                    ],
+                })
+            )
+        );
+        const second = renderDialog();
+        await user.click(await screen.findByRole('checkbox', { name: /CUDA 1 — RTX 3090/i }));
+        await user.click(screen.getByLabelText('Select Pi0.5 policy'));
+        expect(screen.queryByRole('checkbox', { name: /CUDA 0/i })).not.toBeInTheDocument();
+        await user.click(await screen.findByRole('button', { name: /CUDA 0 — RTX 3090/i }));
+        expect(await screen.findByRole('option', { name: /CUDA 1 — RTX 3090/i })).toBeInTheDocument();
+        second.unmount();
+
+        // Retraining uses the single-GPU picker locally even with 2 CUDA GPUs and ACT.
+        renderDialog({ baseModel });
+        expect(screen.queryByRole('checkbox', { name: /CUDA 0/i })).not.toBeInTheDocument();
+        await user.click(await screen.findByRole('button', { name: /CUDA 0 — RTX 3090/i }));
+        expect(await screen.findByRole('option', { name: /CUDA 1 — RTX 3090/i })).toBeInTheDocument();
     });
 
     // Picks the dataset and the remote trainer, the setup every GPU test starts from.
