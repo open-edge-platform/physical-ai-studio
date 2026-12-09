@@ -1,16 +1,18 @@
 # Copyright (C) 2026 Intel Corporation
 # SPDX-License-Identifier: Apache-2.0
 
-"""Run LeRobot's native CLI inside the isolated worker environment.
+"""Isolated worker handlers for LeRobot training.
 
-Plain Python handler invoked by ``physicalai.isolate.Worker`` (for Studio runs with progress
-and cancellation) or ``physicalai.isolate.run_handler`` (for ``pai train lerobot`` with
-inherited terminal streams). Needs no imports from ``physicalai``.
+Plain Python module executed inside ``envs/train/`` by ``physicalai.isolate.Worker``
+(or ``physicalai.isolate.run_handler`` for interactive CLI). Needs zero imports from
+``physicalai``.
 """
 
 from __future__ import annotations
 
+import logging
 import math
+import re
 import sys
 from contextlib import contextmanager
 from pathlib import Path
@@ -21,19 +23,21 @@ if TYPE_CHECKING:
 
     from lerobot.configs.train import TrainPipelineConfig
 
+logger = logging.getLogger(__name__)
+
 _NON_METRIC_FIELDS = frozenset({"steps", "samples", "episodes", "epochs"})
-# Mirrors policy_support.SUPPORTED_POLICY_TYPES; kept inline because workers run without the plugin installed.
-_SUPPORTED_POLICY_TYPES = frozenset({"act", "diffusion", "pi05", "smolvla"})
-# LeRobot trains `reward_model` instead of `policy` when one is set. None is supported yet:
-# reward_classifier, robometer and topreward load remote code without a pinned revision.
+_POLICY_NAME_RE = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
+# Must stay in sync with validation.REMOTE_CODE_POLICIES (worker.py remains stdlib-only).
+_REMOTE_CODE_POLICIES = frozenset({"fineart_vla", "gaussian_actor", "groot", "pi0_fast", "wall_x"})
+# LeRobot trains `reward_model` instead of `policy` when one is set; this engine trains policies only.
 _SUPPORTED_REWARD_MODEL_TYPES: frozenset[str] = frozenset()
 
 
 def _require_supported_training(config: TrainPipelineConfig) -> None:
-    """Check the model LeRobot will train, after ``validate()`` resolved its CLI and config file.
+    """Validate the resolved training target after LeRobot's ``validate()`` runs.
 
     Raises:
-        ValueError: If the resolved reward model or policy is not supported.
+        ValueError: If the resolved reward model is unsupported or policy type is invalid.
     """
     reward_model = getattr(config, "reward_model", None)
     if reward_model is not None:
@@ -44,10 +48,12 @@ def _require_supported_training(config: TrainPipelineConfig) -> None:
             raise ValueError(msg)
         return
     policy_type = getattr(getattr(config, "policy", None), "type", None)
-    if not isinstance(policy_type, str) or policy_type not in _SUPPORTED_POLICY_TYPES:
-        supported = ", ".join(sorted(_SUPPORTED_POLICY_TYPES))
-        msg = f"LeRobot policy {policy_type!r} is not supported; supported policies: {supported}."
+    if not isinstance(policy_type, str) or _POLICY_NAME_RE.fullmatch(policy_type.strip()) is None:
+        msg = f"LeRobot policy type must match [a-zA-Z0-9_-]{{1,64}}, got {policy_type!r}."
         raise ValueError(msg)
+    normalized = policy_type.strip()
+    if normalized in _REMOTE_CODE_POLICIES:
+        logger.warning("LeRobot policy %r may execute unpinned remote code.", normalized)
 
 
 @contextmanager
@@ -133,7 +139,7 @@ def train(
     ctx: Any,  # ruff: ignore[any-type]  # Worker context injected by physicalai.isolate.
     argv: Sequence[str],
 ) -> dict[str, str | None]:
-    """Execute LeRobot's native train command with *argv* and return run paths.
+    """Execute LeRobot's native ``lerobot-train`` with *argv* and return run paths.
 
     Returns:
         Mapping with ``output_dir`` and ``checkpoint`` paths (or ``None``).

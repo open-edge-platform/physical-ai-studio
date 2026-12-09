@@ -1,30 +1,26 @@
 # Copyright (C) 2026 Intel Corporation
 # SPDX-License-Identifier: Apache-2.0
 
-"""Package native LeRobot checkpoints in the Runtime policy-package format."""
+"""Package native LeRobot checkpoints in the Physical AI Runtime format."""
 
 from __future__ import annotations
 
 import json
-import re
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from physicalai.engine import copy_files, staged_package
-
-from .policy_support import require_supported_policy, validate_processor_configs
+from physicalai_lerobot_policy_plugin.validation import require_supported_policy, validate_processor_configs
 
 if TYPE_CHECKING:
     from physicalai.engine import Run
-
-_POLICY_NAME_RE = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
 
 
 def package_lerobot_checkpoint(source: Run | str | Path, output_dir: Path) -> Path:
     """Copy a native LeRobot model directory into a Runtime package.
 
     The native checkpoint remains under ``<policy>.lerobot/pretrained_model``.
-    Runtime v0.3 locates the ``.lerobot`` directory through its adapter suffix
+    Runtime locates the ``.lerobot`` directory through its adapter suffix
     lookup; the manifest also declares that artifact for backend detection.
 
     Args:
@@ -34,24 +30,19 @@ def package_lerobot_checkpoint(source: Run | str | Path, output_dir: Path) -> Pa
 
     Returns:
         The completed Runtime package directory.
-
-    Raises:
-        FileExistsError: If *output_dir* already exists.
-        ValueError: If the policy type is not supported, or the model name, source tree, or
-            saved processors are unsafe or invalid.
     """
-    native_dir = _native_model_directory(source)
-    policy_name = require_supported_policy(_policy_name(native_dir))
+    native_dir = native_model_directory(source)
+    policy_name = require_supported_policy(policy_name_from_dir(native_dir))
     # Runtime loads these processors; fail here rather than when the package is loaded.
     validate_processor_configs(native_dir)
     with staged_package(output_dir, sources=(native_dir,)) as package_root:
         artifact_name = f"{policy_name}.lerobot"
         copy_files(native_dir, package_root / artifact_name / "pretrained_model")
-        _write_manifest(package_root, policy_name, artifact_name)
+        _write_native_manifest(package_root, policy_name, artifact_name)
     return Path(output_dir).expanduser().resolve()
 
 
-def _native_model_directory(source: Run | str | Path) -> Path:
+def native_model_directory(source: Run | str | Path) -> Path:
     """Resolve a Run, checkpoint, or run directory to its native model folder.
 
     Args:
@@ -105,7 +96,7 @@ def _native_model_directory(source: Run | str | Path) -> Path:
     return resolved_native_dir
 
 
-def _policy_name(native_dir: Path) -> str:
+def policy_name_from_dir(native_dir: Path) -> str:
     """Read and validate LeRobot's native policy type from its JSON config.
 
     Args:
@@ -126,27 +117,16 @@ def _policy_name(native_dir: Path) -> str:
                 msg = "LeRobot train_config.json field 'policy' must be an object or null."
                 raise ValueError(msg)
             if isinstance(policy, dict) and "type" in policy:
-                return _validate_policy_name(policy["type"])
+                return require_supported_policy(policy["type"])
 
     model_config = _read_json_object(native_dir / "config.json")
     if "type" not in model_config:
         msg = "LeRobot config.json is missing its 'type' field."
         raise ValueError(msg)
-    return _validate_policy_name(model_config["type"])
+    return require_supported_policy(model_config["type"])
 
 
 def _read_json_object(path: Path) -> dict[str, object]:
-    """Read a JSON object from a native LeRobot config file.
-
-    Args:
-        path: LeRobot JSON file.
-
-    Returns:
-        Parsed JSON object.
-
-    Raises:
-        TypeError: If the top-level JSON value is not an object.
-    """
     with path.open(encoding="utf-8") as file:
         value = json.load(file)
     if not isinstance(value, dict):
@@ -155,32 +135,8 @@ def _read_json_object(path: Path) -> dict[str, object]:
     return value
 
 
-def _validate_policy_name(value: object) -> str:
-    """Validate a LeRobot policy type before using it as a directory name.
-
-    Args:
-        value: Untrusted config value for the policy type.
-
-    Returns:
-        Safe policy name.
-
-    Raises:
-        ValueError: If the value does not match the allowed name pattern.
-    """
-    if not isinstance(value, str) or _POLICY_NAME_RE.fullmatch(value) is None:
-        msg = f"LeRobot policy type must match [a-zA-Z0-9_-]{{1,64}}, got {value!r}."
-        raise ValueError(msg)
-    return value
-
-
-def _write_manifest(package_root: Path, policy_name: str, artifact_name: str) -> None:
-    """Write Runtime's manifest schema with the directory-suffix workaround.
-
-    Args:
-        package_root: Staging Runtime package directory.
-        policy_name: Validated native LeRobot policy type.
-        artifact_name: Directory name claimed by the LeRobot adapter suffix.
-    """
+def _write_native_manifest(package_root: Path, policy_name: str, artifact_name: str) -> None:
+    """Write Runtime's manifest schema for a native ``.lerobot`` checkpoint package."""
     from physicalai.inference.manifest import (  # ruff: ignore[import-outside-top-level]
         Manifest,
         MetadataSpec,
@@ -191,9 +147,7 @@ def _write_manifest(package_root: Path, policy_name: str, artifact_name: str) ->
 
     manifest = Manifest(
         policy=PolicySpec(name=policy_name, source=PolicySource()),
-        model=ModelSpec(
-            artifacts={"lerobot": artifact_name},
-        ),
+        model=ModelSpec(artifacts={"lerobot": artifact_name}),
         metadata=MetadataSpec(created_by="physicalai-lerobot-policy-plugin"),
     )
     manifest.save(package_root / "manifest.json")
