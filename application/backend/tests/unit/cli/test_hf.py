@@ -19,7 +19,7 @@ from cli.hf import hf, inspection, storage, transfer
 from cli.hf.inspection import token as resolve_token
 from cli.hf.schemas import AssetMetadata, Inspection
 from cli.hf.state import ExportSource, ExportState, ImportState
-from db.schema import Base, DatasetDB, ModelDB, ProjectDB, ProjectEnvironmentDB
+from db.schema import Base, DatasetDB, DatasetRecordingEnvironmentDB, ModelDB, ProjectDB, ProjectEnvironmentDB
 from settings import Settings
 
 
@@ -159,7 +159,7 @@ def environment(tmp_path, monkeypatch):
                 raise
 
     monkeypatch.setattr("db.get_async_db_session_ctx", session_context)
-    project_id, dataset_id, environment_id = (str(uuid4()) for _ in range(3))
+    project_id, dataset_id = str(uuid4()), str(uuid4())
 
     async def setup():
         async with engine.begin() as conn:
@@ -167,13 +167,10 @@ def environment(tmp_path, monkeypatch):
         async with session_factory() as session:
             session.add(ProjectDB(id=project_id, name="Test project"))
             await session.flush()
-            session.add(ProjectEnvironmentDB(id=environment_id, project_id=project_id, name="Existing environment"))
-            await session.flush()
             session.add(
                 DatasetDB(
                     id=dataset_id,
                     project_id=project_id,
-                    environment_id=environment_id,
                     name="Existing dataset",
                     path=str(settings.datasets_dir / dataset_id),
                     default_task="",
@@ -438,21 +435,24 @@ def test_import_download_resume_and_duplicate_safe_registration(environment):
     asyncio.run(check())
 
 
-def test_dataset_import_creates_empty_environment_and_round_trips(environment):
+def test_dataset_import_round_trips_without_creating_an_environment(environment):
     env = environment
     env.hub.repos["owner/dataset"] = dataset_files(env.tmp / "input")
     result = invoke("dataset", "import", "owner/dataset", "--project-id", env.project_id, "--json")
     assert result.exit_code == 0, result.output
     report = json.loads(result.stdout)
+    assert "environment_id" not in report
+    assert "environment_id" not in transfer_state(env)
 
-    async def check():
+    async def check(dataset_id: str):
         async with env.sessions() as session:
-            environment = await session.get(ProjectEnvironmentDB, report["environment_id"])
-            assert environment.project_id == env.project_id
-            assert not environment.robot_links
-            assert not environment.camera_links
+            dataset = await session.get(DatasetDB, dataset_id)
+            assert dataset is not None
+            assert dataset.project_id == env.project_id
+            assert not (await session.scalars(select(ProjectEnvironmentDB))).all()
+            assert not (await session.scalars(select(DatasetRecordingEnvironmentDB))).all()
 
-    asyncio.run(check())
+    asyncio.run(check(report["id"]))
     exported = invoke("dataset", "export", "owner/copy", "--dataset-id", report["id"], "--json")
     assert exported.exit_code == 0, exported.output
     assert env.hub.creations[0]["private"] is True
@@ -460,9 +460,14 @@ def test_dataset_import_creates_empty_environment_and_round_trips(environment):
     assert metadata["status"] == "complete"
     assert metadata["kind"] == "dataset"
     assert "environment_id" not in metadata
+    metadata["environment_id"] = str(uuid4())
+    env.hub.repos["owner/copy"]["studio.json"] = json.dumps(metadata).encode()
     copied = invoke("dataset", "import", "owner/copy", "--project-id", env.project_id, "--json")
     assert copied.exit_code == 0, copied.output
-    assert json.loads(copied.stdout)["id"] != report["id"]
+    copied_report = json.loads(copied.stdout)
+    assert copied_report["id"] != report["id"]
+    assert "environment_id" not in copied_report
+    asyncio.run(check(copied_report["id"]))
 
 
 def test_model_export_resume_preserves_properties(environment):
@@ -793,7 +798,7 @@ def test_exports_normalization_recovers_after_moving_files(tmp_path, monkeypatch
     assert inspection.inspect_local_model(tmp_path).importable
 
 
-def test_placeholder_environment_rolls_back_on_registration_failure(environment, monkeypatch):
+def test_dataset_import_resumes_after_registration_failure(environment, monkeypatch):
     from sqlalchemy.ext.asyncio import AsyncSession
 
     env = environment
@@ -809,14 +814,18 @@ def test_placeholder_environment_rolls_back_on_registration_failure(environment,
 
     async def check():
         async with env.sessions() as session:
-            assert len((await session.scalars(select(ProjectEnvironmentDB))).all()) == 1
             assert len((await session.scalars(select(DatasetDB))).all()) == 1
 
     asyncio.run(check())
     monkeypatch.setattr(AsyncSession, "commit", commit)
     state = transfer_state(env)
+    # Older pending transfers reserved an environment ID before registration.
+    receipt_path = env.settings.cache_dir / "hf/transfers" / state["transfer_id"] / "transfer.json"
+    state["environment_id"] = str(uuid4())
+    receipt_path.write_text(json.dumps(state))
     resumed = invoke("dataset", "import", "--resume", state["transfer_id"], "--json")
     assert resumed.exit_code == 0, resumed.output
+    assert "environment_id" not in json.loads(resumed.stdout)
 
 
 def test_resume_is_locked(environment):
@@ -829,7 +838,6 @@ def test_resume_is_locked(environment):
         project_id=environment.project_id,
         revision="a" * 40,
         inspection=Inspection(kind="dataset"),
-        environment_id=str(uuid4()),
     )
     state.save()
     with WeakFileLock(state.directory / "transfer.lock"):

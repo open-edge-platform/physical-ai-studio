@@ -191,5 +191,5 @@ class TransferResult(JsonRecord):
     revision: str
     project_id: str | None = None
     path: str | None = None
-    environment_id: str | None = None
+    environment_id: str | None = None  # Retained for receipts from older dataset imports.
     url: str | None = None

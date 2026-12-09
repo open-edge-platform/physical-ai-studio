@@ -98,7 +98,6 @@ class ImportState(TransferState[Literal["import"], Literal["prepared", "download
     inspection: Inspection
     name: str | None = None
     dataset_id: str | None = None
-    environment_id: str | None = None
 
 
 @dataclass(kw_only=True)

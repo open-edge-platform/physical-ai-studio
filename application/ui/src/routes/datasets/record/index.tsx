@@ -23,8 +23,9 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router';
 
 import { $api } from '../../../api/client';
-import { SchemaDatasetOutput } from '../../../api/openapi-spec';
+import { SchemaDatasetOutput, SchemaRecordingEnvironment } from '../../../api/openapi-spec';
 import { AppFooter } from '../../../components/app-footer/app-footer';
+import { RecordingEnvironmentGate } from '../../../features/datasets/recording-environments/recording-environment-gate';
 import { useDatasetId } from '../../../features/datasets/use-dataset';
 import { InlineAlert } from '../../../features/robots/setup-wizard/shared/inline-alert';
 import {
@@ -204,14 +205,14 @@ const RecordingNotSaved = ({ notSaved }: { notSaved: NotSaved }) => {
     );
 };
 
-const RecordingSession = ({ dataset }: { dataset: SchemaDatasetOutput }) => (
+const RecordingWorkspace = ({ dataset }: { dataset: SchemaDatasetOutput }) => (
     <SessionWorkspace
         initialMode='record'
         cancelHref={paths.project.datasets.show({ project_id: dataset.project_id, dataset_id: dataset.id! })}
     />
 );
 
-const RecordingPage = () => {
+const RecordingSession = ({ recordingEnvironment }: { recordingEnvironment: SchemaRecordingEnvironment }) => {
     const { project_id, dataset_id } = useDatasetId();
     const [notSaved, setNotSaved] = useState<NotSaved | null>(null);
 
@@ -226,19 +227,13 @@ const RecordingPage = () => {
     const { data: environment } = $api.useSuspenseQuery(
         'get',
         '/api/projects/{project_id}/environments/{environment_id}',
-        {
-            params: {
-                path: {
-                    environment_id: dataset.environment_id,
-                    project_id,
-                },
-            },
-        }
+        { params: { path: { project_id, environment_id: recordingEnvironment.environment_id } } }
     );
     if (notSaved !== null) {
         // Without the provider: the runtime session closes, as on main when Finish left the page.
         return <RecordingNotSaved notSaved={notSaved} />;
     }
+
     return (
         <RuntimeSessionProvider
             project_id={project_id}
@@ -279,7 +274,7 @@ const RecordingPage = () => {
                         {/* Inside the provider: anything that suspends while loading must not take the
                             page-level boundary, which would unmount the provider and end the session. */}
                         <Suspense fallback={<Loading mode='inline' />}>
-                            <RecordingSession dataset={dataset} />
+                            <RecordingWorkspace dataset={dataset} />
                         </Suspense>
                     </View>
                 </View>
@@ -290,9 +285,18 @@ const RecordingPage = () => {
 };
 
 export const Index = () => {
+    const { project_id, dataset_id } = useDatasetId();
+    const navigate = useNavigate();
+
     return (
         <Suspense fallback={<Loading mode='overlay' />}>
-            <RecordingPage />
+            <RecordingEnvironmentGate
+                project_id={project_id}
+                dataset_id={dataset_id}
+                onCancel={() => navigate(paths.project.datasets.show({ project_id, dataset_id }))}
+            >
+                {(recordingEnvironment) => <RecordingSession recordingEnvironment={recordingEnvironment} />}
+            </RecordingEnvironmentGate>
         </Suspense>
     );
 };

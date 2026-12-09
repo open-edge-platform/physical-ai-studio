@@ -2,12 +2,14 @@ import { toast } from '@geti-ui/ui';
 import { rs } from '@rstest/core';
 import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { HttpResponse } from 'msw';
+import { useLocation } from 'react-router';
 
 import { SchemaAckMessage, SchemaSessionState } from '../../../api/openapi-spec';
 import { http } from '../../../api/utils';
 import { server } from '../../../msw-node-setup';
 import { getMockedDataset } from '../../../test-utils/mocks/mock-dataset';
-import { getMockedEnvironment } from '../../../test-utils/mocks/mock-environment';
+import { getMockedEnvironment, getMockedEnvironmentOutput } from '../../../test-utils/mocks/mock-environment';
+import { getMockedRecordingEnvironment } from '../../../test-utils/mocks/mock-recording-environment';
 import { render } from '../../../test-utils/render';
 import { Index } from './index';
 
@@ -48,10 +50,15 @@ const notSaved: SchemaAckMessage = {
 };
 
 /** The record page through its route, as the app renders it. */
+const TestPage = () => {
+    const { pathname } = useLocation();
+    return pathname.endsWith('/record') ? <Index /> : <div>Dataset page</div>;
+};
+
 const renderPage = async () => {
-    render(<Index />, {
+    render(<TestPage />, {
         route: '/projects/p/datasets/d/record',
-        path: '/projects/:project_id/datasets/:dataset_id/record',
+        path: '/projects/:project_id/datasets/:dataset_id/*',
     });
     return screen.findByText('Adding Episode');
 };
@@ -62,7 +69,15 @@ describe('Finishing a recording', () => {
         reply = async () => ok;
         session.state = { session_id: 's', dataset: { dataset_id: 'd' } as SchemaSessionState['dataset'] };
         server.use(
-            http.get('/api/dataset/{dataset_id}', () => HttpResponse.json(getMockedDataset({ id: 'd' }))),
+            http.get('/api/dataset/{dataset_id}', () =>
+                HttpResponse.json(getMockedDataset({ id: 'd', project_id: 'p' }))
+            ),
+            http.get('/api/dataset/{dataset_id}/recording-environments', () =>
+                HttpResponse.json([getMockedRecordingEnvironment({ dataset_id: 'd' })])
+            ),
+            http.get('/api/projects/{project_id}/environments', () =>
+                HttpResponse.json([getMockedEnvironmentOutput()])
+            ),
             http.get('/api/projects/{project_id}/environments/{environment_id}', () =>
                 HttpResponse.json(getMockedEnvironment())
             ),
@@ -113,7 +128,7 @@ describe('Finishing a recording', () => {
         });
         fireEvent.click(await renderPage());
 
-        await waitFor(() => expect(screen.queryByText('workspace')).not.toBeInTheDocument());
+        expect(await screen.findByText('Dataset page')).toBeInTheDocument();
         expect(info).toHaveBeenCalledWith(expect.stringContaining('could not be removed'));
         expect(screen.queryByText(/not saved into|could not tell/)).not.toBeInTheDocument(); // no recovery view
     });
@@ -135,7 +150,7 @@ describe('Finishing a recording', () => {
     it('leaves for the dataset once the recording is saved', async () => {
         fireEvent.click(await renderPage());
 
-        await waitFor(() => expect(screen.queryByText('workspace')).not.toBeInTheDocument());
+        expect(await screen.findByText('Dataset page')).toBeInTheDocument();
         expect(send).toHaveBeenCalledWith({ command: 'unload_dataset' });
     });
 });
