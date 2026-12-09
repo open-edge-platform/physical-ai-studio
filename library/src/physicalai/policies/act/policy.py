@@ -7,6 +7,7 @@ import copy
 import json
 import logging
 import re
+from collections import deque
 from collections.abc import Mapping
 from dataclasses import fields, replace
 from pathlib import Path
@@ -161,6 +162,7 @@ class ACT(ExportablePolicyMixin, Policy):
         self.tasks: list[str] = list(tasks) if tasks and len(tasks) > 1 else []
         self._weights_file: Path | None = None
         self._backbone_weights: dict[str, torch.Tensor] | None = None
+        self._materialized_config: ACTConfig | None = None
 
         weights_file = None
         if pretrained_name_or_path is not None:
@@ -448,7 +450,7 @@ class ACT(ExportablePolicyMixin, Policy):
             RuntimeError: If pretrained tensors contain unexpected keys.
         """
         if self.model is not None:
-            if self.config != self._materialized_config:
+            if self._materialized_config is None or self.config != self._materialized_config:
                 msg = "Resolved ACT config does not match the initialized model."
                 raise ValueError(msg)
             return
@@ -457,7 +459,7 @@ class ACT(ExportablePolicyMixin, Policy):
         weights_file = self._weights_file
         self.tasks = list(self.config.tasks)
         self._n_action_steps = self.config.n_action_steps
-        self._action_queue = type(self._action_queue)(maxlen=self._n_action_steps)
+        self._action_queue: deque[torch.Tensor] = deque(maxlen=self._n_action_steps)
 
         self.model = ACTModel(
             input_features={str(feature.name): feature for feature in self.config.input_features},
