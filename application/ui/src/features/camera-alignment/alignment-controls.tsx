@@ -43,14 +43,14 @@ const describeReference = (source: ReferenceSource) =>
         ? source.name
         : `${source.datasetName} · ${source.camera} · episode ${source.episode} · frame ${source.frame}`;
 
-/** Pick a frame of an episode of one of the project's datasets, for this camera. */
+/** Pick a frame of an episode of one of the project's datasets, for this camera (its backend key). */
 const DatasetFramePicker = ({
     projectId,
-    camera,
+    cameraKey,
     onPicked,
 }: {
     projectId: string;
-    camera: string;
+    cameraKey: string;
     onPicked: (reference: string, source: ReferenceSource) => void;
 }) => {
     const { data: project } = $api.useQuery('get', '/api/projects/{project_id}', {
@@ -74,10 +74,17 @@ const DatasetFramePicker = ({
     const [frame, setFrame] = useState(0);
     const episode = episodes.find((candidate) => candidate.episode_index === episodeIndex) ?? episodes[0];
     const videoKeys = Object.keys(episode?.videos ?? {});
-    // The same camera name in the dataset, else let the user choose (a camera may have been renamed since).
+    // The same camera in the dataset, else let the user choose (a camera may have been renamed since). The match wins
+    // over an earlier choice: the chooser is hidden then.
     const [videoKey, setVideoKey] = useState<string | null>(null);
-    const matching = videoKeys.find((key) => key === `${IMAGE_KEY_PREFIX}${camera}` || key === camera);
-    const key = videoKey !== null && videoKeys.includes(videoKey) ? videoKey : (matching ?? videoKeys[0] ?? null);
+    const matching = videoKeys.find((key) => key === `${IMAGE_KEY_PREFIX}${cameraKey}` || key === cameraKey);
+    const key = matching ?? (videoKey !== null && videoKeys.includes(videoKey) ? videoKey : (videoKeys[0] ?? null));
+    // Forget a choice the dataset shown now does not have, so it does not come back with an earlier dataset.
+    useEffect(() => {
+        if (videoKey !== null && videoKeys.length > 0 && !videoKeys.includes(videoKey)) {
+            setVideoKey(null);
+        }
+    }, [videoKey, videoKeys]);
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string | null>(null);
 
@@ -167,10 +174,14 @@ const DatasetFramePicker = ({
 export const AlignmentControls = ({
     projectId,
     camera,
+    cameraKey,
     alignment,
 }: {
     projectId: string;
+    /** As shown to the user. */
     camera: string;
+    /** The backend's key for `camera`, to find it in datasets. */
+    cameraKey: string;
     alignment: CameraAlignment;
 }) => {
     const { settings, update, visible, setVisible } = alignment;
@@ -248,7 +259,7 @@ export const AlignmentControls = ({
                             </DisclosureTitle>
                             <DisclosurePanel>
                                 <Flex direction='column' gap='size-100'>
-                                    <DatasetFramePicker projectId={projectId} camera={camera} onPicked={picked} />
+                                    <DatasetFramePicker projectId={projectId} cameraKey={cameraKey} onPicked={picked} />
                                     <FileTrigger
                                         acceptedFileTypes={['image/*']}
                                         onSelect={(files) => void upload(files)}

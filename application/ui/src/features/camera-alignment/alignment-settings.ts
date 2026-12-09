@@ -1,9 +1,9 @@
 // Copyright (C) 2026 Intel Corporation
 // SPDX-License-Identifier: Apache-2.0
 
-// Camera alignment settings, per project and camera name. The reference, opacity, mode and guides are kept in the
-// browser's local storage (they survive a reload); whether the overlay is shown is not: it is off on every page load,
-// so a reload always shows the plain camera image.
+// Camera alignment settings, per project and camera key (the backend's, see `cameraKey`). The reference, opacity,
+// mode and guides are kept in the browser's local storage (they survive a reload); whether the overlay is shown is
+// not: it is off on every page load, so a reload always shows the plain camera image.
 
 import { useCallback, useSyncExternalStore } from 'react';
 

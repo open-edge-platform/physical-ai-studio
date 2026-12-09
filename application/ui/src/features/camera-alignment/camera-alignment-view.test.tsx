@@ -48,6 +48,48 @@ const mockProject = (videoKey: string) =>
         )
     );
 
+/** Datasets by id, each with its camera keys (one episode). */
+const mockDatasets = (datasets: Record<string, string[]>) =>
+    server.use(
+        http.get('/api/projects/{project_id}', () =>
+            HttpResponse.json(
+                getMockedProject({
+                    id: PROJECT_ID,
+                    datasets: Object.keys(datasets).map(
+                        (id) => ({ id, name: `${id}-name`, project_id: PROJECT_ID }) as never
+                    ),
+                })
+            )
+        ),
+        http.get('/api/dataset/{dataset_id}/episodes', ({ params }) =>
+            HttpResponse.json(
+                getMockedEpisodes([
+                    {
+                        episode_index: 0,
+                        videos: Object.fromEntries(
+                            datasets[String(params.dataset_id)].map((key) => [
+                                `observation.images.${key}`,
+                                { start: 0, end: 3, path: `videos/${params.dataset_id}-${key}.mp4` },
+                            ])
+                        ),
+                    },
+                ])
+            )
+        )
+    );
+
+const choose = async (
+    user: ReturnType<typeof userEvent.setup>,
+    dialog: HTMLElement,
+    picker: RegExp,
+    option: string
+) => {
+    await user.click(await within(dialog).findByRole('button', { name: picker }));
+    await user.click(await screen.findByRole('option', { name: option }));
+};
+
+const capturedPath = () => decodeURIComponent(captureVideoFrame.mock.calls.at(-1)?.[0] ?? '');
+
 const renderView = (camera = 'overview') =>
     render(
         <CameraAlignmentView
@@ -134,5 +176,64 @@ describe('CameraAlignmentView', () => {
 
         await user.click(within(dialog).getByRole('switch', { name: 'Show overlay' }));
         expect(screen.queryByTestId('camera-alignment-overlay')).not.toBeInTheDocument();
+    });
+
+    it('uses the matching camera of a newly chosen dataset over a camera chosen by hand before', async () => {
+        mockDatasets({ first: ['top', 'wrist'], second: ['overview', 'wrist'] });
+        const user = userEvent.setup();
+        renderView();
+        const dialog = await openPanel(user);
+
+        await choose(user, dialog, /Dataset camera/, 'observation.images.wrist');
+        await choose(user, dialog, /Dataset$/, 'second-name');
+
+        await waitFor(() =>
+            expect(within(dialog).queryByRole('button', { name: /Dataset camera/ })).not.toBeInTheDocument()
+        );
+        await user.click(within(dialog).getByRole('button', { name: 'Use frame' }));
+        await waitFor(() => expect(captureVideoFrame).toHaveBeenCalledTimes(1));
+        expect(capturedPath()).toContain('videos/second-overview.mp4');
+    });
+
+    it('forgets a camera chosen by hand that the newly chosen dataset does not have', async () => {
+        mockDatasets({ first: ['top', 'wrist'], second: ['front', 'side'] });
+        const user = userEvent.setup();
+        renderView();
+        const dialog = await openPanel(user);
+
+        await choose(user, dialog, /Dataset camera/, 'observation.images.wrist');
+        await choose(user, dialog, /Dataset$/, 'second-name');
+        await waitFor(() =>
+            expect(within(dialog).getByRole('button', { name: /Dataset camera/ })).toHaveTextContent('front')
+        );
+        await choose(user, dialog, /Dataset$/, 'first-name');
+
+        // Back on the first dataset: its first camera again, not the forgotten choice.
+        await waitFor(() =>
+            expect(within(dialog).getByRole('button', { name: /Dataset camera/ })).toHaveTextContent('top')
+        );
+        await user.click(within(dialog).getByRole('button', { name: 'Use frame' }));
+        await waitFor(() => expect(captureVideoFrame).toHaveBeenCalledTimes(1));
+        expect(capturedPath()).toContain('videos/first-top.mp4');
+    });
+
+    it('matches a camera by its backend key and shares its settings with the view that uses the key', async () => {
+        mockProject('observation.images.overview');
+        const user = userEvent.setup();
+        const { unmount } = renderView('Overview');
+        const dialog = await openPanel(user, 'Overview');
+
+        // `Overview` is the dataset's `overview`: nothing to choose.
+        const useFrame = await within(dialog).findByRole('button', { name: 'Use frame' });
+        expect(within(dialog).queryByRole('button', { name: /Dataset camera/ })).not.toBeInTheDocument();
+        await user.click(useFrame);
+        await screen.findByTestId('camera-alignment-overlay');
+        await user.click(within(dialog).getByRole('button', { name: 'Edges' }));
+        unmount();
+
+        renderView('overview');
+        const other = await openPanel(user);
+        expect(within(other).getByText('pick-cube · overview · episode 0 · frame 0')).toBeInTheDocument();
+        expect(within(other).getByRole('button', { name: 'Edges' })).toHaveAttribute('aria-pressed', 'true');
     });
 });
