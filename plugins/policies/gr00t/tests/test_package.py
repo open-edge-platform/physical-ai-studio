@@ -106,7 +106,7 @@ def test_native_package_copies_only_allowlisted_model_files(checkpoint: Path, da
         checkpoint,
         tmp_path / "native",
         io=spec,
-        run_info=packaging.read_run_info(checkpoint),
+        run_info=packaging.read_run(checkpoint),
         environment=NATIVE,
     )
     artifact = output / descriptor_mod.ARTIFACT_NAME
@@ -136,7 +136,7 @@ def test_packages_declare_runtime_postprocessors_for_the_gripper_and_chunk(
         checkpoint,
         tmp_path / "native",
         io=IoSpec.from_modality_json(dataset / "meta" / "modality.json"),
-        run_info=packaging.read_run_info(checkpoint),
+        run_info=packaging.read_run(checkpoint),
         environment=NATIVE,
         n_action_steps=8,
         gripper=LIBERO_GRIPPER,
@@ -228,7 +228,7 @@ def test_openvino_package_records_export_and_completes_processor_config(
         tmp_path / "openvino",
         checkpoint=checkpoint,
         io=IoSpec.from_modality_json(dataset / "meta" / "modality.json"),
-        run_info=packaging.read_run_info(checkpoint),
+        run_info=packaging.read_run(checkpoint),
         environment=OPENVINO,
     )
     artifact = output / descriptor_mod.ARTIFACT_NAME
@@ -270,7 +270,7 @@ def test_descriptors_without_an_environment_are_rejected(checkpoint: Path, datas
         checkpoint,
         tmp_path / "native",
         io=IoSpec.from_modality_json(dataset / "meta" / "modality.json"),
-        run_info=packaging.read_run_info(checkpoint),
+        run_info=packaging.read_run(checkpoint),
         environment=NATIVE,
     )
     descriptor_path = output / descriptor_mod.ARTIFACT_NAME / descriptor_mod.DESCRIPTOR_NAME
@@ -279,6 +279,42 @@ def test_descriptors_without_an_environment_are_rejected(checkpoint: Path, datas
     descriptor_path.write_text(json.dumps(descriptor), encoding="utf-8")
     with pytest.raises(ValueError, match="does not record its worker environment"):
         descriptor_mod.load_descriptor(output / descriptor_mod.ARTIFACT_NAME)
+
+
+@pytest.mark.parametrize(
+    ("content", "match"),
+    [
+        ("[]", "Expected a JSON object"),
+        (
+            json.dumps({
+                "format_version": 1,
+                "policy": "gr00t_n1d7",
+                "format": "native",
+                "model_dir": "model",
+                "environment": NATIVE,
+            }),
+            "embodiment_tag",
+        ),
+        (
+            json.dumps({
+                "format_version": 1,
+                "policy": "gr00t_n1d7",
+                "format": "native",
+                "model_dir": "model",
+                "embodiment_tag": 123,
+                "environment": NATIVE,
+            }),
+            "embodiment_tag",
+        ),
+    ],
+    ids=["non-dict", "missing-embodiment", "non-string-embodiment"],
+)
+def test_malformed_descriptors_are_rejected(tmp_path: Path, content: str, match: str) -> None:
+    artifact = tmp_path / descriptor_mod.ARTIFACT_NAME
+    (artifact / "model").mkdir(parents=True)
+    (artifact / descriptor_mod.DESCRIPTOR_NAME).write_text(content, encoding="utf-8")
+    with pytest.raises(ValueError, match=match):
+        descriptor_mod.load_descriptor(artifact)
 
 
 def test_existing_outputs_are_not_overwritten(checkpoint: Path, dataset: Path, tmp_path: Path) -> None:
@@ -303,3 +339,31 @@ def test_symlinked_checkpoint_files_are_rejected(checkpoint: Path, dataset: Path
             run_info={},
             environment=NATIVE,
         )
+
+
+def test_symlinked_processor_files_are_rejected_in_openvino_package(
+    checkpoint: Path,
+    dataset: Path,
+    tmp_path: Path,
+) -> None:
+    external = tmp_path / "secret.json"
+    external.write_text('{"secret": true}', encoding="utf-8")
+    stats = checkpoint / "processor" / "statistics.json"
+    stats.unlink()
+    stats.symlink_to(external)
+
+    def export(ov_dir: Path) -> dict[str, Any]:
+        (ov_dir / "config").mkdir(parents=True)
+        (ov_dir / "model_fp16.xml").write_text("<net/>", encoding="utf-8")
+        return {"precision": "fp16"}
+
+    with pytest.raises(ValueError, match="symbolic link"):
+        packaging.write_openvino_package(
+            export,
+            tmp_path / "openvino",
+            checkpoint=checkpoint,
+            io=IoSpec.from_modality_json(dataset / "meta" / "modality.json"),
+            run_info=packaging.read_run(checkpoint),
+            environment=OPENVINO,
+        )
+    assert not (tmp_path / "openvino").exists()

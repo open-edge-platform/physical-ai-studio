@@ -215,16 +215,31 @@ def test_inference_server_loads_predicts_and_resets_directly(
 
 
 def test_openvino_cache_view_keeps_the_package_unchanged(workers: dict[str, ModuleType], tmp_path: Path) -> None:
-    package_dir = tmp_path / "package" / "openvino"
-    package_dir.mkdir(parents=True)
-    (package_dir / "model.xml").write_text("<net/>", encoding="utf-8")
+    package_a = tmp_path / "package_a" / "openvino"
+    package_b = tmp_path / "package_b" / "openvino"
+    package_a.mkdir(parents=True)
+    package_b.mkdir(parents=True)
+    (package_a / "model.xml").write_text("<net-a/>", encoding="utf-8")
+    (package_b / "model.xml").write_text("<net-b/>", encoding="utf-8")
     cache_view = workers["gr00t_infer_worker"]._cache_view
-    link = cache_view(package_dir, tmp_path / "cache" / "view")
-    assert link.parent == tmp_path / "cache" / "view"
-    assert (link / "model.xml").read_text(encoding="utf-8") == "<net/>"
-    assert link.parent / ".ov_cache" != package_dir.parent / ".ov_cache"
-    assert cache_view(package_dir, tmp_path / "cache" / "view") == link
-    assert sorted(path.name for path in (tmp_path / "package").iterdir()) == ["openvino"]
+    shared_view = tmp_path / "cache" / "view"
+
+    link_a = cache_view(package_a, shared_view)
+    link_b = cache_view(package_b, shared_view)
+    assert link_a.parent == shared_view
+    assert link_b.parent == shared_view
+    assert link_a != link_b
+    assert (link_a / "model.xml").read_text(encoding="utf-8") == "<net-a/>"
+    assert (link_b / "model.xml").read_text(encoding="utf-8") == "<net-b/>"
+    assert link_a.parent / ".ov_cache" != package_a.parent / ".ov_cache"
+    assert cache_view(package_a, shared_view) == link_a
+    assert sorted(path.name for path in (tmp_path / "package_a").iterdir()) == ["openvino"]
+
+    # Non-symlink target at the hashed cache path must fail clearly.
+    link_a.unlink()
+    link_a.mkdir()
+    with pytest.raises(ValueError, match="not a symbolic link"):
+        cache_view(package_a, shared_view)
 
 
 def test_export_worker_returns_verification_record_directly_without_sidecar(

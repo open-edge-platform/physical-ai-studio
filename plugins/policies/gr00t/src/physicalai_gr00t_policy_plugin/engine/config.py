@@ -91,7 +91,8 @@ class Gr00tTrainConfig:
             A config whose dataset and output paths come from Studio.
 
         Raises:
-            ValueError: If *settings* contains unknown keys.
+            ValueError: If *settings* contains unknown keys or ``extra_args``
+                overrides Studio-owned ``--dataset-path`` or ``--output-dir``.
         """
         fields = dataclasses.fields(cls)
         known = {item.name for item in fields}
@@ -108,6 +109,11 @@ class Gr00tTrainConfig:
                 raw = values[item.name]
                 if raw is not None and not isinstance(raw, tuple):
                     values[item.name] = tuple(raw)
+        for token in values.get("extra_args") or ():
+            flag = str(token).split("=", 1)[0]
+            if flag in {"--dataset-path", "--output-dir", "--dataset_path", "--output_dir"}:
+                msg = f"extra_args cannot override Studio-owned flag {flag!r}."
+                raise ValueError(msg)
         return cls(**values)
 
     @classmethod

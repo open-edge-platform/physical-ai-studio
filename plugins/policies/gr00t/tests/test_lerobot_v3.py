@@ -10,6 +10,7 @@ and its state is 100 x episode + frame, so a frame read from the wrong place sho
 
 from __future__ import annotations
 
+import concurrent.futures
 import importlib
 import json
 import os
@@ -211,6 +212,30 @@ def test_gr00t_statistics_are_added_without_changing_lerobot_entries(
         key: value for key, value in lerobot.items() if key != "action"
     }
     assert not list(meta.glob("*.partial"))
+    assert not list(meta.glob(".*.partial"))
+
+
+def test_add_statistics_serializes_concurrent_writers_with_unique_temp_files(
+    lerobot_v3: ModuleType,
+    tmp_path: Path,
+) -> None:
+    meta = tmp_path / "meta"
+    meta.mkdir()
+    (meta / "stats.json").write_text(json.dumps({"existing": {"mean": [0.0]}}), encoding="utf-8")
+
+    def worker(index: int) -> list[str]:
+        return lerobot_v3.add_statistics(tmp_path, {f"feature_{index}": {"q01": [float(index)]}})
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(worker, range(16)))
+
+    assert all(len(added) == 1 for added in results)
+    merged = json.loads((meta / "stats.json").read_text(encoding="utf-8"))
+    assert merged["existing"] == {"mean": [0.0]}
+    for index in range(16):
+        assert merged[f"feature_{index}"] == {"q01": [float(index)]}
+    assert not list(meta.glob("*.partial"))
+    assert not list(meta.glob(".*.partial"))
 
 
 _PROBE = """

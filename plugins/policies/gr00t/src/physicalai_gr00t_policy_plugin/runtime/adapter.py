@@ -12,6 +12,7 @@ package's pinned environment, and flattens the returned action chunk.
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import logging
 import os
@@ -37,12 +38,6 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _CACHE_ENV = "PHYSICALAI_GR00T_CACHE"
-_KNOWN_ACCELERATORS = frozenset({"cpu", "cuda", "cu128", "cu132", "xpu"})
-
-
-def _device_accelerator(device: str) -> str:
-    base = device.split(":", 1)[0].strip().lower()
-    return base if base in _KNOWN_ACCELERATORS else "auto"
 
 
 @adapter_registry.register(BACKEND, extensions=(ARTIFACT_SUFFIX,))
@@ -139,13 +134,15 @@ class Gr00tRuntimeAdapter(RuntimeAdapter):
                 env.name or "default",
             )
 
+        extra_env = {"HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"} if self._offline else None
         worker = env.worker(
             self.entrypoint,
             handler=self.handler,
-            accelerator=_device_accelerator(self.device),
+            accelerator="auto",
             interpreter=self._interpreter,
             project=self._project,
             offline=self._offline,
+            extra_env=extra_env,
             capture_stderr=True,
             log_label=type(self).__name__,
         )
@@ -160,7 +157,7 @@ class Gr00tRuntimeAdapter(RuntimeAdapter):
                 static_shape=self._static_shape,
                 cache_dir=(str(self._openvino_cache(resolved)) if descriptor["format"] == FORMAT_OPENVINO else None),
             )
-            _check_modalities(io, load_info)
+            io = _check_modalities(io, load_info)
         except BaseException:
             worker.close()
             raise
@@ -243,14 +240,9 @@ class Gr00tRuntimeAdapter(RuntimeAdapter):
         """Worker metadata returned by ``InferenceServer.load()``."""
         return self.model
 
-    @property
-    def is_openvino(self) -> bool:
-        """Whether the loaded package runs the OpenVINO single IR."""
-        return bool(self.descriptor and self.descriptor["format"] == FORMAT_OPENVINO)
-
     def _openvino_cache(self, artifact: Path) -> Path:
         if self._cache_dir is not None:
-            return Path(self._cache_dir).expanduser()
+            return Path(self._cache_dir).expanduser().resolve()
         key = hashlib.sha256(str(artifact).encode("utf-8")).hexdigest()[:16]
         configured = os.environ.get(_CACHE_ENV)
         cache_home = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")).expanduser()
@@ -265,9 +257,21 @@ class Gr00tRuntimeAdapter(RuntimeAdapter):
             raise RuntimeError(msg) from exc
 
 
-def _check_modalities(io: IoSpec, info: Mapping[str, Any]) -> None:
+def _check_modalities(io: IoSpec, info: Mapping[str, Any]) -> IoSpec:
+    video_keys = list(info.get("video_keys", []))
+    if set(io.cameras) != set(video_keys):
+        if len(io.cameras) != len(video_keys) or len(set(video_keys)) != len(video_keys):
+            msg = f"Package video keys {sorted(io.cameras)} do not match the model's {sorted(video_keys)}."
+            raise ValueError(msg)
+        remapped = dict(zip(video_keys, io.cameras.values(), strict=True))
+        logger.warning(
+            "Package video keys %s do not match the model's %s; mapping by position: %s.",
+            list(io.cameras),
+            video_keys,
+            remapped,
+        )
+        io = dataclasses.replace(io, cameras=remapped)
     for label, expected, actual in (
-        ("video", set(io.cameras), set(info.get("video_keys", []))),
         ("state", set(io.state), set(info.get("state_keys", []))),
         ("action", set(io.action), set(info.get("action_keys", []))),
     ):
@@ -278,6 +282,7 @@ def _check_modalities(io: IoSpec, info: Mapping[str, Any]) -> None:
         if info.get(horizon) != 1:
             msg = f"GR00T models with {horizon} {info.get(horizon)} need observation history, which is not supported."
             raise ValueError(msg)
+    return io
 
 
 __all__ = ["Gr00tRuntimeAdapter"]

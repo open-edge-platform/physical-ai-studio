@@ -22,14 +22,24 @@ tests run them without GR00T.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import operator
+import tempfile
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pandas as pd
 import pyarrow.parquet as pq
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - non-POSIX fallback (Windows).
+    fcntl = None  # type: ignore[assignment]
+
+if TYPE_CHECKING:
+    from collections.abc import Generator
 
 STATISTICS = ("mean", "std", "min", "max", "q01", "q99")
 """Statistics GR00T normalizes with; LeRobot's ``meta/stats.json`` has them since LeRobot added quantiles."""
@@ -159,6 +169,20 @@ def missing_statistics(dataset_path: str | Path) -> list[str]:
     ]
 
 
+@contextlib.contextmanager
+def _stats_lock(path: Path) -> Generator[None, None, None]:
+    if fcntl is None:
+        yield
+        return
+    lock_path = path.with_name(f".{path.name}.lock")
+    with lock_path.open("a+", encoding="utf-8") as lock_file:
+        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+
+
 def add_statistics(dataset_path: str | Path, computed: dict[str, dict[str, Any]]) -> list[str]:
     """Add the statistics in *computed* that LeRobot's ``meta/stats.json`` lacks, keeping every entry it has.
 
@@ -171,17 +195,33 @@ def add_statistics(dataset_path: str | Path, computed: dict[str, dict[str, Any]]
         The added statistics, as ``feature.statistic``.
     """
     path = Path(dataset_path) / "meta" / "stats.json"
-    stats = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
-    added: list[str] = []
-    for feature, values in computed.items():
-        entry = stats.setdefault(feature, {})
-        for statistic, value in values.items():
-            if statistic not in entry:
-                entry[statistic] = value
-                added.append(f"{feature}.{statistic}")
-    partial = path.with_name(path.name + ".partial")
-    partial.write_text(json.dumps(stats, indent=4), encoding="utf-8")
-    partial.replace(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with _stats_lock(path):
+        stats = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+        added: list[str] = []
+        for feature, values in computed.items():
+            entry = stats.setdefault(feature, {})
+            for statistic, value in values.items():
+                if statistic not in entry:
+                    entry[statistic] = value
+                    added.append(f"{feature}.{statistic}")
+        tmp_path: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=path.parent,
+                prefix=f".{path.name}.",
+                suffix=".partial",
+                delete=False,
+            ) as tmp:
+                tmp_path = Path(tmp.name)
+                tmp.write(json.dumps(stats, indent=4))
+            tmp_path.replace(path)
+        except BaseException:
+            if tmp_path is not None:
+                tmp_path.unlink(missing_ok=True)
+            raise
     return added
 
 

@@ -75,11 +75,18 @@ def load_descriptor(artifact: Path) -> dict[str, Any]:
         msg = f"GR00T package descriptor not found: {path}"
         raise FileNotFoundError(msg)
     descriptor = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(descriptor, dict):
+        msg = f"Expected a JSON object in {path}."
+        raise ValueError(msg)  # ruff: ignore[type-check-without-type-error]  # Invalid package content, not a caller type error.
     if descriptor.get("format_version") != FORMAT_VERSION or descriptor.get("policy") != POLICY:
         msg = f"Unsupported GR00T package descriptor in {path}."
         raise ValueError(msg)
     if descriptor.get("format") not in {FORMAT_NATIVE, FORMAT_OPENVINO}:
         msg = f"Unknown GR00T package format {descriptor.get('format')!r}."
+        raise ValueError(msg)
+    embodiment_tag = descriptor.get("embodiment_tag")
+    if not isinstance(embodiment_tag, str) or not embodiment_tag.strip():
+        msg = f"GR00T package descriptor in {path} is missing a valid embodiment_tag."
         raise ValueError(msg)
     try:
         contained_path(artifact, descriptor.get("model_dir", ""), kind="dir")

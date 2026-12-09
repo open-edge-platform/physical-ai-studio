@@ -17,13 +17,12 @@ from unittest.mock import Mock
 import numpy as np
 import pytest
 from physicalai.inference.adapters.base import RuntimeAdapter
-from physicalai.inference.callbacks.base import Callback
-from physicalai.inference.manifest import ComponentSpec, Manifest, ModelSpec, PolicySpec
+from physicalai.inference.manifest import Manifest, ModelSpec, PolicySpec
 from physicalai.inference.model import InferenceModel
 from physicalai.inference.utils import pack_action_chunk, split_observation
 from physicalai.isolate import Environment
 
-from physicalai_gr00t_policy_plugin import envs, runtime
+from physicalai_gr00t_policy_plugin import envs
 from physicalai_gr00t_policy_plugin.runtime import adapter as adapter_mod
 from physicalai_gr00t_policy_plugin.runtime import descriptor as descriptor_mod
 from physicalai_gr00t_policy_plugin.runtime.descriptor import IoSpec
@@ -89,6 +88,7 @@ class InferenceServer:
         self.seeds.append(seed)
         seed_val = float(-1 if seed is None else seed)
         # Encode seed in x and reset count in gripper so host tests can verify both over PAI1.
+        assert set(video) == {"image", "wrist_image"}, f"Unexpected video keys: {sorted(video)}"
         return {
             "actions": {
                 "x": np.full((2, 1), seed_val, dtype=np.float32),
@@ -109,6 +109,7 @@ def _write_artifact(
     embodiment_tag: str = "libero_sim",
     env_record: dict[str, Any] | None = None,
     backbone_override: bool = True,
+    io: IoSpec = SPEC,
 ) -> Path:
     model_dir = "openvino" if fmt == "openvino" else "model"
     (root / model_dir).mkdir(parents=True, exist_ok=True)
@@ -119,7 +120,7 @@ def _write_artifact(
         "format": fmt,
         "model_dir": model_dir,
         "embodiment_tag": embodiment_tag,
-        "io": SPEC.to_dict(),
+        "io": io.to_dict(),
         "environment": env_record if env_record is not None else envs.provenance(default_env),
         "backbone_source": "Qwen/Qwen3-VL-2B-Instruct",
         "backbone_override": backbone_override,
@@ -231,7 +232,6 @@ def test_actions_are_flattened_by_their_modality_slices() -> None:
 
 def test_adapter_declarations_and_load_guard() -> None:
     assert issubclass(adapter_mod.Gr00tRuntimeAdapter, RuntimeAdapter)
-    assert issubclass(runtime.Gr00tResetCallback, Callback)
     assert adapter_mod.Gr00tRuntimeAdapter.entrypoint == envs.WORKER_DIR
     assert adapter_mod.Gr00tRuntimeAdapter.handler == "gr00t_infer_worker:InferenceServer"
 
@@ -290,30 +290,17 @@ def test_standin_worker_lifecycle_seed_replay_and_reset(
         adapter.predict(observation)
 
 
-@pytest.mark.parametrize(
-    "legacy_callback",
-    [False, True],
-    ids=["no-callbacks", "legacy-reset-callback"],
-)
 def test_inference_model_reset_calls_adapter_reset_once(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
-    *,
-    legacy_callback: bool,
 ) -> None:
-    """``InferenceModel.reset()`` calls ``adapter.reset()`` once even on legacy manifests with Gr00tResetCallback."""
+    """``InferenceModel.reset()`` calls ``adapter.reset()`` once."""
     package_dir = tmp_path / "package"
     _write_artifact(package_dir / descriptor_mod.ARTIFACT_NAME)
-    callbacks = (
-        [ComponentSpec(class_path="physicalai_gr00t_policy_plugin.runtime.Gr00tResetCallback")]
-        if legacy_callback
-        else []
-    )
     Manifest(
         policy=PolicySpec(name=descriptor_mod.POLICY),
         model=ModelSpec(
             artifacts={descriptor_mod.BACKEND: descriptor_mod.ARTIFACT_NAME},
-            callbacks=callbacks,
         ),
     ).save(package_dir / "manifest.json")
 
@@ -393,16 +380,16 @@ def test_openvino_compile_cache_is_kept_outside_the_package(
         assert load_args["format"] == "openvino"
         assert cache_dir.is_relative_to(tmp_path / "cache" / "openvino-cache")
         assert not cache_dir.is_relative_to(artifact)
-        assert adapter.is_openvino
 
+    monkeypatch.chdir(tmp_path)
     with adapter_cls(
         interpreter=sys.executable,
         project=tmp_path / "checkout",
-        cache_dir=tmp_path / "explicit",
+        cache_dir="explicit",
     ) as explicit:
         explicit.load(artifact)
         assert explicit.model_info is not None
-        assert explicit.model_info["load_args"]["cache_dir"] == str(tmp_path / "explicit")
+        assert explicit.model_info["load_args"]["cache_dir"] == str((tmp_path / "explicit").resolve())
 
 
 def test_packages_built_from_other_pins_are_refused_before_prepare(
@@ -431,19 +418,103 @@ def test_user_managed_environment_still_requires_its_gr00t_checkout(
         adapter.load(artifact)
 
 
+def test_camera_key_positional_aliasing_loads_and_rejects_count_mismatch(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    dataset_io = IoSpec(
+        cameras={"front": "front", "wrist": "wrist"},
+        state=SPEC.state,
+        action=SPEC.action,
+    )
+    artifact = _write_artifact(
+        tmp_path / "aliased.gr00t",
+        embodiment_tag="LIBERO_PANDA",
+        backbone_override=False,
+        io=dataset_io,
+    )
+    adapter_cls = _standin_adapter_class(tmp_path, monkeypatch)
+
+    with adapter_cls(interpreter=sys.executable, project=tmp_path / "checkout", seed=4) as adapter:
+        with caplog.at_level(logging.WARNING):
+            adapter.load(artifact)
+        assert "mapping by position" in caplog.text
+        assert adapter.io is not None
+        assert adapter.io.cameras == {"image": "front", "wrist_image": "wrist"}
+        result = adapter.predict({
+            "images": {"front": np.zeros((2, 2, 3), np.uint8), "wrist": np.zeros((2, 2, 3), np.uint8)},
+            "state": np.zeros(3, np.float32),
+            "task": "pick",
+        })
+        assert result["action"].shape == (1, 2, 2)
+
+    one_camera_io = IoSpec(cameras={"front": "front"}, state=SPEC.state, action=SPEC.action)
+    bad_count = _write_artifact(
+        tmp_path / "bad_count.gr00t",
+        embodiment_tag="LIBERO_PANDA",
+        backbone_override=False,
+        io=one_camera_io,
+    )
+    with (
+        adapter_cls(interpreter=sys.executable, project=tmp_path / "checkout") as adapter,
+        pytest.raises(ValueError, match="video keys"),
+    ):
+        adapter.load(bad_count)
+
+
+def test_native_cpu_device_and_offline_env_passed_to_worker(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    artifact = _write_artifact(tmp_path / descriptor_mod.ARTIFACT_NAME, backbone_override=False)
+    worker_calls: list[dict[str, Any]] = []
+
+    class _FakeWorker:
+        closed = False
+
+        @staticmethod
+        def call(method: str, **_kwargs: Any) -> dict[str, Any]:  # ruff: ignore[any-type]
+            assert method == "load"
+            return {
+                "device": "cpu",
+                "load_seconds": 0.1,
+                "video_keys": ["image", "wrist_image"],
+                "state_keys": ["x", "gripper"],
+                "action_keys": ["x", "gripper"],
+                "video_horizon": 1,
+                "state_horizon": 1,
+            }
+
+        def close(self) -> None:
+            self.closed = True
+
+    def fake_worker(self: Environment, entrypoint: object, **kwargs: Any) -> _FakeWorker:  # ruff: ignore[any-type]
+        del self, entrypoint
+        worker_calls.append(kwargs)
+        return _FakeWorker()
+
+    monkeypatch.setattr(Environment, "worker", fake_worker)
+
+    with adapter_mod.Gr00tRuntimeAdapter(device="cpu") as adapter:
+        adapter.load(artifact)
+    assert worker_calls[0]["accelerator"] == "auto"
+    assert worker_calls[0]["offline"] is False
+    assert worker_calls[0]["extra_env"] is None
+
+    with adapter_mod.Gr00tRuntimeAdapter(device="cpu", offline=True) as offline_adapter:
+        offline_adapter.load(artifact)
+    assert worker_calls[1]["accelerator"] == "auto"
+    assert worker_calls[1]["offline"] is True
+    assert worker_calls[1]["extra_env"] == {"HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"}
+
+
 def test_importing_runtime_submodule_first_does_not_break_adapter_discovery() -> None:
     script = """
-import sys
 import physicalai_gr00t_policy_plugin.runtime.descriptor
 from physicalai.inference.adapters import adapter_registry
-from physicalai.inference.callbacks.base import Callback
-from physicalai_gr00t_policy_plugin.runtime import Gr00tResetCallback
-import physicalai_gr00t_policy_plugin.runtime as rt
 
 assert "gr00t" in adapter_registry.names(), adapter_registry.names()
-assert issubclass(Gr00tResetCallback, Callback)
-assert Gr00tResetCallback is rt.Gr00tResetCallback
-assert Gr00tResetCallback().on_reset() is None
 """
     completed = subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true]  # Fixed sys.executable command in test.
         [sys.executable, "-c", script],

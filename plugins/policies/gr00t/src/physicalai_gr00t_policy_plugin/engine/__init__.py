@@ -11,7 +11,9 @@ same upstream commit with the Suite's verified patch series applied.
 
 from __future__ import annotations
 
+import dataclasses
 import json
+from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
 
@@ -44,7 +46,7 @@ from .config import Gr00tTrainConfig
 from .packaging import read_run, record_run, write_native_package, write_openvino_package
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Sequence
 
     from physicalai_gr00t_policy_plugin.runtime.descriptor import BinaryGripper
 
@@ -219,7 +221,7 @@ class Gr00tEngine(TrainingEngine):
         return write_native_package(
             checkpoint,
             Path(output_path),
-            io=_io_spec(run_info, dataset_path),
+            io=_io_spec(checkpoint, run_info, dataset_path),
             run_info=run_info,
             environment=envs.provenance(NATIVE),
             n_action_steps=n_action_steps,
@@ -263,7 +265,7 @@ class Gr00tEngine(TrainingEngine):
         """
         checkpoint = _checkpoint(source)
         run_info = _run_info(checkpoint, embodiment_tag)
-        io = _io_spec(run_info, dataset_path)
+        io = _io_spec(checkpoint, run_info, dataset_path)
         sample = dataset_path or run_info.get("dataset_path")
 
         def export(ov_dir: Path) -> dict[str, Any]:
@@ -344,7 +346,7 @@ def _run_info(checkpoint: Path, embodiment_tag: str | None) -> dict[str, Any]:
     return run_info
 
 
-def _io_spec(run_info: Mapping[str, Any], dataset_path: str | Path | None) -> IoSpec:
+def _io_spec(checkpoint: Path, run_info: Mapping[str, Any], dataset_path: str | Path | None) -> IoSpec:
     dataset = dataset_path or run_info.get("dataset_path")
     if not dataset:
         msg = "Pass dataset_path so the package can record the dataset's modality mapping."
@@ -353,7 +355,43 @@ def _io_spec(run_info: Mapping[str, Any], dataset_path: str | Path | None) -> Io
     if not modality.is_file():
         msg = f"Dataset modality file not found: {modality}"
         raise FileNotFoundError(msg)
-    return IoSpec.from_modality_json(modality)
+    io = IoSpec.from_modality_json(modality)
+    video_keys = _processor_video_keys(checkpoint, str(run_info["embodiment_tag"]))
+    if video_keys is not None and set(io.cameras) != set(video_keys):
+        if len(io.cameras) != len(video_keys) or len(set(video_keys)) != len(video_keys):
+            msg = (
+                f"Dataset video keys {list(io.cameras)} do not match the model's "
+                f"{video_keys}; counts must match for positional mapping."
+            )
+            raise ValueError(msg)
+        io = dataclasses.replace(io, cameras=dict(zip(video_keys, io.cameras.values(), strict=True)))
+    return io
+
+
+def _processor_video_keys(checkpoint: Path, embodiment_tag: str) -> list[str] | None:
+    processor_dir = checkpoint / "processor"
+    candidates = [checkpoint / "processor_config.json"]
+    if not processor_dir.is_symlink():
+        candidates.append(processor_dir / "processor_config.json")
+    config_file = next((path for path in candidates if not path.is_symlink() and path.is_file()), None)
+    if config_file is None:
+        return None
+    try:
+        data = json.loads(config_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, Mapping):
+        return None
+    processor_kwargs = data.get("processor_kwargs")
+    modality_configs = processor_kwargs.get("modality_configs") if isinstance(processor_kwargs, Mapping) else None
+    entry = (
+        modality_configs.get(embodiment_tag) or modality_configs.get(embodiment_tag.lower())
+        if isinstance(modality_configs, Mapping)
+        else None
+    )
+    video = entry.get("video") if isinstance(entry, Mapping) else None
+    keys = video.get("modality_keys") if isinstance(video, Mapping) else None
+    return keys if isinstance(keys, list) and all(isinstance(key, str) for key in keys) else None
 
 
 __all__ = ["BACKBONE_SOURCE_ENV", "NATIVE", "OPENVINO", "OPENVINO_ENABLEMENT", "Gr00tEngine", "Gr00tTrainConfig"]

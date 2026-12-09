@@ -63,6 +63,18 @@ def test_settings_schema_and_studio_paths() -> None:
     assert (config.dataset_path, config.output_dir, config.max_steps) == ("/d", "/o", 3)
     with pytest.raises(ValueError, match="Unknown GR00T settings"):
         Gr00tTrainConfig.from_settings({"embodiment_tag": "x", "lr": 1}, dataset=Path("/d"), output_dir=Path("/o"))
+    for bad_args in (
+        ("--output-dir", "/elsewhere"),
+        ("--output-dir=/elsewhere",),
+        ("--dataset-path", "/other"),
+        ("--dataset-path=/other",),
+    ):
+        with pytest.raises(ValueError, match="Studio-owned flag"):
+            Gr00tTrainConfig.from_settings(
+                {"embodiment_tag": "LIBERO_PANDA", "extra_args": bad_args},
+                dataset=Path("/d"),
+                output_dir=Path("/o"),
+            )
     with pytest.raises(ValueError, match="Unknown gr00t policy"):
         Gr00tEngine.config_schema("act")
 
@@ -214,3 +226,48 @@ def test_export_forwards_backend_options(monkeypatch: pytest.MonkeyPatch, tmp_pa
 def test_unknown_export_backends_are_rejected() -> None:
     with pytest.raises(ValueError, match="'native' or 'openvino'"):
         Gr00tEngine.export("/runs/a", "/exports/a", backend="onnx")
+
+
+def test_export_aliases_dataset_cameras_to_processor_video_keys(tmp_path: Path) -> None:
+    dataset = tmp_path / "dataset"
+    (dataset / "meta").mkdir(parents=True)
+    modality = {
+        **LIBERO_MODALITY,
+        "video": {
+            "front": {"original_key": "observation.images.front"},
+            "wrist": {"original_key": "observation.images.wrist"},
+        },
+    }
+    (dataset / "meta" / "modality.json").write_text(json.dumps(modality), encoding="utf-8")
+
+    checkpoint = tmp_path / "checkpoint"
+    (checkpoint / "processor").mkdir(parents=True)
+    (checkpoint / "config.json").write_text('{"model_name": "nvidia/Cosmos-Reason2-2B"}', encoding="utf-8")
+    processor_config = {
+        "processor_kwargs": {
+            "modality_configs": {
+                "libero_sim": {"video": {"modality_keys": ["image", "wrist_image"]}},
+            },
+        },
+    }
+    (checkpoint / "processor" / "processor_config.json").write_text(json.dumps(processor_config), encoding="utf-8")
+
+    output = Gr00tEngine.export_native(
+        checkpoint,
+        tmp_path / "package",
+        dataset_path=dataset,
+        embodiment_tag="libero_sim",
+    )
+    descriptor = json.loads((output / "gr00t_n1d7.gr00t" / "package.json").read_text(encoding="utf-8"))
+    assert descriptor["io"]["cameras"] == {"image": "front", "wrist_image": "wrist"}
+
+    # Mismatched camera counts still fail clearly.
+    one_camera = {**modality, "video": {"front": {"original_key": "observation.images.front"}}}
+    (dataset / "meta" / "modality.json").write_text(json.dumps(one_camera), encoding="utf-8")
+    with pytest.raises(ValueError, match="counts must match"):
+        Gr00tEngine.export_native(
+            checkpoint,
+            tmp_path / "bad_package",
+            dataset_path=dataset,
+            embodiment_tag="libero_sim",
+        )

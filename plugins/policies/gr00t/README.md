@@ -25,7 +25,7 @@ With `physicalai-train` installed, the CLI and the Runtime adapter prepare envir
 
 ## Where the patches live
 
-The Robotics AI Suite team owns the OpenVINO patches today, so `envs/__init__.py` declares them as `PublishedPatches` pinned to the Suite revision. Runtime isolate downloads them, or reads a local mirror in `src/physicalai_gr00t_policy_plugin/patches/robotics-ai-suite-gr00t-n1d7-ov/`, and verifies the per-file digests.
+The Robotics AI Suite team owns the OpenVINO patches today, so `envs/__init__.py` declares them as `PublishedPatches` pinned to the Suite revision. Runtime isolate downloads them and verifies the per-file digests.
 
 If the patch maintainers contribute here instead, the patches live in the plugin, and only the declaration changes:
 

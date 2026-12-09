@@ -33,12 +33,10 @@ from physicalai_gr00t_policy_plugin.runtime.descriptor import (
     FORMAT_NATIVE,
     FORMAT_OPENVINO,
     FORMAT_VERSION,
-    LIBERO_GRIPPER,
     POLICY,
     RUN_INFO_NAME,
     BinaryGripper,
     IoSpec,
-    load_descriptor,
 )
 
 if TYPE_CHECKING:
@@ -98,15 +96,6 @@ def record_run(
     target = root / filename
     target.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
     return target
-
-
-def read_run_info(checkpoint: Path) -> dict[str, Any]:
-    """Read the plugin's training record next to a native checkpoint.
-
-    Returns:
-        The training record, or an empty mapping for checkpoints trained elsewhere.
-    """
-    return read_run(checkpoint, filename=RUN_INFO_NAME)
 
 
 def write_native_package(
@@ -282,32 +271,31 @@ def _complete_ov_config(checkpoint: Path, config_dir: Path) -> None:
 
     Fine-tuned checkpoints keep them under ``processor/``; the single-IR loader
     needs them next to ``config.json``.
+
+    Raises:
+        ValueError: If a candidate processor directory or file is a symbolic link.
     """
     config_dir.mkdir(parents=True, exist_ok=True)
+    processor_dir = checkpoint / "processor"
+    if processor_dir.is_symlink():
+        msg = "Checkpoint path processor is a symbolic link; materialize the checkpoint first."
+        raise ValueError(msg)
     for name in _PROCESSOR_FILES:
         target = config_dir / name
         if target.is_file():
             continue
-        for candidate in (checkpoint / name, checkpoint / "processor" / name):
+        for candidate in (checkpoint / name, processor_dir / name):
+            if candidate.is_symlink():
+                relative = candidate.relative_to(checkpoint).as_posix()
+                msg = f"Checkpoint path {relative} is a symbolic link; materialize the checkpoint first."
+                raise ValueError(msg)
             if candidate.is_file():
                 shutil.copy2(candidate, target)
                 break
 
 
 __all__ = [
-    "ARTIFACT_NAME",
-    "BACKEND",
-    "DESCRIPTOR_NAME",
-    "FORMAT_NATIVE",
-    "FORMAT_OPENVINO",
-    "LIBERO_GRIPPER",
-    "POLICY",
-    "RUN_INFO_NAME",
-    "BinaryGripper",
-    "IoSpec",
-    "load_descriptor",
     "read_run",
-    "read_run_info",
     "record_run",
     "write_native_package",
     "write_openvino_package",

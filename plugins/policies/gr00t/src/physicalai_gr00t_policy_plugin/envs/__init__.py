@@ -27,8 +27,6 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
 
 FRAMEWORK = "gr00t"
-_FORMAT_NATIVE = "native"
-_FORMAT_OPENVINO = "openvino"
 DISTRIBUTION = "physicalai-gr00t-policy-plugin"
 PROJECT_ENV = "PHYSICALAI_WORKER_PROJECT"
 _PACKAGE = resources.files("physicalai_gr00t_policy_plugin")
@@ -79,7 +77,6 @@ ROBOTICS_AI_SUITE_OPENVINO = PublishedPatches(
     ),
     tree="d657bcb89b8937495b8c849d7cfb8c9f3d1e5601",
     license="Apache-2.0",
-    mirror=_PACKAGE / "patches" / "robotics-ai-suite-gr00t-n1d7-ov",
 )
 
 NATIVE = Environment(
@@ -104,7 +101,6 @@ ENVIRONMENTS: dict[str, Environment] = {
     NATIVE.name or "default": NATIVE,
     OPENVINO.name or "robotics-ai-suite-openvino": OPENVINO,
 }
-PACKAGE_ENVIRONMENTS: dict[str, Environment] = {_FORMAT_NATIVE: NATIVE, _FORMAT_OPENVINO: OPENVINO}
 
 
 def provenance(env: Environment) -> dict[str, Any]:

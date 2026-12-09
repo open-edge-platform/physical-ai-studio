@@ -11,6 +11,7 @@ Two package formats are supported:
 
 from __future__ import annotations
 
+import hashlib
 import sys
 import time
 from pathlib import Path
@@ -167,13 +168,22 @@ def _cache_view(model_dir: Path, view: Path) -> Path:
 
     Returns:
         The symlinked model directory inside *view*.
+
+    Raises:
+        ValueError: If the target path already exists and is not a symbolic link.
     """
     view.mkdir(parents=True, exist_ok=True)
-    link = view / model_dir.name
-    if link.is_symlink() and link.resolve() != model_dir.resolve():
+    resolved = model_dir.resolve()
+    digest = hashlib.sha256(str(resolved).encode("utf-8")).hexdigest()[:16]
+    link = view / f"{resolved.name}-{digest}"
+    if link.is_symlink():
+        if link.resolve() == resolved:
+            return link
         link.unlink()
-    if not link.exists():
-        link.symlink_to(model_dir.resolve(), target_is_directory=True)
+    elif link.exists():
+        msg = f"OpenVINO cache path {link} already exists and is not a symbolic link."
+        raise ValueError(msg)
+    link.symlink_to(resolved, target_is_directory=True)
     return link
 
 

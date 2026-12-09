@@ -68,7 +68,6 @@ def test_environment_declarations_are_isolate_environments() -> None:
         envs.DISTRIBUTION,
     )
     assert (openvino.profile, openvino.accelerators) == (SyncProfile(python="3.12"), ("cpu",))
-    assert {"native": native, "openvino": openvino} == envs.PACKAGE_ENVIRONMENTS
     assert _SHA1.fullmatch(native.source.revision)
 
 

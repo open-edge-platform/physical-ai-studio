@@ -150,7 +150,8 @@ engine = Engine.create("gr00t")
 run = engine.train(Gr00tTrainConfig(dataset_path=..., embodiment_tag="LIBERO_PANDA", output_dir=...))
 native = engine.export(run, "exports/native")                          # PyTorch package
 openvino = engine.export(run, "exports/openvino", backend="openvino")  # Robotics AI Suite patches
-actions = Engine.load(openvino).predict_action_chunk(observation)
+with Engine.load(openvino) as model:
+    actions = model.predict_action_chunk(observation)
 ```
 
 - **Environments:** `default` is a `GitProject` of Isaac-GR00T at a pinned commit with its own lock, installed with `uv sync --frozen`. The `robotics-ai-suite-openvino` enablement applies the Robotics AI Suite's OpenVINO patches to the same commit as `PublishedPatches`.
