@@ -137,7 +137,7 @@ class Rldx1(Rldx1ExportMixin, Policy):
             MSAT during training.
         compile_model: Compile the action head's inference path with ``torch.compile``;
             the VLM backbone and training stay eager. On Intel XPU, Inductor kernel fusion
-            is limited to avoid a miscompile seen on the Intel Core Ultra Series 3 iGPU (Arc B370).
+            is limited to avoid a miscompile seen on the Intel Core Ultra Series 3 iGPU.
         video_length: Number of VTC temporal frames per observation step (default 4).
         video_stride: Action-step stride between VTC video frames (default 2).
             With ``video_length=4, video_stride=2`` the offsets are ``[-6,-4,-2,0]``

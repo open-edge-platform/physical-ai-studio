@@ -31,7 +31,7 @@ def _compile_kwargs() -> dict[str, Any]:
     Returns:
         ``options`` limiting Inductor kernel fusion when an Intel XPU is present, otherwise no arguments.
     """
-    # Inductor miscompiles fused MSAT kernels on the Intel Core Ultra Series 3 iGPU (Arc B370): fp32 output ~18% off
+    # Inductor miscompiles fused MSAT kernels on the Intel Core Ultra Series 3 iGPU: fp32 output ~18% off
     # eager. max_fusion_size=1 avoids it.
     if torch.xpu.is_available():
         return {"options": {"max_fusion_size": 1}}
