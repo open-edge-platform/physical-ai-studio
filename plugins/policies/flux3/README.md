@@ -36,13 +36,35 @@ uv run physicalai train flux3 evaluate --checkpoint runs/flux3-so101/export \
   --source-root ~/data/so101_sort_10 --index-dir runs/flux3-so101/index
 ```
 
-## Python API
+## Python API & Runtime deployment
 
 `Flux3Engine.run()` indexes a dataset and trains the same way over the engine protocol, with progress (every
 `log_every` steps) and cancellation. Its settings are `config` (a `flux-action` training JSON), `cameras`, and optional
-`overrides` and `index` (`index-lerobot` options). `Flux3Engine.export()` writes `flux-action`'s standalone
-inference export; there is no Runtime adapter yet.
+`overrides` and `index` (`index-lerobot` options).
+
+`Flux3Engine.export()` stages an atomic Physical AI Runtime package (`manifest.json` + `flux3_action.flux3/` with
+`package.json` and the standalone `model/` checkpoint) from a training `Run`, a training run directory, a `step-N`
+checkpoint, or an already-exported standalone directory. The plugin's lightweight base install registers the `flux3`
+Runtime adapter (`physicalai.inference.adapters`) without `physicalai-train` or `torch` on the host:
+
+```python
+from physicalai.engine import Engine
+from physicalai.inference import InferenceModel
+
+package = Engine.get("flux3").export(
+    "runs/flux3-so101",
+    "exports/flux3-so101",
+    cameras={"images.scene": "overview", "images.wrist": "wrist"},
+)
+
+with InferenceModel(package, device="cuda", seed=42) as model:
+    action = model.select_action(obs)
+    model.reset()
+```
+
+Optional `video_vae_id` and `text_encoder_id` overrides may be passed to `export()` or `InferenceModel(...)` to point
+the isolated worker at cached or local shared frozen components.
 
 ```bash
-uv run --project plugins/policies/flux3 --extra tests pytest plugins/policies/flux3/tests
+uv run --project plugins/policies/flux3 --extra train --extra tests pytest plugins/policies/flux3/tests
 ```

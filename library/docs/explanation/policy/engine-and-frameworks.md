@@ -103,7 +103,7 @@ pai train flux3 export-checkpoint --checkpoint runs/flux3/step-2000 --output run
 pai train flux3 evaluate --checkpoint runs/flux3/export --source-root ./data/so101 --index-dir runs/flux3/index
 ```
 
-`pai train flux3` indexes the LeRobot dataset, resolves upstream's SO-101 recipe, and trains across every visible GPU (launching `torchrun` when multiple GPUs are visible); any leading non-option argument such as `export-checkpoint` or `evaluate` runs that native `flux-action` subcommand directly in the worker environment. `Flux3Engine.run()` streams progress and cancellation over `physicalai.isolate.Worker`, and `Flux3Engine.export(..., backend="native")` invokes `flux-action export-checkpoint`. Runtime `InferenceModel` adapter packaging is a follow-up.
+`pai train flux3` indexes the LeRobot dataset, resolves upstream's SO-101 recipe, and trains across every visible GPU (launching `torchrun` when multiple GPUs are visible); any leading non-option argument such as `export-checkpoint` or `evaluate` runs that native `flux-action` subcommand directly in the worker environment. `Flux3Engine.run()` streams progress and cancellation over `physicalai.isolate.Worker`, and `Flux3Engine.export(..., backend="native")` stages an atomic `.flux3` Runtime package (`manifest.json` + `flux3_action.flux3/package.json` + standalone `model/`). The plugin's base install registers the `flux3` Runtime adapter (`Flux3RuntimeAdapter`) so `InferenceModel` can load and run `.flux3` packages through the isolated CUDA worker without installing `physicalai-train`, `torch`, or `flux-action` on the host.
 
 ## CLI
 

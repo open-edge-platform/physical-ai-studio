@@ -3577,17 +3577,25 @@ name = "physicalai-flux3-policy-plugin"
 version = "0.1.0"
 source = { editable = "../plugins/policies/flux3" }
 dependencies = [
+    { name = "numpy" },
     { name = "physicalai" },
+    { name = "uv" },
+]
+
+[package.optional-dependencies]
+train = [
     { name = "physicalai-train" },
 ]
 
 [package.metadata]
 requires-dist = [
+    { name = "numpy", specifier = ">=1.26" },
     { name = "physicalai", git = "https://github.com/openvinotoolkit/physicalai.git?rev=9a1420d7e36d55ee5262c542860fd617e558e8b1" },
-    { name = "physicalai-train", editable = "." },
+    { name = "physicalai-train", marker = "extra == 'train'", editable = "." },
     { name = "pytest", marker = "extra == 'tests'", specifier = ">=9.0.3" },
+    { name = "uv", specifier = ">=0.13.4,<0.14" },
 ]
-provides-extras = ["tests"]
+provides-extras = ["train", "tests"]
 
 [[package]]
 name = "physicalai-lerobot-policy-plugin"
@@ -3707,7 +3715,7 @@ executorch-openvino = [
     { name = "torch", version = "2.15.0+xpu", source = { registry = "https://download.pytorch.org/whl/xpu" }, marker = "(platform_machine != 'aarch64' and platform_machine != 'arm64' and sys_platform == 'linux' and extra != 'extra-16-physicalai-train-cpu' and extra != 'extra-16-physicalai-train-cu132') or (platform_machine == 'arm64' and sys_platform == 'darwin' and extra == 'extra-16-physicalai-train-xpu') or (platform_machine == 'aarch64' and sys_platform == 'linux' and extra == 'extra-16-physicalai-train-xpu') or (platform_machine == 'arm64' and sys_platform == 'linux' and extra == 'extra-16-physicalai-train-xpu') or (platform_machine != 'arm64' and sys_platform == 'darwin' and extra != 'extra-16-physicalai-train-cpu' and extra != 'extra-16-physicalai-train-cu132') or (sys_platform != 'darwin' and sys_platform != 'linux' and extra == 'extra-16-physicalai-train-xpu') or (sys_platform != 'darwin' and sys_platform != 'linux' and extra == 'extra-16-physicalai-train-cpu' and extra == 'extra-16-physicalai-train-cu132') or (sys_platform != 'darwin' and sys_platform != 'linux' and extra != 'extra-16-physicalai-train-cpu' and extra != 'extra-16-physicalai-train-cu132') or (sys_platform == 'darwin' and extra == 'extra-16-physicalai-train-cu132' and extra == 'extra-16-physicalai-train-xpu') or (sys_platform == 'darwin' and extra == 'extra-16-physicalai-train-cpu' and extra == 'extra-16-physicalai-train-cu132') or (sys_platform == 'darwin' and extra == 'extra-16-physicalai-train-cpu' and extra == 'extra-16-physicalai-train-xpu') or (sys_platform == 'linux' and extra == 'extra-16-physicalai-train-cu132' and extra == 'extra-16-physicalai-train-xpu') or (sys_platform == 'linux' and extra == 'extra-16-physicalai-train-cpu' and extra == 'extra-16-physicalai-train-cu132') or (sys_platform == 'linux' and extra == 'extra-16-physicalai-train-cpu' and extra == 'extra-16-physicalai-train-xpu')" },
 ]
 flux3 = [
-    { name = "physicalai-flux3-policy-plugin" },
+    { name = "physicalai-flux3-policy-plugin", extra = ["train"] },
 ]
 lerobot = [
     { name = "physicalai-lerobot-policy-plugin", extra = ["train"] },
@@ -3814,7 +3822,7 @@ requires-dist = [
     { name = "peft", marker = "extra == 'molmoact2'", specifier = ">=0.13.0,<1.0.0" },
     { name = "peft", marker = "extra == 'rldx1'", specifier = ">=0.13.0,<1.0.0" },
     { name = "physicalai", git = "https://github.com/openvinotoolkit/physicalai.git?rev=9a1420d7e36d55ee5262c542860fd617e558e8b1" },
-    { name = "physicalai-flux3-policy-plugin", marker = "extra == 'flux3'", editable = "../plugins/policies/flux3" },
+    { name = "physicalai-flux3-policy-plugin", extras = ["train"], marker = "extra == 'flux3'", editable = "../plugins/policies/flux3" },
     { name = "physicalai-lerobot-policy-plugin", extras = ["train"], marker = "extra == 'lerobot'", editable = "../plugins/policies/lerobot" },
     { name = "physicalai-train", extras = ["cosmos3"], marker = "extra == 'policies'" },
     { name = "physicalai-train", extras = ["diffusion"], marker = "extra == 'policies'" },

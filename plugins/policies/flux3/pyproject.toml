@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "physicalai-flux3-policy-plugin"
 version = "0.1.0"
-description = "Native FLUX 3 Action training for Physical AI"
+description = "Native FLUX 3 Action training and Runtime policy integration for Physical AI"
 readme = "README.md"
 requires-python = ">=3.12, <3.15"
 license = "Apache-2.0"
@@ -13,17 +13,19 @@ license = "Apache-2.0"
 # Framework pinned by Git commit, so no version range is declared (the env lock identifies it).
 dependencies = [
     "physicalai>=0.4.1.dev57,<0.5",
-    # physicalai.engine (TrainingEngine, Environment, run_worker) ships in physicalai-train.
-    # shortcut: base dep while the engine is the plugin's only feature; move to a `train` extra
-    # once a Runtime adapter exists, as in the lerobot plugin.
-    "physicalai-train>=0.3.0",
+    "numpy>=1.26",
+    "uv>=0.13.4,<0.14",
 ]
 
 [project.optional-dependencies]
+train = ["physicalai-train>=0.3.0"]
 tests = ["pytest>=9.0.3"]
 
 [project.entry-points."physicalai.engines"]
 flux3 = "physicalai_flux3_policy_plugin.engine:Flux3Engine"
+
+[project.entry-points."physicalai.inference.adapters"]
+flux3 = "physicalai_flux3_policy_plugin.runtime:register"
 
 [tool.hatch.build]
 artifacts = [
@@ -52,8 +54,9 @@ extend-exclude = ["tests"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**/*.py" = ["undocumented-public-function", "assert", "import-private-name", "private-member-access"]
-# envs/__init__.py declares ENV and WORKER_FILE directly per the canonical minimal plugin layout.
+# envs/__init__.py and runtime/__init__.py declare ENV/WORKER_FILE and lazy adapter registration.
 "src/physicalai_flux3_policy_plugin/envs/__init__.py" = ["non-empty-init-module"]
+"src/physicalai_flux3_policy_plugin/runtime/__init__.py" = ["non-empty-init-module"]
 # The worker imports flux_action only after the host accepts its handshake.
 "src/physicalai_flux3_policy_plugin/worker.py" = ["import-outside-top-level"]
 

@@ -127,15 +127,63 @@ def test_cli_runs_native_commands_and_the_recipe(tmp_path: Path, monkeypatch: py
 
 
 def test_export_runs_export_checkpoint(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    checkpoint = tmp_path / "step-3"
-    checkpoint.mkdir()
-    calls = []
-    monkeypatch.setattr(engine, "run_cli", lambda env, command, **kwargs: calls.append(command) or 0)
-    assert engine.Flux3Engine.export(Run("flux3", tmp_path, checkpoint), tmp_path / "out") == tmp_path / "out"
-    assert calls == [["flux-action", "export-checkpoint", "--checkpoint", str(checkpoint), "--output", str(tmp_path / "out")]]
-    monkeypatch.setattr(engine, "run_cli", lambda *args, **kwargs: 2)
-    with pytest.raises(RuntimeError, match="exited with 2"):
-        engine.Flux3Engine.export(checkpoint, tmp_path / "out")
+    run_dir = tmp_path / "run"
+    checkpoint = run_dir / "step-3"
+    checkpoint.mkdir(parents=True)
+    (run_dir / "flux3_train.json").write_text(
+        json.dumps({
+            "frame_hw": [240, 320],
+            "camera_map": {
+                "images.scene": "observation.images.overview",
+                "images.wrist": "observation.images.wrist",
+            },
+        }),
+        encoding="utf-8",
+    )
+
+    calls: list[tuple[object, object, str, dict]] = []
+
+    def fake_run_job(env: object, entrypoint: object, method: str, **kwargs: object) -> dict[str, str]:
+        calls.append((env, entrypoint, method, dict(kwargs)))
+        out_dir = Path(kwargs["kwargs"]["output_dir"])
+        out_dir.mkdir(parents=True, exist_ok=True)
+        (out_dir / "config.json").write_text(
+            json.dumps({"camera_keys": ["images.scene", "images.wrist"], "action_dim": 6}),
+            encoding="utf-8",
+        )
+        (out_dir / "model.safetensors").write_bytes(b"weights")
+        return {"output_dir": str(out_dir)}
+
+    monkeypatch.setattr(engine, "run_job", fake_run_job)
+    out = engine.Flux3Engine.export(Run("flux3", run_dir, checkpoint), tmp_path / "out")
+    assert out == (tmp_path / "out").resolve()
+    assert len(calls) == 1
+    env, entrypoint, method, kwargs = calls[0]
+    assert env is envs.ENV
+    assert entrypoint == envs.WORKER_FILE
+    assert method == "export_checkpoint"
+    assert kwargs["accelerator"] == "cuda"
+    assert kwargs["kwargs"]["checkpoint"] == str(checkpoint.resolve())
+    assert kwargs["kwargs"]["dtype"] == "bfloat16"
+
+    manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["model"]["artifacts"] == {"flux3": "flux3_action.flux3"}
+    assert "callbacks" not in manifest["model"]
+
+    pkg = json.loads((out / "flux3_action.flux3" / "package.json").read_text(encoding="utf-8"))
+    assert pkg["format_version"] == 1
+    assert pkg["cameras"] == {"images.scene": "overview", "images.wrist": "wrist"}
+    assert pkg["frame_hw"] == [240, 320]
+    assert pkg["sampler"] == engine.DEFAULT_SAMPLER
+
+    def fail_run_job(*args: object, **kwargs: object) -> None:
+        msg = "flux3 worker raised RuntimeError: export failed"
+        raise RuntimeError(msg)
+
+    monkeypatch.setattr(engine, "run_job", fail_run_job)
+    with pytest.raises(RuntimeError, match="export failed"):
+        engine.Flux3Engine.export(checkpoint, tmp_path / "out-fail")
+    assert not (tmp_path / "out-fail").exists()
 
 
 def _load_worker(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> types.ModuleType:

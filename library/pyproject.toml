@@ -85,7 +85,7 @@ libero = ["hf-libero>=0.1.3,<0.2.0"]
 # LeRobot policies train through the engine in locked worker environments.
 lerobot = ["physicalai-lerobot-policy-plugin[train]"]
 # Black Forest Labs FLUX 3 Action: trains in a pinned worker environment.
-flux3 = ["physicalai-flux3-policy-plugin"]
+flux3 = ["physicalai-flux3-policy-plugin[train]"]
 diffusion = ["diffusers>=0.38.0"]
 
 # VLA policy dependencies - these are heavy models with specific requirements.
