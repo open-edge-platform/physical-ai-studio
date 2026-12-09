@@ -2,7 +2,7 @@
 
 ## Quick start
 
-- Node `>=26.3.0`, npm `>=11.14.0` (declared in `package.json`). Use `nvm install` from `application/ui/` to match CI.
+- Node `>=26.3.0`, npm `>=12.2.3` (declared in `package.json`). Use `nvm install` from `application/ui/` and `npm i -g npm@12.2.3` to match CI.
 - Work from `application/ui/`.
 - Install or refresh dependencies with `npm install`.
 - Start the dev server with `npm run start` (proxies `/api` to `http://localhost:7860`).
