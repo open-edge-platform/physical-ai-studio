@@ -78,7 +78,16 @@ const CameraHeading = ({ camera }: { camera: SchemaProjectCamera }) => {
     );
 };
 
-export const CameraFeed = ({ camera, empty = false }: { camera: SchemaProjectCamera; empty?: boolean }) => {
+export const CameraFeed = ({
+    camera,
+    empty = false,
+    alignProjectId,
+}: {
+    camera: SchemaProjectCamera;
+    empty?: boolean;
+    /** Offer the camera alignment overlay, with this project's datasets as references. */
+    alignProjectId?: string;
+}) => {
     return (
         <Flex direction='column' gap='size-200' height='100%' minHeight={0}>
             {empty === false && camera && <CameraHeading camera={camera} />}
@@ -98,7 +107,7 @@ export const CameraFeed = ({ camera, empty = false }: { camera: SchemaProjectCam
                     {isSimulationCamera(camera) ? (
                         <SimulationCameraStream key={camera.id} camera={camera} />
                     ) : camera.fingerprint ? (
-                        <WebsocketCamera camera={camera} />
+                        <WebsocketCamera camera={camera} alignProjectId={alignProjectId} />
                     ) : (
                         <Flex width='100%' height='100%' justifyContent='center' alignItems='center'>
                             <Text>Reselect this camera to preview it.</Text>
