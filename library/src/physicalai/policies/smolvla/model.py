@@ -11,7 +11,7 @@ from __future__ import annotations
 import copy
 import logging
 import math
-from typing import TYPE_CHECKING, Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, Self, cast
 
 import torch
 import torch.nn.functional as F  # noqa: N812
@@ -63,14 +63,17 @@ def _lazy_import_transformers() -> tuple:
 logger = logging.getLogger(__name__)
 
 
-def _compile_kwargs() -> dict[str, Any]:
+def _compile_kwargs(device_type: str) -> dict[str, Any]:
     """Keyword arguments for ``torch.compile`` of the inference/training entry points.
 
+    Args:
+        device_type: Type of the device the compiled graphs run on (``"xpu"``, ``"cpu"``, ...).
+
     Returns:
-        ``options`` limiting Inductor kernel fusion when an Intel XPU is present, otherwise the default mode.
+        ``options`` limiting Inductor kernel fusion on Intel XPU, otherwise the default mode.
     """
     # Inductor on XPU miscompiles fused kernels here (bf16 output ~40% off fp32); max_fusion_size=1 avoids it.
-    if torch.xpu.is_available():
+    if device_type == "xpu":
         return {"options": {"max_fusion_size": 1}}
     return {"mode": "default"}
 
@@ -87,6 +90,9 @@ def _resolve_precision_dtype(precision: Literal["bfloat16", "float32"]) -> torch
 
 class SmolVLAModel(RTCModelMixin, Model):
     """SmolVLA flow matching vision-language-action model."""
+
+    _compile_enabled: bool = False
+    _compile_device_type: str | None = None
 
     def __init__(  # noqa: PLR0913
         self,
@@ -198,9 +204,43 @@ class SmolVLAModel(RTCModelMixin, Model):
 
         if compile_model:
             torch.set_float32_matmul_precision("high")
-            compile_kwargs = _compile_kwargs()
-            self.predict_action_chunk = torch.compile(self.predict_action_chunk, **compile_kwargs)  # type: ignore[method-assign]
-            self.forward = torch.compile(self.forward, **compile_kwargs)  # type: ignore[method-assign]
+            self._compile_enabled = True
+            self._compile_entry_points()
+
+    def _execution_device_type(self) -> str:
+        """Type of the device the parameters are on (``"cpu"`` before the model is moved).
+
+        Returns:
+            The device type, e.g. ``"xpu"`` or ``"cpu"``.
+        """
+        param = next(self.parameters(), None)
+        return "cpu" if param is None else param.device.type
+
+    def _compile_entry_points(self) -> None:
+        """Compile the entry points with options for the device the model currently runs on.
+
+        Skipped when the device type is unchanged. The class-level methods are compiled, not the previous
+        wrappers, so a device change never nests compiles.
+        """
+        device_type = self._execution_device_type()
+        if device_type == self._compile_device_type:
+            return
+        self._compile_device_type = device_type
+        compile_kwargs = _compile_kwargs(device_type)
+        cls = type(self)
+        self.predict_action_chunk = torch.compile(cls.predict_action_chunk.__get__(self), **compile_kwargs)  # type: ignore[method-assign]
+        self.forward = torch.compile(cls.forward.__get__(self), **compile_kwargs)  # type: ignore[method-assign]
+
+    def _apply(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Self:  # noqa: ANN401
+        """Re-select the compile options when ``.to()`` and friends move the model to another device type.
+
+        Returns:
+            The module.
+        """
+        module = super()._apply(fn, *args, **kwargs)
+        if self._compile_enabled:
+            self._compile_entry_points()
+        return module
 
     def forward(
         self,

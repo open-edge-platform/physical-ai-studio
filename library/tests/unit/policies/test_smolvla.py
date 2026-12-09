@@ -1288,12 +1288,42 @@ class TestFullgraphCompilable:
         assert _get_safe_dtype(torch.float64, "cpu") == torch.float64
         assert _get_safe_dtype(torch.float64, torch.device("mps")) == torch.float32
 
+    @pytest.mark.parametrize(("has_fp64", "expected"), [(False, torch.float32), (True, torch.float64)])
+    def test_safe_dtype_compiles_fullgraph_and_queries_capability_once(
+        self, monkeypatch: pytest.MonkeyPatch, has_fp64: bool, expected: torch.dtype
+    ) -> None:
+        """Without ``assume_constant_result`` the capability dict query graph-breaks, which fullgraph rejects."""
+        from physicalai.policies.smolvla.model import _get_safe_dtype
+
+        torch._dynamo.reset()  # noqa: SLF001  # Dynamo caches the constant result across traces.
+        queries: list[int] = []
+
+        def capability(*_: object) -> dict[str, bool]:
+            queries.append(1)
+            return {"has_fp64": has_fp64}
+
+        monkeypatch.setattr(torch.xpu, "get_device_capability", capability, raising=False)
+
+        def fn(x: torch.Tensor) -> torch.Tensor:
+            return x.to(_get_safe_dtype(torch.float64, "xpu")) + 1
+
+        compiled = torch.compile(fn, backend="eager", fullgraph=True)
+        x = torch.ones(2)
+        assert compiled(x).dtype == expected
+        traced = len(queries)
+        assert traced >= 1
+        compiled(x)
+        compiled(x)
+        assert len(queries) == traced
+
 
 class TestCompileOptions:
-    """``compile_model`` limits Inductor fusion on Intel XPU, where default fusion miscompiles this model."""
+    """``compile_model`` limits Inductor fusion where the model runs on Intel XPU, where default fusion miscompiles it."""
 
     @staticmethod
-    def _build_with_recorded_compile(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict[str, Any]]]:
+    def _build_with_recorded_compile(
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> tuple[Any, list[tuple[str, dict[str, Any]]]]:
         from physicalai.policies.smolvla import model as smolvla_model
 
         calls: list[tuple[str, dict[str, Any]]] = []
@@ -1305,34 +1335,61 @@ class TestCompileOptions:
         monkeypatch.setattr(smolvla_model, "VLAFlowMatching", lambda **_: torch.nn.Identity())
         monkeypatch.setattr(torch, "compile", record)
         monkeypatch.setattr(torch, "set_float32_matmul_precision", lambda *_: None)
-        smolvla_model.SmolVLAModel({}, compile_model=True)
-        return calls
+        return smolvla_model.SmolVLAModel({}, compile_model=True), calls
 
-    def test_options_limit_fusion_on_xpu(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_options_limit_fusion_on_xpu(self) -> None:
         from physicalai.policies.smolvla.model import _compile_kwargs
 
-        monkeypatch.setattr(torch.xpu, "is_available", lambda: True)
-        assert _compile_kwargs() == {"options": {"max_fusion_size": 1}}
+        assert _compile_kwargs("xpu") == {"options": {"max_fusion_size": 1}}
 
-    def test_default_mode_without_xpu(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    @pytest.mark.parametrize("device_type", ["cpu", "cuda", "mps"])
+    def test_default_mode_on_other_devices(self, device_type: str) -> None:
         from physicalai.policies.smolvla.model import _compile_kwargs
 
-        monkeypatch.setattr(torch.xpu, "is_available", lambda: False)
-        assert _compile_kwargs() == {"mode": "default"}
+        assert _compile_kwargs(device_type) == {"mode": "default"}
 
     def test_option_name_exists_in_inductor_config(self) -> None:
-        import torch._inductor.config as inductor_config
-
+        inductor_config = pytest.importorskip("torch._inductor.config")
+        # No skip on a missing option: torch.compile raises on unknown options, so XPU users would hit it.
         assert hasattr(inductor_config, "max_fusion_size")
 
-    @pytest.mark.parametrize("xpu", [True, False])
-    def test_compile_model_passes_kwargs_to_both_entry_points(self, monkeypatch: pytest.MonkeyPatch, xpu: bool) -> None:
-        from physicalai.policies.smolvla.model import _compile_kwargs
-
-        monkeypatch.setattr(torch.xpu, "is_available", lambda: xpu)
-        calls = self._build_with_recorded_compile(monkeypatch)
+    def test_cpu_model_on_xpu_host_keeps_default_compilation(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(torch.xpu, "is_available", lambda: True)
+        _, calls = self._build_with_recorded_compile(monkeypatch)
 
         assert [name for name, _ in calls] == ["predict_action_chunk", "forward"]
-        assert all(kwargs == _compile_kwargs() for _, kwargs in calls)
+        assert all(kwargs == {"mode": "default"} for _, kwargs in calls)
         # torch.compile rejects `mode` together with `options`
         assert all(not ({"mode", "options"} <= kwargs.keys()) for _, kwargs in calls)
+
+    def test_moving_between_device_types_reselects_options(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from physicalai.policies.smolvla.model import SmolVLAModel
+
+        model, calls = self._build_with_recorded_compile(monkeypatch)
+        calls.clear()
+
+        device_type = "xpu"
+        monkeypatch.setattr(SmolVLAModel, "_execution_device_type", lambda _self: device_type)
+        model._apply(lambda t: t)  # noqa: SLF001
+        assert calls == [
+            ("predict_action_chunk", {"options": {"max_fusion_size": 1}}),
+            ("forward", {"options": {"max_fusion_size": 1}}),
+        ]
+
+        calls.clear()
+        model._apply(lambda t: t)  # noqa: SLF001
+        assert calls == []  # same device type: nothing is re-wrapped
+
+        device_type = "cpu"
+        model._apply(lambda t: t)  # noqa: SLF001
+        assert [kwargs for _, kwargs in calls] == [{"mode": "default"}, {"mode": "default"}]
+
+    def test_moving_without_compile_model_does_not_compile(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from physicalai.policies.smolvla import model as smolvla_model
+
+        calls: list[str] = []
+        monkeypatch.setattr(smolvla_model, "VLAFlowMatching", lambda **_: torch.nn.Identity())
+        monkeypatch.setattr(torch, "compile", lambda fn, **_: calls.append(fn.__name__) or fn)
+        model = smolvla_model.SmolVLAModel({})
+        model._apply(lambda t: t)  # noqa: SLF001
+        assert calls == []
