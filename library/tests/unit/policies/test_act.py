@@ -903,6 +903,27 @@ class TestACTConfigLifecycle:
             policy.setup("fit")
         assert policy.model is model
 
+    def test_lerobot_feature_names_match_dataset_adapter_names(self, config: ACTConfig) -> None:
+        lerobot_names = {"images.wrist": "observation.images.wrist", "images.front": "observation.images.front"}
+        lerobot_names["state"] = "observation.state"
+        policy = ACT.from_config(
+            replace(
+                config,
+                input_features=[replace(f, name=lerobot_names[f.name]) for f in config.input_features],
+            ),
+        )
+        model = policy.model
+        dataset = MagicMock(spec=Dataset)
+        dataset.observation_features = {
+            f.name: f for f in (replace(f, name=f.name.removeprefix("images.")) for f in config.input_features)
+        }
+        dataset.action_features = {f.name: f for f in config.output_features}
+        policy.trainer = MagicMock()
+        policy.trainer.datamodule.train_dataset = dataset
+        with patch("physicalai.policies.act.policy.reformat_dataset_to_match_policy"):
+            policy.setup("fit")
+        assert policy.model is model
+
     def test_validate_setup_resolves_features_and_action_horizon(self, config: ACTConfig) -> None:
         policy = ACT(chunk_size=4, n_action_steps=2, pretrained_backbone_weights=None)
         dataset = MagicMock(spec=Dataset)

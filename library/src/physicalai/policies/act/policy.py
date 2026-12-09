@@ -1006,9 +1006,23 @@ def _feature_contract(features: list[Feature]) -> list[tuple[str | None, Feature
     """Return ordered feature identity, excluding normalization values.
 
     Returns:
-        Ordered feature names, types, and shapes.
+        Ordered canonical feature names, types, and shapes.
     """
-    return [(feature.name, feature.ftype, feature.shape) for feature in features]
+    return [(_canonical_feature_name(feature), feature.ftype, feature.shape) for feature in features]
+
+
+def _canonical_feature_name(feature: Feature) -> str | None:
+    """Strip LeRobot column prefixes the same way the LeRobot dataset adapter does.
+
+    Returns:
+        The feature name without ``observation.`` and, for cameras, ``images.``/``image.`` prefixes.
+    """
+    if feature.name is None:
+        return None
+    name = str(feature.name).removeprefix("observation.")
+    if feature.ftype is FeatureType.VISUAL:
+        name = name.removeprefix("images.").removeprefix("image.")
+    return name
 
 
 def _config_with_model_normalization(config: ACTConfig, model: ACTModel) -> ACTConfig:
