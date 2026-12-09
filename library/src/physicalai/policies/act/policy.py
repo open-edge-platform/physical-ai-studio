@@ -151,8 +151,6 @@ class ACT(ExportablePolicyMixin, Policy):
 
         Store recipe settings and resolve the ordered model config before materialization.
 
-        Raises:
-            ValueError: If explicit features do not match the pretrained artifact.
         """
         super().__init__(n_action_steps=n_action_steps)
         self.optimizer_lr = optimizer_lr
@@ -170,22 +168,10 @@ class ACT(ExportablePolicyMixin, Policy):
                 pretrained_name_or_path,
                 revision=pretrained_revision,
             )
-            self.config = replace(self.config, tasks=self.tasks)
-            for requested, resolved in (
-                (input_features, self.config.input_features),
-                (output_features, self.config.output_features),
-            ):
-                if requested is not None and _feature_contract(requested) != _feature_contract(resolved):
-                    msg = "Explicit ACT features do not match the pretrained artifact."
-                    raise ValueError(msg)
         else:
             self.config = ACTConfig(
-                input_features=(
-                    _with_feature_imagenet_stats(list(input_features or []))
-                    if use_imagenet_stats
-                    else list(input_features or [])
-                ),
-                output_features=list(output_features or []),
+                input_features=[],
+                output_features=[],
                 tasks=self.tasks,
                 n_obs_steps=n_obs_steps,
                 chunk_size=chunk_size,
@@ -209,6 +195,7 @@ class ACT(ExportablePolicyMixin, Policy):
                 kl_weight=kl_weight,
                 use_imagenet_stats=use_imagenet_stats,
             )
+        self.config = self._resolve_config(input_features, output_features)
 
         # Save config as hyperparameters for checkpoint restoration
         self.save_hyperparameters(
@@ -227,6 +214,49 @@ class ACT(ExportablePolicyMixin, Policy):
         self._weights_file = weights_file
         self._resolve_backbone_weights()
         self.configure_model()
+
+    def _resolve_config(
+        self,
+        input_features: list[Feature] | None,
+        output_features: list[Feature] | None,
+    ) -> ACTConfig:
+        """Resolve explicit or artifact features against the current architecture config.
+
+        Returns:
+            A complete config when features are available, or a lazy config otherwise.
+
+        Raises:
+            ValueError: If supplied features conflict with the resolved artifact contract.
+        """
+        config = self.config
+        resolved_inputs = list(config.input_features)
+        resolved_outputs = list(config.output_features)
+
+        for requested, resolved, kind in (
+            (input_features, resolved_inputs, "input"),
+            (output_features, resolved_outputs, "output"),
+        ):
+            if requested is None:
+                continue
+            if resolved:
+                if _feature_contract(requested) != _feature_contract(resolved):
+                    msg = f"Explicit ACT {kind} features do not match the resolved config."
+                    raise ValueError(msg)
+                continue
+            features = list(requested)
+            if kind == "input" and config.use_imagenet_stats:
+                features = _with_feature_imagenet_stats(features)
+            if kind == "input":
+                resolved_inputs = features
+            else:
+                resolved_outputs = features
+
+        return replace(
+            config,
+            input_features=resolved_inputs,
+            output_features=resolved_outputs,
+            tasks=list(self.tasks),
+        )
 
     def _resolve_backbone_weights(self) -> None:
         """Resolve optional backbone assets only when fresh model features are available."""
@@ -577,14 +607,7 @@ class ACT(ExportablePolicyMixin, Policy):
             self.tasks = tasks if len(tasks) > 1 else []
             self.hparams["tasks"] = list(self.tasks)
         if self.model is None:
-            self.config = replace(
-                self.config,
-                input_features=(
-                    _with_feature_imagenet_stats(input_features) if self.config.use_imagenet_stats else input_features
-                ),
-                output_features=output_features,
-                tasks=self.tasks,
-            )
+            self.config = self._resolve_config(input_features, output_features)
         elif self.tasks != self.config.tasks:
             self.model.enable_task_conditioning(len(self.tasks))
             self.config = replace(self.config, tasks=self.tasks)
