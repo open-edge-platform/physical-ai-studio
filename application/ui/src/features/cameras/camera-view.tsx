@@ -90,7 +90,6 @@ export const CameraView = ({
     error,
     warning,
     overlay,
-    toolbar,
 }: {
     source: FrameSource;
     label: string;
@@ -101,8 +100,6 @@ export const CameraView = ({
     warning?: string | null;
     /** Drawn exactly over the image (same box), e.g. an alignment reference. */
     overlay?: ReactNode;
-    /** Small controls in the top right corner of the view. */
-    toolbar?: ReactNode;
 }) => {
     const fitted = useFittedMediaSize(Number(width), Number(height));
 
@@ -122,7 +119,6 @@ export const CameraView = ({
                     {overlay}
                 </div>
             )}
-            {toolbar && <div style={{ position: 'absolute', top: 4, right: 4 }}>{toolbar}</div>}
             {warning && (
                 <>
                     <div className={classes.frozenScrim} />

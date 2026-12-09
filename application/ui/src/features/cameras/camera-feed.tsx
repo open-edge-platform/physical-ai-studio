@@ -3,6 +3,7 @@ import { ReactNode } from 'react';
 import { Flex, Grid, Heading, minmax, Text, View } from '@geti-ui/ui';
 
 import { SchemaProjectCamera } from '../../api/types';
+import { CameraAlignmentButton } from '../camera-alignment/camera-alignment-view';
 import { formatCameraMode, isSimulationCamera } from './camera-format';
 import { formatFingerprint } from './fingerprint';
 import { SimulationCameraStream } from './simulation-camera-stream';
@@ -33,8 +34,9 @@ const CameraWell = ({
     );
 };
 
-const CameraHeading = ({ camera }: { camera: SchemaProjectCamera }) => {
-    return (
+/** The camera's name and details, with `actions` (e.g. Align) on the right of the same row, above the feed. */
+const CameraHeading = ({ camera, actions }: { camera: SchemaProjectCamera; actions?: ReactNode }) => {
+    const details = (
         <Flex gap='size-100' direction='column'>
             <Heading level={3}>{camera.name}</Heading>
             <Flex gap='size-100'>
@@ -76,6 +78,15 @@ const CameraHeading = ({ camera }: { camera: SchemaProjectCamera }) => {
             </Flex>
         </Flex>
     );
+    if (actions === undefined) {
+        return details;
+    }
+    return (
+        <Flex gap='size-200' justifyContent='space-between' alignItems='start'>
+            {details}
+            <Flex flexShrink={0}>{actions}</Flex>
+        </Flex>
+    );
 };
 
 export const CameraFeed = ({
@@ -88,9 +99,14 @@ export const CameraFeed = ({
     /** Offer the camera alignment overlay, with this project's datasets as references. */
     alignProjectId?: string;
 }) => {
+    // Only live cameras of this page have an alignment overlay (their feed is a `WebsocketCamera`).
+    const align =
+        alignProjectId !== undefined && !isSimulationCamera(camera) && camera.fingerprint ? (
+            <CameraAlignmentButton projectId={alignProjectId} camera={camera.name} />
+        ) : undefined;
     return (
         <Flex direction='column' gap='size-200' height='100%' minHeight={0}>
-            {empty === false && camera && <CameraHeading camera={camera} />}
+            {empty === false && camera && <CameraHeading camera={camera} actions={align} />}
 
             <Grid
                 columns={[minmax(0, '1fr')]}

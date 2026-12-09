@@ -12,7 +12,7 @@ import { getMockedEpisodes } from '../../test-utils/mocks/mock-episode';
 import { getMockedProject } from '../../test-utils/mocks/mock-project';
 import { render } from '../../test-utils/render';
 import { resetAlignmentMemory } from './alignment-settings';
-import { CameraAlignmentView } from './camera-alignment-view';
+import { CameraAlignmentButton, CameraAlignmentView } from './camera-alignment-view';
 
 const { captureVideoFrame } = rs.hoisted(() => ({
     captureVideoFrame: rs.fn(async (_url: string, _seconds: number) => 'data:image/jpeg;base64,frame'),
@@ -90,16 +90,20 @@ const choose = async (
 
 const capturedPath = () => decodeURIComponent(captureVideoFrame.mock.calls.at(-1)?.[0] ?? '');
 
+// The button goes in a header above the view, as on the Cameras page and in a session pane.
 const renderView = (camera = 'overview') =>
     render(
-        <CameraAlignmentView
-            projectId={PROJECT_ID}
-            camera={camera}
-            source={source}
-            label={`Camera: ${camera}`}
-            width={640}
-            height={480}
-        />
+        <>
+            <CameraAlignmentButton projectId={PROJECT_ID} camera={camera} />
+            <CameraAlignmentView
+                projectId={PROJECT_ID}
+                camera={camera}
+                source={source}
+                label={`Camera: ${camera}`}
+                width={640}
+                height={480}
+            />
+        </>
     );
 
 const openPanel = async (user: ReturnType<typeof userEvent.setup>, camera = 'overview') => {
