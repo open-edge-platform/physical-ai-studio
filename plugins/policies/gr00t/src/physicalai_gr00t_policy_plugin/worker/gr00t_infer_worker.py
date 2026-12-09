@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
-from gr00t_worker_utils import guard_remote_code, seed_torch_rng
+from gr00t_worker_common import guard_remote_code, seed_torch_rng
 
 if TYPE_CHECKING:
     from collections.abc import Mapping

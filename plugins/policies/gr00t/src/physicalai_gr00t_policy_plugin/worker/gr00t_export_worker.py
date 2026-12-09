@@ -19,7 +19,7 @@ from typing import Any
 from unittest.mock import patch
 
 import gr00t_lerobot_v3 as lerobot_v3
-from gr00t_worker_utils import guard_remote_code
+from gr00t_worker_common import guard_remote_code
 
 
 def export(
