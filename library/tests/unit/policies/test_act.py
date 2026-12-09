@@ -127,17 +127,19 @@ class TestACTolicy:
 
     def test_compile_model_wraps_inference_entrypoint(self):
         """compile_model compiles predict_action_chunk, the path inference actually takes."""
-        eager = ACT(dataset_stats=_STATS_64)
-        compiled = ACT(dataset_stats=_STATS_64, compile_model=True)
+        eager = ACT(dataset_stats=_STATS_64, pretrained_backbone_weights=None)
+        compiled = ACT(dataset_stats=_STATS_64, pretrained_backbone_weights=None, compile_model=True)
         assert not hasattr(vars(eager.model).get("predict_action_chunk"), "_torchdynamo_orig_callable")
         assert hasattr(vars(compiled.model).get("predict_action_chunk"), "_torchdynamo_orig_callable")
 
     def test_compile_model_matches_eager_output(self):
         """The compiled (channels_last) inference path reproduces the eager actions."""
         torch.manual_seed(0)
-        eager = ACT(dataset_stats=_STATS_64, pretrained_backbone_weights=None).eval()
+        eager = ACT(dataset_stats=_STATS_64, pretrained_backbone_weights=None, image_size=(64, 64)).eval()
         torch.manual_seed(0)
-        compiled = ACT(dataset_stats=_STATS_64, pretrained_backbone_weights=None, compile_model=True).eval()
+        compiled = ACT(
+            dataset_stats=_STATS_64, pretrained_backbone_weights=None, image_size=(64, 64), compile_model=True
+        ).eval()
         compiled.load_state_dict(eager.state_dict())
         gen = torch.Generator().manual_seed(1)
         obs = Observation(images=torch.randn(1, 3, 64, 64, generator=gen), state=torch.randn(1, 3, generator=gen))
