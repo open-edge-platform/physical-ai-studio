@@ -29,12 +29,13 @@ def _compile_kwargs() -> dict[str, Any]:
     """Keyword arguments for ``torch.compile`` of the action head.
 
     Returns:
-        ``options`` limiting Inductor kernel fusion when an Intel XPU is present, otherwise the default mode.
+        ``options`` limiting Inductor kernel fusion when an Intel XPU is present, otherwise no arguments.
     """
-    # Inductor miscompiles fused MSAT kernels on Arc B370 (fp32 output ~18% off eager); max_fusion_size=1 avoids it.
+    # Inductor miscompiles fused MSAT kernels on the Intel Core Ultra Series 3 iGPU (Arc B370): fp32 output ~18% off
+    # eager. max_fusion_size=1 avoids it.
     if torch.xpu.is_available():
         return {"options": {"max_fusion_size": 1}}
-    return {"mode": "default"}
+    return {}
 
 
 def compute_video_window_offsets(video_length: int, video_stride: int) -> list[int]:
@@ -1018,6 +1019,8 @@ class Rldx1Model(Model):
 
     def enable_compile(self) -> None:
         """Compile the action head's inference path; the backbone and training stay eager."""
+        if hasattr(vars(self.action_model).get("get_action"), "_torchdynamo_orig_callable"):
+            return
         self.action_model.get_action = torch.compile(self.action_model.get_action, **_compile_kwargs())  # type: ignore[method-assign]
 
     def get_action(self, inputs: dict | None = None, **_kwargs: object) -> torch.Tensor:

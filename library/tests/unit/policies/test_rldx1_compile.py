@@ -76,19 +76,19 @@ def _run(head: RLDXActionModel, *, mask: torch.Tensor | None) -> torch.Tensor:
 
 
 class TestCompileKwargs:
-    """Intel XPU gets a fusion limit; other devices keep the default mode."""
+    """Intel XPU gets a fusion limit; other devices use torch.compile's defaults."""
 
     def test_options_limit_fusion_on_xpu(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(torch.xpu, "is_available", lambda: True)
         assert rldx1_model._compile_kwargs() == {"options": {"max_fusion_size": 1}}  # noqa: SLF001
 
-    def test_default_mode_without_xpu(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_no_arguments_without_xpu(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(torch.xpu, "is_available", lambda: False)
-        assert rldx1_model._compile_kwargs() == {"mode": "default"}  # noqa: SLF001
+        assert rldx1_model._compile_kwargs() == {}  # noqa: SLF001
 
     def test_option_name_exists_in_inductor_config(self) -> None:
-        import torch._inductor.config as inductor_config  # noqa: PLC0415
-
+        inductor_config = pytest.importorskip("torch._inductor.config")
+        # No skip on a missing option: torch.compile raises on unknown options, so XPU users would hit it.
         assert hasattr(inductor_config, "max_fusion_size")
 
 
@@ -110,6 +110,25 @@ class TestEnableCompile:
 
         assert calls == [("get_action", rldx1_model._compile_kwargs())]  # noqa: SLF001
         assert not ({"mode", "options"} <= calls[0][1].keys())  # torch.compile rejects both together
+
+    def test_second_call_does_not_wrap_again(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        head = _make_action_model()
+        real_compile = torch.compile
+        compiles: list[object] = []
+
+        def compile_eager(fn: Any, **_kwargs: Any) -> Any:  # noqa: ANN401
+            compiles.append(fn)
+            return real_compile(fn, backend="eager")
+
+        monkeypatch.setattr(torch.xpu, "is_available", lambda: False)
+        monkeypatch.setattr(torch, "compile", compile_eager)
+        stub = SimpleNamespace(action_model=head)
+        Rldx1Model.enable_compile(stub)  # type: ignore[arg-type]
+        wrapped = head.get_action
+        Rldx1Model.enable_compile(stub)  # type: ignore[arg-type]
+
+        assert head.get_action is wrapped
+        assert len(compiles) == 1
 
     @pytest.mark.parametrize("masked", [False, True])
     def test_compiled_head_matches_eager(self, monkeypatch: pytest.MonkeyPatch, masked: bool) -> None:
