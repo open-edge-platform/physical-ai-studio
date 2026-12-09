@@ -25,7 +25,9 @@ defaults to `black-forest-labs/flux-3-action-base` (gated on the Hub); `--base-m
 or a local folder. `--override KEY=VALUE` sets any training field. Run `physicalai train flux3 --help` for all options.
 
 Full fine-tuning updates 6.9B parameters: plan on several 80 GB GPUs, and on PCIe-only machines where NCCL
-peer-to-peer hangs, set `NCCL_P2P_DISABLE=1`.
+peer-to-peer hangs, set `NCCL_P2P_DISABLE=1`. Note that cancelling a multi-GPU `torchrun` job via Studio's
+training hook currently sends `SIGTERM` to the `torchrun` parent PID only (upstream `physicalai.isolate`
+caveat), so verify worker GPU processes exit cleanly after cancellation.
 
 A first argument that is not an option runs that `flux-action` command in the worker environment:
 
@@ -63,7 +65,16 @@ with InferenceModel(package, device="cuda", seed=42) as model:
 ```
 
 Optional `video_vae_id` and `text_encoder_id` overrides may be passed to `export()` or `InferenceModel(...)` to point
-the isolated worker at cached or local shared frozen components.
+the isolated worker at cached or local shared frozen components. Pass `frame_hw=(H, W)` explicitly when exporting a
+standalone directory that has no accompanying `flux3_train.json` (for example `(256, 256)` for SO-101 or `(360, 640)`
+for DROID). On `Flux3RuntimeAdapter`, `offline=False` (default) allows `uv` to provision the locked worker environment
+on first run while `hub_offline=True` (default) forces `HF_HUB_OFFLINE=1` inside the worker during inference.
+
+### Security / Trust Model
+
+Treat `.flux3` packages and local `video_vae_id` / `text_encoder_id` overrides as trusted artifacts (equivalent to
+code). Upstream `flux_action.models.video_vae.load_video_vae` can read PyTorch distributed checkpoint metadata when
+given local directory paths.
 
 ```bash
 uv run --project plugins/policies/flux3 --extra train --extra tests pytest plugins/policies/flux3/tests

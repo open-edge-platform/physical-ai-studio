@@ -54,7 +54,8 @@ extend-exclude = ["tests"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**/*.py" = ["undocumented-public-function", "assert", "import-private-name", "private-member-access"]
-# envs/__init__.py and runtime/__init__.py declare ENV/WORKER_FILE and lazy adapter registration.
+# engine/__init__.py, envs/__init__.py, and runtime/__init__.py expose package entry points.
+"src/physicalai_flux3_policy_plugin/engine/__init__.py" = ["non-empty-init-module"]
 "src/physicalai_flux3_policy_plugin/envs/__init__.py" = ["non-empty-init-module"]
 "src/physicalai_flux3_policy_plugin/runtime/__init__.py" = ["non-empty-init-module"]
 # The worker imports flux_action only after the host accepts its handshake.

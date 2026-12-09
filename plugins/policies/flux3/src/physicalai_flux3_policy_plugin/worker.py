@@ -20,12 +20,13 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     import numpy as np
 
-_DEFAULT_SAMPLER: dict[str, Any] = {
-    "sampler": "euler",
-    "num_inference_steps": 4,
-    "sampler_shift": 6.93,
-    "guidance_scale": 3.0,
-}
+_SAMPLER_KEYS = frozenset({
+    "sampler",
+    "num_inference_steps",
+    "sampler_shift",
+    "guidance_scale",
+    "guidance_scale_action",
+})
 
 
 def _command(request: dict[str, Any], world: int) -> tuple[Any, list[str]]:
@@ -120,14 +121,20 @@ def export_checkpoint(
 
 
 def _apply_sampler_settings(config: Any, sampler: dict[str, Any] | None) -> None:  # ruff: ignore[any-type]
-    """Fill missing sampler fields with SO-101 defaults and apply explicit overrides."""
-    for name, default in _DEFAULT_SAMPLER.items():
-        if getattr(config, name, None) is None:
-            setattr(config, name, default)
-    if sampler:
-        for name, value in sampler.items():
-            if value is not None:
-                setattr(config, name, value)
+    """Apply allowlisted sampler overrides onto ``policy.config``.
+
+    Raises:
+        ValueError: If *sampler* contains any key outside :data:`_SAMPLER_KEYS`.
+    """
+    if not sampler:
+        return
+    unknown = sorted(repr(key) for key in sampler if not isinstance(key, str) or key not in _SAMPLER_KEYS)
+    if unknown:
+        msg = f"Unsupported FLUX 3 sampler key(s) {', '.join(unknown)}; allowed: {sorted(_SAMPLER_KEYS)}."
+        raise ValueError(msg)
+    for name, value in sampler.items():
+        if value is not None:
+            setattr(config, name, value)
 
 
 class InferenceServer:
@@ -160,9 +167,8 @@ class InferenceServer:
             Model metadata (``camera_order``, ``action_dim``, ``n_action_steps``).
         """
         if offline:
-            os.environ.setdefault("HF_HUB_OFFLINE", "1")
+            os.environ["HF_HUB_OFFLINE"] = "1"
 
-        import torch
         from flux_action.policy import FluxActionPolicy
 
         load_kwargs: dict[str, Any] = {"device": device}
@@ -176,16 +182,9 @@ class InferenceServer:
             load_kwargs["text_encoder"] = load_text_encoder(text_encoder_id, compile_model=False)
 
         policy = FluxActionPolicy.from_pretrained(model_dir, **load_kwargs)
-        if video_vae_id is not None:
-            policy.config.video_vae_id = video_vae_id
-        if text_encoder_id is not None:
-            policy.config.text_encoder_id = text_encoder_id
-
         _apply_sampler_settings(policy.config, sampler)
         if seed is not None:
             policy.config.inference_seed = seed
-            if hasattr(torch, "manual_seed"):
-                torch.manual_seed(seed)
 
         policy.prepare_inference(compile=compile)
         policy.reset()
@@ -208,7 +207,6 @@ class InferenceServer:
         images: dict[str, np.ndarray],
         state: np.ndarray,
         task: str,
-        seed: int | None = None,
     ) -> dict[str, np.ndarray]:
         """Run one step of FLUX 3 ``select_action`` on the loaded policy.
 
@@ -226,31 +224,25 @@ class InferenceServer:
         import torch
         from torch.nn import functional
 
-        state_arr = np.ascontiguousarray(state, dtype=np.float32)
-        if not state_arr.flags.writeable:
-            state_arr = state_arr.copy()
-
         batch: dict[str, Any] = {
             "task": [task],
-            "state": torch.from_numpy(state_arr)[None].to(self._device),
+            "state": torch.from_numpy(np.ascontiguousarray(state, dtype=np.float32))[None].to(self._device),
         }
         for key, frame in images.items():
-            frame_arr = np.ascontiguousarray(frame, dtype=np.uint8)
-            if not frame_arr.flags.writeable:
-                frame_arr = frame_arr.copy()
-            tensor = torch.from_numpy(frame_arr).permute(2, 0, 1)[None].float()
-            resized = (
+            tensor = (
+                torch
+                .from_numpy(np.ascontiguousarray(frame, dtype=np.uint8))
+                .to(self._device)
+                .permute(2, 0, 1)[None]
+                .float()
+            )
+            batch[key] = (
                 functional
                 .interpolate(tensor, size=self._frame_hw, mode="bilinear", align_corners=False)
                 .round()
                 .clamp(0, 255)
                 .to(torch.uint8)
-                .to(self._device)
             )
-            batch[key] = resized
-
-        if seed is not None:
-            self._policy.config.inference_seed = seed
 
         with torch.no_grad():
             action = self._policy.select_action(batch).float().cpu().numpy().reshape(1, 1, -1)

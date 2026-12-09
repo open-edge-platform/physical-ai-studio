@@ -19,12 +19,20 @@ from physicalai.inference import InferenceModel
 from physicalai.isolate import Environment, environment_record
 
 from physicalai_flux3_policy_plugin import engine, envs
+from physicalai_flux3_policy_plugin.engine import packaging
 from physicalai_flux3_policy_plugin.runtime.adapter import Flux3RuntimeAdapter, _cuda_visible_devices
+from physicalai_flux3_policy_plugin.runtime.descriptor import DEFAULT_SAMPLER
 
 _SRC_ROOT = Path(__file__).resolve().parents[1] / "src" / "physicalai_flux3_policy_plugin"
 
 
-def _make_standalone(directory: Path, *, camera_keys: list[str] | None = None, extra_cfg: dict[str, Any] | None = None) -> Path:
+def _make_standalone(
+    directory: Path,
+    *,
+    camera_keys: list[str] | None = None,
+    extra_cfg: dict[str, Any] | None = None,
+    include_manifest: bool = True,
+) -> Path:
     directory.mkdir(parents=True, exist_ok=True)
     cfg: dict[str, Any] = {
         "action_dim": 6,
@@ -39,7 +47,17 @@ def _make_standalone(directory: Path, *, camera_keys: list[str] | None = None, e
         cfg.update(extra_cfg)
     (directory / "config.json").write_text(json.dumps(cfg), encoding="utf-8")
     (directory / "model.safetensors").write_bytes(b"fake-safetensors")
+    if include_manifest:
+        (directory / "manifest.json").write_text(json.dumps({"format": "flux3"}), encoding="utf-8")
     return directory
+
+
+def _make_step_dir(parent: Path, step: int, *, complete: bool = True) -> Path:
+    step_dir = parent / f"step-{step}"
+    step_dir.mkdir(parents=True, exist_ok=True)
+    if complete:
+        (step_dir / "COMPLETE").write_text("", encoding="utf-8")
+    return step_dir
 
 
 def _write_worker_stubs(stubs_root: Path, *, state_log: Path | None = None) -> Path:
@@ -145,6 +163,7 @@ def _write_worker_stubs(stubs_root: Path, *, state_log: Path | None = None) -> P
         "\n"
         "    @classmethod\n"
         "    def from_pretrained(cls, model_dir, *, device='cuda', video_vae=None, text_encoder=None):\n"
+        "        import os\n"
         "        raw = json.loads((Path(model_dir) / 'config.json').read_text(encoding='utf-8'))\n"
         "        if raw.get('fail_load'):\n"
         "            raise RuntimeError('simulated checkpoint load failure')\n"
@@ -160,7 +179,12 @@ def _write_worker_stubs(stubs_root: Path, *, state_log: Path | None = None) -> P
         "            video_vae_id=raw.get('video_vae_id'),\n"
         "            text_encoder_id=raw.get('text_encoder_id'),\n"
         "        )\n"
-        "        _record('from_pretrained', {'device': device, 'video_vae': video_vae, 'text_encoder': text_encoder})\n"
+        "        _record('from_pretrained', {\n"
+        "            'device': device,\n"
+        "            'video_vae': video_vae,\n"
+        "            'text_encoder': text_encoder,\n"
+        "            'hf_hub_offline': os.environ.get('HF_HUB_OFFLINE'),\n"
+        "        })\n"
         "        return cls(cfg, device=device, video_vae=video_vae, text_encoder=text_encoder)\n"
         "\n"
         "    def prepare_inference(self, *, compile=False):\n"
@@ -207,21 +231,29 @@ def _test_env() -> Environment:
     )
 
 
-def test_export_from_training_run_resolves_highest_step_and_train_config(
+def test_export_from_training_run_resolves_highest_step_and_index_manifest(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     run_dir = tmp_path / "run"
-    (run_dir / "step-10").mkdir(parents=True)
-    (run_dir / "step-50").mkdir(parents=True)
-    (run_dir / "step-5").mkdir(parents=True)
-    (run_dir / "flux3_train.json").write_text(
+    _make_step_dir(run_dir, 10)
+    _make_step_dir(run_dir, 50)
+    _make_step_dir(run_dir, 5)
+    index_dir = run_dir / "index"
+    index_dir.mkdir(parents=True)
+    (index_dir / "manifest.json").write_text(
         json.dumps({
-            "frame_hw": [192, 256],
-            "camera_map": {
+            "cameras": {
                 "scene": "observation.images.overview",
                 "images.wrist": "observation.images.wrist",
             },
+        }),
+        encoding="utf-8",
+    )
+    (run_dir / "flux3_train.json").write_text(
+        json.dumps({
+            "frame_hw": [192, 256],
+            "index_dir": str(index_dir),
         }),
         encoding="utf-8",
     )
@@ -234,7 +266,7 @@ def test_export_from_training_run_resolves_highest_step_and_train_config(
         _make_standalone(Path(kwargs["kwargs"]["output_dir"]))
         return {"output_dir": kwargs["kwargs"]["output_dir"]}
 
-    monkeypatch.setattr(engine, "run_job", fake_run_job)
+    monkeypatch.setattr(packaging, "run_job", fake_run_job)
     pkg_dir = engine.Flux3Engine.export(run_dir, tmp_path / "pkg")
 
     assert seen_checkpoints == [str((run_dir / "step-50").resolve())]
@@ -249,13 +281,70 @@ def test_export_from_training_run_resolves_highest_step_and_train_config(
     assert desc["model_dir"] == "model"
     assert desc["cameras"] == {"images.scene": "overview", "images.wrist": "wrist"}
     assert desc["frame_hw"] == [192, 256]
-    assert desc["sampler"] == engine.DEFAULT_SAMPLER
+    assert desc["sampler"] == DEFAULT_SAMPLER
     assert desc["environment"] == environment_record(envs.ENV, accelerator="cuda")
+
+
+def test_export_skips_incomplete_and_symlinked_step_checkpoints(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run_dir = tmp_path / "run"
+    _make_step_dir(run_dir, 10, complete=True)
+    _make_step_dir(run_dir, 50, complete=False)
+    external_step = _make_step_dir(tmp_path / "external", 90, complete=True)
+    (run_dir / "step-90").symlink_to(external_step, target_is_directory=True)
+    (run_dir / "flux3_train.json").write_text(json.dumps({"frame_hw": [256, 256]}), encoding="utf-8")
+
+    seen_checkpoints: list[str] = []
+
+    def fake_run_job(env: object, entrypoint: object, method: str, **kwargs: object) -> dict[str, str]:
+        seen_checkpoints.append(kwargs["kwargs"]["checkpoint"])
+        _make_standalone(Path(kwargs["kwargs"]["output_dir"]))
+        return {"output_dir": kwargs["kwargs"]["output_dir"]}
+
+    monkeypatch.setattr(packaging, "run_job", fake_run_job)
+    engine.Flux3Engine.export(run_dir, tmp_path / "pkg")
+    assert seen_checkpoints == [str((run_dir / "step-10").resolve())]
+
+    # Direct incomplete step-N and direct symlinked step-N are both rejected.
+    with pytest.raises(ValueError, match="COMPLETE"):
+        engine.Flux3Engine.export(run_dir / "step-50", tmp_path / "pkg-incomplete")
+    with pytest.raises(ValueError, match="symbolic link"):
+        engine.Flux3Engine.export(run_dir / "step-90", tmp_path / "pkg-symlink")
+
+
+def test_export_standalone_requires_manifest_and_allowlists_copied_files(tmp_path: Path) -> None:
+    incomplete_standalone = _make_standalone(tmp_path / "no-manifest", include_manifest=False)
+    with pytest.raises(ValueError, match=r"manifest\.json"):
+        engine.Flux3Engine.export(incomplete_standalone, tmp_path / "out-no-manifest", frame_hw=(256, 256))
+
+    standalone = _make_standalone(tmp_path / "standalone")
+    (standalone / "config.native.json").write_text("{}", encoding="utf-8")
+    (standalone / "policy_preprocessor.json").write_text("{}", encoding="utf-8")
+    (standalone / "secret.txt").write_text("do-not-copy", encoding="utf-8")
+    (standalone / "notes.md").write_text("extra", encoding="utf-8")
+
+    pkg = engine.Flux3Engine.export(standalone, tmp_path / "pkg", frame_hw=(256, 256))
+    model_dir = pkg / "flux3_action.flux3" / "model"
+    assert (model_dir / "config.json").is_file()
+    assert (model_dir / "config.native.json").is_file()
+    assert (model_dir / "manifest.json").is_file()
+    assert (model_dir / "model.safetensors").is_file()
+    assert (model_dir / "policy_preprocessor.json").is_file()
+    assert not (model_dir / "secret.txt").exists()
+    assert not (model_dir / "notes.md").exists()
+
+
+def test_export_requires_frame_hw_without_train_config(tmp_path: Path) -> None:
+    standalone = _make_standalone(tmp_path / "standalone")
+    with pytest.raises(ValueError, match="frame_hw"):
+        engine.Flux3Engine.export(standalone, tmp_path / "pkg-no-hw")
 
 
 def test_export_from_standalone_defaults_short_camera_names_and_stores_option_a_overrides(tmp_path: Path) -> None:
     standalone = _make_standalone(tmp_path / "standalone")
-    pkg_default = engine.Flux3Engine.export(standalone, tmp_path / "pkg-default")
+    pkg_default = engine.Flux3Engine.export(standalone, tmp_path / "pkg-default", frame_hw=(256, 256))
     desc_default = json.loads((pkg_default / "flux3_action.flux3" / "package.json").read_text(encoding="utf-8"))
     assert desc_default["cameras"] == {"images.scene": "scene", "images.wrist": "wrist"}
     assert desc_default["frame_hw"] == [256, 256]
@@ -268,7 +357,7 @@ def test_export_from_standalone_defaults_short_camera_names_and_stores_option_a_
         tmp_path / "pkg-custom",
         cameras={"scene": "observation.images.overview", "images.wrist": "wrist"},
         frame_hw=(128, 128),
-        sampler={"num_inference_steps": 8},
+        sampler={"num_inference_steps": 8, "guidance_scale_action": 2.5},
         video_vae_id="/local/video_vae.safetensors",
         text_encoder_id="/local/text_encoder",
     )
@@ -276,24 +365,75 @@ def test_export_from_standalone_defaults_short_camera_names_and_stores_option_a_
     assert desc_custom["cameras"] == {"images.scene": "overview", "images.wrist": "wrist"}
     assert desc_custom["frame_hw"] == [128, 128]
     assert desc_custom["sampler"]["num_inference_steps"] == 8
+    assert desc_custom["sampler"]["guidance_scale_action"] == 2.5
     assert desc_custom["sampler"]["sampler"] == "euler"
     assert desc_custom["video_vae_id"] == "/local/video_vae.safetensors"
     assert desc_custom["text_encoder_id"] == "/local/text_encoder"
 
 
-def test_export_rejects_invalid_backend_dtype_and_extra_options(tmp_path: Path) -> None:
+def test_export_rejects_invalid_backend_dtype_options_and_component_ids(tmp_path: Path) -> None:
     standalone = _make_standalone(tmp_path / "standalone")
     with pytest.raises(ValueError, match="native"):
-        engine.Flux3Engine.export(standalone, tmp_path / "out1", backend="onnx")
+        engine.Flux3Engine.export(standalone, tmp_path / "out1", backend="onnx", frame_hw=(256, 256))
     with pytest.raises(ValueError, match="dtype"):
-        engine.Flux3Engine.export(standalone, tmp_path / "out2", dtype="fp8")
+        engine.Flux3Engine.export(standalone, tmp_path / "out2", dtype="fp8", frame_hw=(256, 256))
     with pytest.raises(ValueError, match="extra options"):
-        engine.Flux3Engine.export(standalone, tmp_path / "out3", bogus=True)
+        engine.Flux3Engine.export(standalone, tmp_path / "out3", frame_hw=(256, 256), bogus=True)
+    with pytest.raises(ValueError, match="video_vae_id"):
+        engine.Flux3Engine.export(standalone, tmp_path / "out4", frame_hw=(256, 256), video_vae_id="   ")
+    with pytest.raises(ValueError, match="text_encoder_id"):
+        engine.Flux3Engine.export(standalone, tmp_path / "out5", frame_hw=(256, 256), text_encoder_id="")
 
 
-def test_adapter_rejects_path_escape_bad_format_and_env_mismatch(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "bad_sampler",
+    [
+        {"__dict__": {}},
+        {"n_action_steps": 1},
+        {"steps": 8},
+        {"num_inference_steps": True},
+        {"num_inference_steps": 0},
+        {"guidance_scale": float("nan")},
+        {"sampler": ""},
+    ],
+)
+def test_sampler_allowlist_rejected_in_export_and_adapter(
+    tmp_path: Path,
+    bad_sampler: dict[str, Any],
+) -> None:
     standalone = _make_standalone(tmp_path / "standalone")
-    pkg = engine.Flux3Engine.export(standalone, tmp_path / "pkg")
+    with pytest.raises(ValueError, match="sampler"):
+        engine.Flux3Engine.export(standalone, tmp_path / "out", frame_hw=(256, 256), sampler=bad_sampler)
+
+    with pytest.raises(ValueError, match="sampler"):
+        Flux3RuntimeAdapter(device="cuda", sampler=bad_sampler)
+
+    pkg = engine.Flux3Engine.export(standalone, tmp_path / "valid-pkg", frame_hw=(256, 256))
+    artifact = pkg / "flux3_action.flux3"
+    pkg_json = artifact / "package.json"
+    original = json.loads(pkg_json.read_text(encoding="utf-8"))
+    val = next(iter(bad_sampler.values()))
+    if isinstance(val, float) and np.isnan(val):
+        return
+    pkg_json.write_text(json.dumps({**original, "sampler": bad_sampler}), encoding="utf-8")
+    with pytest.raises(ValueError, match="sampler"):
+        Flux3RuntimeAdapter(device="cuda").load(artifact)
+
+
+def test_adapter_device_validation_and_offline_defaults() -> None:
+    adapter = Flux3RuntimeAdapter()
+    assert adapter.device == "cuda"
+    assert adapter._offline is False
+    assert adapter._hub_offline is True
+
+    for bad_device in ("cpu", "xpu", "mps", "cuda_fake"):
+        with pytest.raises(ValueError, match="CUDA"):
+            Flux3RuntimeAdapter(device=bad_device)
+
+
+def test_adapter_rejects_path_escape_bad_format_policy_and_env_mismatch(tmp_path: Path) -> None:
+    standalone = _make_standalone(tmp_path / "standalone")
+    pkg = engine.Flux3Engine.export(standalone, tmp_path / "pkg", frame_hw=(256, 256))
     artifact = pkg / "flux3_action.flux3"
     pkg_json = artifact / "package.json"
     original = json.loads(pkg_json.read_text(encoding="utf-8"))
@@ -306,6 +446,11 @@ def test_adapter_rejects_path_escape_bad_format_and_env_mismatch(tmp_path: Path)
     # Bad format_version
     pkg_json.write_text(json.dumps({**original, "format_version": 99}), encoding="utf-8")
     with pytest.raises(ValueError, match="format_version"):
+        Flux3RuntimeAdapter().load(artifact)
+
+    # Bad policy name
+    pkg_json.write_text(json.dumps({**original, "policy": "other_policy"}), encoding="utf-8")
+    with pytest.raises(ValueError, match="policy"):
         Flux3RuntimeAdapter().load(artifact)
 
     # Environment key mismatch
@@ -335,6 +480,8 @@ def test_real_process_pai1_roundtrip_reset_and_reload_rollback(
 ) -> None:
     stubs = _write_worker_stubs(tmp_path / "stubs", state_log=tmp_path / "worker.jsonl")
     monkeypatch.setenv("PYTHONPATH", os.pathsep.join(filter(None, [str(stubs), os.environ.get("PYTHONPATH")])))
+    # Ensure host HF_HUB_OFFLINE=0 cannot bypass hub_offline=True inside the worker.
+    monkeypatch.setenv("HF_HUB_OFFLINE", "0")
 
     standalone = _make_standalone(tmp_path / "standalone")
     pkg = engine.Flux3Engine.export(
@@ -380,6 +527,7 @@ def test_real_process_pai1_roundtrip_reset_and_reload_rollback(
         resets_after = sum(1 for line in log_after_reset if json.loads(line)["event"] == "reset")
         assert resets_after == resets_before + 1
 
+        # Verify reset + seed propagation reproduces the deterministic stub's first action.
         replayed_first = model.select_action(obs)
         np.testing.assert_allclose(replayed_first, actions[0], rtol=0.0, atol=0.0)
 
@@ -389,6 +537,7 @@ def test_real_process_pai1_roundtrip_reset_and_reload_rollback(
             bad_standalone,
             tmp_path / "bad_pkg",
             cameras={"images.scene": "overview", "images.wrist": "wrist"},
+            frame_hw=(32, 32),
         )
         with pytest.raises(Exception, match="simulated checkpoint load failure"):
             model.adapter.load(bad_pkg / "flux3_action.flux3")
@@ -402,6 +551,7 @@ def test_real_process_pai1_roundtrip_reset_and_reload_rollback(
     from_pretrained_event = next(e for e in events if e["event"] == "from_pretrained")
     assert from_pretrained_event["payload"]["video_vae"]["weights"] == "/cached/vae.safetensors"
     assert from_pretrained_event["payload"]["text_encoder"]["spec"] == "/cached/text_encoder"
+    assert from_pretrained_event["payload"]["hf_hub_offline"] == "1"
     prepare_event = next(e for e in events if e["event"] == "prepare_inference")
     assert prepare_event["payload"]["inference_seed"] == 42
     assert prepare_event["payload"]["sampler"] == "euler"
@@ -439,10 +589,13 @@ def test_worker_export_checkpoint_and_adapter_edge_cases(
         ],
     ]
 
+    with pytest.raises(ValueError, match="sampler"):
+        worker_mod._apply_sampler_settings(types.SimpleNamespace(), {"__dict__": {}})
+
     stubs = _write_worker_stubs(tmp_path / "stubs")
     monkeypatch.setenv("PYTHONPATH", os.pathsep.join(filter(None, [str(stubs), os.environ.get("PYTHONPATH")])))
     single_standalone = _make_standalone(tmp_path / "single", camera_keys=["images.wrist"])
-    single_pkg = engine.Flux3Engine.export(single_standalone, tmp_path / "single-pkg")
+    single_pkg = engine.Flux3Engine.export(single_standalone, tmp_path / "single-pkg", frame_hw=(32, 32))
     artifact = single_pkg / "flux3_action.flux3"
 
     with Flux3RuntimeAdapter(device="cuda", interpreter=sys.executable, env_override=_test_env()) as adapter:
@@ -546,3 +699,8 @@ def test_ast_enforces_worker_and_runtime_import_boundaries() -> None:
                 name in {"torch", "physicalai.engine"} or name.startswith(("torch.", "physicalai.engine."))
                 for name in imports
             ), f"Runtime module {rel} must not import torch or physicalai.engine: {sorted(imports)}"
+        if rel == "runtime/descriptor.py":
+            assert not any(
+                name == "physicalai" or name.startswith(("physicalai.", "numpy", "torch"))
+                for name in imports
+            ), f"runtime/descriptor.py must remain pure stdlib: {sorted(imports)}"

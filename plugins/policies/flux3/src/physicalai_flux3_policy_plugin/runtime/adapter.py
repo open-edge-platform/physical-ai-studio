@@ -1,7 +1,7 @@
 # Copyright (C) 2026 Intel Corporation
 # SPDX-License-Identifier: Apache-2.0
 
-"""Host-side Runtime adapter for isolated FLUX 3 Action packages (`.flux3`)."""
+"""Host-side Runtime adapter for isolated FLUX 3 Action packages (``.flux3``)."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ import json
 import os
 from collections.abc import Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Self
+from typing import TYPE_CHECKING, Any, NamedTuple, Self
 
 import numpy as np
 from physicalai.inference.adapters.base import RuntimeAdapter
@@ -19,17 +19,42 @@ from physicalai.isolate import require_environment
 
 from physicalai_flux3_policy_plugin.envs import ENV, WORKER_FILE
 
+from .descriptor import (
+    BACKEND,
+    DEFAULT_SAMPLER,
+    PACKAGE_FORMAT_VERSION,
+    POLICY_NAME,
+    normalize_cameras,
+    validate_frame_hw,
+    validate_optional_str,
+    validate_sampler,
+)
+
 if TYPE_CHECKING:
     from physicalai.isolate import Environment, Worker
 
-_PACKAGE_FORMAT_VERSION = 1
-_FRAME_HW_DIMS = 2
 _BATCHED_STATE_NDIM = 2
 
 
-@adapter_registry.register("flux3", extensions=(".flux3",))
+class _PackageConfig(NamedTuple):
+    model_dir: Path
+    cameras: dict[str, str]
+    frame_hw: tuple[int, int]
+    sampler: dict[str, str | int | float]
+    environment: object
+    video_vae_id: str | None
+    text_encoder_id: str | None
+
+
+@adapter_registry.register(BACKEND, extensions=(f".{BACKEND}",))
 class Flux3RuntimeAdapter(RuntimeAdapter):
-    """Run packaged FLUX 3 Action models inside a persistent isolated worker process."""
+    """Run packaged FLUX 3 Action models inside a persistent isolated worker process.
+
+    Treat ``.flux3`` packages and component path overrides (``video_vae_id`` /
+    ``text_encoder_id``) as trusted artifacts (like executable code): upstream
+    ``flux_action.models.video_vae.load_video_vae`` may read PyTorch distributed
+    checkpoint metadata when given local directory paths.
+    """
 
     def __init__(
         self,
@@ -37,7 +62,8 @@ class Flux3RuntimeAdapter(RuntimeAdapter):
         *,
         seed: int | None = None,
         interpreter: str | Path | None = None,
-        offline: bool = True,
+        offline: bool = False,
+        hub_offline: bool = True,
         compile: bool = False,  # ruff: ignore[builtin-argument-shadowing]
         sampler: Mapping[str, Any] | None = None,
         video_vae_id: str | None = None,
@@ -47,37 +73,37 @@ class Flux3RuntimeAdapter(RuntimeAdapter):
         """Initialize the FLUX 3 Runtime adapter.
 
         Args:
-            device: Target device string (``"cuda"`` or ``"cuda:N"``).
+            device: Target CUDA device string (``"cuda"`` or ``"cuda:N"``).
             seed: Optional deterministic sampling seed forwarded to the worker.
             interpreter: Optional Python interpreter path bypassing ``uv`` provisioning.
-            offline: Reuse cached environments and Hugging Face weights offline.
+            offline: Forward ``offline=True`` to ``uv`` environment provisioning.
+            hub_offline: Force ``HF_HUB_OFFLINE=1`` inside the worker during inference.
             compile: Enable ``torch.compile`` inside ``prepare_inference``.
             sampler: Optional sampler setting overrides merged on top of ``package.json``.
             video_vae_id: Optional override for the frozen video VAE weight reference.
             text_encoder_id: Optional override for the frozen text encoder weight reference.
             env_override: Optional :class:`~physicalai.isolate.Environment` override for tests.
+
+        Raises:
+            ValueError: If *device* is not a CUDA device or sampler / component IDs are invalid.
         """
+        normalized_device = device.strip().lower()
+        if normalized_device != "cuda" and not normalized_device.startswith("cuda:"):
+            msg = f"FLUX 3 inference requires a CUDA device ('cuda' or 'cuda:N'), got {device!r}."
+            raise ValueError(msg)
+
         super().__init__(device=device)
         self._seed = seed
         self._interpreter = interpreter
         self._offline = offline
+        self._hub_offline = hub_offline
         self._compile = compile
-        self._sampler = None if sampler is None else dict(sampler)
-        self._video_vae_id = video_vae_id
-        self._text_encoder_id = text_encoder_id
+        self._sampler = None if sampler is None else validate_sampler(sampler)
+        self._video_vae_id = validate_optional_str(video_vae_id, label="video_vae_id")
+        self._text_encoder_id = validate_optional_str(text_encoder_id, label="text_encoder_id")
         self._env_override = env_override
         self._worker: Worker | None = None
-        self._descriptor: dict[str, Any] | None = None
-        self._info: dict[str, Any] | None = None
         self._cameras: dict[str, str] = {}
-
-    def default_device(self) -> str:  # ruff: ignore[no-self-use]
-        """Return FLUX 3's default inference device (``"cuda"``).
-
-        Returns:
-            ``"cuda"``.
-        """
-        return "cuda"
 
     def load(self, model_path: Path | str) -> None:
         """Validate a ``.flux3`` artifact, spawn its worker, and load the policy atomically.
@@ -93,21 +119,12 @@ class Flux3RuntimeAdapter(RuntimeAdapter):
             msg = f"FLUX 3 artifact directory not found: {artifact}"
             raise FileNotFoundError(msg)
 
-        desc, model_dir, cameras, frame_hw, effective_sampler = _read_package_descriptor(
-            artifact,
-            sampler_override=self._sampler,
-        )
-        video_vae_id = self._video_vae_id if self._video_vae_id is not None else desc.get("video_vae_id")
-        text_encoder_id = self._text_encoder_id if self._text_encoder_id is not None else desc.get("text_encoder_id")
-
+        pkg = _read_package_descriptor(artifact, sampler_override=self._sampler)
         target_env = (
-            self._env_override
-            if self._env_override is not None
-            else require_environment(desc.get("environment"), (ENV,))
+            self._env_override if self._env_override is not None else require_environment(pkg.environment, (ENV,))
         )
 
         extra_env = _cuda_visible_devices(self.device)
-        worker_device = "cuda" if self.device.strip().lower().startswith("cuda") else self.device
         worker = target_env.worker(
             WORKER_FILE,
             handler="InferenceServer",
@@ -121,26 +138,24 @@ class Flux3RuntimeAdapter(RuntimeAdapter):
         try:
             load_info = worker.call(
                 "load",
-                model_dir=str(model_dir),
-                device=worker_device,
-                sampler=effective_sampler,
-                frame_hw=list(frame_hw),
+                model_dir=str(pkg.model_dir),
+                device="cuda",
+                sampler=pkg.sampler,
+                frame_hw=list(pkg.frame_hw),
                 compile=self._compile,
                 seed=self._seed,
-                offline=self._offline,
-                video_vae_id=video_vae_id,
-                text_encoder_id=text_encoder_id,
+                offline=self._hub_offline,
+                video_vae_id=self._video_vae_id if self._video_vae_id is not None else pkg.video_vae_id,
+                text_encoder_id=self._text_encoder_id if self._text_encoder_id is not None else pkg.text_encoder_id,
             )
-            _validate_camera_order(load_info, cameras)
+            _validate_camera_order(load_info, pkg.cameras)
         except Exception:
             worker.close()
             raise
 
         previous = self._worker
         self._worker = worker
-        self._descriptor = desc
-        self._info = load_info
-        self._cameras = cameras
+        self._cameras = pkg.cameras
         if previous is not None:
             previous.close()
 
@@ -175,8 +190,6 @@ class Flux3RuntimeAdapter(RuntimeAdapter):
         """Stop the isolated inference worker and release adapter state."""
         worker = self._worker
         self._worker = None
-        self._descriptor = None
-        self._info = None
         self._cameras = {}
         if worker is not None:
             worker.close()
@@ -247,8 +260,8 @@ def _cuda_visible_devices(device: str) -> dict[str, str]:
 def _read_package_descriptor(
     artifact: Path,
     *,
-    sampler_override: dict[str, Any] | None,
-) -> tuple[dict[str, Any], Path, dict[str, str], tuple[int, int], dict[str, Any] | None]:
+    sampler_override: dict[str, str | int | float] | None,
+) -> _PackageConfig:
     package_file = contained_path(artifact, "package.json", kind="file")
     try:
         desc = json.loads(package_file.read_text(encoding="utf-8"))
@@ -258,49 +271,36 @@ def _read_package_descriptor(
     if not isinstance(desc, dict):
         msg = "FLUX 3 package.json must contain a JSON object."
         raise TypeError(msg)
-    if desc.get("format_version") != _PACKAGE_FORMAT_VERSION:
+    if desc.get("format_version") != PACKAGE_FORMAT_VERSION:
         version = desc.get("format_version")
-        msg = f"Unsupported FLUX 3 package format_version {version!r}; expected {_PACKAGE_FORMAT_VERSION}."
+        msg = f"Unsupported FLUX 3 package format_version {version!r}; expected {PACKAGE_FORMAT_VERSION}."
+        raise ValueError(msg)
+    if desc.get("policy") != POLICY_NAME:
+        policy = desc.get("policy")
+        msg = f"Unsupported FLUX 3 package policy {policy!r}; expected {POLICY_NAME!r}."
         raise ValueError(msg)
 
     model_dir = contained_path(artifact, desc.get("model_dir", ""), kind="dir")
-    cameras = _validate_cameras(desc.get("cameras"))
-    frame_hw = _validate_frame_hw(desc.get("frame_hw", [256, 256]))
+    cameras = normalize_cameras(desc.get("cameras"))
+    frame_hw = validate_frame_hw(desc.get("frame_hw"))
+    desc_vae_id = validate_optional_str(desc.get("video_vae_id"), label="package.json 'video_vae_id'")
+    desc_text_id = validate_optional_str(desc.get("text_encoder_id"), label="package.json 'text_encoder_id'")
 
+    merged: dict[str, str | int | float] = dict(DEFAULT_SAMPLER)
     desc_sampler = desc.get("sampler")
-    if desc_sampler is not None and not isinstance(desc_sampler, Mapping):
-        msg = "FLUX 3 package.json field 'sampler' must be an object or null."
-        raise TypeError(msg)
-    merged: dict[str, Any] = {}
-    if desc_sampler:
-        merged.update(desc_sampler)
-    if sampler_override:
+    if desc_sampler is not None:
+        merged.update(validate_sampler(desc_sampler))
+    if sampler_override is not None:
         merged.update(sampler_override)
-    return desc, model_dir, cameras, frame_hw, (merged or None)
-
-
-def _validate_cameras(raw: object) -> dict[str, str]:
-    if not isinstance(raw, Mapping) or not raw:
-        msg = "FLUX 3 package.json must declare a non-empty 'cameras' mapping."
-        raise ValueError(msg)
-    cameras: dict[str, str] = {}
-    for stream, obs_camera in raw.items():
-        if not isinstance(stream, str) or not stream or not isinstance(obs_camera, str) or not obs_camera:
-            msg = f"FLUX 3 cameras entries must be non-empty strings, got {stream!r}: {obs_camera!r}."
-            raise ValueError(msg)
-        cameras[stream] = obs_camera
-    return cameras
-
-
-def _validate_frame_hw(raw: object) -> tuple[int, int]:
-    if (
-        not isinstance(raw, (list, tuple))
-        or len(raw) != _FRAME_HW_DIMS
-        or not all(isinstance(dim, int) and not isinstance(dim, bool) and dim > 0 for dim in raw)
-    ):
-        msg = f"FLUX 3 package.json field 'frame_hw' must be two positive integers, got {raw!r}."
-        raise ValueError(msg)
-    return (int(raw[0]), int(raw[1]))
+    return _PackageConfig(
+        model_dir=model_dir,
+        cameras=cameras,
+        frame_hw=frame_hw,
+        sampler=merged,
+        environment=desc.get("environment"),
+        video_vae_id=desc_vae_id,
+        text_encoder_id=desc_text_id,
+    )
 
 
 def _validate_camera_order(load_info: object, cameras: Mapping[str, str]) -> None:

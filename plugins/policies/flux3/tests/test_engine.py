@@ -18,6 +18,8 @@ from physicalai import isolate
 from physicalai.engine import Engine, Run, locked_version
 
 from physicalai_flux3_policy_plugin import engine, envs
+from physicalai_flux3_policy_plugin.engine import packaging
+from physicalai_flux3_policy_plugin.runtime.descriptor import DEFAULT_SAMPLER
 
 _WORKER = Path(str(envs.WORKER_FILE))
 
@@ -70,9 +72,20 @@ def test_run_rejects_bad_settings(settings: dict, tmp_path: Path) -> None:
         engine._request(settings, dataset=tmp_path, output_dir=tmp_path / "run")
 
 
-def test_export_rejects_other_backends(tmp_path: Path) -> None:
-    with pytest.raises(ValueError, match="native"):
-        engine.Flux3Engine.export(Run("flux3", tmp_path, tmp_path), tmp_path / "out", backend="openvino")
+def test_request_accepts_mapping_for_cameras(tmp_path: Path) -> None:
+    config = tmp_path / "train.json"
+    config.write_text("{}", encoding="utf-8")
+    request = engine._request(
+        {
+            "config": str(config),
+            "cameras": types.MappingProxyType({"wrist": "observation.images.wrist"}),
+            "index": types.MappingProxyType({"val_episodes": 1}),
+        },
+        dataset=tmp_path,
+        output_dir=tmp_path / "run",
+    )
+    assert request["cameras"] == {"wrist": "observation.images.wrist"}
+    assert request["index"] == {"val_episodes": 1}
 
 
 def test_recipe_command_line_matches_the_gr00t_one(tmp_path: Path) -> None:
@@ -130,13 +143,22 @@ def test_export_runs_export_checkpoint(tmp_path: Path, monkeypatch: pytest.Monke
     run_dir = tmp_path / "run"
     checkpoint = run_dir / "step-3"
     checkpoint.mkdir(parents=True)
-    (run_dir / "flux3_train.json").write_text(
+    (checkpoint / "COMPLETE").write_text("", encoding="utf-8")
+    index_dir = run_dir / "index"
+    index_dir.mkdir(parents=True)
+    (index_dir / "manifest.json").write_text(
         json.dumps({
-            "frame_hw": [240, 320],
-            "camera_map": {
+            "cameras": {
                 "images.scene": "observation.images.overview",
                 "images.wrist": "observation.images.wrist",
             },
+        }),
+        encoding="utf-8",
+    )
+    (run_dir / "flux3_train.json").write_text(
+        json.dumps({
+            "frame_hw": [240, 320],
+            "index_dir": str(index_dir),
         }),
         encoding="utf-8",
     )
@@ -151,10 +173,11 @@ def test_export_runs_export_checkpoint(tmp_path: Path, monkeypatch: pytest.Monke
             json.dumps({"camera_keys": ["images.scene", "images.wrist"], "action_dim": 6}),
             encoding="utf-8",
         )
+        (out_dir / "manifest.json").write_text("{}", encoding="utf-8")
         (out_dir / "model.safetensors").write_bytes(b"weights")
         return {"output_dir": str(out_dir)}
 
-    monkeypatch.setattr(engine, "run_job", fake_run_job)
+    monkeypatch.setattr(packaging, "run_job", fake_run_job)
     out = engine.Flux3Engine.export(Run("flux3", run_dir, checkpoint), tmp_path / "out")
     assert out == (tmp_path / "out").resolve()
     assert len(calls) == 1
@@ -174,13 +197,13 @@ def test_export_runs_export_checkpoint(tmp_path: Path, monkeypatch: pytest.Monke
     assert pkg["format_version"] == 1
     assert pkg["cameras"] == {"images.scene": "overview", "images.wrist": "wrist"}
     assert pkg["frame_hw"] == [240, 320]
-    assert pkg["sampler"] == engine.DEFAULT_SAMPLER
+    assert pkg["sampler"] == DEFAULT_SAMPLER
 
     def fail_run_job(*args: object, **kwargs: object) -> None:
         msg = "flux3 worker raised RuntimeError: export failed"
         raise RuntimeError(msg)
 
-    monkeypatch.setattr(engine, "run_job", fail_run_job)
+    monkeypatch.setattr(packaging, "run_job", fail_run_job)
     with pytest.raises(RuntimeError, match="export failed"):
         engine.Flux3Engine.export(checkpoint, tmp_path / "out-fail")
     assert not (tmp_path / "out-fail").exists()

@@ -14,9 +14,6 @@ any other first argument, such as ``index-lerobot`` or ``export-checkpoint``, ru
 from __future__ import annotations
 
 import argparse
-import json
-import operator
-import re
 from collections.abc import Mapping
 from importlib import resources  # nosemgrep  # Python 3.10+ only.
 from pathlib import Path
@@ -26,35 +23,23 @@ from physicalai.engine import (
     Environment,
     Run,
     TrainingEngine,
-    copy_files,
     run_cli,
-    run_job,
     run_worker,
-    staged_package,
     visible_devices,
 )
-from physicalai.isolate import environment_record
 
-from .envs import ENV, WORKER_FILE
+from physicalai_flux3_policy_plugin.envs import ENV, WORKER_FILE
+from physicalai_flux3_policy_plugin.runtime.descriptor import BACKEND, POLICY_NAME
+
+from .packaging import export_flux3_package
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from physicalai.engine import TrainHooks
 
-FRAMEWORK = "flux3"
-POLICY = "flux3_action"
-ARTIFACT_NAME = f"{POLICY}.flux3"
-PACKAGE_FORMAT_VERSION = 1
-DEFAULT_FRAME_HW: tuple[int, int] = (256, 256)
-DEFAULT_SAMPLER: dict[str, Any] = {
-    "sampler": "euler",
-    "num_inference_steps": 4,
-    "sampler_shift": 6.93,
-    "guidance_scale": 3.0,
-}
-_VALID_EXPORT_DTYPES = frozenset({"bfloat16", "float32", "keep"})
-_STEP_DIR = re.compile(r"step-(\d+)")
+FRAMEWORK = BACKEND
+POLICY = POLICY_NAME
 _PACKAGE = resources.files("physicalai_flux3_policy_plugin")
 _SETTINGS = frozenset({"config", "overrides", "cameras", "index"})
 RECIPE = _PACKAGE / "recipes" / "so101.json"
@@ -150,76 +135,22 @@ class Flux3Engine(TrainingEngine):
     ) -> Path:
         """Package a FLUX 3 checkpoint or standalone export for Physical AI Runtime.
 
-        Accepts a :class:`Run` with a checkpoint, a training run directory containing
-        ``step-N`` checkpoints, a ``step-N`` training checkpoint directory, or an
-        already-exported standalone directory (``model.safetensors`` + ``config.json``).
-
         Returns:
             The completed Runtime package directory, loadable with ``InferenceModel``.
-
-        Raises:
-            ValueError: If *backend*, *dtype*, *cameras*, *frame_hw*, or extra options are invalid.
         """
-        if backend not in {None, "native"}:
-            msg = f"{FRAMEWORK} exports only the native format, got {backend!r}."
-            raise ValueError(msg)
-        if options:
-            msg = f"{FRAMEWORK} native export does not accept extra options: {', '.join(sorted(options))}."
-            raise ValueError(msg)
-        if dtype not in _VALID_EXPORT_DTYPES:
-            msg = f"Unsupported export dtype {dtype!r}; expected one of {sorted(_VALID_EXPORT_DTYPES)}."
-            raise ValueError(msg)
-
-        resolved_source, is_standalone, train_config = _resolve_export_source(source)
-        explicit_cameras = _normalize_cameras(cameras) if cameras is not None else None
-        resolved_frame_hw = _resolve_frame_hw(frame_hw, train_config)
-        env_record = environment_record(ENV, accelerator="cuda")
-
-        with staged_package(output_path, sources=(resolved_source,)) as package_root:
-            artifact_dir = package_root / ARTIFACT_NAME
-            model_dir = artifact_dir / "model"
-            if is_standalone:
-                copy_files(resolved_source, model_dir)
-            else:
-                model_dir.mkdir(parents=True, exist_ok=True)
-                run_job(
-                    ENV,
-                    WORKER_FILE,
-                    "export_checkpoint",
-                    kwargs={
-                        "checkpoint": str(resolved_source),
-                        "output_dir": str(model_dir),
-                        "dtype": dtype,
-                    },
-                    accelerator="cuda",
-                    interpreter=interpreter,
-                )
-
-            model_config = _read_json_if_present(model_dir / "config.json")
-            resolved_cameras = _resolve_cameras(explicit_cameras, train_config, model_config, resolved_source)
-            resolved_sampler = _resolve_sampler(sampler, model_config)
-
-            descriptor: dict[str, Any] = {
-                "format_version": PACKAGE_FORMAT_VERSION,
-                "policy": POLICY,
-                "model_dir": "model",
-                "environment": env_record,
-                "cameras": resolved_cameras,
-                "frame_hw": [resolved_frame_hw[0], resolved_frame_hw[1]],
-                "sampler": resolved_sampler,
-            }
-            if video_vae_id is not None:
-                descriptor["video_vae_id"] = video_vae_id
-            if text_encoder_id is not None:
-                descriptor["text_encoder_id"] = text_encoder_id
-
-            (artifact_dir / "package.json").write_text(
-                json.dumps(descriptor, indent=2) + "\n",
-                encoding="utf-8",
-            )
-            _write_manifest(package_root)
-
-        return Path(output_path).expanduser().resolve()
+        return export_flux3_package(
+            source,
+            output_path,
+            backend,
+            cameras=cameras,
+            frame_hw=frame_hw,
+            sampler=sampler,
+            dtype=dtype,
+            interpreter=interpreter,
+            video_vae_id=video_vae_id,
+            text_encoder_id=text_encoder_id,
+            **options,
+        )
 
     @classmethod
     def policies(cls) -> list[str]:
@@ -353,7 +284,7 @@ def _request(settings: Mapping[str, Any], *, dataset: Path, output_dir: Path) ->
         raise TypeError(msg)
     cameras = settings.get("cameras")
     if (
-        not isinstance(cameras, dict)
+        not isinstance(cameras, Mapping)
         or not cameras
         or not all(isinstance(k, str) and isinstance(v, str) for k, v in cameras.items())
     ):
@@ -364,7 +295,7 @@ def _request(settings: Mapping[str, Any], *, dataset: Path, output_dir: Path) ->
         msg = "overrides must be a list of KEY=VALUE strings."
         raise ValueError(msg)
     index = settings.get("index", {})
-    if not isinstance(index, dict):
+    if not isinstance(index, Mapping):
         msg = "index must be a mapping of index-lerobot options."
         raise TypeError(msg)
     output = output_dir.expanduser().absolute()
@@ -379,202 +310,14 @@ def _request(settings: Mapping[str, Any], *, dataset: Path, output_dir: Path) ->
     }
 
 
-def _resolve_export_source(source: Run | str | Path) -> tuple[Path, bool, dict[str, Any] | None]:
-    """Resolve *source* to ``(checkpoint_dir, is_standalone, train_config)``.
-
-    Returns:
-        Tuple of resolved checkpoint directory, whether it is already a standalone export,
-        and parsed ``flux3_train.json`` metadata when available.
-
-    Raises:
-        ValueError: If *source* is not a valid FLUX 3 run or directory.
-    """
-    run_root: Path | None = None
-    if isinstance(source, Run):
-        if source.framework != FRAMEWORK or source.checkpoint is None:
-            msg = f"Export needs a {FRAMEWORK} run with a checkpoint."
-            raise ValueError(msg)
-        if source.output_dir is not None:
-            run_root = Path(source.output_dir).expanduser().resolve()
-        raw = Path(source.checkpoint).expanduser().resolve(strict=True)
-    else:
-        raw = Path(source).expanduser().resolve(strict=True)
-
-    if not raw.is_dir():
-        msg = f"FLUX 3 export source is not a directory: {raw}"
-        raise ValueError(msg)
-
-    if _is_standalone_export(raw):
-        candidates = [raw / "flux3_train.json", raw.parent / "flux3_train.json"]
-        if run_root is not None:
-            candidates.insert(0, run_root / "flux3_train.json")
-        return raw, True, _first_json_object(candidates)
-
-    step_dirs = _find_step_dirs(raw)
-    if step_dirs:
-        _, latest = max(step_dirs, key=operator.itemgetter(0))
-        return latest, False, _read_json_if_present(raw / "flux3_train.json")
-
-    candidates = [raw.parent / "flux3_train.json"]
-    if run_root is not None:
-        candidates.insert(0, run_root / "flux3_train.json")
-    return raw, False, _first_json_object(candidates)
-
-
-def _is_standalone_export(directory: Path) -> bool:
-    return (directory / "model.safetensors").is_file() and (directory / "config.json").is_file()
-
-
-def _find_step_dirs(directory: Path) -> list[tuple[int, Path]]:
-    return [
-        (int(match.group(1)), child.resolve(strict=True))
-        for child in directory.iterdir()
-        if child.is_dir() and (match := _STEP_DIR.fullmatch(child.name))
-    ]
-
-
-def _read_json_if_present(path: Path) -> dict[str, Any] | None:
-    if not path.is_file():
-        return None
-    data = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(data, dict):
-        msg = f"Expected a JSON object in {path}."
-        raise TypeError(msg)
-    return data
-
-
-def _first_json_object(paths: Sequence[Path]) -> dict[str, Any] | None:
-    for path in paths:
-        loaded = _read_json_if_present(path)
-        if loaded is not None:
-            return loaded
-    return None
-
-
-def _normalize_cameras(raw: Mapping[str, str]) -> dict[str, str]:
-    """Normalize stream keys to ``images.<stream>`` and strip ``observation.images.`` prefixes.
-
-    Returns:
-        Normalized ``{"images.<stream>": "<obs_camera>"}`` mapping.
-
-    Raises:
-        ValueError: If *raw* is empty or contains invalid camera names.
-    """
-    normalized: dict[str, str] = {}
-    for stream, obs_camera in raw.items():
-        if (
-            not isinstance(stream, str)
-            or not stream.strip()
-            or not isinstance(obs_camera, str)
-            or not obs_camera.strip()
-        ):
-            msg = f"cameras entries must be non-empty strings, got {stream!r}: {obs_camera!r}."
-            raise ValueError(msg)
-        stream_key = stream if stream.startswith("images.") else f"images.{stream}"
-        camera_name = obs_camera.removeprefix("observation.images.").removeprefix("images.")
-        if not camera_name:
-            msg = f"Camera observation name for {stream!r} is empty after prefix stripping: {obs_camera!r}."
-            raise ValueError(msg)
-        normalized[stream_key] = camera_name
-    if not normalized:
-        msg = "cameras must map at least one policy stream to a Runtime observation camera name."
-        raise ValueError(msg)
-    return normalized
-
-
-def _resolve_cameras(
-    explicit: dict[str, str] | None,
-    train_config: dict[str, Any] | None,
-    model_config: dict[str, Any] | None,
-    resolved_source: Path,
-) -> dict[str, str]:
-    if explicit is not None:
-        return explicit
-
-    if train_config is not None:
-        camera_map = train_config.get("camera_map")
-        if isinstance(camera_map, Mapping) and camera_map:
-            return _normalize_cameras(camera_map)
-        index_dir = train_config.get("index_dir")
-        if isinstance(index_dir, str) and index_dir:
-            index_manifest = _read_json_if_present(Path(index_dir) / "manifest.json")
-            if index_manifest is not None:
-                index_cameras = index_manifest.get("cameras")
-                if isinstance(index_cameras, Mapping) and index_cameras:
-                    return _normalize_cameras(index_cameras)
-
-    sibling_manifest = _read_json_if_present(resolved_source.parent / "index" / "manifest.json")
-    if sibling_manifest is not None:
-        sibling_cameras = sibling_manifest.get("cameras")
-        if isinstance(sibling_cameras, Mapping) and sibling_cameras:
-            return _normalize_cameras(sibling_cameras)
-
-    camera_keys = _camera_keys_from_configs(model_config, train_config)
-    if camera_keys:
-        return _normalize_cameras({key: key.removeprefix("images.") for key in camera_keys})
-
-    msg = "Unable to derive camera mapping; pass cameras={'images.<stream>': '<obs_camera>'} to export()."
-    raise ValueError(msg)
-
-
-def _camera_keys_from_configs(
-    model_config: dict[str, Any] | None,
-    train_config: dict[str, Any] | None,
-) -> list[str]:
-    for source in (model_config, (train_config or {}).get("policy")):
-        if isinstance(source, Mapping):
-            keys = source.get("camera_keys")
-            if isinstance(keys, list) and keys and all(isinstance(k, str) and k for k in keys):
-                return keys
-    return []
-
-
-def _resolve_frame_hw(
-    explicit: tuple[int, int] | None,
-    train_config: dict[str, Any] | None,
-) -> tuple[int, int]:
-    raw: Any = explicit
-    if raw is None and train_config is not None:
-        raw = train_config.get("frame_hw")
-    if raw is None:
-        return DEFAULT_FRAME_HW
-    if (
-        not isinstance(raw, (list, tuple))
-        or len(raw) != 2  # ruff: ignore[magic-value-comparison]
-        or not all(isinstance(dim, int) and not isinstance(dim, bool) and dim > 0 for dim in raw)
-    ):
-        msg = f"frame_hw must be a pair of positive integers, got {raw!r}."
-        raise ValueError(msg)
-    return (int(raw[0]), int(raw[1]))
-
-
-def _resolve_sampler(
-    explicit: Mapping[str, Any] | None,
-    model_config: dict[str, Any] | None,
-) -> dict[str, Any]:
-    resolved = dict(DEFAULT_SAMPLER)
-    if isinstance(model_config, Mapping):
-        for key in DEFAULT_SAMPLER:
-            value = model_config.get(key)
-            if value is not None:
-                resolved[key] = value
-    if explicit is not None:
-        resolved.update({key: value for key, value in explicit.items() if value is not None})
-    return resolved
-
-
-def _write_manifest(package_root: Path) -> None:
-    """Write Runtime's ``manifest.json`` for a ``.flux3`` package (without callbacks)."""
-    from physicalai.inference.manifest import (  # ruff: ignore[import-outside-top-level]
-        Manifest,
-        MetadataSpec,
-        ModelSpec,
-        PolicySource,
-        PolicySpec,
-    )
-
-    Manifest(
-        policy=PolicySpec(name=POLICY, source=PolicySource()),
-        model=ModelSpec(artifacts={FRAMEWORK: ARTIFACT_NAME}),
-        metadata=MetadataSpec(created_by="physicalai-flux3-policy-plugin"),
-    ).save(package_root / "manifest.json")
+__all__ = [
+    "BASE_MODEL",
+    "ENV",
+    "FRAMEWORK",
+    "POLICY",
+    "RECIPE",
+    "WORKER_FILE",
+    "Flux3Engine",
+    "export_flux3_package",
+    "recipe_request",
+]
