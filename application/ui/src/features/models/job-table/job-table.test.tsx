@@ -118,6 +118,42 @@ describe('TrainingRow', () => {
     });
 
     it.each([
+        { message: 'Training model', expectedDetail: 'Saving weights' },
+        { message: 'Exporting to onnx format', expectedDetail: 'Exporting to onnx format' },
+        { message: 'Downloading trained model', expectedDetail: 'Downloading trained model' },
+    ])(
+        'shows Stopping and "$expectedDetail" when keep_checkpoints_requested is true (message: "$message")',
+        ({ message, expectedDetail }) => {
+            renderTrainingRow({
+                status: 'running',
+                message,
+                payload: getMockedTrainJobPayload({ keep_checkpoints_requested: true }),
+            });
+
+            expect(screen.getByText('Stopping')).toBeInTheDocument();
+            expect(screen.getByText(expectedDetail)).toBeInTheDocument();
+            expect(screen.queryByText('running')).not.toBeInTheDocument();
+        }
+    );
+
+    it('shows Stopping instead of AWS Batch state while saving weights on Batch', () => {
+        renderTrainingRow({
+            status: 'running',
+            message: 'AWS Batch RUNNING: Training model · 10m elapsed',
+            payload: getMockedTrainJobPayload({
+                training_target: 'remote',
+                remote_trainer_id: remoteTrainer.id,
+                remote_trainer_url: 'aws-batch://us-east-1/training-jobs',
+                keep_checkpoints_requested: true,
+            }),
+        });
+
+        expect(screen.getByText('Stopping')).toBeInTheDocument();
+        expect(screen.getByText('Saving weights')).toBeInTheDocument();
+        expect(screen.queryByText('AWS Batch')).not.toBeInTheDocument();
+    });
+
+    it.each([
         ['RUNNING', 'Training'],
         ['STARTING', 'Starting'],
         ['RUNNABLE', 'Waiting for compute'],
@@ -617,6 +653,23 @@ describe('TrainingRow', () => {
         await user.click(screen.getByRole('button', { name: 'Stop' }));
         expect(screen.getByText(/remote work may continue/i)).toBeInTheDocument();
         expect(screen.queryByText('This job will not start.')).not.toBeInTheDocument();
+    });
+
+    it('offers a Force stop dialog that discards weights when stopping with weights is already in progress', async () => {
+        const user = userEvent.setup();
+        const onInterrupt = rs.fn();
+        renderTrainingRow(
+            { status: 'running', payload: getMockedTrainJobPayload({ keep_checkpoints_requested: true }) },
+            { onInterrupt }
+        );
+
+        await user.click(screen.getByRole('button', { name: 'Force stop' }));
+        const dialog = within(screen.getByRole('alertdialog'));
+        expect(dialog.queryByRole('checkbox')).not.toBeInTheDocument();
+        expect(dialog.getByText(/saving model weights is already in progress/i)).toBeInTheDocument();
+
+        await user.click(dialog.getByRole('button', { name: 'Discard weights' }));
+        expect(onInterrupt).toHaveBeenCalledExactlyOnceWith(false);
     });
 
     it('renders no Stop button when status is not running', () => {

@@ -225,3 +225,20 @@ class TestSavedPayload:
         assert payload.max_steps == 321
         assert payload.max_epochs == 8
         assert payload.image_key_reorder_map == {"observation.images.front": 0}
+
+    def test_keep_checkpoints_requested_defaults_false_and_cannot_be_submitted(self) -> None:
+        saved = TrainJobPayloadAdapter.validate_python(
+            {**_base_kwargs(), "training_target": "local", "keep_checkpoints_requested": True}
+        )
+        assert saved.keep_checkpoints_requested is True
+        assert (
+            TrainJobPayloadAdapter.validate_python(
+                {**_base_kwargs(), "training_target": "local"}
+            ).keep_checkpoints_requested
+            is False
+        )
+
+        with pytest.raises(ValidationError):
+            LocalTrainJobPayload(**_base_kwargs(), keep_checkpoints_requested=True)
+        with pytest.raises(ValidationError):
+            RemoteTrainJobPayload(**_base_kwargs(), remote_trainer_id=uuid4(), keep_checkpoints_requested=True)
