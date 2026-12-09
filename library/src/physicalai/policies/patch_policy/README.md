@@ -67,21 +67,34 @@ From `library/`, use the [DINOv2 VQ-BeT YAML](../../../../configs/physicalai/pat
 physicalai fit --config configs/physicalai/patch_policy/pusht/dinov2-vqbet.yaml
 ```
 
-The recipe trains for 400 epochs with five history frames. It logs metrics to W&B and records local rollout videos in `output/rollouts`.
+The recipe trains for 400 epochs with five history frames. It logs metrics to CSV and records local rollout videos in
+`experiments/patch-policy-pusht-default/rollouts`.
 
-## Train SO101
+## Train SO101 Pick and Place
 
-From `library/`, use the [SO101 DINOv2 VQ-BeT YAML](../../../../configs/physicalai/patch_policy/so101/dinov2-vqbet.yaml):
+From `library/`, use the [SO101 pick-and-place DINOv2 VQ-BeT YAML](../../../../configs/physicalai/patch_policy/so101/pick-and-place-dinov2-vqbet.yaml):
 
 ```bash
-physicalai fit --config configs/physicalai/patch_policy/so101/dinov2-vqbet.yaml
+physicalai fit --config configs/physicalai/patch_policy/so101/pick-and-place-dinov2-vqbet.yaml
 ```
 
 The recipe trains on `alfieroddan/pick-n-place-so101` for 60 epochs with two history frames, five-action chunks,
 and one executed action per prediction. It uses FP32 and an effective batch size of 128 (batch 32, accumulation 4,
 one GPU). Validation uses a 10% held-out episode split with split seed 42, not simulated robot rollouts.
 
-This is a starting recipe, not a replicated SO101 performance result. Predictions use only images, not joint state.
+## Train SO101 Conveyor Sorting
+
+From `library/`, use the [SO101 conveyor DINOv2 VQ-BeT YAML](../../../../configs/physicalai/patch_policy/so101/conveyor-dinov2-vqbet.yaml):
+
+```bash
+physicalai fit --config configs/physicalai/patch_policy/so101/conveyor-dinov2-vqbet.yaml
+```
+
+The recipe trains on `physicalai-studio/conveyor-sort-sim-demos-100-episodes` with the PushT model and selected trainer
+hyperparameters: five history frames, a 512-wide action head, 60 epochs, batch size 8, and a 10% held-out episode
+split. It validates every epoch and does not use a simulated validation gym.
+
+These are starting recipes, not replicated SO101 performance results. Predictions use only images, not joint state.
 VQ-BeT uses raw action units with the default `vq_action_scale=500`; verify held-out action errors and supervised robot
 performance before deployment.
 

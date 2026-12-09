@@ -89,8 +89,8 @@ def test_pusht_yaml_preserves_reference_recipe() -> None:
     assert model.compile_model is True
     assert model.use_random_noise is True
     data = cfg.data.init_args
-    assert data.repo_id == "alfieroddan/pushT-224x224"
-    assert data.revision == "c50cea16d2f0884353c9bd65113ee9cc892d094f"
+    assert data.repo_id == "ugenc/pushT-224x224"
+    assert data.revision == "54ad15c259d217bfe918604ae57da0b848e587f1"
     assert (data.train_batch_size, data.num_workers, data.num_rollouts_val) == (8, 0, 10)
     assert data.val_split == 0.0
     trainer = cfg.trainer
@@ -102,14 +102,14 @@ def test_pusht_yaml_preserves_reference_recipe() -> None:
     assert trainer.check_val_every_n_epoch == 10
     assert trainer.val_check_interval is None
     assert trainer.log_every_n_steps == 100
-    assert trainer.logger.class_path == "lightning.pytorch.loggers.WandbLogger"
-    assert trainer.logger.init_args.project == "pushT-224x224"
-    assert trainer.logger.init_args.name == "dinov2-vqbet-hub224-v2"
-    assert trainer.logger.init_args.save_dir == "output"
+    assert trainer.default_root_dir == "experiments"
+    assert trainer.logger.class_path == "lightning.pytorch.loggers.CSVLogger"
+    assert trainer.logger.init_args.name == "patch-policy-pusht-default"
+    assert trainer.logger.init_args.save_dir == "experiments"
     callback = trainer.callbacks[0]
     assert callback["class_path"] == "physicalai.train.RolloutVideoRecorderCallback"
     recorder = RolloutVideoRecorderCallback(**callback["init_args"])
-    assert recorder.output_dir == Path("output/rollouts")
+    assert recorder.output_dir == Path("experiments/patch-policy-pusht-default/rollouts")
     assert (recorder.fps, recorder.frame_key, recorder.record_mode) == (10, "top", "all")
 
     parser = ArgumentParser()

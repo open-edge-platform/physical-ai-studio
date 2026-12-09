@@ -10,8 +10,8 @@ model:
 data:
   class_path: physicalai.data.lerobot.LeRobotDataModule
   init_args:
-    repo_id: alfieroddan/pushT-224x224
-    revision: c50cea16d2f0884353c9bd65113ee9cc892d094f
+    repo_id: ugenc/pushT-224x224
+    revision: 54ad15c259d217bfe918604ae57da0b848e587f1
     train_batch_size: 8
     num_workers: 0 # PushT gym requires single-threaded data loading
     val_gym:
@@ -35,16 +35,16 @@ trainer:
   num_sanity_val_steps: 1
   check_val_every_n_epoch: 10
   log_every_n_steps: 100
+  default_root_dir: experiments
   logger:
-    class_path: lightning.pytorch.loggers.WandbLogger
+    class_path: lightning.pytorch.loggers.CSVLogger
     init_args:
-      project: pushT-224x224
-      name: dinov2-vqbet-hub224-v2
-      save_dir: output
+      name: patch-policy-pusht-default
+      save_dir: experiments
   callbacks:
     - class_path: physicalai.train.RolloutVideoRecorderCallback
       init_args:
-        output_dir: output/rollouts
+        output_dir: experiments/patch-policy-pusht-default/rollouts
         fps: 10
         frame_key: top
         record_mode: all
