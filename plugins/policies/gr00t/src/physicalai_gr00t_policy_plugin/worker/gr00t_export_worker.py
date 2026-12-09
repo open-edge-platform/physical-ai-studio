@@ -14,12 +14,11 @@ from __future__ import annotations
 
 import math
 import sys
-from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
 import gr00t_lerobot_v3 as lerobot_v3
-from gr00t_worker_common import guard_remote_code
+from gr00t_worker_common import guard_remote_code, project_dir
 
 
 def export(
@@ -37,16 +36,10 @@ def export(
 
     Returns:
         Export metadata and OpenVINO-versus-PyTorch verification metrics.
-
-    Raises:
-        RuntimeError: If ``ctx.project`` is unset.
     """
     guard_remote_code()
     lerobot_v3.install()  # The exporter reads dataset samples to capture and verify the model.
-    if ctx.project is None:
-        msg = "PHYSICALAI_WORKER_PROJECT must name the Isaac-GR00T checkout of this environment."
-        raise RuntimeError(msg)
-    deployment = Path(ctx.project) / "scripts" / "deployment"
+    deployment = project_dir(ctx) / "scripts" / "deployment"
     if str(deployment) not in sys.path:
         sys.path.insert(0, str(deployment))
     import export_ov_n1d7_single_ov as exporter

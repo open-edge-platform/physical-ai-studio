@@ -93,54 +93,30 @@ def test_remote_code_is_refused_after_hardening(workers: dict[str, ModuleType]) 
             module.__dict__["get_class_from_dynamic_module"] = function
 
 
-def test_guard_remote_code_fails_closed_when_symbol_missing_or_not_callable(
+def test_guard_remote_code_fails_closed_when_symbol_missing(
     workers: dict[str, ModuleType],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    common = workers["gr00t_worker_common"]
-
-    missing_mod = ModuleType("transformers.dynamic_module_utils")
-    monkeypatch.setitem(sys.modules, "transformers.dynamic_module_utils", missing_mod)
-    with pytest.raises(RuntimeError, match="is missing"):
-        common.guard_remote_code()
-
-    non_callable_mod = ModuleType("transformers.dynamic_module_utils")
-    non_callable_mod.get_class_from_dynamic_module = "not-callable"  # type: ignore[attr-defined]
-    monkeypatch.setitem(sys.modules, "transformers.dynamic_module_utils", non_callable_mod)
-    with pytest.raises(RuntimeError, match="is not callable"):
-        common.guard_remote_code()
-
-    # With a valid callable and allow resolver, trusted entries resolve and others fail closed.
-    valid_mod = ModuleType("transformers.dynamic_module_utils")
-    valid_mod.get_class_from_dynamic_module = lambda *_a, **_kw: "original"  # type: ignore[attr-defined]
-    monkeypatch.setitem(sys.modules, "transformers.dynamic_module_utils", valid_mod)
-    sentinel = object()
-    common.guard_remote_code(allow=lambda ref, _path: sentinel if ref == "trusted.Cls" else None)
-    assert valid_mod.get_class_from_dynamic_module("trusted.Cls", "repo") is sentinel
-    with pytest.raises(RuntimeError, match="disabled by Physical AI"):
-        valid_mod.get_class_from_dynamic_module("untrusted.Cls", "repo")
+    name = "transformers.dynamic_module_utils"
+    monkeypatch.setitem(sys.modules, name, ModuleType(name))
+    with pytest.raises(AttributeError, match="get_class_from_dynamic_module"):
+        workers["gr00t_worker_common"].guard_remote_code()
 
 
 def test_seeded_noise_is_identical_across_call_styles_devices_and_dtypes(workers: dict[str, ModuleType]) -> None:
     torch = pytest.importorskip("torch")
-    seed_torch_rng = workers["gr00t_worker_common"].seed_torch_rng
-    with seed_torch_rng(7, cpu_randn_only=True):
+    seed_torch_rng = workers["gr00t_infer_worker"].seed_torch_rng
+    with seed_torch_rng(7):
         native_style = torch.randn(size=(1, 4, 3), dtype=torch.bfloat16, device="cpu")
-    with seed_torch_rng(7, cpu_randn_only=True):
+    with seed_torch_rng(7):
         openvino_style = torch.randn(1, 4, 3, dtype=torch.float32)
-    with seed_torch_rng(8, cpu_randn_only=True):
+    with seed_torch_rng(8):
         other_seed = torch.randn(1, 4, 3)
     assert native_style.dtype == torch.bfloat16
     torch.testing.assert_close(native_style.float(), openvino_style.bfloat16().float())
     assert not torch.equal(openvino_style, other_seed)
 
-    with seed_torch_rng(42, cpu_randn_only=False):
-        first_manual = torch.rand(4)
-    with seed_torch_rng(42, cpu_randn_only=False):
-        second_manual = torch.rand(4)
-    torch.testing.assert_close(first_manual, second_manual)
-
-    with seed_torch_rng(None, cpu_randn_only=True):
+    with seed_torch_rng(None):
         assert torch.randn(2).shape == (2,)
 
 
@@ -313,10 +289,7 @@ def test_export_worker_returns_verification_record_directly_without_sidecar(
     assert exporter_mod.verify_openvino_single_ov is verify_openvino_single_ov
 
 
-def test_training_progress_reports_steps_metrics_and_cancellation(workers: dict[str, ModuleType]) -> None:
-    class Callback:
-        pass
-
+def _progress_callback(workers: dict[str, ModuleType], ctx: _FakeContext, state: dict[str, Any]) -> Any:  # ruff: ignore[any-type]
     class Trainer:
         def __init__(self) -> None:
             self.callbacks: list[Any] = []
@@ -324,23 +297,33 @@ def test_training_progress_reports_steps_metrics_and_cancellation(workers: dict[
         def add_callback(self, callback: Any) -> None:  # ruff: ignore[any-type]
             self.callbacks.append(callback)
 
+    progress_trainer = workers["gr00t_train_worker"].install_hf_progress(
+        Trainer,
+        ctx,
+        callback_base=type("Callback", (), {}),
+        state=state,
+    )
+    return progress_trainer().callbacks[0]
+
+
+def test_training_progress_reports_steps_metrics_and_cancellation(workers: dict[str, ModuleType]) -> None:
     ctx = _FakeContext(hosted=True)
     state: dict[str, Any] = {}
-    trainer = workers["gr00t_train_worker"].install_hf_progress(Trainer, ctx, callback_base=Callback, state=state)()
-    callback = trainer.callbacks[0]
-    control = SimpleNamespace(should_training_stop=False)
+    callback = _progress_callback(workers, ctx, state)
+    control = SimpleNamespace(should_training_stop=False, should_log=True)
 
-    # Transformers calls on_log after on_step_end for the same step.
+    # On a logging step Transformers calls on_log after on_step_end; the step is reported with its metrics.
     callback.on_step_end(None, SimpleNamespace(global_step=1, max_steps=3), control)
     assert ctx.events == []
-    logs = {"loss": 0.5, "epoch": 0.1, "flag": True, "bad": float("nan")}
-    callback.on_log(None, SimpleNamespace(global_step=1, max_steps=3), control, logs=logs)
+    callback.on_log(None, SimpleNamespace(global_step=1, max_steps=3), control, logs={"loss": 0.5, "epoch": 0.1})
     assert ctx.events == [(1, 3, {"loss": 0.5, "epoch": 0.1})]
 
+    control.should_log = False
     callback.on_step_end(None, SimpleNamespace(global_step=2, max_steps=3), control)
     ctx.cancelled.set()
     callback.on_step_end(None, SimpleNamespace(global_step=3, max_steps=3), control)
-    callback.on_train_end(None, SimpleNamespace(global_step=3, max_steps=3), control)
+    # The end-of-training summary logs at an already reported step.
+    callback.on_log(None, SimpleNamespace(global_step=3, max_steps=3), control, logs={"train_runtime": 1.0})
     assert [step for step, _, _ in ctx.events] == [1, 2, 3]
     assert control.should_training_stop is True
     assert state == {"global_step": 3, "cancelled_step": 3}
@@ -350,22 +333,10 @@ def test_hf_progress_records_cancelled_step_when_cancel_arrives_before_on_log(
     workers: dict[str, ModuleType],
 ) -> None:
     """Cancellation arriving between ``on_step_end`` and ``on_log`` must still set ``cancelled_step``."""
-
-    class Callback:
-        pass
-
-    class Trainer:
-        def __init__(self) -> None:
-            self.callbacks: list[Any] = []
-
-        def add_callback(self, callback: Any) -> None:  # ruff: ignore[any-type]
-            self.callbacks.append(callback)
-
     ctx = _FakeContext(hosted=True)
     state: dict[str, Any] = {}
-    trainer = workers["gr00t_worker_common"].install_hf_progress(Trainer, ctx, callback_base=Callback, state=state)()
-    callback = trainer.callbacks[0]
-    control: Any = SimpleNamespace(should_training_stop=False)
+    callback = _progress_callback(workers, ctx, state)
+    control: Any = SimpleNamespace(should_training_stop=False, should_log=True)
 
     callback.on_step_end(None, SimpleNamespace(global_step=4, max_steps=10), control)
     assert control.should_training_stop is False

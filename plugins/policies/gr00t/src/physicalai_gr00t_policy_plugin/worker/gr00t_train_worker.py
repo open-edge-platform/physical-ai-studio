@@ -30,10 +30,10 @@ from typing import TYPE_CHECKING, Any
 from unittest.mock import patch
 
 import gr00t_lerobot_v3 as lerobot_v3
-from gr00t_worker_common import guard_remote_code, install_hf_progress, single_gpu
+from gr00t_worker_common import guard_remote_code, project_dir
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import MutableMapping, Sequence
 
 RUN_INFO_NAME = "physicalai_run.json"
 _BACKBONE_ENV = "PHYSICALAI_GR00T_BACKBONE_SOURCE"
@@ -60,10 +60,7 @@ def train(ctx: Any, argv: Sequence[str]) -> dict[str, str | None]:  # ruff: igno
 
     guard_remote_code()
     lerobot_v3.install()
-    if ctx.project is None:
-        msg = "PHYSICALAI_WORKER_PROJECT must name the Isaac-GR00T checkout of this environment."
-        raise RuntimeError(msg)
-    script = Path(ctx.project) / "gr00t" / "experiment" / "launch_finetune.py"
+    script = project_dir(ctx) / "gr00t" / "experiment" / "launch_finetune.py"
     backbone = os.environ.get(_BACKBONE_ENV) or None
     state: dict[str, Any] = {}
 
@@ -108,6 +105,79 @@ def train(ctx: Any, argv: Sequence[str]) -> dict[str, str | None]:  # ruff: igno
     if state.get("cancelled_step") is not None:
         ctx.raise_if_cancelled(state["cancelled_step"])
     return {"output_dir": str(output_dir), "checkpoint": str(output_dir)}
+
+
+def install_hf_progress(
+    trainer_cls: type,
+    ctx: Any,  # ruff: ignore[any-type]  # Isolate WorkerContext.
+    *,
+    callback_base: type,
+    state: dict[str, Any],
+) -> type:
+    """Wrap a Hugging Face ``Trainer`` class to emit ``ctx.progress`` and honor cancellation.
+
+    Each step is reported once. On a logging step Transformers calls ``on_log``
+    right after ``on_step_end``, so that step is reported from ``on_log`` with
+    its metrics. *state* records ``global_step`` and ``cancelled_step``.
+
+    Returns:
+        A ``trainer_cls`` subclass that installs the progress callback in ``__init__``.
+    """
+
+    class _ProgressCallback(callback_base):  # type: ignore[misc,valid-type]
+        def __init__(self) -> None:
+            self.metrics: dict[str, Any] = {}
+            self.last = 0
+
+        def _report(self, train_state: Any, control: Any, *, emit: bool = True) -> Any:  # ruff: ignore[any-type]
+            step = int(train_state.global_step)
+            state["global_step"] = step
+            if emit and step > self.last:
+                ctx.progress(step, train_state.max_steps or None, dict(self.metrics))
+                self.last = step
+            if ctx.cancelled.is_set():
+                state["cancelled_step"] = step
+                control.should_training_stop = True
+            return control
+
+        def on_step_end(self, args: Any, train_state: Any, control: Any, **kwargs: Any) -> Any:  # ruff: ignore[any-type]
+            del args, kwargs
+            return self._report(train_state, control, emit=not control.should_log)
+
+        def on_log(self, args: Any, train_state: Any, control: Any, logs: Any = None, **kwargs: Any) -> Any:  # ruff: ignore[any-type]
+            del args, kwargs
+            self.metrics.update(logs or {})  # ctx.progress drops values that are not finite numbers.
+            return self._report(train_state, control)
+
+    class _ProgressTrainer(trainer_cls):  # type: ignore[misc,valid-type]
+        def __init__(self, *args: Any, **kwargs: Any) -> None:  # ruff: ignore[any-type]
+            super().__init__(*args, **kwargs)
+            self.add_callback(_ProgressCallback())
+
+    return _ProgressTrainer
+
+
+def single_gpu(environ: MutableMapping[str, str]) -> str | None:
+    """Narrow ``CUDA_VISIBLE_DEVICES`` to the first visible GPU for single-GPU fine-tuning.
+
+    Leaves *environ* unchanged when running under a distributed launcher
+    (``WORLD_SIZE > 1``) or when ``CUDA_VISIBLE_DEVICES`` already exposes at
+    most one device. Must run before CUDA initializes.
+
+    Returns:
+        The device now in ``CUDA_VISIBLE_DEVICES``, or ``None`` if *environ* was unchanged.
+    """
+    if int(environ.get("WORLD_SIZE", "1")) > 1:
+        return None
+    visible = environ.get("CUDA_VISIBLE_DEVICES")
+    if visible is None:
+        environ["CUDA_VISIBLE_DEVICES"] = "0"
+        return "0"
+    devices = [device.strip() for device in visible.split(",") if device.strip()]
+    if len(devices) <= 1:
+        return None
+    environ["CUDA_VISIBLE_DEVICES"] = devices[0]
+    return devices[0]
 
 
 def _output_dir(config: Any) -> Path:  # ruff: ignore[any-type]

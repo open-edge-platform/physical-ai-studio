@@ -11,17 +11,19 @@ Two package formats are supported:
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import sys
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from unittest.mock import patch
 
 import numpy as np
-from gr00t_worker_common import guard_remote_code, seed_torch_rng
+from gr00t_worker_common import guard_remote_code, project_dir
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Generator, Mapping
 
 
 class InferenceServer:
@@ -30,7 +32,6 @@ class InferenceServer:
     def __init__(self) -> None:
         """Create a server with no policy loaded."""
         self.policy: Any = None
-        self.format: str | None = None
 
     def load(
         self,
@@ -50,7 +51,6 @@ class InferenceServer:
 
         Raises:
             ValueError: If *format* is unknown.
-            RuntimeError: If loading OpenVINO without ``ctx.project``.
         """
         guard_remote_code()
         model_path = Path(path)
@@ -66,12 +66,10 @@ class InferenceServer:
                 strict=True,
             )
         elif format == "openvino":
-            if ctx.project is None:
-                msg = "PHYSICALAI_WORKER_PROJECT must name the Isaac-GR00T checkout of this environment."
-                raise RuntimeError(msg)
+            project = project_dir(ctx)
             resolved_device = _openvino_device(device)
             self.policy = _load_openvino_policy(
-                Path(ctx.project),
+                project,
                 model_path,
                 embodiment_tag,
                 resolved_device,
@@ -81,7 +79,6 @@ class InferenceServer:
         else:
             msg = f"Unknown GR00T package format {format!r}."
             raise ValueError(msg)
-        self.format = format
         configs = self.policy.modality_configs
         action_head = self.policy.model.action_head.config
         return {
@@ -122,7 +119,7 @@ class InferenceServer:
             "language": {self.policy.language_key: [[str(task)]]},
         }
         started = time.monotonic()
-        with seed_torch_rng(seed, cpu_randn_only=True):
+        with seed_torch_rng(seed):
             actions, _ = self.policy.get_action(observation)
         latency = time.monotonic() - started
         return {
@@ -134,6 +131,37 @@ class InferenceServer:
         """Reset worker-side policy state if a policy is loaded."""
         if self.policy is not None:
             self.policy.reset()
+
+
+@contextlib.contextmanager
+def seed_torch_rng(seed: int | None) -> Generator[None, None, None]:
+    """Draw ``torch.randn`` noise from a seeded CPU generator for one block.
+
+    Noise is drawn in float32 on the CPU, then cast to the requested device and
+    dtype, so native and OpenVINO packages receive identical noise. ``None`` is a
+    no-op that never imports ``torch``.
+
+    Yields:
+        Control while seeding is active.
+    """
+    if seed is None:
+        yield
+        return
+
+    import torch
+
+    native_randn = torch.randn
+    generator = torch.Generator(device="cpu").manual_seed(int(seed))
+
+    def randn(*size: Any, **kwargs: Any) -> Any:  # ruff: ignore[any-type]  # Matches torch.randn.
+        shape = kwargs.pop("size", None)
+        if shape is None:
+            shape = size[0] if len(size) == 1 and isinstance(size[0], (tuple, list, torch.Size)) else size
+        noise = native_randn(*tuple(shape), generator=generator, dtype=torch.float32)
+        return noise.to(device=kwargs.get("device") or "cpu", dtype=kwargs.get("dtype") or torch.float32)
+
+    with patch.object(torch, "randn", randn):
+        yield
 
 
 def _load_openvino_policy(
