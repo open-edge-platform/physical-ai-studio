@@ -1091,7 +1091,10 @@ def _with_feature_imagenet_stats(features: list[Feature]) -> list[Feature]:
         Features with ImageNet statistics attached to RGB cameras.
     """
     return [
-        replace(feature, normalization_data=NormalizationParameters(mean=_IMAGENET_MEAN, std=_IMAGENET_STD))
+        replace(
+            feature,
+            normalization_data=NormalizationParameters(mean=list(_IMAGENET_MEAN), std=list(_IMAGENET_STD)),
+        )
         if feature.ftype is FeatureType.VISUAL and feature.shape is not None and feature.shape[0] == _RGB_CHANNELS
         else feature
         for feature in features

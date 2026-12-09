@@ -776,6 +776,13 @@ class TestACTConfigLifecycle:
         config = replace(config, use_imagenet_stats=True)
         assert ACT.from_config(config).config == config
 
+    def test_imagenet_stats_are_not_shared_between_policies(self, config: ACTConfig) -> None:
+        first, second = (
+            ACT(config.input_features, config.output_features, pretrained_backbone_weights=None) for _ in range(2)
+        )
+        first.config.input_features[0].normalization_data.mean[0] = 9.0
+        assert second.config.input_features[0].normalization_data.mean[0] == 0.485
+
     def test_constructor_does_not_expose_legacy_loading(self) -> None:
         parameters = signature(ACT).parameters
         assert list(parameters)[:2] == ["input_features", "output_features"]
