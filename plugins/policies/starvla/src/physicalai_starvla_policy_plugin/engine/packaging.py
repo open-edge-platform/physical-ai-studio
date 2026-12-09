@@ -19,6 +19,7 @@ from physicalai_starvla_policy_plugin import envs
 from physicalai_starvla_policy_plugin.models import (
     BACKBONES,
     FAST_TOKENIZER_FILES,
+    PACKAGE_CHECKPOINT,
     WORLD_MODEL_FRAMEWORKS,
     WORLD_MODELS,
     unsupported_backbone,
@@ -117,7 +118,7 @@ def write_package(
             "format_version": 1,
             "policy": spec.policy,
             "environment": spec.provenance(),
-            "checkpoint": "model/checkpoints/model.safetensors",
+            "checkpoint": PACKAGE_CHECKPOINT,
             "unnorm_key": unnorm_key,
             "io": io.to_dict(),
             "backbone": folder,

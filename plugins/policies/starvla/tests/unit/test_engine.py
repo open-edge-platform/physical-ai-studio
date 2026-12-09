@@ -16,7 +16,7 @@ from physicalai.inference.utils import ModalityIoSpec
 from physicalai_starvla_policy_plugin import engine
 from physicalai_starvla_policy_plugin import envs as environments
 from physicalai_starvla_policy_plugin.engine import openvino_packaging as openvino_package
-from physicalai_starvla_policy_plugin.runtime.descriptor import ARTIFACT, RUN_INFO, IoSpec
+from physicalai_starvla_policy_plugin.runtime.descriptor import ARTIFACT, RUN_INFO, IoSpec, framework_from_config
 from physicalai_starvla_policy_plugin.runtime.native import load_descriptor
 
 
@@ -111,7 +111,8 @@ def test_framework_is_read_from_the_config_and_overrides(tmp_path: Path, argv: l
     config = tmp_path / "train.yaml"
     config.write_text("framework:\n  name: QwenGR00T\n")
 
-    assert engine._policy_from_cli([token.replace("CONFIG", str(config)) for token in argv]) == expected
+    cli_args = [token.replace("CONFIG", str(config)) for token in argv]
+    assert framework_from_config(*engine._config_from_cli(cli_args)) == expected
 
 
 def test_unsupported_framework_is_rejected_before_training(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -243,6 +244,25 @@ def test_export_from_run(checkpoint: Path, backbone: Path, io: IoSpec, tmp_path:
             io=io,
             unnorm_key="franka",
         )
+
+
+def test_export_from_multidataset_run_requires_explicit_unnorm_key(
+    checkpoint: Path,
+    backbone: Path,
+    io: IoSpec,
+    tmp_path: Path,
+) -> None:
+    root = checkpoint.parents[1]
+    (root / "io.json").write_text(json.dumps({"cameras": io.cameras, "state": io.state, "action": io.action}))
+    (root / RUN_INFO).write_text(
+        json.dumps({
+            "environment": environments.QWENGR00T.provenance(),
+            "backbone_path": str(backbone),
+            "unnorm_key": None,
+        }),
+    )
+    with pytest.raises(ValueError, match=r"multiple datasets.*pass unnorm_key"):
+        engine.StarVLAEngine.export(Run("starvla", root, checkpoint), tmp_path / "out")
 
 
 def test_export_options_come_as_keywords_or_one_object(

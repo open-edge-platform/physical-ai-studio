@@ -193,11 +193,48 @@ def test_inference_refuses_a_checkpoint_of_another_framework(
         "deployment.model_server.policy_wrapper": SimpleNamespace(PolicyServerWrapper=Mock()),
     }.items():
         monkeypatch.setitem(sys.modules, module, value)
-    (tmp_path / "model").mkdir()
-    (tmp_path / "model" / "model.safetensors").write_bytes(b"fake")
+    (tmp_path / "model" / "checkpoints").mkdir(parents=True)
+    (tmp_path / "model" / "checkpoints" / "model.safetensors").write_bytes(b"fake")
 
     with pytest.raises(ValueError, match="different StarVLA frameworks"):
-        worker.Policy(tmp_path, {"checkpoint": "model/model.safetensors", "policy": "QwenGR00T"}, "cuda")
+        worker.Policy(tmp_path, {"checkpoint": "model/checkpoints/model.safetensors", "policy": "QwenGR00T"}, "cuda")
+
+
+@pytest.mark.parametrize("bad_checkpoint", ["model.safetensors", "x/model.safetensors"])
+def test_workers_reject_shallow_checkpoint_paths(
+    train_worker: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    bad_checkpoint: str,
+) -> None:
+    del train_worker
+    infer_worker = importlib.import_module("starvla_infer_worker")
+    ov_worker = importlib.import_module("starvla_openvino_export")
+    monkeypatch.setattr(infer_worker, "restrict_remote_code", lambda: None)
+    monkeypatch.setattr(infer_worker, "restore_qwen3_vl_hidden_states", lambda: None)
+    monkeypatch.setattr(ov_worker, "restrict_remote_code", lambda: None)
+    monkeypatch.setattr(ov_worker, "restore_qwen3_vl_hidden_states", lambda: None)
+    for module, value in {
+        "omegaconf": SimpleNamespace(OmegaConf=SimpleNamespace(load=Mock())),
+        "deployment": SimpleNamespace(),
+        "deployment.model_server": SimpleNamespace(),
+        "deployment.model_server.policy_wrapper": SimpleNamespace(PolicyServerWrapper=Mock()),
+        "deployment.model_server.policy_norm_processor": SimpleNamespace(_resolve_robot_type=Mock()),
+        "starVLA.dataloader": SimpleNamespace(),
+        "starVLA.dataloader.gr00t_lerobot": SimpleNamespace(),
+        "starVLA.dataloader.gr00t_lerobot.registry": SimpleNamespace(ROBOT_TYPE_CONFIG_MAP={}),
+    }.items():
+        monkeypatch.setitem(sys.modules, module, value)
+    target = tmp_path / bad_checkpoint
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(b"fake")
+    descriptor = {"checkpoint": bad_checkpoint, "policy": "QwenGR00T"}
+    (tmp_path / "package.json").write_text(json.dumps(descriptor))
+
+    with pytest.raises(ValueError, match=r"model/checkpoints/model\.safetensors"):
+        infer_worker.Policy(tmp_path, descriptor, "cuda")
+    with pytest.raises(ValueError, match=r"model/checkpoints/model\.safetensors"):
+        ov_worker.load(ov_worker.Export(tmp_path, tmp_path / "out", "fp16", image_size=(4, 4)))
 
 
 @pytest.fixture
@@ -662,11 +699,11 @@ def test_world_model_packages_load_their_backbone_as_the_world_model(
         "deployment.model_server.policy_wrapper": SimpleNamespace(PolicyServerWrapper=wrapper),
     }.items():
         monkeypatch.setitem(sys.modules, module, value)
-    (tmp_path / "model").mkdir()
-    (tmp_path / "model" / "model.safetensors").write_bytes(b"fake")
+    (tmp_path / "model" / "checkpoints").mkdir(parents=True)
+    (tmp_path / "model" / "checkpoints" / "model.safetensors").write_bytes(b"fake")
     (tmp_path / "Cosmos-Predict2").mkdir()
     descriptor = {
-        "checkpoint": "model/model.safetensors",
+        "checkpoint": "model/checkpoints/model.safetensors",
         "policy": "CosmoPredict2GR00T",
         "backbone": "Cosmos-Predict2",
         "unnorm_key": "franka",

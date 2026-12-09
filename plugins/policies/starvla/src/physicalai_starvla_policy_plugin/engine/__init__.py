@@ -38,8 +38,6 @@ if TYPE_CHECKING:
 
 # The framework the host chose the worker environment for; the training worker refuses any other.
 FRAMEWORK_VARIABLE = "PHYSICALAI_STARVLA_FRAMEWORK"
-# Devices that leave the worker every GPU the caller exposes.
-_ALL_VISIBLE_DEVICES = frozenset({"auto", "cuda", "gpu"})
 
 # StarVLA has no OpenVINO path; the plugin adds one, converting in its own locked environment,
 # which every framework with an OpenVINO export shares.
@@ -162,11 +160,6 @@ class StarVLAEngine(TrainingEngine):
         if not isinstance(all_devices, bool):
             msg = "all_devices must be true or false."
             raise TypeError(msg)
-        if all_devices and device not in _ALL_VISIBLE_DEVICES:
-            msg = (
-                "all_devices trains on every visible GPU: use device='cuda' and choose GPUs with CUDA_VISIBLE_DEVICES."
-            )
-            raise ValueError(msg)
         overrides = settings.get("overrides", [])
         if not isinstance(overrides, (list, tuple)) or any(not isinstance(v, str) or "=" not in v for v in overrides):
             msg = "overrides must be a list of KEY=VALUE strings."
@@ -176,6 +169,11 @@ class StarVLAEngine(TrainingEngine):
             msg = "The output directory name must use 1-64 letters, digits, underscores, or hyphens."
             raise ValueError(msg)
         device_variables = visible_devices(device)
+        if all_devices and device_variables:
+            msg = (
+                "all_devices trains on every visible GPU: use device='cuda' and choose GPUs with CUDA_VISIBLE_DEVICES."
+            )
+            raise ValueError(msg)
         config_yaml = Path(settings["config_yaml"]).expanduser().resolve(strict=True)
         spec = envs.for_policy(
             framework_from_config(config_yaml, overrides) or "",
@@ -219,7 +217,7 @@ class StarVLAEngine(TrainingEngine):
         interpreter: str | Path | None = None,
         **export_options: Any,  # ruff: ignore[any-type]  # Fields of StarVLAExportOptions.
     ) -> Path:
-        """Package a checkpoint for Runtime: ``native`` (isolated CUDA worker) or ``openvino`` (in-process).
+        """Package a checkpoint for Runtime: ``native`` or ``openvino`` (exported in a ``run_job()`` CPU worker).
 
         A run trained by this plugin needs no options: the backbone and normalization key come from
         its ``physicalai_run.json``, which must record the installed environment's pins, and the robot
@@ -314,15 +312,6 @@ class StarVLAEngine(TrainingEngine):
         }
 
 
-def _policy_from_cli(arguments: Sequence[str]) -> str | None:
-    """Read the framework a native command line trains: its ``--config_yaml`` plus dotlist overrides.
-
-    Returns:
-        The framework name, or ``None`` without a readable config (e.g. ``--help``).
-    """
-    return framework_from_config(*_config_from_cli(arguments))
-
-
 def _config_from_cli(arguments: Sequence[str]) -> tuple[str | None, list[str]]:
     """Split a native command line into its readable ``--config_yaml`` and its dotlist overrides.
 
@@ -396,7 +385,14 @@ def _export_settings(checkpoint: Path, options: StarVLAExportOptions) -> tuple[P
             raise ValueError(msg)
         io = _resolve_io(root / "io.json")
     backbone = Path(options.backbone_path if options.backbone_path is not None else record["backbone_path"])
-    return backbone, io, options.unnorm_key if options.unnorm_key is not None else record["unnorm_key"]
+    unnorm_key = options.unnorm_key if options.unnorm_key is not None else record.get("unnorm_key")
+    if not isinstance(unnorm_key, str) or not unnorm_key:
+        msg = (
+            "The run has multiple datasets (or no default unnorm_key in physicalai_run.json); "
+            "pass unnorm_key explicitly."
+        )
+        raise ValueError(msg)
+    return backbone, io, unnorm_key
 
 
 __all__ = [

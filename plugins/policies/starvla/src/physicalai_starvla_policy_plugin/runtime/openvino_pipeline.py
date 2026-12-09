@@ -274,15 +274,46 @@ def state_tokens(state: np.ndarray, bins: int) -> str:
     return " ".join(map(str, indices))
 
 
+def _key_widths(section: object, label: str) -> dict[str, int]:
+    if not isinstance(section, dict) or "keys" not in section or not isinstance(section["keys"], list):
+        msg = f"Package {label} keys must be a list of [name, width] pairs."
+        raise ValueError(msg)
+    widths: dict[str, int] = {}
+    for entry in section["keys"]:
+        if (
+            not isinstance(entry, (list, tuple))
+            or len(entry) != 2  # ruff: ignore[magic-value-comparison]
+            or not isinstance(entry[0], str)
+            or type(entry[1]) is not int
+            or entry[1] <= 0
+        ):
+            msg = f"Package {label} keys must be [name, positive int] pairs."
+            raise ValueError(msg)
+        widths[entry[0]] = entry[1]
+    return widths
+
+
 def head_inputs(descriptor: dict[str, Any]) -> list[str]:
     """Return the exported head's input names, in order.
 
     Returns:
         Input names; QwenGR00T packages that predate the field get QwenGR00T's head inputs.
+
+    Raises:
+        ValueError: If ``head`` or ``head.inputs`` is malformed.
     """
     if "head" in descriptor:
-        return list(descriptor["head"]["inputs"])
-    with_state = ["state"] if descriptor["state"]["keys"] else []
+        head = descriptor["head"]
+        if (
+            not isinstance(head, dict)
+            or not isinstance(head.get("inputs"), list)
+            or not all(isinstance(name, str) for name in head["inputs"])
+        ):
+            msg = "Unsupported StarVLA OpenVINO head inputs."
+            raise ValueError(msg)
+        return list(head["inputs"])
+    state = descriptor.get("state")
+    with_state = ["state"] if isinstance(state, dict) and state.get("keys") else []
     return ["vl_embs", "attention_mask", *with_state, "noise"]
 
 
@@ -297,16 +328,29 @@ def load_descriptor(artifact: Path) -> dict[str, Any]:
     """
     descriptor = json.loads((artifact / DESCRIPTOR).read_text())
     required = {"image", "prompt", "tokens", "embedding", "state", "action", "normalization", "weights"}
+    if not isinstance(descriptor, dict):
+        msg = "Unsupported StarVLA OpenVINO package descriptor."
+        raise ValueError(msg)  # ruff: ignore[type-check-without-type-error]  # Untrusted JSON payload.
     if (
-        not isinstance(descriptor, dict)
-        or descriptor.get("format_version") != FORMAT_VERSION
+        type(descriptor.get("format_version")) is not int
+        or descriptor["format_version"] != FORMAT_VERSION
         or descriptor.get("backend") != BACKEND
         or not required <= set(descriptor)
         or descriptor["weights"] not in WEIGHT_FORMATS
     ):
         msg = "Unsupported StarVLA OpenVINO package descriptor."
         raise ValueError(msg)
-    modes = {spec.get("mode") for spec in descriptor["normalization"]["keys"].values()}
+    state_widths = _key_widths(descriptor["state"], "state")
+    _key_widths(descriptor["action"], "action")
+    normalization = descriptor["normalization"]
+    if (
+        not isinstance(normalization, dict)
+        or not isinstance(normalization.get("keys"), dict)
+        or not all(isinstance(spec, dict) for spec in normalization["keys"].values())
+    ):
+        msg = "Unsupported StarVLA OpenVINO normalization descriptor."
+        raise ValueError(msg)
+    modes = {spec.get("mode") for spec in normalization["keys"].values()}
     if not modes <= set(NORMALIZATION_MODES):
         msg = f"Unsupported normalization modes {sorted(modes - set(NORMALIZATION_MODES))}."
         raise ValueError(msg)
@@ -316,7 +360,7 @@ def load_descriptor(artifact: Path) -> dict[str, Any]:
         not set(inputs) <= set(HEAD_INPUTS)
         or len(set(inputs)) != len(inputs)
         or ("queries" in inputs) != isinstance(queries, dict)
-        or ("state" in inputs and not descriptor["state"]["keys"])
+        or ("state" in inputs and not state_widths)
     ):
         msg = "Unsupported StarVLA OpenVINO head inputs."
         raise ValueError(msg)

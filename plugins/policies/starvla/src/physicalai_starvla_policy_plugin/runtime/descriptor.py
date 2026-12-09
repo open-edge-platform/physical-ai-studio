@@ -249,7 +249,8 @@ def load_openvino_descriptor(artifact: Path) -> dict[str, Any]:
         if set(mapping) != set(widths) or any(end - start != widths[key] for key, (start, end) in mapping.items()):
             msg = f"Package {label} mapping differs from the exported {label} keys."
             raise ValueError(msg)
-    if list(io.cameras) and len(io.cameras) != descriptor["image"]["cameras"]:
+    image = descriptor.get("image")
+    if not isinstance(image, dict) or type(image.get("cameras")) is not int or len(io.cameras) != image["cameras"]:
         msg = "Package camera mapping differs from the exported camera count."
         raise ValueError(msg)
     if "config_overrides" in descriptor:

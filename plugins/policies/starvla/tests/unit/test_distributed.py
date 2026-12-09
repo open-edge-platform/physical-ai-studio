@@ -130,6 +130,16 @@ time.sleep(60)
 """
 
 
+def _is_dead_or_zombie(pid: int) -> bool:
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return True
+    _, _, rest = stat.rpartition(")")
+    fields = rest.split()
+    return bool(fields) and fields[0] == "Z"
+
+
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Parent-death signals are Linux-only.")
 def test_a_rank_dies_with_torchrun_even_in_a_session_of_its_own() -> None:
     worker = str(Path(distributed.__file__).parent)
@@ -150,6 +160,8 @@ def test_a_rank_dies_with_torchrun_even_in_a_session_of_its_own() -> None:
         try:
             os.kill(rank, 0)
         except ProcessLookupError:
+            return
+        if _is_dead_or_zombie(rank):
             return
         time.sleep(0.1)
     os.kill(rank, signal.SIGKILL)

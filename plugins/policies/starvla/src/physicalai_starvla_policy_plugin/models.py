@@ -16,6 +16,10 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 
+# Exact checkpoint path inside a native package; StarVLA's share_tools reads config.yaml and
+# dataset_statistics.json from checkpoint.parents[1], so shallower paths would escape model/.
+PACKAGE_CHECKPOINT = "model/checkpoints/model.safetensors"
+
 # StarVLA frameworks that support OpenVINO export.
 OPENVINO_EXPORT_POLICIES = ("QwenGR00T", "QwenPI", "QwenOFT")
 
@@ -142,6 +146,7 @@ __all__ = [
     "DEFAULT_BACKBONE",
     "FAST_TOKENIZER_FILES",
     "OPENVINO_EXPORT_POLICIES",
+    "PACKAGE_CHECKPOINT",
     "UNSUPPORTED_BACKBONES",
     "WORLD_MODELS",
     "WORLD_MODEL_FRAMEWORKS",

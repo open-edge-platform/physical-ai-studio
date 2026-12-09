@@ -40,6 +40,7 @@ logger = logging.getLogger(__name__)
 
 _ARRAY_KINDS = frozenset("biuf")
 _BATCH_RANK = 2
+_MAX_FRAME_BYTES = 64 * 1024 * 1024
 
 
 # msgpack with numpy arrays, compatible with StarVLA's deployment/model_server/tools/msgpack_numpy.py.
@@ -240,6 +241,17 @@ def _error(kind: str, request_id: object, message: str) -> dict[str, Any]:
     return {"status": "error", "ok": False, "type": kind, "request_id": request_id, "error": {"message": message}}
 
 
+def _handle_frame(policy: RuntimePolicy, frame: object, remote_address: object) -> dict[str, Any]:
+    import msgpack  # ruff: ignore[import-outside-top-level]  # Only with the serve extra.
+
+    try:
+        message = unpack(frame) if isinstance(frame, bytes) else None
+    except (msgpack.UnpackException, ValueError, TypeError, KeyError, OverflowError) as error:
+        logger.warning("Malformed frame from %s: %s", remote_address, error)
+        return _error("unknown", "default", f"Malformed frame: {type(error).__name__}: {error}")
+    return respond(policy, message)
+
+
 async def serve(policy: RuntimePolicy, host: str, port: int, ready: Callable[[int], None] | None = None) -> None:
     """Serve StarVLA clients until cancelled; one request is answered at a time.
 
@@ -252,12 +264,12 @@ async def serve(policy: RuntimePolicy, host: str, port: int, ready: Callable[[in
         try:
             await connection.send(pack(policy.metadata))
             async for frame in connection:
-                response = respond(policy, unpack(frame) if isinstance(frame, bytes) else None)
+                response = _handle_frame(policy, frame, connection.remote_address)
                 await connection.send(pack(response))
         except ConnectionClosed:  # StarVLA's LIBERO client exits without a close frame; its server logs it too.
             logger.info("Connection from %s closed", connection.remote_address)
 
-    async with websocket_serve(handle, host, port, compression=None, max_size=None) as server:
+    async with websocket_serve(handle, host, port, compression=None, max_size=_MAX_FRAME_BYTES) as server:
         bound = next(iter(server.sockets)).getsockname()[1]
         logger.info("Serving %s to StarVLA clients on %s:%s", policy.metadata["ckpt_path"], host, bound)
         if ready is not None:

@@ -326,6 +326,17 @@ def test_device_names_map_to_openvino() -> None:
         lambda d: d.update(weights="int4"),
         lambda d: d["state"].update(keys=[["state.arm", 3]]),
         lambda d: d["normalization"]["keys"]["state.arm"].update(mode="scale"),
+        lambda d: d.update(state={}),
+        lambda d: d.update(state="bad"),
+        lambda d: d.update(action={"keys": [["action.arm"]]}),
+        lambda d: d.update(action={"keys": [["action.arm", True]]}),
+        lambda d: d.update(normalization={}),
+        lambda d: d.update(normalization={"keys": {"state.arm": "not-a-dict"}}),
+        lambda d: d.update(head="bad"),
+        lambda d: d.update(head={}),
+        lambda d: d.update(head={"inputs": [123]}),
+        lambda d: d.update(image={}),
+        lambda d: d.update(image={"cameras": True}),
     ],
 )
 def test_descriptor_rejects_unvalidated_or_mismatched_packages(
@@ -335,7 +346,7 @@ def test_descriptor_rejects_unvalidated_or_mismatched_packages(
 ) -> None:
     change(descriptor)
     artifact = _write_artifact(tmp_path / "artifact", descriptor)
-    with pytest.raises(ValueError, match=r"Unsupported|mapping|modes"):
+    with pytest.raises(ValueError, match=r"Unsupported|mapping|modes|Package"):
         load_openvino_descriptor(artifact)
 
 

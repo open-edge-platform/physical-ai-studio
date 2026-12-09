@@ -203,3 +203,40 @@ def test_the_command_line_takes_repeated_overrides(run: Path, tmp_path: Path) ->
     config = yaml.safe_load((tmp_path / "rlinf" / "config.yaml").read_text())
     assert config["framework"]["action_model"]["diffusion_model_cfg"]["use_canonical_forward"] is False
     assert config["trainer"]["steps"] == 3
+
+
+def test_rlinf_export_and_import_clean_up_on_error_so_retries_succeed(
+    run: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Export fails mid-staging when dataset_statistics.json is missing; no partial output or temp dir remains.
+    stats_path = run / "dataset_statistics.json"
+    saved_stats = stats_path.read_text()
+    stats_path.unlink()
+    export_out = tmp_path / "rlinf-export"
+    with pytest.raises(FileNotFoundError):
+        rlinf.export_for_rlinf(run, export_out)
+    assert not export_out.exists()
+    assert not list(tmp_path.glob(".rlinf-export.*"))
+
+    # Restoring the missing file lets the retry succeed without FileExistsError.
+    stats_path.write_text(saved_stats)
+    assert rlinf.export_for_rlinf(run, export_out).is_file()
+
+    # Import fails mid-staging when copy_config raises; no partial output or temp dir remains.
+    trained = _rlinf_policy(run, tmp_path / "rl.safetensors")
+    import_out = tmp_path / "rlinf-import"
+
+    def fail_copy(*_args: object, **_kwargs: object) -> None:
+        msg = "simulated write failure"
+        raise OSError(msg)
+
+    monkeypatch.setattr(rlinf, "copy_config", fail_copy)
+    with pytest.raises(OSError, match="simulated write failure"):
+        rlinf.import_from_rlinf(trained, run, import_out)
+    assert not import_out.exists()
+    assert not list(tmp_path.glob(".rlinf-import.*"))
+
+    monkeypatch.undo()
+    assert (rlinf.import_from_rlinf(trained, run, import_out) / "final_model" / "model.safetensors").is_file()

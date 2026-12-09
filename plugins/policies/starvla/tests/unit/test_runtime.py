@@ -13,7 +13,7 @@ import numpy as np
 import pytest
 from physicalai.inference import InferenceModel
 from physicalai.inference.manifest import ComponentSpec, Manifest, ModelSpec, PolicySpec
-from physicalai.isolate import Environment
+from physicalai.isolate import Environment, Worker
 
 from physicalai_starvla_policy_plugin import envs as environments
 from physicalai_starvla_policy_plugin.runtime import native as runtime
@@ -251,3 +251,37 @@ def test_packages_with_other_pins_are_refused_before_prepare(
 
     with pytest.raises(ValueError, match="pins differ"):
         runtime.StarVLARuntimeAdapter().load(package / ARTIFACT)
+
+
+@pytest.mark.parametrize(
+    ("requested", "expected_device"),
+    [
+        ("gpu", "cuda"),
+        ("GPU", "cuda"),
+        ("gpu:1", "cuda:1"),
+        ("cuda", "cuda"),
+        ("cuda:0", "cuda:0"),
+        ("CUDA:2", "cuda:2"),
+        ("auto", "auto"),
+    ],
+)
+def test_runtime_adapter_normalizes_gpu_device_for_worker(
+    package: Path,
+    standin_worker: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    requested: str,
+    expected_device: str,
+) -> None:
+    del standin_worker
+    seen_devices: list[str] = []
+    original_call = Worker.call
+
+    def spy_call(self: Worker, method: str, *args: object, **kwargs: object) -> object:
+        if method == "load":
+            seen_devices.append(str(kwargs["device"]))
+        return original_call(self, method, *args, **kwargs)
+
+    monkeypatch.setattr(Worker, "call", spy_call)
+    with runtime.StarVLARuntimeAdapter(device=requested, interpreter=sys.executable) as adapter:
+        adapter.load(package / ARTIFACT)
+    assert seen_devices == [expected_device]

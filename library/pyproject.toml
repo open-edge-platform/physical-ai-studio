@@ -84,7 +84,7 @@ loggers = ["wandb>=0.22", "tensorboard>=2.20"]
 libero = ["hf-libero>=0.1.3,<0.2.0"]
 # LeRobot policies train through the engine in locked worker environments.
 lerobot = ["physicalai-lerobot-policy-plugin[train]"]
-# StarVLA QwenGR00T: training and inference run in pinned worker environments.
+# StarVLA frameworks: training and native inference run in pinned worker environments.
 starvla = ["physicalai-starvla-policy-plugin[train,serve]"]
 diffusion = ["diffusers>=0.38.0"]
 

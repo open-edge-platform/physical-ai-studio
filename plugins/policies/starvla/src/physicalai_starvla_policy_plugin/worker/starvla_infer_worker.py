@@ -11,6 +11,7 @@ from typing import Any
 
 import numpy as np
 from starvla_worker_common import (
+    PACKAGE_CHECKPOINT,
     WORLD_MODELS,
     restore_qwen3_vl_hidden_states,
     restrict_remote_code,
@@ -36,8 +37,13 @@ class Policy:
         from deployment.model_server.policy_wrapper import PolicyServerWrapper
         from omegaconf import OmegaConf
 
-        checkpoint = (artifact / descriptor["checkpoint"]).resolve(strict=True)
-        if not checkpoint.is_relative_to(artifact.resolve()) or checkpoint.suffix != ".safetensors":
+        if descriptor.get("checkpoint") != PACKAGE_CHECKPOINT:
+            msg = f"Package checkpoint must be {PACKAGE_CHECKPOINT!r}."
+            raise ValueError(msg)
+        artifact_root = artifact.resolve(strict=True)
+        expected_checkpoint = artifact_root / PACKAGE_CHECKPOINT
+        checkpoint = expected_checkpoint.resolve(strict=True)
+        if checkpoint != expected_checkpoint or not checkpoint.is_file():
             msg = "Invalid checkpoint path or format."
             raise ValueError(msg)
         cfg = OmegaConf.load(artifact / "model" / "config.yaml")

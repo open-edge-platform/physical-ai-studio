@@ -29,6 +29,7 @@ from typing import Any
 import numpy as np
 from starvla_worker_common import (
     OPENVINO_EXPORT_POLICIES,
+    PACKAGE_CHECKPOINT,
     restore_qwen3_vl_hidden_states,
     restrict_remote_code,
     trained_with_state,
@@ -376,6 +377,7 @@ def load(export: Export) -> None:
     """Check the package against the training DataConfig and load the checkpoint in float32.
 
     Raises:
+        ValueError: If the package checkpoint path is invalid.
         ExportError: If the checkpoint or mapping has no OpenVINO export.
     """
     restrict_remote_code()
@@ -386,6 +388,15 @@ def load(export: Export) -> None:
     from starVLA.dataloader.gr00t_lerobot.registry import ROBOT_TYPE_CONFIG_MAP
 
     export.descriptor = json.loads((export.artifact / "package.json").read_text())
+    if export.descriptor.get("checkpoint") != PACKAGE_CHECKPOINT:
+        msg = f"Package checkpoint must be {PACKAGE_CHECKPOINT!r}."
+        raise ValueError(msg)
+    artifact_root = export.artifact.resolve(strict=True)
+    expected_checkpoint = artifact_root / PACKAGE_CHECKPOINT
+    checkpoint = expected_checkpoint.resolve(strict=True)
+    if checkpoint != expected_checkpoint or not checkpoint.is_file():
+        msg = "Invalid checkpoint path or format."
+        raise ValueError(msg)
     cfg = OmegaConf.load(export.artifact / "model" / "config.yaml")
     io = export.descriptor["io"]
     cameras = list(io["cameras"])
@@ -412,7 +423,7 @@ def load(export: Export) -> None:
 
     started = time.time()
     wrapper = PolicyServerWrapper(
-        str(export.artifact / export.descriptor["checkpoint"]),
+        str(checkpoint),
         device="cpu",
         unnorm_key=export.descriptor["unnorm_key"],
         config_overrides=[

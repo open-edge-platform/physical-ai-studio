@@ -257,3 +257,26 @@ def test_a_client_leaving_without_a_close_frame_is_not_an_error(native: Path, ca
 
     assert any(record.levelno == logging.INFO and "closed" in record.getMessage() for record in caplog.records)
     assert not [record for record in caplog.records if record.levelno >= logging.ERROR]
+
+
+def test_malformed_frames_return_errors_without_dropping_the_connection(native: Path) -> None:
+    assert serve._MAX_FRAME_BYTES == 64 * 1024 * 1024
+    policy = serve.RuntimePolicy(FakeModel(), native)
+    malformed_frames = [
+        b"\xc1",  # Invalid msgpack byte.
+        msgpack.packb({b"__ndarray__": True, b"data": b"\x00\x00", b"dtype": "<f4", b"shape": [2, 2]}),
+        msgpack.packb({b"__ndarray__": True, b"data": b"\x00" * 8, b"dtype": "|O", b"shape": [1]}),
+        msgpack.packb({b"__ndarray__": True, b"dtype": "<f4"}),
+    ]
+    with running(policy) as port, connect(f"ws://127.0.0.1:{port}", compression=None) as client:
+        serve.unpack(client.recv())
+        for frame in malformed_frames:
+            client.send(frame)
+            response = serve.unpack(client.recv())
+            assert response["status"] == "error"
+            assert response["ok"] is False
+            assert "Malformed frame" in response["error"]["message"]
+        # The connection stays alive and serves subsequent requests normally.
+        client.send(serve.pack({"type": "ping", "request_id": "after-errors"}))
+        pong = serve.unpack(client.recv())
+        assert pong == {"status": "ok", "ok": True, "type": "ping", "request_id": "after-errors"}

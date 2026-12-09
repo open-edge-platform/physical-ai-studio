@@ -14,7 +14,12 @@ from physicalai.inference.adapters.registry import adapter_registry
 from physicalai.inference.utils import contained_path
 
 from physicalai_starvla_policy_plugin import envs
-from physicalai_starvla_policy_plugin.models import BACKBONES, DEFAULT_BACKBONE, FAST_TOKENIZER_FILES
+from physicalai_starvla_policy_plugin.models import (
+    BACKBONES,
+    DEFAULT_BACKBONE,
+    FAST_TOKENIZER_FILES,
+    PACKAGE_CHECKPOINT,
+)
 
 from .descriptor import (
     ACTION_MARKER,
@@ -83,9 +88,12 @@ def load_descriptor(artifact: Path) -> dict[str, Any]:
         msg = "An explicit normalization key is required."
         raise ValueError(msg)
     IoSpec.from_dict(descriptor.get("io"))
-    checkpoint = contained_path(artifact, descriptor.get("checkpoint"), kind="file")  # type: ignore[arg-type]
-    if checkpoint.suffix != ".safetensors":
-        msg = "Only safetensors checkpoints are supported."
+    if descriptor.get("checkpoint") != PACKAGE_CHECKPOINT:
+        msg = f"Package checkpoint must be {PACKAGE_CHECKPOINT!r}."
+        raise ValueError(msg)
+    checkpoint = contained_path(artifact, PACKAGE_CHECKPOINT, kind="file")
+    if checkpoint != artifact.resolve(strict=True) / PACKAGE_CHECKPOINT:
+        msg = f"Package checkpoint must resolve directly to {PACKAGE_CHECKPOINT!r}."
         raise ValueError(msg)
     contained_path(artifact, "model/config.yaml", kind="file")
     contained_path(artifact, "model/dataset_statistics.json", kind="file")
@@ -149,8 +157,14 @@ class StarVLARuntimeAdapter(RuntimeAdapter):
         descriptor = load_descriptor(resolved)
         io = IoSpec.from_dict(descriptor["io"])
         spec = package_environment(descriptor)
-        raw_accel = (self.device or "auto").split(":", 1)[0].strip().lower()
-        accelerator = "auto" if raw_accel == "gpu" else raw_accel
+        raw_device = (self.device or "auto").strip().lower()
+        prefix, _, index = raw_device.partition(":")
+        if prefix == "gpu":
+            accelerator = "auto"
+            worker_device = f"cuda:{index}" if index else "cuda"
+        else:
+            accelerator = prefix
+            worker_device = raw_device
         worker = spec.env.worker(
             self.entrypoint,
             handler=self.handler,
@@ -164,7 +178,7 @@ class StarVLARuntimeAdapter(RuntimeAdapter):
                 "load",
                 artifact=str(resolved),
                 descriptor=descriptor,
-                device=self.device,
+                device=worker_device,
             )
         except BaseException:
             worker.close(force=True)

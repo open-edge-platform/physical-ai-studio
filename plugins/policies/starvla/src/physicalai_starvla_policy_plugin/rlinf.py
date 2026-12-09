@@ -32,9 +32,11 @@ model RLinf trained.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import shutil
+import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -43,7 +45,7 @@ from .models import DEFAULT_BACKBONE
 from .runtime.descriptor import RUN_INFO, copy_config, framework_from_config, parse_config_overrides
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterator, Sequence
 
 # StarVLA frameworks RLinf's StarVLA wrapper runs (its OFT and flow-matching handlers, on a VLM).
 RLINF_FRAMEWORKS = frozenset({"QwenGR00T", "QwenOFT", "QwenPI"})
@@ -53,6 +55,27 @@ RLINF_PREFIX = "starvla_model."
 _CHECKPOINT = Path("final_model") / "model.safetensors"
 _RUN_FILES = ("config.yaml", "config.full.yaml", "dataset_statistics.json", "io.json")
 _CONFIGS = frozenset({"config.yaml", "config.full.yaml"})
+
+
+@contextlib.contextmanager
+def _staged_output(output: Path) -> Iterator[Path]:
+    """Populate a sibling temporary directory and rename it onto ``output`` on success.
+
+    Yields:
+        The empty staging directory to populate.
+
+    Raises:
+        FileExistsError: If ``output`` already exists.
+    """
+    if output.exists() or output.is_symlink():
+        msg = f"{output} already exists."
+        raise FileExistsError(msg)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=f".{output.name}.", dir=output.parent) as temporary:
+        staged = Path(temporary) / "staged"
+        staged.mkdir()
+        yield staged  # ruff: ignore[fallible-context-manager]  # TemporaryDirectory cleans up partial output.
+        staged.rename(output)
 
 
 def export_for_rlinf(run_dir: Path, output: Path, overrides: Sequence[str] = ()) -> Path:
@@ -66,7 +89,6 @@ def export_for_rlinf(run_dir: Path, output: Path, overrides: Sequence[str] = ())
 
     Raises:
         ValueError: If RLinf cannot run the run's framework or backbone, or an override is refused.
-        FileExistsError: If the output exists.
     """
     parsed = parse_config_overrides(overrides)
     run_dir = run_dir.expanduser().resolve(strict=True)
@@ -78,15 +100,12 @@ def export_for_rlinf(run_dir: Path, output: Path, overrides: Sequence[str] = ())
         msg = f"RLinf's StarVLA wrapper runs {supported} on Qwen3-VL; this run is {framework} on {backbone}."
         raise ValueError(msg)
     output = output.expanduser().absolute()
-    if output.exists():
-        msg = f"{output} already exists."
-        raise FileExistsError(msg)
-    (output / "checkpoints").mkdir(parents=True)
-    copy_config(run_dir / "config.yaml", output / "config.yaml", parsed)
-    shutil.copy2(run_dir / "dataset_statistics.json", output / "dataset_statistics.json")
-    checkpoint = output / "checkpoints" / "steps_0_model.safetensors"
-    shutil.copy2(run_dir / _CHECKPOINT, checkpoint)
-    return checkpoint
+    with _staged_output(output) as staged:
+        (staged / "checkpoints").mkdir(parents=True)
+        copy_config(run_dir / "config.yaml", staged / "config.yaml", parsed)
+        shutil.copy2(run_dir / "dataset_statistics.json", staged / "dataset_statistics.json")
+        shutil.copy2(run_dir / _CHECKPOINT, staged / "checkpoints" / "steps_0_model.safetensors")
+    return output / "checkpoints" / "steps_0_model.safetensors"
 
 
 def import_from_rlinf(weights: Path, run_dir: Path, output: Path, overrides: Sequence[str] = ()) -> Path:
@@ -117,7 +136,7 @@ def import_from_rlinf(weights: Path, run_dir: Path, output: Path, overrides: Seq
         raise ValueError(msg)
     run_dir = run_dir.expanduser().resolve(strict=True)
     output = output.expanduser().absolute()
-    if output.exists():
+    if output.exists() or output.is_symlink():
         msg = f"{output} already exists."
         raise FileExistsError(msg)
     loaded = load_file(str(weights))
@@ -140,21 +159,24 @@ def import_from_rlinf(weights: Path, run_dir: Path, output: Path, overrides: Seq
     if reshaped:
         msg = f"{len(reshaped)} weights changed shape, e.g. {reshaped[:3]}."
         raise ValueError(msg)
-    (output / _CHECKPOINT.parent).mkdir(parents=True)
-    save_file({key: trained[key].to(base[key].dtype).contiguous() for key in base}, str(output / _CHECKPOINT))
-    for name in _RUN_FILES:
-        if (run_dir / name).is_file():
-            copy_config(run_dir / name, output / name, parsed if name in _CONFIGS else ())
-    record = json.loads((run_dir / RUN_INFO).read_text())
-    record["post_training"] = {
-        "framework": "rlinf",
-        "started_from": str(run_dir / _CHECKPOINT),
-        "weights": str(weights),
-        "weights_sha256": hashlib.sha256(weights.read_bytes()).hexdigest(),
-    }
-    if parsed:
-        record["post_training"]["config_overrides"] = [item.removeprefix("--") for item in overrides]
-    (output / RUN_INFO).write_text(json.dumps(record, indent=2) + "\n")
+    with weights.open("rb") as handle:
+        weights_sha256 = hashlib.file_digest(handle, "sha256").hexdigest()
+    with _staged_output(output) as staged:
+        (staged / _CHECKPOINT.parent).mkdir(parents=True)
+        save_file({key: trained[key].to(base[key].dtype).contiguous() for key in base}, str(staged / _CHECKPOINT))
+        for name in _RUN_FILES:
+            if (run_dir / name).is_file():
+                copy_config(run_dir / name, staged / name, parsed if name in _CONFIGS else ())
+        record = json.loads((run_dir / RUN_INFO).read_text())
+        record["post_training"] = {
+            "framework": "rlinf",
+            "started_from": str(run_dir / _CHECKPOINT),
+            "weights": str(weights),
+            "weights_sha256": weights_sha256,
+        }
+        if parsed:
+            record["post_training"]["config_overrides"] = [item.removeprefix("--") for item in overrides]
+        (staged / RUN_INFO).write_text(json.dumps(record, indent=2) + "\n")
     return output
 
 

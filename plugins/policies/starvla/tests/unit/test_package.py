@@ -60,6 +60,20 @@ def test_descriptor_symlink_escape(package: Path, tmp_path: Path) -> None:
         load_descriptor(package / ARTIFACT)
 
 
+@pytest.mark.parametrize("shallow_path", ["model.safetensors", "x/model.safetensors"])
+def test_descriptor_rejects_shallow_checkpoint_paths(package: Path, shallow_path: str) -> None:
+    artifact = package / ARTIFACT
+    target = artifact / shallow_path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(b"tiny fake model")
+    path = artifact / "package.json"
+    data = json.loads(path.read_text())
+    data["checkpoint"] = shallow_path
+    path.write_text(json.dumps(data))
+    with pytest.raises(ValueError, match=r"model/checkpoints/model\.safetensors"):
+        load_descriptor(artifact)
+
+
 def test_export_does_not_overwrite(package: Path, checkpoint: Path, backbone: Path, io: IoSpec) -> None:
     with pytest.raises(FileExistsError):
         write_package(checkpoint, package, backbone=backbone, io=io, unnorm_key="franka")

@@ -104,8 +104,18 @@ run = starvla.run(
     output_dir=Path("/path/to/runs/starvla"),
     device="cuda:0",
 )
-native_pkg = starvla.export(run, "exports/starvla-native", backend="native")
-ov_pkg = starvla.export(run, "exports/starvla-ov", backend="openvino")  # QwenGR00T/QwenPI/QwenOFT on Qwen3-VL
+native_pkg = starvla.export(
+    run,
+    "exports/starvla-native",
+    backend="native",
+    io="plugins/policies/starvla/configs/libero_io.json",
+)
+ov_pkg = starvla.export(
+    run,
+    "exports/starvla-ov",
+    backend="openvino",
+    io="plugins/policies/starvla/configs/libero_io.json",
+)  # QwenGR00T/QwenPI/QwenOFT on Qwen3-VL
 model = Engine.load(ov_pkg)
 ```
 
