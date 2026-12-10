@@ -60,14 +60,14 @@ export const PRECISION_LABELS: Record<string, string> = {
     '32-true': '32-bit',
 };
 
+type TrainingBudgetDraft = { unit: TrainingLimitUnit; teacherCount: number; distillCount: number };
+
 interface TrainingParametersProps {
     help?: SchemaPolicyTrainingConfiguration['help'];
-    limitUnit: TrainingLimitUnit;
+    budget: TrainingBudgetDraft;
     onLimitUnitChange: (value: TrainingLimitUnit) => void;
-    maxEpochs: number;
-    onMaxEpochsChange: (value: number) => void;
-    maxSteps: number;
-    onMaxStepsChange: (value: number) => void;
+    onTeacherCountChange: (value: number) => void;
+    onDistillCountChange: (value: number) => void;
     batchSize: number;
     trainingSteps?: number;
     onBatchSizeChange: (value: number) => void;
@@ -100,20 +100,14 @@ interface TrainingParametersProps {
     isSnapflowSupported: boolean;
     snapflowEnabled: boolean;
     onSnapflowEnabledChange: (value: boolean) => void;
-    snapflowDistillEpochs: number;
-    onSnapflowDistillEpochsChange: (value: number) => void;
-    snapflowDistillSteps: number;
-    onSnapflowDistillStepsChange: (value: number) => void;
 }
 
 export const TrainingParameters = ({
     help = {},
-    limitUnit,
+    budget: { unit: limitUnit, teacherCount, distillCount },
     onLimitUnitChange,
-    maxEpochs,
-    onMaxEpochsChange,
-    maxSteps,
-    onMaxStepsChange,
+    onTeacherCountChange,
+    onDistillCountChange,
     batchSize,
     trainingSteps,
     onBatchSizeChange,
@@ -144,10 +138,6 @@ export const TrainingParameters = ({
     isSnapflowSupported,
     snapflowEnabled,
     onSnapflowEnabledChange,
-    snapflowDistillEpochs,
-    onSnapflowDistillEpochsChange,
-    snapflowDistillSteps,
-    onSnapflowDistillStepsChange,
 }: TrainingParametersProps) => (
     <Flex direction='column' gap='size-250' width='100%'>
         <h3 className={classes.sectionHeading}>Training settings</h3>
@@ -222,8 +212,8 @@ export const TrainingParameters = ({
             <NumberField
                 label={limitUnit === 'epochs' ? 'Max Epochs' : 'Max Steps'}
                 description={describeTrainingSteps(limitUnit, trainingSteps, autoScaleBatchSize)}
-                value={limitUnit === 'epochs' ? maxEpochs : maxSteps}
-                onChange={limitUnit === 'epochs' ? onMaxEpochsChange : onMaxStepsChange}
+                value={teacherCount}
+                onChange={onTeacherCountChange}
                 minValue={1}
                 maxValue={limitUnit === 'epochs' ? 10_000 : 100_000}
                 step={1}
@@ -481,7 +471,7 @@ export const TrainingParameters = ({
                             isEmphasized
                             isSelected={snapflowEnabled}
                             onChange={onSnapflowEnabledChange}
-                            isDisabled={limitUnit === 'epochs' && maxEpochs < MIN_EPOCHS_FOR_SNAPFLOW}
+                            isDisabled={limitUnit === 'epochs' && teacherCount < MIN_EPOCHS_FOR_SNAPFLOW}
                         >
                             SnapFlow distillation
                         </Checkbox>
@@ -491,7 +481,7 @@ export const TrainingParameters = ({
                                 <Text>
                                     {help['snapflow'] ?? (
                                         <>
-                                            Trains normally for the full max epochs, then spends additional epochs
+                                            Trains normally for the full training budget, then spends additional time
                                             distilling the policy so it generates an action chunk in a single denoising
                                             step instead of ten. The exported model is the distilled one, which runs
                                             several times faster on the robot at comparable task success.
@@ -506,18 +496,15 @@ export const TrainingParameters = ({
                             <NumberField
                                 label={limitUnit === 'epochs' ? 'Distillation epochs' : 'Distillation steps'}
                                 maxWidth='size-2400'
-                                value={limitUnit === 'epochs' ? snapflowDistillEpochs : snapflowDistillSteps}
-                                onChange={
-                                    limitUnit === 'epochs'
-                                        ? onSnapflowDistillEpochsChange
-                                        : onSnapflowDistillStepsChange
-                                }
+                                value={distillCount}
+                                onChange={onDistillCountChange}
                                 minValue={1}
                                 maxValue={limitUnit === 'epochs' ? 10_000 : 100_000}
                                 step={1}
                                 width='100%'
                                 isDisabled={
-                                    !snapflowEnabled || (limitUnit === 'epochs' && maxEpochs < MIN_EPOCHS_FOR_SNAPFLOW)
+                                    !snapflowEnabled ||
+                                    (limitUnit === 'epochs' && teacherCount < MIN_EPOCHS_FOR_SNAPFLOW)
                                 }
                                 contextualHelp={
                                     <ContextualHelp variant='info'>

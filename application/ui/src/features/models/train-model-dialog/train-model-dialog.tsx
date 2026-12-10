@@ -191,11 +191,11 @@ export const TrainModelDialog = ({ close, defaultMaxEpochs }: TrainModelDialogPr
     const isLoraSupported = supportsLora(selectedPolicy);
     const isLoraRequested = isLoraSupported && loraEnabled;
     const isSnapflowSupported = supportsSnapflow(selectedPolicy);
-    // Distillation is additive in the selected unit, not carved out of the teacher budget.
-    const isSnapflowRequested =
-        isSnapflowSupported && snapflowEnabled && (limitUnit === 'steps' || maxEpochs >= MIN_EPOCHS_FOR_SNAPFLOW);
     const activeLimit = limitUnit === 'epochs' ? maxEpochs : maxSteps;
     const distillLimit = limitUnit === 'epochs' ? snapflowDistillEpochs : snapflowDistillSteps;
+    const isSnapflowRequested =
+        isSnapflowSupported && snapflowEnabled && (limitUnit === 'steps' || activeLimit >= MIN_EPOCHS_FOR_SNAPFLOW);
+    const totalBudget = activeLimit + (isSnapflowRequested ? distillLimit : 0);
     const limitMaximum = limitUnit === 'epochs' ? 10_000 : 100_000;
     const isBudgetValid =
         Number.isInteger(activeLimit) &&
@@ -204,7 +204,7 @@ export const TrainModelDialog = ({ close, defaultMaxEpochs }: TrainModelDialogPr
         (!isSnapflowRequested || (Number.isInteger(distillLimit) && distillLimit >= 1 && distillLimit <= limitMaximum));
     const trainingSteps = useMemo(() => {
         if (limitUnit === 'steps') {
-            return maxSteps + (isSnapflowRequested ? snapflowDistillSteps : 0);
+            return totalBudget;
         }
         if (selectedDatasetEpisodes === undefined) {
             return undefined;
@@ -212,20 +212,10 @@ export const TrainModelDialog = ({ close, defaultMaxEpochs }: TrainModelDialogPr
         return getEstimatedTrainingSteps(
             selectedDatasetEpisodes.map(({ length }) => length),
             batchSize,
-            maxEpochs + (isSnapflowRequested ? snapflowDistillEpochs : 0),
+            totalBudget,
             valSplit
         );
-    }, [
-        limitUnit,
-        maxSteps,
-        snapflowDistillSteps,
-        selectedDatasetEpisodes,
-        batchSize,
-        maxEpochs,
-        isSnapflowRequested,
-        snapflowDistillEpochs,
-        valSplit,
-    ]);
+    }, [limitUnit, totalBudget, selectedDatasetEpisodes, batchSize, valSplit]);
     const {
         health: remoteTrainerHealth,
         isChecking: isCheckingRemoteTrainer,
@@ -461,8 +451,8 @@ export const TrainModelDialog = ({ close, defaultMaxEpochs }: TrainModelDialogPr
                 project_id: projectId,
                 model_name: name,
                 policy: selectedPolicy,
-                max_epochs: limitUnit === 'epochs' ? maxEpochs : null,
-                max_steps: limitUnit === 'steps' ? maxSteps : null,
+                max_epochs: limitUnit === 'epochs' ? activeLimit : null,
+                max_steps: limitUnit === 'steps' ? activeLimit : null,
                 batch_size: batchSize,
                 num_workers: numWorkers === 'auto' ? ('auto' as const) : Number(numWorkers),
                 auto_scale_batch_size: autoScaleBatchSize,
@@ -484,8 +474,8 @@ export const TrainModelDialog = ({ close, defaultMaxEpochs }: TrainModelDialogPr
                 lora_dropout: loraDropout,
                 lora_use_dora: isLoraRequested && loraUseDora,
                 snapflow_enabled: isSnapflowRequested,
-                snapflow_distill_epochs: limitUnit === 'epochs' ? snapflowDistillEpochs : null,
-                snapflow_distill_steps: limitUnit === 'steps' ? snapflowDistillSteps : null,
+                snapflow_distill_epochs: limitUnit === 'epochs' ? distillLimit : null,
+                snapflow_distill_steps: limitUnit === 'steps' && isSnapflowRequested ? distillLimit : null,
                 augment_images: augmentImages,
                 val_split: valSplit,
                 ...(submissionDevice ? { device: { type: submissionDevice.type, index: submissionDevice.index } } : {}),
@@ -609,12 +599,12 @@ export const TrainModelDialog = ({ close, defaultMaxEpochs }: TrainModelDialogPr
                         {activeStep === 'training-parameters' && (
                             <TrainingParameters
                                 help={policyConfiguration?.help}
-                                limitUnit={limitUnit}
+                                budget={{ unit: limitUnit, teacherCount: activeLimit, distillCount: distillLimit }}
                                 onLimitUnitChange={setLimitUnit}
-                                maxEpochs={maxEpochs}
-                                onMaxEpochsChange={setMaxEpochs}
-                                maxSteps={maxSteps}
-                                onMaxStepsChange={setMaxSteps}
+                                onTeacherCountChange={limitUnit === 'epochs' ? setMaxEpochs : setMaxSteps}
+                                onDistillCountChange={
+                                    limitUnit === 'epochs' ? setSnapflowDistillEpochs : setSnapflowDistillSteps
+                                }
                                 batchSize={batchSize}
                                 trainingSteps={trainingSteps}
                                 onBatchSizeChange={setBatchSize}
@@ -648,10 +638,6 @@ export const TrainModelDialog = ({ close, defaultMaxEpochs }: TrainModelDialogPr
                                 isSnapflowSupported={isSnapflowSupported}
                                 snapflowEnabled={snapflowEnabled}
                                 onSnapflowEnabledChange={setSnapflowEnabled}
-                                snapflowDistillEpochs={snapflowDistillEpochs}
-                                onSnapflowDistillEpochsChange={setSnapflowDistillEpochs}
-                                snapflowDistillSteps={snapflowDistillSteps}
-                                onSnapflowDistillStepsChange={setSnapflowDistillSteps}
                             />
                         )}
 

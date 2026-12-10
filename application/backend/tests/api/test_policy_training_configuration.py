@@ -9,7 +9,8 @@ from fastapi.testclient import TestClient
 from pydantic import Field, ValidationError
 
 from main import app
-from schemas.job import LocalTrainJobPayload
+from schemas.job import LocalTrainJobPayload, LocalTrainJobRequest
+from training.budget import TrainingBudget
 from training.policy_catalog import POLICY_TRAINING_CONFIGURATIONS
 from training.policy_training_configuration import (
     BatchSize,
@@ -30,17 +31,17 @@ def test_no_policy_has_a_recipe_yet() -> None:
     assert POLICY_TRAINING_CONFIGURATIONS == {}
 
 
-def test_recipe_can_select_steps_without_default_epochs() -> None:
-    defaults = PolicyTrainingDefaults(max_steps=100, snapflow=SnapflowDefaults(distill_steps=25))
-    assert defaults.max_epochs is None
-    assert defaults.max_steps == 100
-    assert defaults.snapflow.distill_epochs is None
-    assert defaults.snapflow.distill_steps == 25
-
-
-def test_recipe_distillation_requires_matching_units() -> None:
-    with pytest.raises(ValidationError, match="same unit"):
-        PolicyTrainingDefaults(max_steps=100, snapflow=SnapflowDefaults())
+@pytest.mark.parametrize(
+    ("limits", "error"),
+    [
+        ({"max_epochs": 5, "max_steps": 100}, "exactly one"),
+        ({"max_epochs": -1, "max_steps": 100}, "greater than or equal"),
+        ({"max_epochs": None, "max_steps": 100, "snapflow": SnapflowDefaults()}, "same unit"),
+    ],
+)
+def test_recipe_requires_one_matching_budget(limits: dict, error: str) -> None:
+    with pytest.raises(ValidationError, match=error):
+        PolicyTrainingDefaults(**limits)
 
 
 @pytest.mark.parametrize("policy", ["act", "pi05", "smolvla", "unknown-policy"])
@@ -87,9 +88,11 @@ def test_defaults_are_valid_persistable_payloads() -> None:
 
 
 def test_step_budgeted_defaults_are_valid_persistable_payloads() -> None:
-    defaults = PolicyTrainingDefaults(max_steps=250, snapflow=SnapflowDefaults(distill_steps=50))
+    defaults = PolicyTrainingDefaults(
+        max_epochs=None, max_steps=250, snapflow=SnapflowDefaults(distill_epochs=None, distill_steps=50)
+    )
     values = defaults.model_dump(exclude={"validation", "lora", "snapflow", "precision"})
-    payload = LocalTrainJobPayload(
+    request = LocalTrainJobRequest(
         project_id=uuid4(),
         dataset_id=uuid4(),
         policy="pi05",
@@ -100,10 +103,8 @@ def test_step_budgeted_defaults_are_valid_persistable_payloads() -> None:
         snapflow_distill_epochs=None,
         snapflow_distill_steps=defaults.snapflow.distill_steps,
     )
-    assert payload.max_steps == 250
-    assert payload.max_epochs is None
-    assert payload.snapflow_start_step == 250
-    assert LocalTrainJobPayload.model_validate_json(payload.model_dump_json()) == payload
+    payload = LocalTrainJobPayload.model_validate_json(request.model_dump_json())
+    assert payload.budget == TrainingBudget("steps", 250, 50)
 
 
 def test_lookup_does_not_load_policy_dependencies() -> None:

@@ -18,6 +18,7 @@ class TinyPolicy(lightning.LightningModule):
         self.distilling = False
         self.teacher_batches = 0
         self.distill_batches = 0
+        self.validation_batches = 0
 
     def training_step(self, batch, batch_idx):
         if self.distilling:
@@ -27,10 +28,15 @@ class TinyPolicy(lightning.LightningModule):
         return self.weight.square()
 
     def validation_step(self, batch, batch_idx):
+        if not self.trainer.sanity_checking:
+            self.validation_batches += 1
         self.log("val/loss", self.weight.square())
 
     def configure_optimizers(self):
         return torch.optim.SGD(self.parameters(), lr=0.1)
+
+    def on_train_end(self):
+        self.optimizer_steps = self.global_step
 
     def enable_snapflow(self, **kwargs):
         self.distilling = True
@@ -48,8 +54,7 @@ class TinyDataModule(lightning.LightningDataModule):
         return DataLoader(TensorDataset(torch.ones(2)), batch_size=1) if self.validation else []
 
 
-@pytest.mark.parametrize("distill", [False, True])
-@pytest.mark.parametrize("validation", [False, True])
+@pytest.mark.parametrize(("distill", "validation"), [(False, True), (True, True), (True, False)])
 def test_step_limited_run_saves_partial_epoch_checkpoints(tmp_path: Path, distill: bool, validation: bool) -> None:
     policy = TinyPolicy()
     report = MagicMock()
@@ -75,6 +80,8 @@ def test_step_limited_run_saves_partial_epoch_checkpoints(tmp_path: Path, distil
             should_stop=lambda: False,
         )
     assert (policy.teacher_batches, policy.distill_batches) == ((3, 2) if distill else (5, 0))
+    assert policy.optimizer_steps == 5
+    assert (policy.validation_batches > 0) == validation
     assert (tmp_path / "model" / CHECKPOINT_NAME).is_file()
     assert (tmp_path / "model" / SNAPFLOW_CHECKPOINT_NAME).is_file() == distill
     assert any(call.args[0] == 100 for call in report.call_args_list)

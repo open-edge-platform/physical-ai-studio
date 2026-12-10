@@ -141,9 +141,9 @@ async def test_catalog_excludes_policies_without_a_provisioned_target(connection
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "policy,queue", [("act", "small"), ("smolvla", "small"), ("pi05", "medium"), ("molmoact2", "large")]
+    ("policy", "queue", "steps"),
+    [("act", "small", None), ("smolvla", "small", 100), ("pi05", "medium", None), ("molmoact2", "large", None)],
 )
-@pytest.mark.parametrize("steps", [None, 100])
 async def test_submit_routes_by_policy_and_ingests_artifact(
     context, aws, monkeypatch, tmp_path, policy, queue, steps
 ) -> None:

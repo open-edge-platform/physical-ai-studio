@@ -39,7 +39,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 
-from training.policy_training_configuration import resolve_training_limit
+from training.budget import TrainingBudget
 
 if TYPE_CHECKING:
     from physicalai.policies.base import Policy
@@ -194,7 +194,9 @@ class TrainingJobSpec(BaseModel):
     @model_validator(mode="after")
     def resolve_limit(self) -> TrainingJobSpec:
         """Preserve epoch precedence and default only when neither limit is supplied."""
-        self.max_epochs, self.max_steps = resolve_training_limit(self.max_epochs, self.max_steps)
+        budget = TrainingBudget.from_limits(self.max_epochs, self.max_steps)
+        self.max_epochs = budget.teacher_count if budget.unit == "epochs" else None
+        self.max_steps = budget.teacher_count if budget.unit == "steps" else None
         return self
 
     @model_validator(mode="after")
@@ -497,21 +499,16 @@ def _build_snapflow_callback(spec: TrainingJobSpec) -> Any:
         A :class:`~physicalai.train.callbacks.SnapFlowPhaseCallback` when the
         spec sets a boundary, or ``None`` for an ordinary flow-matching run.
     """
+    if spec.snapflow_start_epoch is None and spec.snapflow_start_step is None:
+        return None
+
     from physicalai.train.callbacks import SnapFlowPhaseCallback
 
-    if spec.snapflow_start_epoch is not None:
-        logger.info("SnapFlow distillation boundary: %s", {"start_epoch": spec.snapflow_start_epoch})
-        return SnapFlowPhaseCallback(
-            start_epoch=spec.snapflow_start_epoch,
-            checkpoint_prefix=SNAPFLOW_CHECKPOINT_PREFIX,
-        )
-    if spec.snapflow_start_step is not None:
-        logger.info("SnapFlow distillation boundary: %s", {"start_step": spec.snapflow_start_step})
-        return SnapFlowPhaseCallback(
-            start_step=spec.snapflow_start_step,
-            checkpoint_prefix=SNAPFLOW_CHECKPOINT_PREFIX,
-        )
-    return None
+    return SnapFlowPhaseCallback(
+        start_epoch=spec.snapflow_start_epoch,
+        start_step=spec.snapflow_start_step,
+        checkpoint_prefix=SNAPFLOW_CHECKPOINT_PREFIX,
+    )
 
 
 def _load_policy_from_checkpoint(spec: TrainingJobSpec, checkpoint: Path) -> Policy:

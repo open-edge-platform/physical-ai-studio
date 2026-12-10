@@ -109,13 +109,13 @@ def build_spec(context: TrainingContext) -> TrainingJobSpec:
 
     payload = context.payload
     device = payload.device
+    budget = payload.budget
+    is_epoch_budget = budget.unit == "epochs"
     return TrainingJobSpec(
         # A resumed run's architecture is dictated by the base model's checkpoint.
         policy=(context.base_model or context.model).policy,
-        # SnapFlow distillation epochs are additive: the trainer's epoch budget
-        # is the teacher run plus the distillation phase, not carved out of it.
-        max_epochs=payload.total_epochs,
-        max_steps=payload.total_steps,
+        max_epochs=budget.total if is_epoch_budget else None,
+        max_steps=None if is_epoch_budget else budget.total,
         batch_size=payload.batch_size,
         num_workers=payload.num_workers,
         val_split=payload.val_split,
@@ -128,8 +128,8 @@ def build_spec(context: TrainingContext) -> TrainingJobSpec:
         lora_alpha=payload.lora_alpha,
         lora_dropout=payload.lora_dropout,
         lora_use_dora=payload.lora_use_dora,
-        snapflow_start_epoch=payload.snapflow_start_epoch,
-        snapflow_start_step=payload.snapflow_start_step,
+        snapflow_start_epoch=budget.distill_start if is_epoch_budget else None,
+        snapflow_start_step=None if is_epoch_budget else budget.distill_start,
         device_type=str(device.type) if device else None,
         device_index=device.index if device else None,
         # Historical payloads keep their original keys; normalize only the execution spec.

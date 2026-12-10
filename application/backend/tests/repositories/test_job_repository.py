@@ -49,10 +49,15 @@ def test_duplicate_remote_job_payload_with_uuids_is_json_serializable(use_steps:
             session.add(ProjectDB(id=str(project_id), name="Test project"))
             await session.commit()
             job = TrainJob(project_id=project_id, payload=payload, created_at=datetime.now(tz=UTC))
-            session.add(JobMapper.to_schema(job))
+            row = JobMapper.to_schema(job)
+            if not use_steps:
+                # A pending job written before step distillation had no such key.
+                row.payload = payload.model_dump(mode="json", exclude={"snapflow_distill_steps"})
+            session.add(row)
             await session.commit()
 
             repository = JobRepository(session)
+            assert "snapflow_distill_steps" not in payload.model_dump(mode="json")
             assert await repository.is_job_duplicate(project_id, payload)
 
             remote_job_id = HttpJobReference(id=uuid4())

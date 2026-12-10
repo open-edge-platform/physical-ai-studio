@@ -19,11 +19,12 @@ import pytest
 from pydantic import SecretStr
 
 from schemas.dataset import Snapshot
-from schemas.job import _DEFAULT_MAX_EPOCHS, LocalTrainJobPayload, TrainingDevice, TrainingPrecision, TrainJobPayload
+from schemas.job import LocalTrainJobPayload, TrainingDevice, TrainingPrecision, TrainJobPayload
 from schemas.model import Model
 from services.training_backends.base import TrainingContext
 from services.training_backends.local import LocalTrainingBackend, build_spec
 from training import TrainingJobSpec
+from training.budget import DEFAULT_MAX_EPOCHS
 from training.job import CHECKPOINT_NAME
 
 if TYPE_CHECKING:
@@ -101,7 +102,7 @@ class TestBuildSpec:
 
         assert spec == TrainingJobSpec(
             policy="act",
-            max_epochs=_DEFAULT_MAX_EPOCHS,
+            max_epochs=DEFAULT_MAX_EPOCHS,
             batch_size=16,
             num_workers="auto",
             val_split=0.2,

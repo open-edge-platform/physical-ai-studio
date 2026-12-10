@@ -13,23 +13,33 @@ from schemas.model import Model
 from services.model_service import ModelService
 
 
-def test_step_budget_summary_uses_matching_distillation_unit() -> None:
+@pytest.mark.parametrize(
+    ("max_epochs", "expected"),
+    [(None, (None, 100, None, 25)), (5, (5, None, 3, None))],
+    ids=["steps", "historical-epoch-precedence"],
+)
+def test_training_summary_shows_only_the_active_budget(
+    max_epochs: int | None, expected: tuple[int | None, int | None, int | None, int | None]
+) -> None:
     payload = LocalTrainJobPayload(
         project_id=uuid4(),
         dataset_id=uuid4(),
         policy="pi05",
         model_name="test",
-        max_epochs=None,
+        max_epochs=max_epochs,
         max_steps=100,
         snapflow_enabled=True,
         snapflow_distill_epochs=None,
         snapflow_distill_steps=25,
     )
     summary = ModelService.get_training_summary(MagicMock(payload=payload))
-    assert summary.max_epochs is None
-    assert summary.max_steps == 100
-    assert summary.snapflow_distill_epochs is None
-    assert summary.snapflow_distill_steps == 25
+    assert summary is not None
+    assert (
+        summary.max_epochs,
+        summary.max_steps,
+        summary.snapflow_distill_epochs,
+        summary.snapflow_distill_steps,
+    ) == expected
 
 
 def _make_model(snapshot_id=None) -> Model:
