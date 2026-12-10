@@ -167,12 +167,25 @@ def train(
         sys.argv = previous_argv
     config = configs[-1] if configs else None
     output_dir = getattr(config, "output_dir", None)
-    checkpoint = None
-    if output_dir is not None:
-        candidate = Path(output_dir) / "checkpoints" / "last" / "pretrained_model"
-        if candidate.is_dir():
-            checkpoint = str(candidate)
+    checkpoint = _resolve_run_checkpoint(Path(output_dir), config) if output_dir is not None else None
     return {"output_dir": str(output_dir) if output_dir is not None else None, "checkpoint": checkpoint}
+
+
+def _resolve_run_checkpoint(output_dir: Path, config: object) -> str | None:
+    """Prefer ``pretrained_model_ema`` when EMA is enabled and its checkpoint is complete.
+
+    Returns:
+        Path string to the selected checkpoint directory, or ``None`` if absent.
+    """
+    last_dir = output_dir / "checkpoints" / "last"
+    if getattr(config, "ema", None) is not None:
+        ema_candidate = last_dir / "pretrained_model_ema"
+        if (ema_candidate / "config.json").is_file():
+            return str(ema_candidate)
+    live_candidate = last_dir / "pretrained_model"
+    if (live_candidate / "config.json").is_file() or live_candidate.is_dir():
+        return str(live_candidate)
+    return None
 
 
 def _stage_openvino_enablement(staging_root: Path, enablement_dir: str | None) -> str | None:

@@ -5,7 +5,8 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+import json
+from typing import TYPE_CHECKING, Any
 from unittest.mock import Mock
 
 import numpy as np
@@ -186,3 +187,151 @@ def test_unsafe_package_is_rejected_before_lerobot_loads_it(
 
     config_load.assert_not_called()
     get_policy_class.assert_not_called()
+
+
+def test_unsafe_peft_adapter_is_rejected_before_lerobot_loads_it(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Reject unsafe or incomplete PEFT adapter checkpoints before LeRobot or PEFT parses them."""
+    from lerobot.configs.policies import PreTrainedConfig  # ruff: ignore[import-outside-top-level]
+    from lerobot.policies import factory  # ruff: ignore[import-outside-top-level]
+
+    config_load = Mock(side_effect=AssertionError("PreTrainedConfig.from_pretrained must not run"))
+    monkeypatch.setattr(PreTrainedConfig, "from_pretrained", classmethod(config_load))
+    get_policy_class = Mock(side_effect=AssertionError("get_policy_class must not run"))
+    monkeypatch.setattr(factory, "get_policy_class", get_policy_class)
+
+    peft_dir = tmp_path / "unsafe-peft"
+    peft_dir.mkdir()
+    (peft_dir / "config.json").write_text('{"type":"act","use_peft":true}', encoding="utf-8")
+    (peft_dir / "policy_preprocessor.json").write_text('{"name":"pre","steps":[]}', encoding="utf-8")
+    (peft_dir / "policy_postprocessor.json").write_text('{"name":"post","steps":[]}', encoding="utf-8")
+    (peft_dir / "adapter_model.safetensors").write_bytes(b"weights")
+    (peft_dir / "adapter_config.json").write_text(
+        json.dumps({"peft_type": "LORA", "base_model_name_or_path": "../outside"}),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match=r"cannot contain '\.\.'"):
+        LeRobotRuntimeAdapter().load(peft_dir)
+
+    (peft_dir / "adapter_config.json").write_text(
+        json.dumps({
+            "peft_type": "LORA",
+            "base_model_name_or_path": "org/repo",
+            "auto_mapping": {"base_model_class": "Popen", "parent_library": "subprocess"},
+        }),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="disallowed auto_mapping"):
+        LeRobotRuntimeAdapter().load(peft_dir)
+
+    config_load.assert_not_called()
+    get_policy_class.assert_not_called()
+
+
+def _create_tiny_act_base(base_dir: Path) -> tuple[Any, Any, Any]:
+    from lerobot.configs import FeatureType, PolicyFeature  # ruff: ignore[import-outside-top-level]
+    from lerobot.policies import make_pre_post_processors  # ruff: ignore[import-outside-top-level]
+    from lerobot.policies.act.configuration_act import ACTConfig  # ruff: ignore[import-outside-top-level]
+    from lerobot.policies.act.modeling_act import ACTPolicy  # ruff: ignore[import-outside-top-level]
+
+    torch.manual_seed(0)
+    config = ACTConfig(
+        input_features={
+            "observation.images.top": PolicyFeature(type=FeatureType.VISUAL, shape=(3, 32, 32)),
+            "observation.state": PolicyFeature(type=FeatureType.STATE, shape=(2,)),
+        },
+        output_features={"action": PolicyFeature(type=FeatureType.ACTION, shape=(2,))},
+        device="cpu",
+        chunk_size=2,
+        n_action_steps=2,
+        n_encoder_layers=1,
+        n_decoder_layers=1,
+        n_heads=2,
+        dim_model=16,
+        dim_feedforward=32,
+        use_vae=False,
+        pretrained_backbone_weights=None,
+    )
+    dataset_stats = {
+        "observation.images.top": {
+            "mean": torch.tensor([0.485, 0.456, 0.406]).view(3, 1, 1),
+            "std": torch.tensor([0.229, 0.224, 0.225]).view(3, 1, 1),
+        },
+        "observation.state": {"mean": torch.zeros(2), "std": torch.ones(2)},
+        "action": {"mean": torch.zeros(2), "std": torch.ones(2)},
+    }
+    base_dir.mkdir(parents=True, exist_ok=True)
+    base_policy = ACTPolicy(config)
+    preprocessor, postprocessor = make_pre_post_processors(policy_cfg=config, dataset_stats=dataset_stats)
+    base_policy.save_pretrained(base_dir)
+    preprocessor.save_pretrained(base_dir)
+    postprocessor.save_pretrained(base_dir)
+    return base_policy, preprocessor, postprocessor
+
+
+def test_peft_lora_checkpoint_packages_loads_and_matches_native_actions(tmp_path: Path) -> None:
+    """Package and load a PEFT/LoRA checkpoint without model.safetensors and match native PeftModel actions."""
+    from lerobot.configs.policies import PreTrainedConfig  # ruff: ignore[import-outside-top-level]
+    from lerobot.policies.act.modeling_act import ACTPolicy  # ruff: ignore[import-outside-top-level]
+    from physicalai.engine import Engine  # ruff: ignore[import-outside-top-level]
+
+    from physicalai_lerobot_policy_plugin.engine import LeRobotEngine  # ruff: ignore[import-outside-top-level]
+
+    base_dir = tmp_path / "base_ckpt"
+    base_policy, preprocessor, postprocessor = _create_tiny_act_base(base_dir)
+
+    loaded_base = ACTPolicy.from_pretrained(base_dir, config=PreTrainedConfig.from_pretrained(base_dir))
+    peft_policy = loaded_base.wrap_with_peft(
+        peft_cli_overrides={"method_type": "LORA", "r": 4, "target_modules": ["action_head", "linear1"]},
+    )
+    with torch.no_grad():
+        for name, param in peft_policy.named_parameters():
+            if "lora_B" in name:
+                param.fill_(0.5)
+
+    adapter_dir = tmp_path / "peft_run" / "checkpoints" / "last" / "pretrained_model"
+    adapter_dir.mkdir(parents=True)
+    peft_policy.save_pretrained(adapter_dir)
+    peft_policy.config.save_pretrained(adapter_dir)
+    preprocessor.save_pretrained(adapter_dir)
+    postprocessor.save_pretrained(adapter_dir)
+    assert not (adapter_dir / "model.safetensors").exists()
+
+    pkg = LeRobotEngine.export(tmp_path / "peft_run", tmp_path / "peft_pkg", backend="native")
+    packaged_dir = pkg / "act.lerobot" / "pretrained_model"
+    assert (packaged_dir / "adapter_config.json").is_file()
+    assert (packaged_dir / "adapter_model.safetensors").is_file()
+    assert not (packaged_dir / "model.safetensors").exists()
+
+    adapter = LeRobotRuntimeAdapter(device="cpu")
+    adapter.load(pkg / "act.lerobot")
+    model = Engine.load(pkg, device="cpu")
+
+    rng = np.random.default_rng(7)
+    camera_frame = rng.integers(0, 256, size=(32, 32, 3), dtype=np.uint8)
+    camera_state = np.array([0.25, -0.5], dtype=np.float64)
+    native_obs = {
+        "observation.images.top": torch.from_numpy(camera_frame).permute(2, 0, 1).to(torch.float32) / 255,
+        "observation.state": torch.from_numpy(camera_state).to(torch.float32),
+    }
+
+    peft_policy.eval()
+    base_policy.eval()
+    for component in (peft_policy, base_policy, adapter, model):
+        component.reset()
+
+    reset_step = 2
+    for step in range(4):
+        if step == reset_step:
+            for component in (peft_policy, adapter, model):
+                component.reset()
+        with torch.inference_mode():
+            expected_action = postprocessor(peft_policy.select_action(preprocessor(native_obs))).numpy()
+            base_action = postprocessor(base_policy.select_action(preprocessor(native_obs))).numpy()
+        adapter_action = adapter.predict({"images": {"top": camera_frame}, "state": camera_state})["action"]
+        runtime_action = model.select_action({"images": {"top": camera_frame}, "state": camera_state})
+        np.testing.assert_allclose(adapter_action, expected_action, rtol=1e-5, atol=1e-6)
+        np.testing.assert_allclose(runtime_action.reshape(-1), expected_action.reshape(-1), rtol=1e-5, atol=1e-6)
+        assert not np.allclose(adapter_action, base_action, atol=1e-4)
