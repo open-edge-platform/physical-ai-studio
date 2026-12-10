@@ -410,7 +410,6 @@ ENV PATH="/app/application/backend/.venv/bin:$PATH" \
     HOST="0.0.0.0" \
     STATIC_FILES_DIR="/app/application/ui/dist/" \
     STORAGE_DIR="/app/storage" \
-    AUTO_MIGRATE_STORAGE_DIR="true" \
     PYTHONPATH="/app/application/backend/src:/app/application/backend"
 
 # Custom LGPL FFmpeg + oneVPL shared libraries and the LGPL FFmpeg CLI binary.
