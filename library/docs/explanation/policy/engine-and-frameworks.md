@@ -18,6 +18,7 @@ Python API / pai CLI / Studio
 Engine registry (`physicalai.engines`)
   ├── Trainer: first-party Lightning training, in-process
   ├── LeRobotEngine: LeRobot's own config, CLI and trainer, in a locked worker environment
+  ├── Gr00tEngine: Isaac-GR00T at a pinned commit, plus an OpenVINO enablement
   └── other framework or repository engines, added as plugins
             │
 locked worker environments (`physicalai.isolate`)
@@ -129,6 +130,7 @@ The LeRobot plugin ships a unified worker project under `envs/train/`, built for
 
 ```bash
 pai engine prepare lerobot --accelerator cuda   # pre-provision the training environment
+pai engine prepare gr00t --enablement robotics-ai-suite-openvino   # an enablement's environment
 pai engine list                                 # show the engine's cached environments
 pai engine prune                                # remove those no installed engine declares
 ```
@@ -138,6 +140,25 @@ pai engine prune                                # remove those no installed engi
 The LeRobot engine packages the native `pretrained_model/` folder with a Runtime manifest. The plugin's Runtime adapter runs LeRobot's own preprocessor, `select_action()`, postprocessor and reset, one step at a time; executable code stays in the installed plugin, not the package.
 
 The plugin exposes the full LeRobot 0.7 policy catalog across training, the CLI, and native packaging while enforcing structural safety checks: policy identifiers must be well-formed, reward-model training is rejected, and saved checkpoint processors must use registered steps or `lerobot.*` classes with plain `.safetensors` state files (no symlinks or path traversal). Policy families that may fetch unpinned remote code log a warning.
+
+## Repository plugin: GR00T N1.7
+
+`plugins/policies/gr00t/` isolates NVIDIA's official Isaac-GR00T N1.7 repository and the Robotics AI Suite OpenVINO patches in pinned worker environments with fail-closed `guard_remote_code()` (whereas LeRobot's `groot` integration logs a remote-code warning and does not include the OpenVINO enablement).
+
+```python
+engine = Engine.create("gr00t")
+run = engine.train(FinetuneConfig(base_model_path=..., dataset_path=..., embodiment_tag="LIBERO_PANDA", output_dir=...))
+native = engine.export(run, "exports/native")                          # PyTorch package
+openvino = engine.export(run, "exports/openvino", backend="openvino")  # Robotics AI Suite patches
+with Engine.load(openvino) as model:
+    actions = model.predict_action_chunk(observation)
+```
+
+- **Environments:** `default` is a `GitProject` of Isaac-GR00T at a pinned commit with its own lock, installed with `uv sync --frozen`. The `robotics-ai-suite-openvino` enablement applies the Robotics AI Suite's OpenVINO patches to the same commit as `PublishedPatches`.
+- **Training:** GR00T's own `launch_finetune.py` runs unchanged in the worker; `pai train gr00t` passes native flags through.
+- **Inference:** GR00T's pins conflict with Runtime's, so the Runtime adapter runs GR00T in a worker of the package's environment and exchanges pickle-free frames over pipes.
+
+The [plugin README](../../../../plugins/policies/gr00t/README.md) covers packages, model access, security and validation.
 
 ## Enablements
 
