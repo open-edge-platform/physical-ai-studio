@@ -330,11 +330,43 @@ def test_openvino_export_runs_job_directly_and_packages_its_record(
     assert calls[0]["handler"] == "gr00t_export_worker"
     assert "support_paths" not in calls[0]
     assert calls[0]["kwargs"]["embodiment_tag"] == "LIBERO_PANDA"
-    assert calls[0]["kwargs"]["dataset_path"] == str(dataset)
+    assert calls[0]["kwargs"]["dataset_path"] == str(dataset.resolve())
     assert descriptor["environment"] == envs.provenance(envs.OPENVINO)
     assert descriptor["export"]["verification"] == {"cosine": 1.0}
     assert descriptor["backbone_source"] == "nvidia/Cosmos-Reason2-2B"
     assert not (artifact / "openvino" / "physicalai_export.json").exists()
+
+
+def test_openvino_export_expands_user_dataset_path_for_worker(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    dataset = tmp_path / "dataset"
+    (dataset / "meta").mkdir(parents=True)
+    (dataset / "meta" / "modality.json").write_text(json.dumps(LIBERO_MODALITY), encoding="utf-8")
+    checkpoint = tmp_path / "checkpoint"
+    checkpoint.mkdir()
+    (checkpoint / "config.json").write_text('{"model_name": "nvidia/Cosmos-Reason2-2B"}', encoding="utf-8")
+    calls: list[dict[str, Any]] = []
+
+    def fake_run_job(env: object, entrypoint: object, method: str, **kwargs: Any) -> dict[str, Any]:  # ruff: ignore[any-type]
+        del env, entrypoint, method
+        calls.append(kwargs)
+        ov_dir = Path(kwargs["kwargs"]["output_dir"])
+        (ov_dir / "config").mkdir(parents=True)
+        (ov_dir / "model_fp16.xml").write_text("<net/>", encoding="utf-8")
+        return {"output_name": "model_fp16", "precision": "fp16", "llm_lang_tokens": 64}
+
+    monkeypatch.setattr(engine, "run_job", fake_run_job)
+    Gr00tEngine.export_openvino(
+        checkpoint,
+        tmp_path / "package",
+        dataset_path="~/dataset",
+        embodiment_tag="LIBERO_PANDA",
+    )
+
+    assert calls[0]["kwargs"]["dataset_path"] == str(dataset.resolve())
 
 
 def test_export_forwards_backend_options(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

@@ -267,7 +267,7 @@ class Gr00tEngine(TrainingEngine):
         checkpoint = _checkpoint(source)
         run_info = _run_info(checkpoint, embodiment_tag)
         io = _io_spec(checkpoint, run_info, dataset_path)
-        sample = dataset_path or run_info.get("dataset_path")
+        sample = Path(dataset_path or run_info["dataset_path"]).expanduser().resolve()
 
         def export(ov_dir: Path) -> dict[str, Any]:
             return run_job(
@@ -277,7 +277,7 @@ class Gr00tEngine(TrainingEngine):
                 handler="gr00t_export_worker",
                 kwargs={
                     "model_path": str(checkpoint),
-                    "dataset_path": str(sample) if sample else None,
+                    "dataset_path": str(sample),
                     "embodiment_tag": run_info["embodiment_tag"],
                     "output_dir": str(ov_dir),
                     "precision": precision,
