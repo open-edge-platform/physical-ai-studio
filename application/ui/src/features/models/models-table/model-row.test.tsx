@@ -81,13 +81,11 @@ const renderModelRow = ({
     modelOverride,
     trainingJobOverride,
     onDelete = rs.fn(),
-    onRetrain = rs.fn(),
     onViewLogs = rs.fn(),
 }: {
     modelOverride?: Partial<SchemaModel>;
     trainingJobOverride?: SchemaTrainJob;
     onDelete?: () => void;
-    onRetrain?: () => void;
     onViewLogs?: () => void;
 } = {}) => {
     return render(
@@ -95,7 +93,6 @@ const renderModelRow = ({
             model={{ ...model, ...modelOverride }}
             trainingJob={trainingJobOverride}
             onDelete={onDelete}
-            onRetrain={onRetrain}
             onViewLogs={onViewLogs}
         />
     );
@@ -272,7 +269,7 @@ describe('ModelRow', () => {
         expect(screen.queryByRole('tab', { name: 'Model formats' })).not.toBeInTheDocument();
     });
 
-    it('shows Logs, Download, Retrain, Rename, Delete in the overflow menu, with Logs disabled when train_job_id is absent', async () => {
+    it('omits Retrain from the overflow menu and disables Logs when train_job_id is absent', async () => {
         const user = userEvent.setup();
         renderModelRow({ modelOverride: { train_job_id: null } });
 
@@ -280,7 +277,7 @@ describe('ModelRow', () => {
 
         expect(screen.getByRole('menuitem', { name: 'Logs' })).toBeInTheDocument();
         expect(screen.getByRole('menuitem', { name: 'Download' })).toBeInTheDocument();
-        expect(screen.getByRole('menuitem', { name: 'Retrain' })).toBeInTheDocument();
+        expect(screen.queryByRole('menuitem', { name: 'Retrain' })).not.toBeInTheDocument();
         expect(screen.getByRole('menuitem', { name: 'Rename' })).toBeInTheDocument();
         expect(screen.getByRole('menuitem', { name: 'Delete' })).toBeInTheDocument();
         expect(screen.getByRole('menuitem', { name: 'Logs' }).closest('[aria-disabled]')).toHaveAttribute(
@@ -308,7 +305,7 @@ describe('ModelRow', () => {
         expect(screen.getByRole('button', { name: 'Run model' })).toBeInTheDocument();
     });
 
-    it('keeps missing-policy models visible and lets the training wizard check retraining availability', async () => {
+    it('keeps missing-policy models visible and downloadable', async () => {
         const user = userEvent.setup();
         renderModelRow({
             modelOverride: {
@@ -318,7 +315,6 @@ describe('ModelRow', () => {
         expect(screen.getByText('REMOVED_POLICY')).toBeInTheDocument();
         expect(screen.getByRole('button', { name: 'Run model' })).toBeEnabled();
         await user.click(screen.getByRole('button', { name: 'options' }));
-        expect(screen.getByRole('menuitem', { name: 'Retrain' })).not.toHaveAttribute('aria-disabled', 'true');
         expect(screen.getByRole('menuitem', { name: 'Download' })).not.toHaveAttribute('aria-disabled', 'true');
     });
 
@@ -328,20 +324,8 @@ describe('ModelRow', () => {
 
         render(
             <>
-                <ModelRow
-                    model={model}
-                    trainingJob={undefined}
-                    onDelete={rs.fn()}
-                    onRetrain={rs.fn()}
-                    onViewLogs={rs.fn()}
-                />
-                <ModelRow
-                    model={secondModel}
-                    trainingJob={undefined}
-                    onDelete={rs.fn()}
-                    onRetrain={rs.fn()}
-                    onViewLogs={rs.fn()}
-                />
+                <ModelRow model={model} trainingJob={undefined} onDelete={rs.fn()} onViewLogs={rs.fn()} />
+                <ModelRow model={secondModel} trainingJob={undefined} onDelete={rs.fn()} onViewLogs={rs.fn()} />
             </>
         );
 
