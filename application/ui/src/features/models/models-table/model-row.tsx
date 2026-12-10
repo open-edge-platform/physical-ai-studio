@@ -33,13 +33,11 @@ export const ModelRow = ({
     model,
     trainingJob,
     onDelete,
-    onRetrain,
     onViewLogs,
 }: {
     model: SchemaModel;
     trainingJob?: SchemaTrainJob;
     onDelete: () => void;
-    onRetrain: () => void;
     onViewLogs?: () => void;
 }) => {
     const [isDownloadDialogOpen, setDownloadDialogOpen] = useState(false);
@@ -53,9 +51,6 @@ export const ModelRow = ({
         const action = key.toString();
         if (action === 'delete') {
             onDelete();
-        }
-        if (action === 'retrain') {
-            onRetrain();
         }
         if (action === 'logs') {
             onViewLogs?.();
@@ -106,7 +101,6 @@ export const ModelRow = ({
                     <Menu onAction={onAction} disabledKeys={disabledKeys}>
                         <Item key='logs'>Logs</Item>
                         <Item key='download'>Download</Item>
-                        <Item key='retrain'>Retrain</Item>
                         <Item key='rename'>Rename</Item>
                         <Item key='delete'>Delete</Item>
                     </Menu>

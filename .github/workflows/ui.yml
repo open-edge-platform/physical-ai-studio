@@ -140,12 +140,9 @@ jobs:
         with:
           node-version-file: application/ui/.nvmrc
 
-      # `min-release-age` in application/ui/.npmrc requires npm >= 11.5.1.
-      # Ensure a compatible npm is available regardless of the default npm
-      # bundled with the pinned Node version.
-      - &setup-compatible-npm
-        name: Ensure npm supports min-release-age
-        run: npm i -g npm@11.14.0 # zizmor: ignore[adhoc-packages]
+      - &setup-npm
+        name: Install npm 12
+        run: npm i -g npm@12.2.3 # zizmor: ignore[adhoc-packages]
 
       - &install-dependencies
         name: Install dependencies
@@ -191,7 +188,7 @@ jobs:
 
       - *setup-node
 
-      - *setup-compatible-npm
+      - *setup-npm
 
       - *install-dependencies
 
@@ -229,7 +226,7 @@ jobs:
 
       - *setup-node
 
-      - *setup-compatible-npm
+      - *setup-npm
 
       - *install-dependencies
 
@@ -259,7 +256,7 @@ jobs:
 
       - *setup-node
 
-      - *setup-compatible-npm
+      - *setup-npm
 
       - *install-dependencies
 

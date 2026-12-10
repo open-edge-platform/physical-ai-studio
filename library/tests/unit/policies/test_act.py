@@ -17,6 +17,13 @@ from physicalai.policies.act.model import ACT as ACTModel
 from physicalai.policies.act.preprocessor import ACTPreprocessor
 
 
+_STATS_64 = {
+    "image": {"mean": [0.0] * 3, "std": [1.0] * 3, "type": "VISUAL", "name": "image", "shape": (3, 64, 64)},
+    "state": {"mean": [0.0] * 3, "std": [1.0] * 3, "type": "STATE", "name": "state", "shape": (3,)},
+    "action": {"mean": [0.0] * 3, "std": [1.0] * 3, "type": "ACTION", "name": "action", "shape": (3,)},
+}
+
+
 class TestACTolicy:
     """Tests for ACTPolicy and ACTModel."""
 
@@ -117,6 +124,71 @@ class TestACTolicy:
         """Test compile_model is excluded from saved hyperparameters."""
         policy = ACT(compile_model=True)
         assert "compile_model" not in policy.hparams
+
+    def test_compile_model_wraps_inference_entrypoint(self):
+        """compile_model compiles predict_action_chunk, the path inference actually takes."""
+        eager = ACT(dataset_stats=_STATS_64, pretrained_backbone_weights=None)
+        compiled = ACT(dataset_stats=_STATS_64, pretrained_backbone_weights=None, compile_model=True)
+        assert not hasattr(vars(eager.model).get("predict_action_chunk"), "_torchdynamo_orig_callable")
+        assert hasattr(vars(compiled.model).get("predict_action_chunk"), "_torchdynamo_orig_callable")
+
+    def test_compile_model_matches_eager_output(self):
+        """The compiled (channels_last) inference path reproduces the eager actions."""
+        torch.manual_seed(0)
+        eager = ACT(dataset_stats=_STATS_64, pretrained_backbone_weights=None, image_size=(64, 64)).eval()
+        torch.manual_seed(0)
+        compiled = ACT(
+            dataset_stats=_STATS_64, pretrained_backbone_weights=None, image_size=(64, 64), compile_model=True
+        ).eval()
+        compiled.load_state_dict(eager.state_dict())
+        gen = torch.Generator().manual_seed(1)
+        obs = Observation(images=torch.randn(1, 3, 64, 64, generator=gen), state=torch.randn(1, 3, generator=gen))
+        with torch.no_grad():
+            expected = eager.predict_action_chunk(obs)
+            actual = compiled.predict_action_chunk(obs)
+        assert torch.allclose(actual, expected, atol=1e-4)
+
+    @staticmethod
+    def _backbone_is_channels_last(policy: ACT) -> bool:
+        weight = policy.model._model.backbone.conv1.weight  # noqa: SLF001
+        return weight.is_contiguous(memory_format=torch.channels_last) and not weight.is_contiguous()
+
+    def test_compile_model_keeps_default_layout_off_xpu(self, monkeypatch):
+        """A CPU model keeps the default memory format, even on a host that has an XPU."""
+        monkeypatch.setattr(torch.xpu, "is_available", lambda: True)
+        policy = ACT(dataset_stats=_STATS_64, pretrained_backbone_weights=None, compile_model=True)
+        assert not self._backbone_is_channels_last(policy)
+
+    def test_compile_model_uses_channels_last_on_xpu(self, monkeypatch):
+        from physicalai.policies.act.model import ACT as ACTModel  # noqa: N811, PLC0415
+
+        monkeypatch.setattr(ACTModel, "_execution_device_type", lambda _self: "xpu")
+        policy = ACT(dataset_stats=_STATS_64, pretrained_backbone_weights=None, compile_model=True)
+        assert self._backbone_is_channels_last(policy)
+
+    def test_moving_between_device_types_reselects_memory_format(self, monkeypatch):
+        from physicalai.policies.act.model import ACT as ACTModel  # noqa: N811, PLC0415
+
+        device = {"type": "cpu"}
+        monkeypatch.setattr(ACTModel, "_execution_device_type", lambda _self: device["type"])
+        policy = ACT(dataset_stats=_STATS_64, pretrained_backbone_weights=None, compile_model=True)
+        assert not self._backbone_is_channels_last(policy)
+
+        device["type"] = "xpu"
+        policy.model._apply(lambda t: t)  # noqa: SLF001
+        assert self._backbone_is_channels_last(policy)
+
+        device["type"] = "cpu"
+        policy.model._apply(lambda t: t)  # noqa: SLF001
+        assert not self._backbone_is_channels_last(policy)
+
+    def test_memory_format_untouched_without_compile_model(self, monkeypatch):
+        from physicalai.policies.act.model import ACT as ACTModel  # noqa: N811, PLC0415
+
+        monkeypatch.setattr(ACTModel, "_execution_device_type", lambda _self: "xpu")
+        policy = ACT(dataset_stats=_STATS_64, pretrained_backbone_weights=None)
+        policy.model._apply(lambda t: t)  # noqa: SLF001
+        assert not self._backbone_is_channels_last(policy)
 
     @pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
     def test_dtype_change(self, policy, batch, dtype):
