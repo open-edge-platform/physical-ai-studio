@@ -85,3 +85,36 @@ def test_step_limited_run_saves_partial_epoch_checkpoints(tmp_path: Path, distil
     assert (tmp_path / "model" / CHECKPOINT_NAME).is_file()
     assert (tmp_path / "model" / SNAPFLOW_CHECKPOINT_NAME).is_file() == distill
     assert any(call.args[0] == 100 for call in report.call_args_list)
+
+
+def test_short_teacher_budget_restores_validation_cadence_during_distillation(tmp_path: Path) -> None:
+    policy = TinyPolicy()
+    spec = TrainingJobSpec(
+        policy="pi05",
+        max_steps=12,
+        snapflow_start_step=2,
+        device_type="cpu",
+        precision="32-true",
+    )
+    with (
+        patch("training.job._DEFAULT_STEP_VAL_CHECK_INTERVAL", 6),
+        patch("physicalai.data.LeRobotDataModule", return_value=TinyDataModule(validation=True)),
+        patch("training.job.build_policy", return_value=policy),
+        patch("physicalai.train.callbacks.PolicyDatasetInteraction._interact_policy_dataset"),
+        patch("training.job._export_policy", return_value=policy),
+    ):
+        run_training_job(
+            spec,
+            dataset_root=tmp_path / "dataset",
+            output_dir=tmp_path / "model",
+            cache_dir=tmp_path / "cache",
+            report=MagicMock(),
+            should_stop=lambda: False,
+        )
+
+    assert (policy.teacher_batches, policy.distill_batches) == (2, 10)
+    # 2 validation batches per pass: teacher boundary at step 2, then normal cadence at steps 6 and 12 (3 passes = 6),
+    # rather than validating every 2 steps (6 passes = 12).
+    assert policy.validation_batches == 6
+    assert (tmp_path / "model" / CHECKPOINT_NAME).is_file()
+    assert (tmp_path / "model" / SNAPFLOW_CHECKPOINT_NAME).is_file()

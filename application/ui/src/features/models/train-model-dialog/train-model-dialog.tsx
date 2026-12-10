@@ -334,7 +334,6 @@ export const TrainModelDialog = ({ close, defaultMaxEpochs }: TrainModelDialogPr
     const isSetupIncomplete =
         !selectedDataset ||
         !configurationReady ||
-        !isBudgetValid ||
         !selectedPolicy ||
         policiesUnavailable ||
         isLoadingPolicies ||
@@ -356,7 +355,7 @@ export const TrainModelDialog = ({ close, defaultMaxEpochs }: TrainModelDialogPr
 
     const isStepBlocked =
         isSetupIncomplete ||
-        ((activeStep === 'training-parameters' || activeStep === 'export') && !name.trim()) ||
+        ((activeStep === 'training-parameters' || activeStep === 'export') && (!name.trim() || !isBudgetValid)) ||
         // Checked on every step from the mapping on, not just its own: the dataset's
         // cameras can finish loading after Next was pressed and turn the mapping invalid.
         (hasFeatureMapping && activeStep !== 'setup' && featureMapping.error !== null) ||

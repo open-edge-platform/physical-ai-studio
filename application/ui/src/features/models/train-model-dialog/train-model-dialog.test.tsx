@@ -445,6 +445,25 @@ describe('TrainModelDialog', () => {
         expect(submitted).toMatchObject({ max_epochs: null, max_steps: 300, snapflow_enabled: false });
     });
 
+    it('still allows returning to training parameters after clearing the budget and going back', async () => {
+        const user = userEvent.setup();
+        mockProjectWithRemoteTrainer([testDataset]);
+        renderDialog();
+
+        await user.click(await screen.findByRole('button', { name: 'Next' }));
+        const maxEpochs = await screen.findByLabelText('Max Epochs', { selector: 'input' });
+        await user.clear(maxEpochs);
+        await user.tab();
+        expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled();
+
+        await user.click(screen.getByRole('button', { name: 'Back' }));
+        expect(screen.getByRole('button', { name: 'Next' })).toBeEnabled();
+
+        await user.click(screen.getByRole('button', { name: 'Next' }));
+        expect(await screen.findByLabelText('Max Epochs', { selector: 'input' })).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled();
+    });
+
     it('keeps the explicit step count when Auto batch size is enabled', async () => {
         const user = userEvent.setup();
         mockProjectWithRemoteTrainer();

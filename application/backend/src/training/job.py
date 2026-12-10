@@ -60,6 +60,9 @@ SNAPFLOW_CHECKPOINT_NAME = f"{SNAPFLOW_CHECKPOINT_PREFIX}{CHECKPOINT_NAME}"
 reaches its phase boundary. Preferred over :data:`CHECKPOINT_NAME` by export,
 resume, and download whenever it exists; see :func:`resolve_checkpoint`."""
 
+_DEFAULT_STEP_VAL_CHECK_INTERVAL = 1000
+"""Default step cadence for cross-epoch validation during step-limited runs."""
+
 SNAPFLOW_POLICIES = frozenset({"pi05", "smolvla"})
 """Policies that implement ``enable_snapflow()`` and can be distilled.
 
@@ -448,6 +451,9 @@ def run_training_job(
         snapflow_callback = _build_snapflow_callback(spec)
         if snapflow_callback is not None:
             callbacks.append(snapflow_callback)
+        cadence_callback = _build_validation_cadence_callback(spec)
+        if cadence_callback is not None:
+            callbacks.append(cadence_callback)
 
         # Step-limited runs can end before the first epoch. Validate across epoch
         # boundaries, and at least once before a short teacher finishes. Studio
@@ -455,7 +461,10 @@ def run_training_job(
         validation: dict[str, Any] = (
             {
                 "check_val_every_n_epoch": None,
-                "val_check_interval": min(1000, spec.snapflow_start_step or spec.max_steps),
+                "val_check_interval": min(
+                    _DEFAULT_STEP_VAL_CHECK_INTERVAL,
+                    spec.snapflow_start_step or spec.max_steps,
+                ),
             }
             if spec.max_steps is not None
             else {"check_val_every_n_epoch": 1}
@@ -509,6 +518,52 @@ def _build_snapflow_callback(spec: TrainingJobSpec) -> Any:
         start_step=spec.snapflow_start_step,
         checkpoint_prefix=SNAPFLOW_CHECKPOINT_PREFIX,
     )
+
+
+def _build_validation_cadence_callback(spec: TrainingJobSpec) -> Any:
+    """Restore normal validation cadence after a short SnapFlow teacher phase.
+
+    A short teacher budget lowers ``val_check_interval`` so the teacher is
+    validated before distillation starts. Once that boundary passes, restore
+    the normal cadence so distillation does not become validation-bound.
+    """
+    if spec.max_steps is None or spec.snapflow_start_step is None:
+        return None
+
+    target_interval = min(_DEFAULT_STEP_VAL_CHECK_INTERVAL, spec.max_steps)
+    if spec.snapflow_start_step >= target_interval:
+        return None
+
+    from lightning.pytorch.callbacks import Callback
+
+    start_step = spec.snapflow_start_step
+
+    class _RestoreValidationCadenceCallback(Callback):
+        def __init__(self) -> None:
+            self._restored = False
+
+        def _maybe_restore(self, trainer: Any) -> None:
+            if not self._restored and trainer.global_step >= start_step:
+                trainer.val_check_batch = target_interval
+                self._restored = True
+
+        def on_validation_end(self, trainer: Any, pl_module: Any) -> None:
+            del pl_module
+            self._maybe_restore(trainer)
+
+        def on_train_batch_end(
+            self,
+            trainer: Any,
+            pl_module: Any,
+            outputs: Any,
+            batch: Any,
+            batch_idx: int,
+        ) -> None:
+            del pl_module, outputs, batch, batch_idx
+            if trainer.global_step > start_step:
+                self._maybe_restore(trainer)
+
+    return _RestoreValidationCadenceCallback()
 
 
 def _load_policy_from_checkpoint(spec: TrainingJobSpec, checkpoint: Path) -> Policy:
