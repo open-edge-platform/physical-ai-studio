@@ -15,7 +15,7 @@ from lightning.pytorch.callbacks import BatchSizeFinder, LearningRateFinder
 from lightning.pytorch.strategies import SingleDeviceStrategy
 from tqdm.auto import tqdm
 
-from physicalai.data.lerobot.dataset import _LeRobotDatasetAdapter  # noqa: PLC2701
+from physicalai.data.lerobot.dataset import _LeRobotDatasetAdapter, _concat_columns  # noqa: PLC2701
 
 from .components.heads import BehaviourTransformerHead
 
@@ -192,4 +192,7 @@ def _lerobot_action_targets(dataset: Any) -> Iterator[torch.Tensor]:  # noqa: AN
                 msg = "Tokenizer action windows reference frames outside the training split."
                 raise ValueError(msg)
             values[key] = table[positions.tolist()][key]
-        yield dataset._combine_split_columns(values)["action"]  # noqa: SLF001
+        if keys == ["action"]:
+            yield values["action"]
+        else:
+            yield _concat_columns(values, keys, "action", "action.")["action"]

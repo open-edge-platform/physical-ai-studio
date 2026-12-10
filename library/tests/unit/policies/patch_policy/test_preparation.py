@@ -55,7 +55,12 @@ def _dataset(*, split_columns: bool = False) -> _LeRobotDatasetAdapter:
         ],
     )
     columns = ["action.gripper", "action.arm"] if split_columns else None
-    adapter = _LeRobotDatasetAdapter.from_lerobot(source, action_columns=columns)
+    state_columns = ["observation.state.arm", "observation.state.gripper"] if split_columns else None
+    adapter = _LeRobotDatasetAdapter.from_lerobot(
+        source,
+        action_columns=columns,
+        state_columns=state_columns,
+    )
     adapter.delta_indices = dict.fromkeys(columns or ["action"], [-1, 0, 1])
     return adapter
 
