@@ -37,8 +37,8 @@ export const RuntimeExportDialog = ({ close, model, backend, variant = 'original
     const [environmentId, setEnvironmentId] = useState<string | undefined>(defaultEnvironmentId);
     const selectedEnvironmentId = environmentId ?? defaultEnvironmentId;
 
-    const devices = getSupportedInferenceDevices(inferenceDevices, backend);
-    const defaultDevice = getDefaultInferenceDevice(inferenceDevices, backend);
+    const devices = getSupportedInferenceDevices(inferenceDevices, backend, model.policy);
+    const defaultDevice = getDefaultInferenceDevice(inferenceDevices, backend, model.policy);
     const [device, setDevice] = useState<string | undefined>(defaultDevice?.device);
     const selectedDevice = device ?? defaultDevice?.device;
 
