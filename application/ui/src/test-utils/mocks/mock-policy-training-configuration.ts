@@ -1,4 +1,13 @@
-import { SchemaPolicyTrainingConfiguration } from '../../api/openapi-spec';
+import { SchemaPolicyCameraSlot, SchemaPolicyTrainingConfiguration } from '../../api/openapi-spec';
+
+export const getMockedPolicyCameraSlots = (policy: string): SchemaPolicyCameraSlot[] =>
+    policy === 'smolvla'
+        ? [
+              { id: 'camera1', name: 'Overview', description: 'Scene view', is_required: true },
+              { id: 'camera2', name: 'Gripper', description: 'Wrist view', is_required: false },
+              { id: 'camera3', name: 'Extra', description: 'Additional view', is_required: false },
+          ]
+        : [];
 
 export const getMockedPolicyTrainingConfiguration = (
     overrides: Partial<SchemaPolicyTrainingConfiguration> = {}
@@ -16,5 +25,6 @@ export const getMockedPolicyTrainingConfiguration = (
         snapflow: null,
     },
     help: {},
+    camera_slots: [],
     ...overrides,
 });
