@@ -24,7 +24,7 @@ import { formatBytes } from './policies';
 import { DEFAULT_MODAL_GPU, SetupStep } from './setup-step';
 import { TrainingDeviceInfo } from './training-device-info';
 import { MIN_EPOCHS_FOR_SNAPFLOW, TrainingLimitUnit, TrainingParameters } from './training-parameters';
-import { getEstimatedTrainingSteps } from './training-steps';
+import { getEstimatedTrainingEpochs, getEstimatedTrainingSteps } from './training-steps';
 import { TrainingSummaryNote } from './training-summary-note';
 import { useExportBackends } from './use-export-backends';
 import { useFeatureMapping } from './use-feature-mapping';
@@ -202,19 +202,14 @@ export const TrainModelDialog = ({ close, defaultMaxEpochs }: TrainModelDialogPr
         activeLimit >= 1 &&
         activeLimit <= limitMaximum &&
         (!isSnapflowRequested || (Number.isInteger(distillLimit) && distillLimit >= 1 && distillLimit <= limitMaximum));
-    const trainingSteps = useMemo(() => {
-        if (limitUnit === 'steps') {
-            return totalBudget;
-        }
+    const estimatedTrainingCount = useMemo(() => {
         if (selectedDatasetEpisodes === undefined) {
             return undefined;
         }
-        return getEstimatedTrainingSteps(
-            selectedDatasetEpisodes.map(({ length }) => length),
-            batchSize,
-            totalBudget,
-            valSplit
-        );
+        const episodeLengths = selectedDatasetEpisodes.map(({ length }) => length);
+        return limitUnit === 'steps'
+            ? getEstimatedTrainingEpochs(episodeLengths, batchSize, totalBudget, valSplit)
+            : getEstimatedTrainingSteps(episodeLengths, batchSize, totalBudget, valSplit);
     }, [limitUnit, totalBudget, selectedDatasetEpisodes, batchSize, valSplit]);
     const {
         health: remoteTrainerHealth,
@@ -606,7 +601,7 @@ export const TrainModelDialog = ({ close, defaultMaxEpochs }: TrainModelDialogPr
                                     limitUnit === 'epochs' ? setSnapflowDistillEpochs : setSnapflowDistillSteps
                                 }
                                 batchSize={batchSize}
-                                trainingSteps={trainingSteps}
+                                estimatedTrainingCount={estimatedTrainingCount}
                                 onBatchSizeChange={setBatchSize}
                                 numWorkers={numWorkers}
                                 onNumWorkersChange={setNumWorkers}

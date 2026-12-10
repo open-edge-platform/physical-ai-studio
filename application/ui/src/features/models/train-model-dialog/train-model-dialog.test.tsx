@@ -369,6 +369,12 @@ describe('TrainModelDialog', () => {
         let submitted: Record<string, unknown> | undefined;
         server.use(
             http.get('/api/policies/{policy}/default-training-config', () => HttpResponse.json(configuration)),
+            http.get('/api/dataset/{dataset_id}/episodes', () =>
+                HttpResponse.json([
+                    getMockedEpisode({ episode_index: 0, length: 100 }),
+                    getMockedEpisode({ episode_index: 1, length: 100 }),
+                ])
+            ),
             http.post('/api/jobs:train', async ({ request }) => {
                 submitted = (await request.json()) as Record<string, unknown>;
                 return HttpResponse.json({}, { status: 201 });
@@ -385,8 +391,11 @@ describe('TrainModelDialog', () => {
         await user.click(screen.getByRole('button', { name: 'Next' }));
         expect(await screen.findByLabelText('Max Steps', { selector: 'input' })).toHaveValue('100');
         expect(screen.getByLabelText('Distillation steps', { selector: 'input' })).toHaveValue('25');
-        expect(screen.getByText('Training steps: 125')).toBeInTheDocument();
+        expect(await screen.findByText('Estimated epochs: 10.42')).toBeInTheDocument();
         expect(screen.getByRole('checkbox', { name: 'SnapFlow distillation' })).toBeChecked();
+        await user.click(screen.getByRole('checkbox', { name: 'SnapFlow distillation' }));
+        expect(screen.getByText('Estimated epochs: 8.33')).toBeInTheDocument();
+        await user.click(screen.getByRole('checkbox', { name: 'SnapFlow distillation' }));
         await user.click(screen.getByLabelText('Training limit', { selector: 'button' }));
         await user.click(screen.getByRole('option', { name: 'Epochs' }));
         expect(screen.getByLabelText('Distillation epochs', { selector: 'input' })).toHaveValue('3');
@@ -448,14 +457,23 @@ describe('TrainModelDialog', () => {
         configuration.defaults.max_epochs = null;
         configuration.defaults.max_steps = 100;
         configuration.defaults.auto_scale_batch_size = true;
-        server.use(http.get('/api/policies/{policy}/default-training-config', () => HttpResponse.json(configuration)));
+        server.use(
+            http.get('/api/policies/{policy}/default-training-config', () => HttpResponse.json(configuration)),
+            http.get('/api/system/devices/training', () =>
+                HttpResponse.json({
+                    mode: 'local',
+                    remote_available: true,
+                    devices: [getMockedDeviceInfo({ type: 'cuda', index: 0 })],
+                })
+            )
+        );
         renderDialog();
         await user.click(await screen.findByRole('button', { name: /select…/i }));
         await user.click(await screen.findByRole('option', { name: 'Test dataset' }));
         await waitFor(() => expect(screen.getByRole('button', { name: 'Next' })).toBeEnabled());
         await user.click(screen.getByRole('button', { name: 'Next' }));
-        expect(await screen.findByText('Training steps: 100')).toBeInTheDocument();
-        expect(screen.queryByText(/set when training starts/)).not.toBeInTheDocument();
+        expect(await screen.findByLabelText('Max Steps', { selector: 'input' })).toHaveValue('100');
+        expect(screen.getByText('Estimated epochs: unavailable with Auto batch size')).toBeInTheDocument();
     });
 
     it('applies policy defaults and submits their validation split', async () => {

@@ -41,17 +41,27 @@ export const RECOMMENDED_PRECISION: Record<string, string> = {
 export const MIN_EPOCHS_FOR_SNAPFLOW = 2;
 export type TrainingLimitUnit = 'epochs' | 'steps';
 
-const describeTrainingSteps = (unit: TrainingLimitUnit, steps: number | undefined, autoBatch: boolean) => {
-    if (steps === undefined) {
-        return undefined;
-    }
+const describeTrainingBudget = (unit: TrainingLimitUnit, estimate: number | undefined, autoBatch: boolean) => {
     if (unit === 'steps') {
-        return `Training steps: ${steps.toLocaleString()}`;
+        if (autoBatch) {
+            return 'Estimated epochs: unavailable with Auto batch size';
+        }
+        if (estimate === undefined) {
+            return undefined;
+        }
+        const epochs =
+            estimate > 0 && estimate < 0.01
+                ? `<${(0.01).toLocaleString()}`
+                : estimate.toLocaleString(undefined, { maximumFractionDigits: 2 });
+        return `Estimated epochs: ${epochs}`;
+    }
+    if (estimate === undefined) {
+        return undefined;
     }
     if (autoBatch) {
         return 'Training steps: set when training starts (Auto batch size)';
     }
-    return `Estimated training steps: ${steps.toLocaleString()}`;
+    return `Estimated training steps: ${estimate.toLocaleString()}`;
 };
 
 export const PRECISION_LABELS: Record<string, string> = {
@@ -69,7 +79,7 @@ interface TrainingParametersProps {
     onTeacherCountChange: (value: number) => void;
     onDistillCountChange: (value: number) => void;
     batchSize: number;
-    trainingSteps?: number;
+    estimatedTrainingCount?: number;
     onBatchSizeChange: (value: number) => void;
     numWorkers: Key | null;
     onNumWorkersChange: (value: Key | null) => void;
@@ -109,7 +119,7 @@ export const TrainingParameters = ({
     onTeacherCountChange,
     onDistillCountChange,
     batchSize,
-    trainingSteps,
+    estimatedTrainingCount,
     onBatchSizeChange,
     numWorkers,
     onNumWorkersChange,
@@ -211,7 +221,7 @@ export const TrainingParameters = ({
         <div className={classes.parameterGrid}>
             <NumberField
                 label={limitUnit === 'epochs' ? 'Max Epochs' : 'Max Steps'}
-                description={describeTrainingSteps(limitUnit, trainingSteps, autoScaleBatchSize)}
+                description={describeTrainingBudget(limitUnit, estimatedTrainingCount, autoScaleBatchSize)}
                 value={teacherCount}
                 onChange={onTeacherCountChange}
                 minValue={1}
