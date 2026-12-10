@@ -31,7 +31,7 @@ def _default_configuration(policy: str) -> PolicyTrainingConfiguration:
 
 
 def test_policy_recipe_overrides() -> None:
-    assert set(POLICY_TRAINING_CONFIGURATIONS) == {"act", "smolvla", "pi05", "molmoact2"}
+    assert set(POLICY_TRAINING_CONFIGURATIONS) == {"act", "smolvla", "pi05", "molmoact2", "rldx1"}
 
 
 @pytest.mark.parametrize(
@@ -47,7 +47,7 @@ def test_recipe_requires_one_matching_budget(limits: dict, error: str) -> None:
         PolicyTrainingDefaults(**limits)
 
 
-@pytest.mark.parametrize("policy", ["rldx1", "xr0", "unknown-policy"])
+@pytest.mark.parametrize("policy", ["xr0", "unknown-policy"])
 def test_policies_without_recipes_use_the_shared_defaults(policy: str) -> None:
     configuration = _default_configuration(policy)
     assert configuration.defaults == PolicyTrainingDefaults()
@@ -74,6 +74,12 @@ def test_pi05_uses_provisional_lora_defaults() -> None:
     assert defaults.lora is not None
     assert (defaults.lora.rank, defaults.lora.alpha) == (32, 32)
     assert configuration.help["lora.rank"]
+
+
+def test_rldx1_keeps_the_shared_values_and_explains_the_budget() -> None:
+    configuration = _default_configuration("rldx1")
+    assert configuration.defaults == PolicyTrainingDefaults()
+    assert "starting budget" in configuration.help["max_epochs"]
 
 
 @pytest.mark.parametrize("policy", [*POLICY_TRAINING_CONFIGURATIONS, "unknown-policy"])

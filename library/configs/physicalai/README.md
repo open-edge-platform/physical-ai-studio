@@ -45,6 +45,8 @@ explicitly uses BF16 mixed precision.
 - **Pi0.5:** Native LoRA at rank 32 and alpha 32, batch 16, 25 epochs, and model
   compilation enabled. Studio leaves gradient checkpointing at its native default.
   This is a starting point without a matching single-robot YAML or validated physical rollout.
+- **RLDX-1:** Keeps the shared defaults, with policy-specific guidance that the
+  five-epoch budget is a starting point, not a validated recipe.
 
 ## Choosing epochs or steps
 

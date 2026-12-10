@@ -95,11 +95,21 @@ class MolmoAct2TrainingDefaults(PolicyTrainingDefaults):
     )
 
 
+class Rldx1TrainingDefaults(PolicyTrainingDefaults):
+    """Starting budget for RLDX-1; not a validated single-robot recipe."""
+
+    max_epochs: EpochCount | None = Field(
+        default=5,
+        description="Five epochs is a starting budget, not a validated recipe. Review validation loss for your task.",
+    )
+
+
 POLICY_TRAINING_CONFIGURATIONS: dict[str, PolicyTrainingConfiguration] = {
     "act": PolicyTrainingConfiguration.from_defaults(ACTTrainingDefaults(num_workers=4)),
     "smolvla": PolicyTrainingConfiguration.from_defaults(SmolVLATrainingDefaults(max_epochs=None, num_workers=4)),
     "pi05": PolicyTrainingConfiguration.from_defaults(Pi05TrainingDefaults(compile_model=True)),
     "molmoact2": PolicyTrainingConfiguration.from_defaults(MolmoAct2TrainingDefaults(batch_size=16, num_workers=8)),
+    "rldx1": PolicyTrainingConfiguration.from_defaults(Rldx1TrainingDefaults()),
 }
 """Per-policy recipe overrides; absent policies use the shared defaults."""
 
