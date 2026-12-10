@@ -71,7 +71,9 @@ class TrainingWorker(ProcessWorker[None]):
             try:
                 payload = TrainJobPayloadAdapter.validate_python(job.payload)
                 if payload.training_target == TrainingTarget.LOCAL:
-                    payload = TrainJobRequestAdapter.validate_python(payload.model_dump())
+                    payload = TrainJobRequestAdapter.validate_python(
+                        payload.model_dump(exclude={"keep_checkpoints_requested"})
+                    )
                     payload = await LocalTrainingTargetHandler().prepare(payload)
                 elif not payload.remote_job_id:
                     # New remote work must not silently discard fields from another branch.

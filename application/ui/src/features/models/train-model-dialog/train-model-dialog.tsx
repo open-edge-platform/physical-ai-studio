@@ -7,8 +7,10 @@ import { getApiErrorMessage } from '../../../api/errors';
 import {
     SchemaDeviceInfo,
     SchemaTrainJob as SchemaJob,
+    SchemaLocalTrainJobRequest,
     SchemaModalTrainingOptions,
     SchemaModel,
+    SchemaRemoteTrainJobRequest,
 } from '../../../api/openapi-spec';
 import { isOperationalIssue, issueToasts, showIssueError } from '../../../components/notification/issue-toasts';
 import { useProject } from '../../projects/use-project';
@@ -425,9 +427,9 @@ export const TrainModelDialog = ({ baseModel, close, defaultMaxEpochs = 5 }: Tra
 
             // Built as an explicit per-branch literal (rather than a single object with
             // a computed `training_target`) so each branch narrows to the matching
-            // member of the `SchemaJob['payload']` discriminated union - a computed
-            // `training_target` value can't be narrowed to one member by TypeScript.
-            const payload: SchemaJob['payload'] = isRemoteTarget
+            // member of the request discriminated union - a computed `training_target`
+            // value can't be narrowed to one member by TypeScript.
+            const payload: SchemaLocalTrainJobRequest | SchemaRemoteTrainJobRequest = isRemoteTarget
                 ? {
                       ...commonPayload,
                       training_target: 'remote',
