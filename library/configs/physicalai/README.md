@@ -5,19 +5,24 @@ They replace simulation workloads as Studio default references, not as benchmark
 They have **not** been validated with PhysicalAI physical rollouts. Upstream runs
 provide starting points, not guarantees for another arm, calibration, or camera setup.
 
-| Policy | Recipe                          | Dataset                             | Batch | Training limit |
-| ------ | ------------------------------- | ----------------------------------- | ----: | -------------: |
-| ACT    | [SO101](act/so101/default.yaml) | `Daankrol/pick-and-place-multi-obj` |     8 |      10 epochs |
+| Policy  | Recipe                                             | Dataset                             | Batch | Training limit |
+| ------- | -------------------------------------------------- | ----------------------------------- | ----: | -------------: |
+| ACT     | [SO101](act/so101/default.yaml)                    | `Daankrol/pick-and-place-multi-obj` |     8 |      10 epochs |
+| SmolVLA | [SO100 pick-and-place](smolvla/so100/default.yaml) | `lerobot/svla_so100_pickplace`      |    64 |   20,000 steps |
 
-ACT trains the task policy from scratch with a pretrained image backbone. The YAML
-example pins the validation split seed to `42`. Studio uses the same holdout
+ACT trains the task policy from scratch with a pretrained image backbone.
+SmolVLA trains its action expert and projections with the VLM frozen. The YAML
+examples pin the validation split seed to `42`. Studio uses the same holdout
 fraction but does not pin the seed, so it may hold out different episodes.
 
 ## Reference evidence
 
-- [Real SO101 ACT runs](https://ggando.com/blog/smolvla-so101): 75 demonstrations,
+- [Official SmolVLA guide](https://huggingface.co/docs/lerobot/main/smolvla):
+  50 SO100 pick-and-place episodes, batch 64, 20k steps, overview/wrist mapping.
+- [Real SO101 SmolVLA/ACT runs](https://ggando.com/blog/smolvla-so101): 75 demonstrations,
   dual cameras, and physical rollout results. The ACT batch-64 run resizes to
-  224x224; our batch-8 baseline keeps native ACT preprocessing.
+  224x224; our batch-8 baseline keeps native ACT preprocessing. The SmolVLA
+  launcher enables augmentation; this reference leaves it off.
 - [Real WidowX ACT experiment](https://github.com/Nagarakshith1/lerobot_widowX_250):
   the [saved config](https://huggingface.co/msnaga/widowx_250_pick_and_place_block_policy/blob/main/train_config.json)
   has batch 8, 4 workers, LR 1e-5, no AMP/augmentation, and a 100k-step limit.
@@ -42,6 +47,10 @@ Unlike Studio's compatibility rule, Lightning stops at the first of two supplied
 limits. When switching a YAML's limit via CLI overrides, disable the other one:
 
 ```bash
+# Switch the step-based SmolVLA recipe to epochs.
+physicalai fit --config configs/physicalai/smolvla/so100/default.yaml \
+  --trainer.max_steps=-1 --trainer.max_epochs=75
+
 # Switch the epoch-based ACT recipe to optimizer steps.
 physicalai fit --config configs/physicalai/act/so101/default.yaml \
   --trainer.max_epochs=-1 --trainer.max_steps=100000
@@ -61,6 +70,23 @@ Step-budgeted Studio runs validate every 1,000 training batches across epochs,
 or sooner for short runs/teachers. Studio currently uses one update per batch.
 If no validation checkpoint is saved, the existing final-weight fallback is used.
 
+### Estimating an alternative budget
+
+The official SmolVLA dataset has 19,631 frames. Daankrol's dataset has 94,908
+frames, 200 episodes, two cameras, and one task despite its "multi-obj" name.
+For one device, without accumulation, a rough conversion is:
+
+```text
+steps_per_epoch = floor(training_frames / batch_size)
+epochs = ceil(target_steps / steps_per_epoch)
+```
+
+A 10% episode holdout gives SmolVLA roughly 276 steps/epoch on the official
+dataset, versus 1,334 on Daankrol's dataset. A 20k-step target therefore takes
+about 73 versus 15 epochs. Use the actual training split's frame count: held-out
+episodes can have different lengths. Changing batch size, Auto batch size, or
+dataset size changes the update budget.
+
 ## Your robot and task
 
 From `library/`, replace the dataset **and its pinned revision** and adjust the
@@ -74,6 +100,9 @@ physicalai fit --config configs/physicalai/act/so101/default.yaml \
 
 Fine-tuning another robot needs its own recorded actions and normalization
 statistics, not another arm's calibration.
+
+For SmolVLA, map the scene camera to slot 0 and the wrist camera to slot 1. The
+YAML camera names refer to the example dataset; Studio maps cameras interactively.
 
 Before a full run, check config resolution and run a one-batch smoke test. Validate
 with held-out physical rollouts, not just imitation loss. Record the dataset

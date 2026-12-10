@@ -31,7 +31,7 @@ def _default_configuration(policy: str) -> PolicyTrainingConfiguration:
 
 
 def test_only_reference_policies_have_recipe_overrides() -> None:
-    assert set(POLICY_TRAINING_CONFIGURATIONS) == {"act"}
+    assert set(POLICY_TRAINING_CONFIGURATIONS) == {"act", "smolvla"}
 
 
 @pytest.mark.parametrize(
@@ -47,7 +47,7 @@ def test_recipe_requires_one_matching_budget(limits: dict, error: str) -> None:
         PolicyTrainingDefaults(**limits)
 
 
-@pytest.mark.parametrize("policy", ["smolvla", "pi05", "rldx1", "xr0", "unknown-policy"])
+@pytest.mark.parametrize("policy", ["pi05", "rldx1", "xr0", "unknown-policy"])
 def test_policies_without_recipes_use_the_shared_defaults(policy: str) -> None:
     configuration = _default_configuration(policy)
     assert configuration.defaults == PolicyTrainingDefaults()
@@ -66,7 +66,7 @@ def test_smolvla_camera_slots_are_ordered_and_documented() -> None:
     assert not _default_configuration("unknown-policy").camera_slots
 
 
-@pytest.mark.parametrize("policy", ["act", "pi05"])
+@pytest.mark.parametrize("policy", ["act", "smolvla", "pi05"])
 def test_defaults_are_valid_persistable_payloads(policy: str) -> None:
     defaults = _default_configuration(policy).defaults
     values = defaults.model_dump(exclude={"validation", "lora", "snapflow", "precision"})
@@ -120,7 +120,7 @@ def test_lookup_does_not_load_policy_dependencies() -> None:
             "-c",
             (
                 "import asyncio, sys; from api.policies import get_default_training_configuration; "
-                "assert asyncio.run(get_default_training_configuration('act')).defaults.max_epochs == 10; "
+                "assert asyncio.run(get_default_training_configuration('smolvla')).defaults.max_steps == 20_000; "
                 "assert 'physicalai.policies' not in sys.modules"
             ),
         ],
@@ -135,6 +135,7 @@ def test_lookup_does_not_load_policy_dependencies() -> None:
     ("policy", "recipe"),
     [
         ("act", "act/so101/default.yaml"),
+        ("smolvla", "smolvla/so100/default.yaml"),
     ],
 )
 def test_single_robot_recipe_matches_studio_defaults(policy: str, recipe: str) -> None:

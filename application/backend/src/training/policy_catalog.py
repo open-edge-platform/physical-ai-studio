@@ -14,6 +14,7 @@ from training.policy_training_configuration import (
     PolicyTrainingConfiguration,
     PolicyTrainingDefaults,
     Precision,
+    StepCount,
 )
 
 
@@ -30,8 +31,23 @@ class ACTTrainingDefaults(PolicyTrainingDefaults):
     precision: Precision = Field(default="32-true", description="The single-arm ACT reference uses FP32.")
 
 
+class SmolVLATrainingDefaults(PolicyTrainingDefaults):
+    """Starting defaults based on the SO100 pick-and-place reference."""
+
+    batch_size: BatchSize = Field(
+        default=64,
+        description="The SO100 pick-and-place reference uses batch 64. Reduce it if GPU memory is insufficient.",
+    )
+    max_steps: StepCount | None = Field(
+        default=20_000,
+        description="The SO100 pick-and-place reference uses 20,000 optimizer updates. Validate on your robot.",
+    )
+    precision: Precision = Field(default="32-true", description="The single-robot reference uses FP32.")
+
+
 POLICY_TRAINING_CONFIGURATIONS: dict[str, PolicyTrainingConfiguration] = {
     "act": PolicyTrainingConfiguration.from_defaults(ACTTrainingDefaults(num_workers=4)),
+    "smolvla": PolicyTrainingConfiguration.from_defaults(SmolVLATrainingDefaults(max_epochs=None, num_workers=4)),
 }
 """Per-policy recipe overrides; absent policies use the shared defaults."""
 
