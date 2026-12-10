@@ -52,7 +52,7 @@ export const useExportBackends = (policy: string, remoteTrainerId?: string): Exp
     const error = isError
         ? 'Cannot verify export formats on this training target.'
         : !isLoading && backends.length > 0 && selectedBackends.length === 0
-          ? 'Pick at least one export format; a model with no exports can only be retrained, not deployed.'
+          ? 'Pick at least one export format so the model can be deployed.'
           : null;
 
     return {
