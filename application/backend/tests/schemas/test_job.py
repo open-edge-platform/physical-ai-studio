@@ -18,7 +18,7 @@ from pydantic import ValidationError
 
 from schemas.job import LocalTrainJobRequest as LocalTrainJobPayload
 from schemas.job import RemoteTrainJobRequest as RemoteTrainJobPayload
-from schemas.job import TrainingTarget, TrainJobPayloadAdapter
+from schemas.job import TrainingTarget, TrainJobPayloadAdapter, TrainJobRequestAdapter
 
 
 def _base_kwargs() -> dict:
@@ -28,6 +28,43 @@ def _base_kwargs() -> dict:
         "policy": "act",
         "model_name": "model",
     }
+
+
+@pytest.mark.parametrize("target", ["local", "remote"])
+@pytest.mark.parametrize(
+    ("limits", "epochs", "steps"),
+    [
+        ({}, 5, None),
+        ({"max_epochs": 8}, 8, None),
+        ({"max_steps": 100}, None, 100),
+        ({"max_epochs": 5, "max_steps": 100}, 5, None),
+    ],
+)
+def test_training_limit_precedence(target: str, limits: dict, epochs: int | None, steps: int | None) -> None:
+    request = {**_base_kwargs(), **limits, "training_target": target}
+    if target == "remote":
+        request["remote_trainer_id"] = uuid4()
+    payload = TrainJobRequestAdapter.validate_python(request)
+    assert (payload.max_epochs, payload.max_steps) == (epochs, steps)
+    assert TrainJobRequestAdapter.validate_json(payload.model_dump_json()) == payload
+
+
+def test_saved_job_retains_both_limits_but_runs_on_epochs() -> None:
+    payload = TrainJobPayloadAdapter.validate_python(
+        {
+            **_base_kwargs(),
+            "policy": "pi05",
+            "training_target": "local",
+            "max_epochs": 5,
+            "max_steps": 100,
+            "snapflow_enabled": True,
+        }
+    )
+    assert payload.max_steps == 100
+    assert payload.total_epochs == 8
+    assert payload.total_steps is None
+    assert payload.snapflow_start_epoch == 5
+    assert payload.snapflow_start_step is None
 
 
 class TestLocalTarget:
@@ -138,6 +175,23 @@ class TestSnapFlowDistillation:
 
         assert payload.snapflow_enabled is False
         assert payload.snapflow_start_epoch is None
+
+    def test_step_budget_adds_distillation_after_the_teacher(self) -> None:
+        payload = LocalTrainJobPayload(
+            **{**_base_kwargs(), "policy": "pi05"},
+            max_steps=100,
+            snapflow_enabled=True,
+            snapflow_distill_steps=25,
+        )
+        assert payload.snapflow_start_epoch is None
+        assert payload.snapflow_start_step == 100
+        assert payload.total_epochs is None
+        assert payload.total_steps == 125
+        assert payload.snapflow_distill_epochs is None
+
+    def test_step_budget_requires_matching_distillation_unit(self) -> None:
+        with pytest.raises(ValidationError, match="snapflow_distill_steps"):
+            LocalTrainJobPayload(**{**_base_kwargs(), "policy": "pi05"}, max_steps=100, snapflow_enabled=True)
 
     @pytest.mark.parametrize("policy", ["pi05", "smolvla", "Pi05", "SmolVLA"])
     def test_flow_matching_policies_can_be_distilled(self, policy: str) -> None:

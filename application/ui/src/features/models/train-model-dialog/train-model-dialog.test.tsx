@@ -357,6 +357,107 @@ describe('TrainModelDialog', () => {
         expect(await screen.findByText('Estimated training steps: 60')).toBeInTheDocument();
     });
 
+    it('loads a step recipe and submits the matching teacher and distillation budgets', async () => {
+        const user = userEvent.setup();
+        mockProjectWithRemoteTrainer();
+        const configuration = getMockedPolicyTrainingConfiguration({
+            camera_slots: getMockedPolicyCameraSlots('smolvla'),
+        });
+        configuration.defaults.max_epochs = null;
+        configuration.defaults.max_steps = 100;
+        configuration.defaults.snapflow = { distill_epochs: null, distill_steps: 25 };
+        let submitted: Record<string, unknown> | undefined;
+        server.use(
+            http.get('/api/policies/{policy}/default-training-config', () => HttpResponse.json(configuration)),
+            http.post('/api/jobs:train', async ({ request }) => {
+                submitted = (await request.json()) as Record<string, unknown>;
+                return HttpResponse.json({}, { status: 201 });
+            })
+        );
+        renderDialog();
+        await user.click(await screen.findByRole('button', { name: /select…/i }));
+        await user.click(await screen.findByRole('option', { name: 'Test dataset' }));
+        await user.click(screen.getByLabelText('Select SmolVLA policy'));
+        await waitFor(() => expect(screen.getByRole('button', { name: 'Next' })).toBeEnabled());
+        await user.click(screen.getByRole('button', { name: 'Next' }));
+        await screen.findByLabelText(/Overview/i, { selector: 'button' });
+        await waitFor(() => expect(screen.getByRole('button', { name: 'Next' })).toBeEnabled());
+        await user.click(screen.getByRole('button', { name: 'Next' }));
+        expect(await screen.findByLabelText('Max Steps', { selector: 'input' })).toHaveValue('100');
+        expect(screen.getByLabelText('Distillation steps', { selector: 'input' })).toHaveValue('25');
+        expect(screen.getByText('Training steps: 125')).toBeInTheDocument();
+        expect(screen.getByRole('checkbox', { name: 'SnapFlow distillation' })).toBeChecked();
+        await user.click(screen.getByLabelText('Training limit', { selector: 'button' }));
+        await user.click(screen.getByRole('option', { name: 'Epochs' }));
+        expect(screen.getByLabelText('Distillation epochs', { selector: 'input' })).toHaveValue('3');
+        await user.click(screen.getByLabelText('Training limit', { selector: 'button' }));
+        await user.click(screen.getByRole('option', { name: 'Steps' }));
+        expect(screen.getByLabelText('Distillation steps', { selector: 'input' })).toHaveValue('25');
+        await goToLastStep(user);
+        await user.click(screen.getByRole('button', { name: 'Train' }));
+        await waitFor(() => expect(submitted).toBeDefined());
+        expect(submitted).toMatchObject({
+            max_epochs: null,
+            max_steps: 100,
+            snapflow_enabled: true,
+            snapflow_distill_epochs: null,
+            snapflow_distill_steps: 25,
+        });
+    });
+
+    it('preserves separate drafts when switching units and submits only the selected limit', async () => {
+        const user = userEvent.setup();
+        mockProjectWithRemoteTrainer();
+        let submitted: Record<string, unknown> | undefined;
+        server.use(
+            http.post('/api/jobs:train', async ({ request }) => {
+                submitted = (await request.json()) as Record<string, unknown>;
+                return HttpResponse.json({}, { status: 201 });
+            })
+        );
+        renderDialog();
+        await user.click(await screen.findByRole('button', { name: /select…/i }));
+        await user.click(await screen.findByRole('option', { name: 'Test dataset' }));
+        await waitFor(() => expect(screen.getByRole('button', { name: 'Next' })).toBeEnabled());
+        await user.click(screen.getByRole('button', { name: 'Next' }));
+        await user.clear(await screen.findByLabelText('Max Epochs', { selector: 'input' }));
+        await user.type(screen.getByLabelText('Max Epochs', { selector: 'input' }), '7');
+        await user.click(screen.getByLabelText('Training limit', { selector: 'button' }));
+        await user.click(screen.getByRole('option', { name: 'Steps' }));
+        await user.clear(screen.getByLabelText('Max Steps', { selector: 'input' }));
+        await user.type(screen.getByLabelText('Max Steps', { selector: 'input' }), '300');
+        await user.click(screen.getByLabelText('Training limit', { selector: 'button' }));
+        await user.click(screen.getByRole('option', { name: 'Epochs' }));
+        expect(screen.getByLabelText('Max Epochs', { selector: 'input' })).toHaveValue('7');
+        await user.click(screen.getByLabelText('Training limit', { selector: 'button' }));
+        await user.click(screen.getByRole('option', { name: 'Steps' }));
+        expect(screen.getByLabelText('Max Steps', { selector: 'input' })).toHaveValue('300');
+        await user.click(screen.getByRole('button', { name: 'Back' }));
+        await user.click(screen.getByRole('button', { name: 'Next' }));
+        expect(await screen.findByLabelText('Max Steps', { selector: 'input' })).toHaveValue('300');
+        await goToLastStep(user);
+        await user.click(screen.getByRole('button', { name: 'Train' }));
+        await waitFor(() => expect(submitted).toBeDefined());
+        expect(submitted).toMatchObject({ max_epochs: null, max_steps: 300, snapflow_enabled: false });
+    });
+
+    it('keeps the explicit step count when Auto batch size is enabled', async () => {
+        const user = userEvent.setup();
+        mockProjectWithRemoteTrainer();
+        const configuration = getMockedPolicyTrainingConfiguration();
+        configuration.defaults.max_epochs = null;
+        configuration.defaults.max_steps = 100;
+        configuration.defaults.auto_scale_batch_size = true;
+        server.use(http.get('/api/policies/{policy}/default-training-config', () => HttpResponse.json(configuration)));
+        renderDialog();
+        await user.click(await screen.findByRole('button', { name: /select…/i }));
+        await user.click(await screen.findByRole('option', { name: 'Test dataset' }));
+        await waitFor(() => expect(screen.getByRole('button', { name: 'Next' })).toBeEnabled());
+        await user.click(screen.getByRole('button', { name: 'Next' }));
+        expect(await screen.findByText('Training steps: 100')).toBeInTheDocument();
+        expect(screen.queryByText(/set when training starts/)).not.toBeInTheDocument();
+    });
+
     it('applies policy defaults and submits their validation split', async () => {
         const user = userEvent.setup();
         mockProjectWithRemoteTrainer();
