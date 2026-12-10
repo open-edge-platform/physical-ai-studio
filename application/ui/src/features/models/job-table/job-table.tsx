@@ -109,8 +109,11 @@ const TrainJobStatus = ({ job }: { job: SchemaTrainJob }) => {
     const disconnected =
         job.payload.training_target === 'remote' && job.message === 'Trainer unreachable; waiting to reconnect';
     const stoppingWithWeights = Boolean(job.payload.keep_checkpoints_requested);
-    const stoppingDetail =
-        job.message && /^(?:exporting|downloading|archiving)\b/i.test(job.message) ? job.message : 'Saving weights';
+    // AWS Batch wraps trainer messages as "AWS Batch RUNNING: <phase> · <elapsed> · ..."; keep only the phase.
+    const progressPhase = (job.message ?? '').replace(/^AWS Batch [A-Z]+: /, '').split(' · ')[0];
+    const stoppingDetail = /^(?:exporting|downloading|archiving)\b/i.test(progressPhase)
+        ? progressPhase
+        : 'Saving weights';
     const isBatch =
         job.payload.training_target === 'remote' && job.payload.remote_trainer_url?.startsWith('aws-batch://');
     const batchLabels: Record<string, string> = {

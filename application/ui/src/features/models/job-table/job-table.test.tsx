@@ -136,10 +136,20 @@ describe('TrainingRow', () => {
         }
     );
 
-    it('shows Stopping instead of AWS Batch state while saving weights on Batch', () => {
+    it.each([
+        { message: 'AWS Batch RUNNING: Training model · 10m elapsed', expectedDetail: 'Saving weights' },
+        {
+            message: 'AWS Batch RUNNING: Exporting to onnx format · 22m 14s elapsed · last trainer update 1m 05s ago',
+            expectedDetail: 'Exporting to onnx format',
+        },
+        {
+            message: 'AWS Batch RUNNING: Archiving model (3/7) · 23m 01s elapsed',
+            expectedDetail: 'Archiving model (3/7)',
+        },
+    ])('shows Stopping and "$expectedDetail" instead of AWS Batch state on Batch', ({ message, expectedDetail }) => {
         renderTrainingRow({
             status: 'running',
-            message: 'AWS Batch RUNNING: Training model · 10m elapsed',
+            message,
             payload: getMockedTrainJobPayload({
                 training_target: 'remote',
                 remote_trainer_id: remoteTrainer.id,
@@ -149,7 +159,7 @@ describe('TrainingRow', () => {
         });
 
         expect(screen.getByText('Stopping')).toBeInTheDocument();
-        expect(screen.getByText('Saving weights')).toBeInTheDocument();
+        expect(screen.getByText(expectedDetail)).toBeInTheDocument();
         expect(screen.queryByText('AWS Batch')).not.toBeInTheDocument();
     });
 
