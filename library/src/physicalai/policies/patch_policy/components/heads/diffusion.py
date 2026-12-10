@@ -26,6 +26,9 @@ class _SinusoidalPositionalEmbedding(nn.Module):
 
     def __init__(self, hidden_dim: int) -> None:
         super().__init__()
+        if hidden_dim < 4 or hidden_dim % 2:
+            msg = "hidden_dim must be even and at least 4 for the sinusoidal timestep embedding."
+            raise ValueError(msg)
         self.hidden_dim = hidden_dim
 
     def forward(self, timesteps: Tensor) -> Tensor:

@@ -8,7 +8,7 @@ import torch
 
 from physicalai.policies.components import DiffusionActionHead
 from physicalai.policies.components.action_heads.diffusion.diffusion import PredictionType
-from physicalai.policies.patch_policy.components.heads.diffusion import DiffusionHead
+from physicalai.policies.patch_policy.components.heads.diffusion import DiffusionHead, _SinusoidalPositionalEmbedding
 
 
 def _make_small_diffusion(prediction_type: PredictionType = "epsilon") -> DiffusionHead:
@@ -33,6 +33,12 @@ def _make_small_diffusion(prediction_type: PredictionType = "epsilon") -> Diffus
 
 def _diffusion_context() -> dict[str, torch.Tensor]:
     return {"tokens": torch.tensor([[[1.0, 0.0], [0.0, 1.0], [2.0, 3.0], [4.0, 5.0]]])}
+
+
+@pytest.mark.parametrize("hidden_dim", [1, 2, 3, 5])
+def test_timestep_embedding_rejects_invalid_width(hidden_dim: int) -> None:
+    with pytest.raises(ValueError, match="even and at least 4"):
+        _SinusoidalPositionalEmbedding(hidden_dim)
 
 
 def test_target_mask_is_action_causal() -> None:
