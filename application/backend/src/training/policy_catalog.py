@@ -5,12 +5,35 @@ from importlib import metadata
 
 from loguru import logger
 from packaging.requirements import Requirement
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
-from training.policy_training_configuration import PolicyCameraSlot, PolicyTrainingConfiguration, PolicyTrainingDefaults
+from training.policy_training_configuration import (
+    BatchSize,
+    EpochCount,
+    PolicyCameraSlot,
+    PolicyTrainingConfiguration,
+    PolicyTrainingDefaults,
+    Precision,
+)
 
-POLICY_TRAINING_CONFIGURATIONS: dict[str, PolicyTrainingConfiguration] = {}
-"""Per-policy recipe overrides. Empty means every policy uses the shared defaults."""
+
+class ACTTrainingDefaults(PolicyTrainingDefaults):
+    """Starting defaults based on the single-arm SO101 reference recipe."""
+
+    batch_size: BatchSize = Field(
+        default=8, description="The ACT reference uses batch size 8. Larger images and more cameras need more memory."
+    )
+    max_epochs: EpochCount | None = Field(
+        default=10,
+        description="Ten epochs is the starting budget for the 200-episode SO101 reference. Adjust for your dataset.",
+    )
+    precision: Precision = Field(default="32-true", description="The single-arm ACT reference uses FP32.")
+
+
+POLICY_TRAINING_CONFIGURATIONS: dict[str, PolicyTrainingConfiguration] = {
+    "act": PolicyTrainingConfiguration.from_defaults(ACTTrainingDefaults(num_workers=4)),
+}
+"""Per-policy recipe overrides; absent policies use the shared defaults."""
 
 DEFAULT_POLICY_TRAINING_CONFIGURATION = PolicyTrainingConfiguration.from_defaults(PolicyTrainingDefaults())
 
