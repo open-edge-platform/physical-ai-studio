@@ -31,7 +31,7 @@ def _default_configuration(policy: str) -> PolicyTrainingConfiguration:
 
 
 def test_policy_recipe_overrides() -> None:
-    assert set(POLICY_TRAINING_CONFIGURATIONS) == {"act", "smolvla", "pi05", "molmoact2", "rldx1"}
+    assert set(POLICY_TRAINING_CONFIGURATIONS) == {"act", "smolvla", "pi05", "molmoact2", "rldx1", "xr0"}
 
 
 @pytest.mark.parametrize(
@@ -47,9 +47,8 @@ def test_recipe_requires_one_matching_budget(limits: dict, error: str) -> None:
         PolicyTrainingDefaults(**limits)
 
 
-@pytest.mark.parametrize("policy", ["xr0", "unknown-policy"])
-def test_policies_without_recipes_use_the_shared_defaults(policy: str) -> None:
-    configuration = _default_configuration(policy)
+def test_policies_without_recipes_use_the_shared_defaults() -> None:
+    configuration = _default_configuration("unknown-policy")
     assert configuration.defaults == PolicyTrainingDefaults()
     assert configuration.help == {}
 
@@ -80,6 +79,14 @@ def test_rldx1_keeps_the_shared_values_and_explains_the_budget() -> None:
     configuration = _default_configuration("rldx1")
     assert configuration.defaults == PolicyTrainingDefaults()
     assert "starting budget" in configuration.help["max_epochs"]
+
+
+def test_xr0_uses_a_provisional_budget_and_smaller_holdout() -> None:
+    configuration = _default_configuration("xr0")
+    defaults = configuration.defaults
+    assert (defaults.max_epochs, defaults.max_steps) == (5, None)
+    assert defaults.validation.split == 0.05
+    assert "30,000 optimizer steps" in configuration.help["max_epochs"]
 
 
 @pytest.mark.parametrize("policy", [*POLICY_TRAINING_CONFIGURATIONS, "unknown-policy"])

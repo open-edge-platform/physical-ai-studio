@@ -16,6 +16,7 @@ from training.policy_training_configuration import (
     PolicyTrainingDefaults,
     Precision,
     StepCount,
+    ValidationDefaults,
 )
 
 
@@ -104,12 +105,25 @@ class Rldx1TrainingDefaults(PolicyTrainingDefaults):
     )
 
 
+class Xr0TrainingDefaults(PolicyTrainingDefaults):
+    """Starting budget for XR0; not the full SO101 reference recipe."""
+
+    max_epochs: EpochCount | None = Field(
+        default=5,
+        description=(
+            "Five epochs is a starting point. The SO101 reference uses 30,000 optimizer steps and "
+            "gradient accumulation; these defaults do not reproduce the full recipe."
+        ),
+    )
+
+
 POLICY_TRAINING_CONFIGURATIONS: dict[str, PolicyTrainingConfiguration] = {
     "act": PolicyTrainingConfiguration.from_defaults(ACTTrainingDefaults(num_workers=4)),
     "smolvla": PolicyTrainingConfiguration.from_defaults(SmolVLATrainingDefaults(max_epochs=None, num_workers=4)),
     "pi05": PolicyTrainingConfiguration.from_defaults(Pi05TrainingDefaults(compile_model=True)),
     "molmoact2": PolicyTrainingConfiguration.from_defaults(MolmoAct2TrainingDefaults(batch_size=16, num_workers=8)),
     "rldx1": PolicyTrainingConfiguration.from_defaults(Rldx1TrainingDefaults()),
+    "xr0": PolicyTrainingConfiguration.from_defaults(Xr0TrainingDefaults(validation=ValidationDefaults(split=0.05))),
 }
 """Per-policy recipe overrides; absent policies use the shared defaults."""
 

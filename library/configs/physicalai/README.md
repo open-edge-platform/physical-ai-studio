@@ -47,6 +47,9 @@ explicitly uses BF16 mixed precision.
   This is a starting point without a matching single-robot YAML or validated physical rollout.
 - **RLDX-1:** Keeps the shared defaults, with policy-specific guidance that the
   five-epoch budget is a starting point, not a validated recipe.
+- **XR0:** Starts at five epochs with a 5% validation holdout. This does not
+  reproduce the [SO101 recipe](xr0/so101/default.yaml), which runs 30,000 optimizer
+  updates with gradient accumulation.
 
 ## Choosing epochs or steps
 
