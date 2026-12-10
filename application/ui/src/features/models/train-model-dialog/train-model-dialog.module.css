@@ -30,10 +30,57 @@
     overflow-wrap: anywhere;
 }
 
-.sectionHeading {
-    margin: 0;
-    font-size: 14px;
-    font-weight: 600;
+.summaryDetail {
+    font-size: 12px;
+    color: var(--spectrum-global-color-gray-700);
+}
+
+.scheduleRow {
+    display: grid;
+    grid-template-columns: minmax(220px, 1fr) minmax(240px, 1.15fr);
+    align-items: start;
+    gap: var(--spectrum-global-dimension-size-300);
+}
+
+.budgetFieldWrapper {
+    position: relative;
+    width: 100%;
+}
+
+.budgetFieldWrapper :global(input) {
+    padding-right: 68px;
+}
+
+.unitToggleButton {
+    position: absolute;
+    top: 32px;
+    right: 30px;
+    height: 22px;
+    padding: 0 var(--spectrum-global-dimension-size-75);
+    border: 1px solid var(--spectrum-global-color-gray-400);
+    border-radius: 3px;
+    background-color: var(--spectrum-global-color-gray-100);
+    color: var(--spectrum-global-color-gray-800);
+    font-family: inherit;
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 1;
+    cursor: pointer;
+    transition:
+        background-color 130ms ease-out,
+        border-color 130ms ease-out,
+        color 130ms ease-out;
+}
+
+.unitToggleButton:hover {
+    background-color: var(--spectrum-global-color-gray-200);
+    border-color: var(--spectrum-global-color-gray-600);
+    color: var(--spectrum-global-color-gray-900);
+}
+
+.unitToggleButton:focus-visible {
+    outline: 2px solid var(--energy-blue);
+    outline-offset: 1px;
 }
 
 .scheduleRow {
@@ -98,6 +145,85 @@
     gap: var(--spectrum-global-dimension-size-150);
 }
 
+.loraGrid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    align-items: start;
+    gap: var(--spectrum-global-dimension-size-150);
+}
+
+.optionCard {
+    border: 1px solid var(--spectrum-global-color-gray-300);
+    border-radius: var(--spectrum-alias-border-radius-regular, 4px);
+    background-color: var(--spectrum-global-color-gray-50);
+    overflow: hidden;
+}
+
+.optionCardHeader {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--spectrum-global-dimension-size-150);
+    flex-wrap: wrap;
+    min-height: 40px;
+    box-sizing: border-box;
+    padding: var(--spectrum-global-dimension-size-50) var(--spectrum-global-dimension-size-150);
+    cursor: pointer;
+    transition: background-color 130ms ease-out;
+}
+
+.optionCardHeader:hover:not([data-disabled]) {
+    background-color: var(--spectrum-alias-highlight-hover);
+}
+
+.optionCardHeader[data-disabled] {
+    cursor: default;
+}
+
+.optionCardChevron {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 14px;
+    height: 14px;
+    color: var(--spectrum-global-color-gray-800);
+    transition: transform 130ms ease-out;
+}
+
+.optionCardChevron[data-expanded] {
+    transform: rotate(90deg);
+}
+
+.optionCardTitle {
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.optionCardBody,
+.optionCardStack {
+    padding: var(--spectrum-global-dimension-size-150);
+    border-top: 1px solid var(--spectrum-global-color-gray-200);
+}
+
+.optionCardBody {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+    align-items: start;
+    gap: var(--spectrum-global-dimension-size-150);
+}
+
+.optionCardStack {
+    display: flex;
+    flex-direction: column;
+    gap: var(--spectrum-global-dimension-size-150);
+}
+
+.optionHint {
+    margin-left: var(--spectrum-global-dimension-size-300);
+    font-size: 12px;
+    color: var(--spectrum-global-color-gray-700);
+}
+
 .trainingOptions {
     display: flex;
     flex-direction: column;
@@ -106,10 +232,66 @@
     padding-top: var(--spectrum-global-dimension-size-200);
 }
 
-.optionFields {
-    padding: var(--spectrum-global-dimension-size-150);
+.advancedSection {
+    position: relative;
+    border: 1px solid var(--spectrum-global-color-gray-300);
     border-radius: var(--spectrum-alias-border-radius-regular, 4px);
-    background-color: var(--spectrum-global-color-gray-75);
+    background-color: var(--spectrum-global-color-gray-50);
+    overflow: hidden;
+}
+
+.advancedHelp {
+    position: absolute;
+    top: 0;
+    right: var(--spectrum-global-dimension-size-150);
+    height: 40px;
+    display: flex;
+    align-items: center;
+    z-index: 1;
+}
+
+.advancedSection :global(button[slot='trigger']) {
+    width: 100%;
+    min-height: 40px;
+    box-sizing: border-box;
+    padding: var(--spectrum-global-dimension-size-100) var(--spectrum-global-dimension-size-500)
+        var(--spectrum-global-dimension-size-100) var(--spectrum-global-dimension-size-150);
+    border-radius: 0;
+}
+
+.advancedHeader {
+    display: flex;
+    flex: 1;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--spectrum-global-dimension-size-150);
+    flex-wrap: wrap;
+}
+
+.advancedTitle {
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.advancedSummary {
+    font-size: 12px;
+    font-weight: 400;
+    color: var(--spectrum-global-color-gray-700);
+}
+
+.advancedPanelContent {
+    display: flex;
+    flex-direction: column;
+    gap: var(--spectrum-global-dimension-size-200);
+    padding: var(--spectrum-global-dimension-size-150);
+    border-top: 1px solid var(--spectrum-global-color-gray-200);
+}
+
+.advancedGrid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+    gap: var(--spectrum-global-dimension-size-150);
 }
 
 /* Export format rows: the checkbox sits at the end of the row, with the format
