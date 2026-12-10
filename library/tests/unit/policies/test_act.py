@@ -926,6 +926,43 @@ class TestACTConfigLifecycle:
         assert restored.config == config
         assert torch.equal(restored.predict_action_chunk(self.obs()), policy.predict_action_chunk(self.obs()))
 
+    def test_legacy_stale_stats_sync_with_checkpoint_tensors(self, config: ACTConfig, tmp_path: Path) -> None:
+        policy = ACT.from_config(config).eval()
+        legacy = config.to_dict()
+        legacy.pop("tasks")
+        legacy.update(input_features={}, output_features={})
+        # Pre-ImageNet camera stats and placeholder state/action stats, unlike the saved tensors.
+        stats = {
+            feature.name: {
+                "name": feature.name,
+                "type": feature.ftype.value,
+                "shape": feature.shape,
+                "mean": [0.9 if feature.ftype is FeatureType.VISUAL else 0.0] * feature.shape[0],
+                "std": [1.0] * feature.shape[0],
+            }
+            for feature in config.input_features + config.output_features
+        }
+        checkpoint = {
+            "state_dict": policy.state_dict(),
+            "hyper_parameters": {"dataset_stats": stats, "tasks": config.tasks, "config": legacy},
+            "pytorch-lightning_version": lightning.__version__,
+        }
+        path = tmp_path / "legacy.ckpt"
+        torch.save(checkpoint, path)
+        restored = ACT.load_from_checkpoint(path).eval()
+
+        for actual, expected in zip(
+            restored.config.input_features + restored.config.output_features,
+            config.input_features + config.output_features,
+            strict=True,
+        ):
+            np.testing.assert_allclose(actual.normalization_data.mean, expected.normalization_data.mean, rtol=1e-6)
+            np.testing.assert_allclose(actual.normalization_data.std, expected.normalization_data.std, rtol=1e-6)
+        rebuilt = ACT.from_config(restored.config).model.state_dict()
+        for key, value in restored.model.state_dict().items():
+            if "normalizer" in key:
+                torch.testing.assert_close(rebuilt[key], value)
+
     def test_invalid_checkpoint_metadata_fails(self, config: ACTConfig) -> None:
         policy = ACT(pretrained_backbone_weights=None)
         with pytest.raises(TypeError, match="dataset_stats"):

@@ -4,6 +4,7 @@
 """Lightning module for ACT policy."""
 
 import copy
+import itertools
 import json
 import logging
 import re
@@ -570,6 +571,9 @@ class ACT(ExportablePolicyMixin, Policy):
         if self.model is not None:
             self._materialized_config = copy.deepcopy(config)
         self.configure_model()
+        if self.model is not None and isinstance(state_dict := checkpoint.get("state_dict"), Mapping):
+            config = _config_with_checkpoint_normalization(config, self.model, state_dict)
+            self.config = config
         self._preprocessor = ACTPreprocessor(image_resolution=config.image_size, tasks=self.tasks)
         self._materialized_config = copy.deepcopy(config)
         super().on_load_checkpoint(checkpoint)
@@ -1047,6 +1051,56 @@ def _config_with_model_normalization(config: ACTConfig, model: ACTModel) -> ACTC
     action_feature = config.output_features[0]
     output_feature = _feature_from_normalizer(action_feature, ACTION, model._output_denormalizer)  # noqa: SLF001
     return replace(config, input_features=input_features, output_features=[output_feature])
+
+
+def _config_with_checkpoint_normalization(
+    config: ACTConfig,
+    model: ACTModel,
+    state_dict: Mapping[str, torch.Tensor],
+) -> ACTConfig:
+    """Replace saved feature statistics that disagree with the checkpoint's normalizer tensors.
+
+    Legacy checkpoints saved pre-ImageNet or placeholder statistics next to the tensors actually used.
+
+    Returns:
+        Config whose normalization matches the checkpoint tensors.
+    """
+    prefixes = ("model._input_normalizer.", "model._output_denormalizer.")
+    normalizer_state = {
+        key.removeprefix("model."): value for key, value in state_dict.items() if key.startswith(prefixes)
+    }
+    if not normalizer_state:
+        return config
+    model.load_state_dict(normalizer_state, strict=False)
+    loaded = _config_with_model_normalization(config, model)
+    return replace(
+        config,
+        input_features=list(
+            itertools.starmap(_closest_feature, zip(config.input_features, loaded.input_features, strict=True)),
+        ),
+        output_features=list(
+            itertools.starmap(_closest_feature, zip(config.output_features, loaded.output_features, strict=True)),
+        ),
+    )
+
+
+def _closest_feature(saved: Feature, actual: Feature) -> Feature:
+    """Keep saved statistics unless they differ from the tensors beyond float32 rounding.
+
+    Returns:
+        ``saved`` when its mean/std match ``actual``, otherwise ``actual``.
+    """
+    saved_norm, actual_norm = saved.normalization_data, actual.normalization_data
+    if saved_norm is None or actual_norm is None:
+        return actual
+    for saved_values, actual_values in ((saved_norm.mean, actual_norm.mean), (saved_norm.std, actual_norm.std)):
+        if saved_values is None or actual_values is None:
+            return actual
+        saved_tensor = torch.as_tensor(saved_values, dtype=torch.float32).reshape(-1)
+        actual_tensor = torch.as_tensor(actual_values, dtype=torch.float32).reshape(-1)
+        if saved_tensor.shape != actual_tensor.shape or not torch.allclose(saved_tensor, actual_tensor):
+            return actual
+    return saved
 
 
 def _feature_from_normalizer(feature: Feature, key: str, normalizer: Any) -> Feature:  # noqa: ANN401
