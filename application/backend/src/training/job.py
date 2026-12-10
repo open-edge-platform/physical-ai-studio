@@ -71,6 +71,13 @@ EXPORTS_DIRNAME = "exports"
 _DATASET_REPO_ID = "snapshot"
 """Placeholder repo id: datasets are always loaded from a local root here."""
 
+DDP_VAL_SPLIT_SEED = 0
+"""Train/val episode split seed for multi-device runs.
+
+Each DDP rank builds its own datamodule. Left unseeded, every rank draws a
+different validation set, so episodes one rank holds out are trained on by
+another. A shared seed makes all ranks agree. Single-device runs stay unseeded."""
+
 PRETRAINED_BASE_CHECKPOINTS: dict[str, str] = {
     "molmoact2": "allenai/MolmoAct2",
     "pi05": "lerobot/pi05_base",
@@ -83,6 +90,22 @@ PRETRAINED_BASE_CHECKPOINTS: dict[str, str] = {
 PEFT_POLICIES = frozenset({"pi05", "molmoact2"})
 """Policies whose ``Config`` mixes in ``physicalai.policies.mixins.peft.PeftConfigMixin`` and
 support LoRA/DoRA fine-tuning."""
+
+MULTI_DEVICE_POLICIES = frozenset({"act", "smolvla"})
+"""Policies verified to train on several CUDA GPUs with DDP (``all_devices`` or ``device_indices``).
+
+Kept to what has run end to end under DDP. SnapFlow, LoRA, and
+``compile_model`` are not verified under DDP either, so a multi-device run
+rejects them for every policy (see
+:func:`services.training_targets.base.require_multi_device_options`)."""
+
+_DDP_UNUSED_PARAM_POLICIES = frozenset({"smolvla", "pi05"})
+"""Policies that keep trainable parameters unused on some steps (e.g. SnapFlow's ``target_time_mlp_*``).
+
+Those policies need DDP's ``find_unused_parameters=True``; policies without
+unused trainable parameters (like ACT) run plain ``"ddp"`` to avoid the extra
+autograd graph traversal overhead.
+"""
 
 
 class RunOptions(BaseModel):
@@ -159,6 +182,22 @@ class TrainingJobSpec(BaseModel):
         ge=0,
         description="Zero-based index of the accelerator to train on. None lets Lightning pick one.",
     )
+    all_devices: bool = Field(
+        default=False,
+        description=(
+            "Train with DDP across every visible CUDA device instead of one. Requires device_type='cuda' "
+            "and no device_index; batch_size then applies per device."
+        ),
+    )
+    device_indices: list[int] | None = Field(
+        default=None,
+        min_length=2,
+        description=(
+            "Train with DDP across these CUDA devices (two or more zero-based indices) instead of one. "
+            "Requires device_type='cuda', no device_index, and not all_devices; batch_size then applies per "
+            "device. The launcher makes only these devices visible to training."
+        ),
+    )
     lora_enabled: bool = Field(
         default=False,
         description=(
@@ -199,6 +238,49 @@ class TrainingJobSpec(BaseModel):
                 f"supported policies are {sorted(PEFT_POLICIES)}."
             )
             raise ValueError(msg)
+        return self
+
+    @property
+    def is_multi_device(self) -> bool:
+        """Whether the run trains with DDP on several devices (``all_devices`` or ``device_indices``)."""
+        return self.all_devices or self.device_indices is not None
+
+    @model_validator(mode="after")
+    def validate_multi_device(self) -> TrainingJobSpec:
+        """Reject a multi-device request the run cannot honour, and sort ``device_indices``.
+
+        Returns:
+            The validated spec.
+
+        Raises:
+            ValueError: If ``all_devices`` or ``device_indices`` is combined
+                with a non-CUDA accelerator, a single device index, the other
+                multi-device option, or batch size search, or if
+                ``device_indices`` repeats or has a negative index.
+        """
+        if not self.is_multi_device:
+            return self
+        option = "all_devices" if self.all_devices else "device_indices"
+        if self.all_devices and self.device_indices is not None:
+            msg = "all_devices and device_indices are alternatives; set only one."
+            raise ValueError(msg)
+        if self.device_type != "cuda":
+            msg = f"{option} requires device_type='cuda', got {self.device_type!r}."
+            raise ValueError(msg)
+        if self.device_index is not None:
+            msg = f"{option} trains on several devices; it cannot be combined with device_index."
+            raise ValueError(msg)
+        if self.auto_scale_batch_size:
+            msg = f"auto_scale_batch_size is not supported with {option}: Lightning cannot tune distributed runs."
+            raise ValueError(msg)
+        if self.device_indices is not None:
+            if any(index < 0 for index in self.device_indices):
+                msg = f"device_indices must be zero-based device indices, got {self.device_indices}."
+                raise ValueError(msg)
+            if len(set(self.device_indices)) != len(self.device_indices):
+                msg = f"device_indices must not repeat a device, got {self.device_indices}."
+                raise ValueError(msg)
+            self.device_indices = sorted(self.device_indices)
         return self
 
     @model_validator(mode="after")
@@ -366,6 +448,11 @@ def run_training_job(
     export, and export conversion (OpenVINO in particular) can need several GB
     on top of that.
 
+    Under DDP (``spec.is_multi_device``) every rank calls this function. All ranks
+    train and finalize checkpoints together; only global rank 0 reports
+    progress, publishes ``output_dir``, and exports. The other ranks return
+    once checkpoints are final, leaving ``output_dir`` untouched.
+
     Args:
         spec: What to train.
         dataset_root: Local root of the LeRobot dataset to train on.
@@ -378,12 +465,17 @@ def run_training_job(
     """
     from lightning.pytorch.callbacks import ModelCheckpoint
     from lightning.pytorch.loggers import CSVLogger
+    from lightning.pytorch.utilities import rank_zero_only
     from physicalai.data import LeRobotDataModule
     from physicalai.train.callbacks import ProgressReportingCallback
     from physicalai.train.trainer import Trainer
     from physicalai.transforms import DefaultImageAugmentations
 
     from training.device import resolve_accelerator, resolve_devices, resolve_strategy
+
+    # Under DDP every rank runs this function; only global rank 0 may report,
+    # otherwise each rank's progress interleaves into the same job.
+    report = rank_zero_only(report)
 
     with _hf_token_env(spec.run_options.hf_token):
         accelerator = resolve_accelerator(spec.device_type)
@@ -394,8 +486,9 @@ def run_training_job(
             repo_id=_DATASET_REPO_ID,
             root=str(dataset_root),
             train_batch_size=spec.batch_size,
-            num_workers=spec.num_workers,
+            num_workers=_resolve_num_workers(spec),
             val_split=spec.val_split,
+            val_split_seed=DDP_VAL_SPLIT_SEED if spec.is_multi_device else None,
             # Applied to the train split only; the datamodule leaves validation
             # images untouched so eval loss stays comparable across runs.
             image_transforms=DefaultImageAugmentations() if spec.augment_images else None,
@@ -413,8 +506,18 @@ def run_training_job(
         trainer: Trainer | None = None
 
         def stop_fit() -> bool:
+            if should_stop():
+                return True
             # A request during setup must not publish an untrained model.
-            return should_stop() or (trainer is not None and trainer.global_step > 0 and should_keep_checkpoints())
+            if trainer is None or trainer.global_step <= 0:
+                return False
+            if trainer.should_stop:
+                return True
+            keep = should_keep_checkpoints()
+            if spec.is_multi_device:
+                # All ranks must agree on the stopping step so none hangs in a later collective.
+                return bool(trainer.strategy.reduce_boolean_decision(keep, all=False))
+            return keep
 
         callbacks: list[Any] = [checkpoint_callback, ProgressReportingCallback(report=report, should_stop=stop_fit)]
         snapflow_callback = _build_snapflow_callback(spec)
@@ -425,8 +528,13 @@ def run_training_job(
             logger=CSVLogger(cache_dir.parent, name=cache_dir.stem),
             callbacks=callbacks,
             accelerator=accelerator,
-            strategy=resolve_strategy(accelerator, spec.device_index),
-            devices=resolve_devices(spec.device_index),
+            strategy=resolve_strategy(
+                accelerator,
+                spec.device_index,
+                multi_device=spec.is_multi_device,
+                find_unused_parameters=spec.policy.lower() in _DDP_UNUSED_PARAM_POLICIES,
+            ),
+            devices=resolve_devices(spec.device_index, multi_device=spec.is_multi_device),
             max_epochs=spec.max_epochs,
             auto_scale_batch_size=spec.auto_scale_batch_size,
             precision=spec.precision,
@@ -439,7 +547,17 @@ def run_training_job(
             logger.info("Training canceled; skipping checkpoint and export")
             return
 
+        # Every rank finalizes: the fallback `trainer.save_checkpoint` is a
+        # collective call (rank 0 writes, all ranks meet at a barrier), so rank
+        # 0 decides whether it runs (see `_rank_zero_lacks`). The barrier below
+        # then keeps rank 0 from moving the cache away while another rank is
+        # still inside the finalization collectives.
         _finalize_checkpoints(trainer, cache_dir, snapflow_callback=snapflow_callback)
+        trainer.strategy.barrier("finalize_checkpoints")
+        if not trainer.is_global_zero:
+            logger.info("Rank %d finished training; rank 0 publishes and exports", trainer.global_rank)
+            return
+
         _publish(cache_dir, output_dir)
 
         _detach_trainer(policy, trainer)
@@ -448,6 +566,25 @@ def run_training_job(
         _release_memory()
         export_policy = _export_policy(spec, output_dir)
         _export(export_policy, output_dir, report, spec.export_backends)
+
+
+def _resolve_num_workers(spec: TrainingJobSpec) -> int | Literal["auto"]:
+    """Return the dataloader worker count for this process.
+
+    ``"auto"`` sizes the workers for a single process. Under DDP every rank on
+    this machine builds its own dataloaders, so a multi-device run splits the
+    automatic count across the local ranks instead of starting that many per
+    GPU, which would oversubscribe the CPUs and the shared memory sized for one
+    job. An explicit count is used as given, per rank.
+    """
+    if spec.num_workers != "auto" or not spec.is_multi_device:
+        return spec.num_workers
+
+    from physicalai.data.datamodules import resolve_auto_num_workers
+
+    workers = resolve_auto_num_workers()
+    local_ranks = max(1, int(os.environ.get("LOCAL_WORLD_SIZE", "1")))
+    return max(1, workers // local_ranks) if workers else 0
 
 
 def _build_snapflow_callback(spec: TrainingJobSpec) -> Any:
@@ -506,9 +643,21 @@ def _ensure_checkpoint_exists(trainer: Any, cache_dir: Path) -> None:
     source of truth that could overwrite the callback's best checkpoint.
     """
     checkpoint = cache_dir / CHECKPOINT_NAME
-    if not checkpoint.is_file():
-        logger.warning("ModelCheckpoint callback did not write a checkpoint; saving final weights instead")
+    if _rank_zero_lacks(trainer, checkpoint):
+        if trainer.is_global_zero:
+            logger.warning("ModelCheckpoint callback did not write a checkpoint; saving final weights instead")
         trainer.save_checkpoint(checkpoint)
+
+
+def _rank_zero_lacks(trainer: Any, checkpoint: Path) -> bool:
+    """Return whether rank 0 found no ``checkpoint``, agreed on by every rank.
+
+    ``trainer.save_checkpoint`` is a collective call, so every rank must make
+    the same save/no-save decision. Checking the file on each rank races: rank
+    0 can write it before another rank looks, and that rank would then skip a
+    collective the others are waiting in. Rank 0 decides and broadcasts.
+    """
+    return bool(trainer.strategy.broadcast(not checkpoint.is_file(), src=0))
 
 
 def _finalize_checkpoints(trainer: Any, cache_dir: Path, *, snapflow_callback: Any) -> None:
@@ -533,8 +682,9 @@ def _finalize_checkpoints(trainer: Any, cache_dir: Path, *, snapflow_callback: A
         return
 
     snapflow_checkpoint = cache_dir / SNAPFLOW_CHECKPOINT_NAME
-    if not snapflow_checkpoint.is_file():
-        logger.warning("SnapFlow phase saved no checkpoint; saving final distilled weights instead")
+    if _rank_zero_lacks(trainer, snapflow_checkpoint):
+        if trainer.is_global_zero:
+            logger.warning("SnapFlow phase saved no checkpoint; saving final distilled weights instead")
         trainer.save_checkpoint(snapflow_checkpoint)
 
 

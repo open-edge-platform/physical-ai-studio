@@ -65,8 +65,10 @@ class _FakeResponse:
         lines: list[str] | None = None,
         headers: dict | None = None,
         status_code: int = 200,
+        text: str = "",
     ) -> None:
         self.status_code = status_code
+        self.text = text
         self._json = json_data
         self._chunks = chunks or []
         self._lines = lines or []
@@ -867,7 +869,9 @@ class TestHttpDatasetTransfer:
 
         body = await _submitted_body(settings, context)
 
-        expected = build_spec(context).model_dump(mode="json", exclude={"run_options", "snapflow_start_epoch"}) | {
+        expected = build_spec(context).model_dump(
+            mode="json", exclude={"run_options", "snapflow_start_epoch", "all_devices", "device_indices"}
+        ) | {
             "device_type": None,
             "device_index": None,
         }
@@ -907,6 +911,15 @@ class TestHttpDatasetTransfer:
         body = await _submitted_body(_settings(), _context(tmp_path))
 
         assert "snapflow_start_epoch" not in body["spec"]
+
+    @pytest.mark.anyio
+    async def test_submit_omits_the_single_device_default(self, tmp_path):
+        """Trainers forbid unknown spec fields, so a single-device run must stay
+        submittable against a trainer image that predates multi-device support."""
+        body = await _submitted_body(_settings(), _context(tmp_path))
+
+        assert "all_devices" not in body["spec"]
+        assert "device_indices" not in body["spec"]
 
     @pytest.mark.anyio
     async def test_submit_sends_a_distillation_boundary_when_one_is_asked_for(self, tmp_path):
@@ -952,6 +965,90 @@ class TestHttpDatasetTransfer:
             with pytest.raises(RemoteTrainingError, match="no longer available"):
                 await backend.submit_job(context)
         assert len(controller.posted_bodies) == 1
+
+    @pytest.mark.anyio
+    async def test_all_devices_is_sent_and_needs_only_a_cuda_device_on_the_trainer(self, tmp_path):
+        settings = _settings()
+        context = _context(tmp_path)
+        controller = _Controller(states=[])
+        with (
+            patch(f"{REMOTE}.get_settings", return_value=settings),
+            patch(f"{REMOTE}.httpx.AsyncClient", lambda **kw: _FakeClient(controller, **kw)),
+        ):
+            backend = _backend(settings)
+            backend._device = TrainingDevice(type="cuda", all_devices=True)
+            backend.get_training_devices = AsyncMock(return_value=[DeviceInfo(type="cuda", name="GPU 3", index=3)])
+            await backend.submit_job(context)
+            spec = controller.posted_bodies[-1]["spec"]
+            assert (spec["device_type"], spec["device_index"], spec["all_devices"]) == ("cuda", None, True)
+            backend.get_training_devices.return_value = [DeviceInfo(type="xpu", name="Arc", index=0)]
+            with pytest.raises(RemoteTrainingError, match="no longer reports any cuda device"):
+                await backend.submit_job(context)
+        assert len(controller.posted_bodies) == 1
+
+    @pytest.mark.anyio
+    async def test_an_old_trainer_rejecting_all_devices_gets_a_clear_error(self, tmp_path):
+        """Trainer images that predate multi-device training answer 422 'extra fields not permitted'."""
+        settings = _settings()
+        context = _context(tmp_path)
+        controller = _Controller(states=[])
+        rejected = _FakeResponse(
+            status_code=422, text='{"detail":[{"loc":["body","spec","all_devices"],"msg":"Extra inputs"}]}'
+        )
+        with (
+            patch(f"{REMOTE}.get_settings", return_value=settings),
+            patch(f"{REMOTE}.httpx.AsyncClient", lambda **kw: _FakeClient(controller, **kw)),
+            patch.object(_FakeClient, "post", AsyncMock(return_value=rejected)),
+        ):
+            backend = _backend(settings)
+            backend._device = TrainingDevice(type="cuda", all_devices=True)
+            backend.get_training_devices = AsyncMock(return_value=[DeviceInfo(type="cuda", name="GPU 0", index=0)])
+            with pytest.raises(RemoteTrainingError, match="update its trainer image"):
+                await backend.submit_job(context)
+
+    @pytest.mark.anyio
+    async def test_device_indices_are_sent_only_when_the_trainer_reports_each_gpu(self, tmp_path):
+        settings = _settings()
+        context = _context(tmp_path)
+        controller = _Controller(states=[])
+        with (
+            patch(f"{REMOTE}.get_settings", return_value=settings),
+            patch(f"{REMOTE}.httpx.AsyncClient", lambda **kw: _FakeClient(controller, **kw)),
+        ):
+            backend = _backend(settings)
+            backend._device = TrainingDevice(type="cuda", indices=[1, 3])
+            backend.get_training_devices = AsyncMock(
+                return_value=[DeviceInfo(type="cuda", name=f"GPU {i}", index=i) for i in range(4)]
+            )
+            await backend.submit_job(context)
+            spec = controller.posted_bodies[-1]["spec"]
+            assert (spec["device_type"], spec["device_index"], spec["device_indices"]) == ("cuda", None, [1, 3])
+            assert "all_devices" not in spec
+            backend.get_training_devices.return_value = [DeviceInfo(type="cuda", name="GPU 1", index=1)]
+            with pytest.raises(RemoteTrainingError, match="device 3 is no longer available"):
+                await backend.submit_job(context)
+        assert len(controller.posted_bodies) == 1
+
+    @pytest.mark.anyio
+    async def test_an_old_trainer_rejecting_device_indices_gets_a_clear_error(self, tmp_path):
+        settings = _settings()
+        context = _context(tmp_path)
+        controller = _Controller(states=[])
+        rejected = _FakeResponse(
+            status_code=422, text='{"detail":[{"loc":["body","spec","device_indices"],"msg":"Extra inputs"}]}'
+        )
+        with (
+            patch(f"{REMOTE}.get_settings", return_value=settings),
+            patch(f"{REMOTE}.httpx.AsyncClient", lambda **kw: _FakeClient(controller, **kw)),
+            patch.object(_FakeClient, "post", AsyncMock(return_value=rejected)),
+        ):
+            backend = _backend(settings)
+            backend._device = TrainingDevice(type="cuda", indices=[0, 1])
+            backend.get_training_devices = AsyncMock(
+                return_value=[DeviceInfo(type="cuda", name=f"GPU {i}", index=i) for i in range(2)]
+            )
+            with pytest.raises(RemoteTrainingError, match="chosen GPUs yet; update its trainer image"):
+                await backend.submit_job(context)
 
     @pytest.mark.anyio
     async def test_http_persists_remote_job_id_after_upload(self, tmp_path):

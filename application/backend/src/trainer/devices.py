@@ -14,6 +14,9 @@ from loguru import logger
 
 from trainer.schemas import DeviceInfo
 from trainer.settings import get_settings
+from training.ddp import visible_devices_for
+
+__all__ = ["get_training_devices", "gpu_busy", "visible_devices_for"]
 
 
 def gpu_busy(device_type: str, index: int) -> bool | None:

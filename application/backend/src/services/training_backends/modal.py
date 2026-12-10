@@ -153,7 +153,12 @@ class ModalTrainingBackend:
         # HF credentials are injected through Modal Secrets, never stored in the Volume.
         with volume.batch_upload(force=True) as batch:
             batch.put_file(archive, f"/{prefix}/dataset.zip")
-            batch.put_file(io.BytesIO(spec.model_dump_json(exclude={"run_options"}).encode()), f"/{prefix}/spec.json")
+            # Omit the multi-device defaults so the spec stays readable by a Modal image
+            # that predates them (the trainer forbids unknown spec fields).
+            batch.put_file(
+                io.BytesIO(spec.model_dump_json(exclude={"run_options", "all_devices", "device_indices"}).encode()),
+                f"/{prefix}/spec.json",
+            )
         elapsed = time.monotonic() - started
         logger.info(
             "Snapshot uploaded to Modal Volume: {} in {:.1f}s ({})",

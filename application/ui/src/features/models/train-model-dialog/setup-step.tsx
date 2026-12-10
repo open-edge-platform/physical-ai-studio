@@ -1,8 +1,9 @@
-import { Flex, Item, Key, Picker, StatusLight, Text } from '@geti-ui/ui';
+import { Checkbox, CheckboxGroup, Flex, Item, Key, Picker, StatusLight, Text } from '@geti-ui/ui';
 
 import { $api } from '../../../api/client';
 import { SchemaAvailablePolicy, SchemaDeviceInfo, SchemaProjectInput } from '../../../api/openapi-spec';
 import { InlineAlert } from '../../robots/setup-wizard/shared/inline-alert';
+import { gpuKey } from './gpu-selection';
 import { formatBytes } from './policies';
 import { PolicyAccessAlert, PolicyAccessBackend } from './policy-access-alert';
 import { PolicySelection } from './policy-selection';
@@ -48,11 +49,24 @@ interface SetupStepProps {
     trainingTargetOptions: TrainingTargetOption[];
     targetId: Key | null;
     onTargetIdChange: (value: Key | null) => void;
-    trainingDevices: SchemaDeviceInfo[];
-    busyGpuKeys?: Set<string>;
-    selectedGpuKey: Key | null;
-    onSelectedGpuKeyChange: (value: Key | null) => void;
-    selectedGpuUnavailable: boolean;
+    localTrainingDevices: SchemaDeviceInfo[];
+    selectedLocalGpuKey: Key | null;
+    onSelectedLocalGpuKeyChange: (value: Key | null) => void;
+    selectedLocalGpuUnavailable: boolean;
+    /** Devices shown in the multi-GPU checklist (remote trainer or local multi-CUDA host). */
+    gpuChecklistDevices: SchemaDeviceInfo[];
+    busyGpuKeys: Set<string>;
+    /** Whether the GPU checklist is shown instead of the single-GPU picker. */
+    showGpuChecklist: boolean;
+    /** `type:index` keys of the ticked GPUs. */
+    selectedGpuKeys: string[];
+    onSelectedGpuKeysChange: (keys: string[]) => void;
+    /** Whether "Auto-select all free GPUs" is offered (remote trainer and policy can train on a chosen set). */
+    canAutoSelectGpus: boolean;
+    autoSelectGpus: boolean;
+    onAutoSelectGpusChange: (enabled: boolean) => void;
+    /** Why the ticked GPUs can't train, if they can't. */
+    gpuSelectionError: string | null;
     remoteUnavailable: boolean;
     selectedPolicy: string;
     availablePolicies: SchemaAvailablePolicy[];
@@ -74,11 +88,19 @@ export const SetupStep = ({
     trainingTargetOptions,
     targetId,
     onTargetIdChange,
-    trainingDevices,
+    localTrainingDevices,
+    selectedLocalGpuKey,
+    onSelectedLocalGpuKeyChange,
+    selectedLocalGpuUnavailable,
+    gpuChecklistDevices,
     busyGpuKeys,
-    selectedGpuKey,
-    onSelectedGpuKeyChange,
-    selectedGpuUnavailable,
+    showGpuChecklist,
+    selectedGpuKeys,
+    onSelectedGpuKeysChange,
+    canAutoSelectGpus,
+    autoSelectGpus,
+    onAutoSelectGpusChange,
+    gpuSelectionError,
     remoteUnavailable,
     selectedPolicy,
     availablePolicies,
@@ -130,39 +152,60 @@ export const SetupStep = ({
 
         {isModalTarget && <ModalGpuPicker selectedKey={modalGpu} onSelectionChange={onModalGpuChange} />}
 
-        {(trainingDevices.length > 1 || selectedGpuKey !== null) && (
+        {!showGpuChecklist && (localTrainingDevices.length > 1 || selectedLocalGpuKey !== null) && (
             <Picker
                 label='GPU'
-                selectedKey={selectedGpuKey ?? (activeDevice ? `${activeDevice.type}:${activeDevice.index}` : null)}
-                onSelectionChange={onSelectedGpuKeyChange}
+                selectedKey={selectedLocalGpuKey ?? (activeDevice ? gpuKey(activeDevice) : null)}
+                onSelectionChange={onSelectedLocalGpuKeyChange}
                 width='100%'
-                items={trainingDevices.map((device) => ({
-                    key: `${device.type}:${device.index}`,
+                items={localTrainingDevices.map((device) => ({
+                    key: gpuKey(device),
                     label: `${device.type.toUpperCase()} ${device.index} — ${device.name}${
                         device.memory ? ` (${formatBytes(device.memory)})` : ''
                     }`,
-                    busy: busyGpuKeys?.has(`${device.type}:${device.index}`),
                 }))}
             >
                 {(device) => (
                     <Item key={device.key} textValue={device.label}>
                         <Text>{device.label}</Text>
-                        {device.busy !== undefined && (
-                            <Text slot='icon'>
-                                <StatusLight
-                                    variant={device.busy ? 'yellow' : 'positive'}
-                                    role='status'
-                                    aria-label={device.busy ? 'GPU busy; new jobs will wait' : 'GPU free'}
-                                    marginBottom={0}
-                                />
-                            </Text>
-                        )}
                     </Item>
                 )}
             </Picker>
         )}
-        {selectedGpuUnavailable && (
+        {selectedLocalGpuUnavailable && (
             <InlineAlert variant='warning'>The selected GPU is no longer available. Choose another GPU.</InlineAlert>
+        )}
+
+        {showGpuChecklist && (
+            <Flex direction='column' gap='size-50' width='100%'>
+                <CheckboxGroup
+                    label='GPUs'
+                    width='100%'
+                    value={selectedGpuKeys}
+                    onChange={onSelectedGpuKeysChange}
+                    isDisabled={autoSelectGpus}
+                    validationState={gpuSelectionError === null ? undefined : 'invalid'}
+                    errorMessage={gpuSelectionError ?? undefined}
+                    description={
+                        selectedGpuKeys.length > 1 && gpuSelectionError === null
+                            ? 'Each GPU holds a full copy of the model (faster training, slightly more VRAM per GPU).'
+                            : undefined
+                    }
+                >
+                    {gpuChecklistDevices.map((device) => (
+                        <Checkbox key={gpuKey(device)} value={gpuKey(device)}>
+                            {`${device.type.toUpperCase()} ${device.index} — ${device.name}${
+                                device.memory ? ` (${formatBytes(device.memory)})` : ''
+                            }${busyGpuKeys.has(gpuKey(device)) ? ' · busy' : ''}`}
+                        </Checkbox>
+                    ))}
+                </CheckboxGroup>
+                {canAutoSelectGpus && (
+                    <Checkbox isSelected={autoSelectGpus} onChange={onAutoSelectGpusChange}>
+                        Auto-select all free GPUs
+                    </Checkbox>
+                )}
+            </Flex>
         )}
 
         <PolicySelection

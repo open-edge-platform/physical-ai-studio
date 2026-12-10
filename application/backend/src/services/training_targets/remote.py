@@ -9,13 +9,14 @@ import asyncio
 
 from botocore.exceptions import BotoCoreError, ClientError
 
-from exceptions import InvalidResourceError, RemoteResumeUnsupportedError
+from exceptions import InvalidResourceError, RemoteAllDevicesUnsupportedError, RemoteResumeUnsupportedError
 from schemas.job import RemoteTrainJobPayload, TrainingTarget, TrainJobPayload
 from schemas.remote_trainer import AwsBatchConnection, ModalConnection
 from services.aws_auth_service import AwsAuthenticationRequiredError, get_credential_provider
 from services.aws_batch import _make_session, aws_batch_trainer_url
 from services.modal.training import modal_trainer_url, require_modal_loopback
 from services.remote_trainer_service import RemoteTrainerService
+from services.training_targets.base import require_multi_device_options
 
 
 class RemoteTrainingTargetHandler:
@@ -44,6 +45,8 @@ class RemoteTrainingTargetHandler:
         if payload.backend_options is not None and payload.backend_options.type != remote_trainer.connection_mode:
             raise InvalidResourceError("backend_options", "Training options must match the selected training target")
         is_batch = isinstance(remote_trainer.connection, AwsBatchConnection | ModalConnection)
+        if payload.device is not None and payload.device.is_multi_device:
+            await self._require_multi_device_support(payload, is_batch=is_batch)
         if isinstance(remote_trainer.connection, AwsBatchConnection):
             try:
                 await asyncio.to_thread(_make_session, remote_trainer.connection)
@@ -73,10 +76,61 @@ class RemoteTrainingTargetHandler:
         )
 
     @staticmethod
+    def _require_multi_device_options(payload: RemoteTrainJobPayload) -> None:
+        """Reject a multi-GPU job for a policy or option not yet verified under DDP."""
+        require_multi_device_options(payload, error_cls=RemoteAllDevicesUnsupportedError)
+
+    async def _require_multi_device_support(self, payload: RemoteTrainJobPayload, *, is_batch: bool) -> None:
+        """Reject a multi-GPU job (``all_devices`` or ``indices``) the trainer cannot run, before it is queued.
+
+        Raises:
+            RemoteAllDevicesUnsupportedError: On AWS Batch or Modal (which drop
+                the device and would train on one GPU), for a policy or option not
+                verified under DDP (see :meth:`_require_multi_device_options`),
+                when the trainer's image lacks the needed capability, when its
+                health cannot be confirmed right now, or when it lacks the
+                requested CUDA GPUs.
+        """
+        if is_batch:
+            msg = "Training on several GPUs is not available on AWS Batch or Modal trainers."
+            raise RemoteAllDevicesUnsupportedError(msg)
+        self._require_multi_device_options(payload)
+        indices = payload.device.indices if payload.device is not None else None
+        label = "all GPUs" if indices is None else "chosen GPUs"
+        capability = "all_devices" if indices is None else "device_indices"
+        health = await self.remote_trainer_service.check_remote_trainer(payload.remote_trainer_id)
+        if health.status not in {"healthy", "degraded"}:
+            raise RemoteAllDevicesUnsupportedError(
+                f"Can't confirm that this trainer supports training on {label} because it isn't ready."
+            )
+        if capability not in health.capabilities:
+            raise RemoteAllDevicesUnsupportedError(
+                f"This trainer's image doesn't support training on {label} yet; update the trainer image."
+            )
+        reported = {device.index for device in health.devices if device.type == "cuda"}
+        if indices is None:
+            if len(reported) < 2:
+                raise RemoteAllDevicesUnsupportedError("This trainer doesn't have several CUDA GPUs.")
+            return
+        missing = [index for index in indices if index not in reported]
+        if missing:
+            raise RemoteAllDevicesUnsupportedError(
+                f"This trainer has no CUDA GPU {', '.join(str(index) for index in missing)}."
+            )
+
+    @staticmethod
     def target_key(payload: TrainJobPayload) -> str:
         if not isinstance(payload, RemoteTrainJobPayload):
             raise TypeError("RemoteTrainingTargetHandler.target_key requires a RemoteTrainJobPayload")
         trainer_key = f"{TrainingTarget.REMOTE.value}:{payload.remote_trainer_id}"
         if payload.remote_trainer_url and payload.remote_trainer_url.startswith(("aws-batch://", "modal://")):
             return f"batch:{payload.remote_trainer_id}:{payload.policy}"
-        return f"{trainer_key}:{payload.device.type}:{payload.device.index}" if payload.device else trainer_key
+        # The bare trainer key conflicts with every device key on that trainer (see
+        # `TrainingJobHandler.resource_is_busy`), so an all-device job takes the whole trainer.
+        if payload.device is None or payload.device.all_devices:
+            return trainer_key
+        # Chosen GPUs list every index, e.g. `remote:<id>:cuda:0,2,3`; jobs on the same
+        # trainer conflict when their index sets overlap (see `TrainingJobHandler.resource_is_busy`).
+        if payload.device.indices is not None:
+            return f"{trainer_key}:{payload.device.type}:{','.join(str(index) for index in payload.device.indices)}"
+        return f"{trainer_key}:{payload.device.type}:{payload.device.index}"

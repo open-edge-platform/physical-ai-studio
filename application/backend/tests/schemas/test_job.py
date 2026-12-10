@@ -18,7 +18,7 @@ from pydantic import ValidationError
 
 from schemas.job import LocalTrainJobRequest as LocalTrainJobPayload
 from schemas.job import RemoteTrainJobRequest as RemoteTrainJobPayload
-from schemas.job import TrainingTarget, TrainJobPayloadAdapter
+from schemas.job import TrainingDevice, TrainingTarget, TrainJobPayloadAdapter
 
 
 def _base_kwargs() -> dict:
@@ -60,6 +60,55 @@ class TestRemoteTarget:
             remote_trainer_url="https://trainer.test",
         )
         assert payload.training_target is TrainingTarget.REMOTE
+
+
+class TestAllDevices:
+    def test_a_cuda_device_without_an_index_can_ask_for_all_devices(self) -> None:
+        device = TrainingDevice(type="cuda", all_devices=True)
+        assert (device.index, device.all_devices) == (None, True)
+
+    def test_a_single_cuda_device_still_defaults_to_index_zero(self) -> None:
+        assert TrainingDevice(type="cuda").index == 0
+
+    @pytest.mark.parametrize("invalid", [{"type": "xpu"}, {"type": "cpu"}, {"type": "cuda", "index": 1}])
+    def test_all_devices_rejects_what_it_cannot_honour(self, invalid: dict) -> None:
+        with pytest.raises(ValidationError):
+            TrainingDevice(all_devices=True, **invalid)
+
+    def test_a_remote_job_may_train_on_all_devices(self) -> None:
+        payload = RemoteTrainJobPayload(
+            **_base_kwargs(), remote_trainer_id=uuid4(), device={"type": "cuda", "all_devices": True}
+        )
+        assert payload.device.all_devices is True
+
+    def test_a_local_job_may_train_on_all_devices(self) -> None:
+        payload = LocalTrainJobPayload(**_base_kwargs(), device={"type": "cuda", "all_devices": True})
+        assert (payload.device.type, payload.device.index, payload.device.all_devices) == ("cuda", None, True)
+
+
+class TestDeviceIndices:
+    def test_a_cuda_device_may_list_several_indices_which_are_sorted(self) -> None:
+        device = TrainingDevice(type="cuda", indices=[3, 0, 2])
+        assert (device.index, device.indices, device.is_multi_device) == (None, [0, 2, 3], True)
+
+    @pytest.mark.parametrize(
+        "invalid",
+        [
+            {"type": "xpu", "indices": [0, 1]},
+            {"type": "cuda", "indices": [0]},
+            {"type": "cuda", "indices": [1, 1]},
+            {"type": "cuda", "indices": [-1, 0]},
+            {"type": "cuda", "indices": [0, 1], "index": 0},
+            {"type": "cuda", "indices": [0, 1], "all_devices": True},
+        ],
+    )
+    def test_indices_reject_what_they_cannot_honour(self, invalid: dict) -> None:
+        with pytest.raises(ValidationError):
+            TrainingDevice(**invalid)
+
+    def test_a_local_job_may_list_several_indices(self) -> None:
+        payload = LocalTrainJobPayload(**_base_kwargs(), device={"type": "cuda", "indices": [2, 0]})
+        assert (payload.device.type, payload.device.index, payload.device.indices) == ("cuda", None, [0, 2])
 
 
 class TestCameraMapping:

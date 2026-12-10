@@ -147,6 +147,28 @@ class RemoteResumeUnsupportedError(BaseException):
         )
 
 
+class AllDevicesUnsupportedError(BaseException):
+    """Raised when a job asks for every GPU, or a chosen set of GPUs, that the target cannot provide.
+
+    Rejected at submission so the training dialog shows why, instead of the job
+    failing later during training.
+    """
+
+    def __init__(self, reason: str, *, error_code: str = "all_devices_unsupported") -> None:
+        super().__init__(
+            message=f"{reason} Choose a single GPU instead.",
+            error_code=error_code,
+            http_status=http.HTTPStatus.BAD_REQUEST,
+        )
+
+
+class RemoteAllDevicesUnsupportedError(AllDevicesUnsupportedError):
+    """Raised when a job asks for every GPU, or a chosen set of GPUs, of a remote trainer that cannot provide it."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason, error_code="remote_all_devices_unsupported")
+
+
 class InvalidJobStateError(BaseException):
     """Raised when a job action is not valid in the current state."""
 

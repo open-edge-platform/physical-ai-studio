@@ -123,3 +123,16 @@ async def test_ssh_feature_on_loopback_logs_no_warning_and_stays_active(monkeypa
     messages = await _run_startup_and_capture_logs(app)
     assert app.state.ssh_feature_availability.active is True
     assert not any("SSH remote-trainer feature disabled at startup" in message for message in messages)
+
+
+@pytest.mark.anyio
+async def test_startup_reaps_orphaned_local_ddp_jobs(_stub_heavy_startup) -> None:
+    app = FastAPI()
+    with patch.object(lifecycle_module, "reap_orphaned_ddp_jobs") as reap:
+        async with lifecycle_module.lifespan(app):
+            pass
+
+    reap.assert_called_once_with(
+        app.state.settings.cache_dir / "ddp",
+        entry_module=lifecycle_module.LOCAL_DDP_ENTRY_MODULE,
+    )

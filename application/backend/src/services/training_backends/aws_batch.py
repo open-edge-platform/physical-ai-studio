@@ -164,7 +164,9 @@ class AwsBatchTrainingBackend:
         s3.put_object(
             Bucket=self._connection.bucket,
             Key=f"{prefix}/spec.json",
-            Body=spec.model_dump_json(exclude={"run_options"}).encode(),
+            # Omit the multi-device defaults so the spec stays readable by a Batch image
+            # that predates them (the trainer forbids unknown spec fields).
+            Body=spec.model_dump_json(exclude={"run_options", "all_devices", "device_indices"}).encode(),
             ContentType="application/json",
         )
 

@@ -18,6 +18,18 @@ from training import TrainingJobSpec
 
 _DEFAULT_PROTOCOL_VERSION = 1
 
+TRAINER_CAPABILITIES: tuple[str, ...] = ("all_devices", "device_indices")
+"""Optional features this trainer image supports, reported by ``/health``.
+
+Lets Studio offer a feature only to trainers that can run it, without a
+protocol bump: an image that predates a feature simply does not list it.
+
+- ``all_devices``: trains one job on every CUDA device with DDP
+  (``TrainingJobSpec.all_devices``).
+- ``device_indices``: trains one job on a chosen set of CUDA devices with
+  DDP (``TrainingJobSpec.device_indices``).
+"""
+
 
 def _installed_library_version() -> str:
     """Return the installed `physicalai-train` version, or "unknown".
@@ -131,6 +143,12 @@ class HealthInfo(BaseSettings):
                 _DEFAULT_PROTOCOL_VERSION,
             )
             return _DEFAULT_PROTOCOL_VERSION
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def capabilities(self) -> list[str]:
+        """Optional features this image supports (see :data:`TRAINER_CAPABILITIES`)."""
+        return list(TRAINER_CAPABILITIES)
 
 
 class StorageInfo(BaseModel):

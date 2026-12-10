@@ -53,23 +53,61 @@ def resolve_accelerator(device_type: str | None = None) -> str:
     return "cpu"
 
 
-def resolve_strategy(device_type: str | None = None, device_index: int | None = None) -> str | SingleXPUStrategy:
+MULTI_DEVICE_STRATEGY = "ddp"
+"""Default Lightning strategy for a run on several devices (``all_devices`` or ``device_indices``).
+
+Named explicitly because the library only infers DDP from an explicit device
+count, and a multi-device run asks for ``devices=-1``.
+"""
+
+MULTI_DEVICE_UNUSED_PARAMS_STRATEGY = "ddp_find_unused_parameters_true"
+"""Lightning strategy for multi-device runs with unused trainable parameters.
+
+Some policies keep *trainable* parameters that receive no gradient in a given
+step (e.g. SmolVLA's or Pi0.5's ``target_time_mlp_*`` outside the SnapFlow
+phase), and plain DDP fails on the first such step. Frozen parameters
+(``requires_grad=False``) are skipped by DDP already, so freezing more does not
+remove the need for detection; policies without unused trainable parameters
+(like ACT) stay on :data:`MULTI_DEVICE_STRATEGY` to avoid the detection
+overhead.
+"""
+
+
+def resolve_strategy(
+    device_type: str | None = None,
+    device_index: int | None = None,
+    *,
+    multi_device: bool = False,
+    find_unused_parameters: bool = False,
+) -> str | SingleXPUStrategy:
     """Return the Lightning strategy for a training run.
 
-    XPU needs its own single-device strategy; everything else is covered by
+    XPU needs its own single-device strategy, a run on several devices needs DDP
+    (:data:`MULTI_DEVICE_STRATEGY`, or :data:`MULTI_DEVICE_UNUSED_PARAMS_STRATEGY`
+    when ``find_unused_parameters`` is set), and everything else is covered by
     ``"auto"``.
 
     Args:
         device_type: Explicit accelerator, or None to auto-detect.
         device_index: Zero-based XPU index, or None to use XPU 0.
+        multi_device: Whether the run trains with DDP on every visible device.
+        find_unused_parameters: Whether DDP should enable unused-parameter
+            detection (ignored unless ``multi_device`` is True).
 
     Returns:
-        An indexed XPU strategy, or ``"auto"`` for other accelerators.
+        A DDP strategy for a multi-device run, an indexed XPU strategy, or
+        ``"auto"`` for other accelerators.
 
     Example:
         >>> resolve_strategy("cpu")
         'auto'
+        >>> resolve_strategy("cuda", multi_device=True)
+        'ddp'
+        >>> resolve_strategy("cuda", multi_device=True, find_unused_parameters=True)
+        'ddp_find_unused_parameters_true'
     """
+    if multi_device:
+        return MULTI_DEVICE_UNUSED_PARAMS_STRATEGY if find_unused_parameters else MULTI_DEVICE_STRATEGY
     if resolve_accelerator(device_type) != "xpu":
         return "auto"
 
@@ -79,14 +117,21 @@ def resolve_strategy(device_type: str | None = None, device_index: int | None = 
     return SingleXPUStrategy(device=f"xpu:{device_index or 0}")
 
 
-def resolve_devices(device_index: int | None = None) -> list[int] | int:
+def resolve_devices(device_index: int | None = None, *, multi_device: bool = False) -> list[int] | int:
     """Return the Lightning ``devices`` value for a training run.
+
+    A multi-device run trains on every *visible* device: for a chosen subset
+    (``device_indices``), the launcher sets ``CUDA_VISIBLE_DEVICES`` so only
+    those devices are visible (see :func:`training.ddp.visible_devices_for`).
 
     Args:
         device_index: Zero-based index of the accelerator to train on, or None
             to let Lightning pick one device.
+        multi_device: Train on every visible device. Takes precedence over
+            ``device_index``.
 
     Returns:
+        ``-1`` (every visible device) when ``multi_device`` is set,
         ``[device_index]`` when an index is given, otherwise ``1``.
 
     Example:
@@ -94,5 +139,9 @@ def resolve_devices(device_index: int | None = None) -> list[int] | int:
         [2]
         >>> resolve_devices()
         1
+        >>> resolve_devices(multi_device=True)
+        -1
     """
+    if multi_device:
+        return -1
     return [device_index] if device_index is not None else 1

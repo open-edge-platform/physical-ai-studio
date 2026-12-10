@@ -62,6 +62,13 @@ const TrainerCell = ({ job }: { job: SchemaTrainJob }) => {
         {},
         { enabled: remoteId !== null }
     );
+    const selected = payload.device;
+    const { data: localTrainingDevices } = $api.useQuery(
+        'get',
+        '/api/system/devices/training',
+        {},
+        { enabled: remoteId === null && selected?.all_devices === true }
+    );
     const remoteTrainer = remoteTrainers.find((trainer) => trainer.id === remoteId);
     const trainer =
         payload.training_target === 'remote'
@@ -69,8 +76,7 @@ const TrainerCell = ({ job }: { job: SchemaTrainJob }) => {
             : getTrainerLabel(payload);
     const provider = getTrainerProvider(payload, remoteTrainer);
     const ProviderIcon = provider === 'aws_batch' ? AwsIcon : provider === 'modal' ? ModalIcon : undefined;
-    const devices = health?.devices ?? [];
-    const selected = payload.device;
+    const devices = remoteId ? (health?.devices ?? []) : (localTrainingDevices?.devices ?? []);
     const options = payload.training_target === 'remote' ? payload.backend_options : undefined;
     const modalGpu = options?.type === 'modal' ? options.gpu : undefined;
     const gpu = devices.find(
@@ -78,6 +84,7 @@ const TrainerCell = ({ job }: { job: SchemaTrainJob }) => {
     );
     const device = selected ?? (devices.length > 1 ? gpu : undefined);
     const showDevice = remoteId && device && (devices.length > 1 || !gpu);
+    const allGpuCount = selected ? devices.filter((candidate) => candidate.type === selected.type).length : 0;
 
     return (
         <Flex direction='column' data-testid='trainer-cell'>
@@ -94,6 +101,10 @@ const TrainerCell = ({ job }: { job: SchemaTrainJob }) => {
             </Flex>
             {modalGpu ? (
                 <Text>GPU · {modalGpu}</Text>
+            ) : selected?.all_devices ? (
+                <Text>{`All ${allGpuCount > 1 ? `${allGpuCount} ` : ''}${selected.type.toUpperCase()} GPUs`}</Text>
+            ) : selected?.indices ? (
+                <Text>{`${selected.type.toUpperCase()} ${selected.indices.join(', ')}`}</Text>
             ) : (
                 showDevice && (
                     <Text>{`${device.type.toUpperCase()} ${device.index}${gpu ? ` · ${gpu.name}` : ''}`}</Text>
@@ -164,6 +175,12 @@ const TrainJobStatus = ({ job }: { job: SchemaTrainJob }) => {
                     <PeftBadge isEnabled={job.payload.lora_enabled} isDora={job.payload.lora_use_dora} />
                     <SnapflowBadge isEnabled={job.payload.snapflow_enabled} />
                 </Flex>
+                {/* The badge already says "failed"; the message says why, so users needn't open the logs. */}
+                {job.status === 'failed' && job.message && (
+                    <Text UNSAFE_className={classes.rowInfo} data-testid='failure-reason'>
+                        {job.message.replace(/^Training failed:\s*/, '')}
+                    </Text>
+                )}
                 {job.start_time && job.end_time && (
                     <Text UNSAFE_className={classes.rowInfo}>
                         Elapsed: {durationBetween(job.start_time, job.end_time)}

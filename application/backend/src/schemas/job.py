@@ -107,6 +107,26 @@ class TrainingDevice(BaseModel):
 
     type: DeviceType = Field(..., description="Device type, e.g. 'cpu', 'xpu', 'cuda'")
     index: int | None = Field(default=None, ge=0, description="Device index (null for CPU/NPU)")
+    all_devices: bool = Field(
+        default=False,
+        description=(
+            "Train on every CUDA device with DDP (local or remote trainer). Requires type 'cuda' and no index; "
+            "batch size then applies per device."
+        ),
+    )
+    indices: list[int] | None = Field(
+        default=None,
+        min_length=2,
+        description=(
+            "Train on these CUDA devices (two or more indices) with DDP (local or remote trainer). Requires type "
+            "'cuda', no index, and not all_devices; batch size then applies per device."
+        ),
+    )
+
+    @property
+    def is_multi_device(self) -> bool:
+        """Whether the job trains with DDP on several devices (``all_devices`` or ``indices``)."""
+        return self.all_devices or self.indices is not None
 
     @model_validator(mode="after")
     def validate_index_for_device_type(self) -> "TrainingDevice":
@@ -114,8 +134,25 @@ class TrainingDevice(BaseModel):
 
         Indexed types (cuda, xpu) default to index 0 when omitted.
         Non-indexed types (cpu, npu) ignore a supplied index with a warning.
+        ``all_devices`` and ``indices`` require CUDA and no index; ``indices``
+        must be distinct, non-negative, and is stored sorted.
         """
         device_type_str = str(self.type).lower()
+        if self.is_multi_device:
+            option = "all_devices" if self.all_devices else "indices"
+            if self.all_devices and self.indices is not None:
+                raise ValueError("all_devices and indices are alternatives; set only one")
+            if device_type_str != "cuda":
+                raise ValueError(f"{option} requires device type 'cuda', got {device_type_str!r}")
+            if self.index is not None:
+                raise ValueError(f"{option} trains on several devices; it cannot be combined with an index")
+            if self.indices is not None:
+                if any(index < 0 for index in self.indices):
+                    raise ValueError(f"indices must be zero-based device indices, got {self.indices}")
+                if len(set(self.indices)) != len(self.indices):
+                    raise ValueError(f"indices must not repeat a device, got {self.indices}")
+                self.indices = sorted(self.indices)
+            return self
         indexed_types = {"cuda", "xpu"}
         non_indexed_types = {"cpu", "npu"}
 
@@ -338,7 +375,7 @@ class TrainJobPayloadBase(BaseModel):
 
 
 class LocalTrainJobPayload(TrainJobPayloadBase):
-    """Trains in the Studio process on a local device."""
+    """Trains on local device(s) on the Studio host."""
 
     training_target: Literal[TrainingTarget.LOCAL] = TrainingTarget.LOCAL
 

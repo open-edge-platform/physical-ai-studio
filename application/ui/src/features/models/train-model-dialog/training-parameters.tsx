@@ -57,11 +57,15 @@ interface TrainingParametersProps {
     precision: Key | null;
     onPrecisionChange: (value: Key | null) => void;
     compileModel: boolean;
+    /** Compilation is not verified under DDP, so it is withdrawn when training on several GPUs. */
+    isCompileModelDisabled?: boolean;
     onCompileModelChange: (value: boolean) => void;
     augmentImages: boolean;
     onAugmentImagesChange: (value: boolean) => void;
     isAutoScaleBatchDisabled: boolean;
     deviceType: string | undefined;
+    /** GPUs training together; above 1 the batch size is per GPU. */
+    deviceCount?: number;
     /** False for policies without a LoRA/DoRA mixin; hides the LoRA controls entirely. */
     isLoraSupported: boolean;
     loraEnabled: boolean;
@@ -95,11 +99,13 @@ export const TrainingParameters = ({
     precision,
     onPrecisionChange,
     compileModel,
+    isCompileModelDisabled = false,
     onCompileModelChange,
     augmentImages,
     onAugmentImagesChange,
     isAutoScaleBatchDisabled,
     deviceType,
+    deviceCount = 1,
     isLoraSupported,
     loraEnabled,
     onLoraEnabledChange,
@@ -121,10 +127,14 @@ export const TrainingParameters = ({
         <h3 className={classes.sectionHeading}>Training settings</h3>
         <div className={classes.batchSizeRow}>
             <Slider
-                label='Batch Size'
+                label={deviceCount > 1 ? 'Batch Size (per GPU)' : 'Batch Size'}
                 value={batchSizeToExponent(batchSize)}
                 onChange={(exponent) => onBatchSizeChange(exponentToBatchSize(exponent))}
-                getValueLabel={(exponent) => `${exponentToBatchSize(exponent)}`}
+                getValueLabel={(exponent) => {
+                    const size = exponentToBatchSize(exponent);
+
+                    return deviceCount > 1 ? `${size} (${(size * deviceCount).toLocaleString()} total)` : `${size}`;
+                }}
                 minValue={MIN_BATCH_SIZE_EXPONENT}
                 maxValue={MAX_BATCH_SIZE_EXPONENT}
                 step={1}
@@ -158,7 +168,7 @@ export const TrainingParameters = ({
                     <Content>
                         <Text>
                             Automatically finds the largest batch size that fits in GPU memory before training starts,
-                            so the batch size slider is ignored. On XPU auto batch size is disabled.
+                            so the batch size slider is ignored. Unavailable on XPU and multi-GPU runs.
                         </Text>
                     </Content>
                 </ContextualHelp>
@@ -250,7 +260,12 @@ export const TrainingParameters = ({
         <section className={classes.trainingOptions} aria-label='Additional options'>
             <h3 className={classes.sectionHeading}>Additional options</h3>
             <Flex direction='row' gap='size-100' alignItems='center'>
-                <Checkbox isEmphasized isSelected={compileModel} onChange={onCompileModelChange}>
+                <Checkbox
+                    isEmphasized
+                    isSelected={compileModel}
+                    onChange={onCompileModelChange}
+                    isDisabled={isCompileModelDisabled}
+                >
                     Compile model
                 </Checkbox>
                 <ContextualHelp variant='info'>
@@ -258,7 +273,7 @@ export const TrainingParameters = ({
                     <Content>
                         <Text>
                             Enables torch.compile for all policies. Can significantly speed up training after an initial
-                            compilation warmup, but increases startup time.
+                            compilation warmup, but increases startup time. Not available when training on several GPUs.
                         </Text>
                     </Content>
                 </ContextualHelp>
