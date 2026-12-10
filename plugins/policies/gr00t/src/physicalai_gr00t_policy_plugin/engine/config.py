@@ -12,12 +12,10 @@ from __future__ import annotations
 
 import dataclasses
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Any
+from pathlib import Path
+from typing import Any
 
 from .finetune_config import FinetuneConfig
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 DEFAULT_BASE_MODEL = "nvidia/GR00T-N1.7-3B"
 FINETUNE_CONFIG_REVISION = "3df8b3825d67f755e69141446f4315f281b9b7e6"
@@ -64,7 +62,9 @@ def from_settings(settings: Mapping[str, Any], *, dataset: Path, output_dir: Pat
         ``base_model_path`` defaulting to :data:`DEFAULT_BASE_MODEL`.
 
     Raises:
-        ValueError: If *settings* contains unknown or Studio-owned keys.
+        ValueError: If *settings* contains unknown or Studio-owned keys, or an
+            ``experiment_name`` that is not a plain folder name (upstream nests the
+            checkpoint under ``output_dir/experiment_name``).
     """
     known = {item.name for item in dataclasses.fields(FinetuneConfig)}
     owned = sorted(STUDIO_OWNED_FIELDS & set(settings))
@@ -74,6 +74,10 @@ def from_settings(settings: Mapping[str, Any], *, dataset: Path, output_dir: Pat
     unknown = sorted(set(settings) - known)
     if unknown:
         msg = f"Unknown GR00T settings: {', '.join(unknown)}."
+        raise ValueError(msg)
+    name = settings.get("experiment_name")
+    if name is not None and (Path(name).name != name or name in {".", ".."}):
+        msg = f"GR00T experiment_name must be a plain folder name, not {name!r}."
         raise ValueError(msg)
     values: dict[str, Any] = {"base_model_path": DEFAULT_BASE_MODEL, **settings}
     values["dataset_path"] = str(dataset)

@@ -80,7 +80,6 @@ def test_vendored_finetune_config_matches_the_pinned_upstream_commit() -> None:
     vendored = Path(finetune_config.__file__)
     assert envs.UPSTREAM.revision == config.FINETUNE_CONFIG_REVISION
     assert hashlib.sha256(vendored.read_bytes()).hexdigest() == config.FINETUNE_CONFIG_SHA256
-    assert len(dataclasses.fields(FinetuneConfig)) == 31
 
 
 def test_to_argv_renders_every_field_as_native_flags() -> None:
@@ -123,7 +122,6 @@ def test_settings_schema_is_finetune_config_without_studio_owned_paths() -> None
     schema = Gr00tEngine.config_schema("gr00t_n1d7")
     names = {item.name for item in dataclasses.fields(FinetuneConfig)}
     assert set(schema["properties"]) == names - _STUDIO_OWNED
-    assert len(schema["properties"]) == 29
     assert schema["required"] == ["embodiment_tag"]
     assert schema["additionalProperties"] is False
     assert schema["title"] == "GR00T N1.7 fine-tuning"
@@ -167,6 +165,9 @@ def test_from_settings_accepts_every_finetune_field_and_owns_paths() -> None:
     for owned in _STUDIO_OWNED:
         with pytest.raises(ValueError, match="Studio-owned"):
             from_settings({"embodiment_tag": "x", owned: "/elsewhere"}, dataset=Path("/d"), output_dir=Path("/o"))
+    for name in ("/elsewhere/x", "../other-run", "a/b", ".", ".."):
+        with pytest.raises(ValueError, match="plain folder name"):
+            from_settings({"embodiment_tag": "x", "experiment_name": name}, dataset=Path("/d"), output_dir=Path("/o"))
 
 
 def test_training_runs_the_native_worker_through_core_and_records_provenance(
