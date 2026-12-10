@@ -12,6 +12,7 @@ import pytest
 import torch
 
 from physicalai.data import Dataset, Feature, FeatureType, NormalizationParameters, Observation
+from physicalai.policies.base.policy import Policy
 from physicalai.policies.patch_policy import policy as policy_module
 from physicalai.policies.patch_policy.policy import PatchPolicy
 
@@ -124,6 +125,45 @@ def test_dataset_setup_discovers_tasks_and_enables_conditioning(tiny_encoder, sm
     assert policy.config.tasks == tasks
     assert policy.model.task_embedding is not None
     assert policy.model.task_embedding.num_embeddings == 2
+
+
+def test_eager_construction_preserves_task_discovery(tiny_encoder, small_config):
+    tasks = ["push the T", "sort conveyor items"]
+    policy = PatchPolicy(
+        input_features=small_config.input_features,
+        output_features=small_config.output_features,
+        encoder_pretrained=False,
+        action_head="diffusion",
+        hidden_dim=8,
+        num_layers=1,
+        num_heads=2,
+    )
+    policy.trainer = SimpleNamespace(datamodule=SimpleNamespace(train_dataset=FeatureDataset(small_config, tasks)))
+
+    policy.setup("fit")
+
+    assert policy.tasks == tasks
+    assert policy.hparams["tasks"] == tasks
+    assert policy.config.tasks == tasks
+    assert policy.model.task_embedding is not None
+    assert policy.model.task_embedding.num_embeddings == 2
+
+
+def test_validation_action_error_aligns_with_predicted_chunk(monkeypatch, tiny_encoder, small_config):
+    config = replace(small_config, n_obs_steps=3, chunk_size=2, n_action_steps=1)
+    policy = PatchPolicy.from_config(config, encoder_pretrained=False)
+    actions = torch.arange(10).reshape(1, 5, 2)
+    padding = torch.tensor([[True, True, False, True, True]])
+    batch = Observation(action=actions, extra={"action_is_pad": padding})
+    logged = Mock()
+    monkeypatch.setattr(Policy, "log_action_error", logged)
+
+    policy.log_action_error(batch, torch.zeros(1, 1, 2))
+
+    aligned_batch, action_pred = logged.call_args.args
+    torch.testing.assert_close(aligned_batch.action, actions[:, 2:])
+    torch.testing.assert_close(aligned_batch.extra["action_is_pad"], padding[:, 2:])
+    torch.testing.assert_close(action_pred, torch.zeros(1, 1, 2))
 
 
 def test_dataset_setup_keeps_single_task_unconditioned(tiny_encoder, small_config):

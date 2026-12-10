@@ -130,6 +130,7 @@ def test_validation_uses_current_chunk_and_ignores_padding(tiny_encoder, small_c
 
     torch.testing.assert_close(loss, torch.tensor(1.0))
     torch.testing.assert_close(metrics["action_mse"], loss)
+    torch.testing.assert_close(metrics["action_pred"], torch.zeros(1, 2, 2))
 
 
 def test_prediction_uses_ema_instead_of_training_head(tiny_encoder, small_config, model_batch, monkeypatch):

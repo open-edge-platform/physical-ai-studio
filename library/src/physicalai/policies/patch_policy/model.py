@@ -383,7 +383,11 @@ class PatchPolicyModel(Model):
         if valid_steps is not None:
             valid_steps = valid_steps[:, self._n_obs_steps - 1 : self._n_obs_steps - 1 + self._chunk_size]
         loss = reduce_losses(F.mse_loss(actions, target, reduction="none"), valid_steps)
-        return loss, {"loss": loss.detach(), "action_mse": loss.detach()}
+        return loss, {
+            "loss": loss.detach(),
+            "action_mse": loss.detach(),
+            "action_pred": actions,
+        }
 
     @torch.no_grad()
     def predict_action_chunk(self, batch: dict[str, Any]) -> Tensor:

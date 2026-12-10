@@ -305,6 +305,8 @@ class PatchPolicy(PatchPolicyExportMixin, Policy):
         )
         self.input_features = input_features
         self.output_features = output_features
+        if self.model is not None:
+            self.configure_model()
 
     def on_fit_start(self) -> None:
         """Fit the tokenizer after placement and Studio's temporal-dataset callback."""
@@ -518,8 +520,9 @@ class PatchPolicy(PatchPolicyExportMixin, Policy):
             n_action_steps=config.n_action_steps,
             num_inference_steps=config.num_inference_steps,
             use_random_noise=config.use_random_input_noise,
-            tasks=list(config.tasks),
         )
+        if self.hparams.get("tasks") is not None:
+            self.hparams["tasks"] = list(config.tasks)
 
     def on_save_checkpoint(self, checkpoint: dict[str, Any]) -> None:
         """Store the resolved policy configuration in a checkpoint.
@@ -628,10 +631,32 @@ class PatchPolicy(PatchPolicyExportMixin, Policy):
         Raises:
             RuntimeError: If the policy is not initialized.
         """
-        if self.model is None:
+        if self.model is None or self._postprocessor is None:
             msg = "Patch Policy is not initialized."
             raise RuntimeError(msg)
-        return self.model.compute_val_loss(self._prepare_batch(batch, require_actions=True))
+        loss, metrics = self.model.compute_val_loss(self._prepare_batch(batch, require_actions=True))
+        action_pred = metrics.get("action_pred")
+        if isinstance(action_pred, Tensor):
+            metrics["action_pred"] = self._postprocessor(action_pred)
+        return loss, metrics
+
+    def log_action_error(self, batch: Observation, action_pred: Tensor | float | None = None) -> None:
+        """Log action error against the first predicted target offset.
+
+        Args:
+            batch: Raw validation observation containing historical action context.
+            action_pred: Denormalized predicted action chunk.
+        """
+        action = batch.action
+        if not isinstance(action, Tensor):
+            return super().log_action_error(batch, action_pred)
+        start = self.n_obs_steps - 1
+        extra = dict(batch.extra or {})
+        action_is_pad = extra.get("action_is_pad")
+        if isinstance(action_is_pad, Tensor):
+            extra["action_is_pad"] = action_is_pad[:, start:]
+        aligned_batch = replace(batch, action=action[:, start:], extra=extra)
+        super().log_action_error(aligned_batch, action_pred)
 
     def training_step(self, batch: Observation, batch_idx: int) -> Tensor:
         """Compute and log training loss and metrics.
