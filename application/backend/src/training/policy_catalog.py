@@ -75,10 +75,31 @@ class Pi05TrainingDefaults(PolicyTrainingDefaults):
     )
 
 
+class MolmoAct2LoraDefaults(LoraDefaults):
+    """MolmoAct2 VLM adapter settings from the native reference."""
+
+    rank: int = Field(default=64, ge=1, le=256, description="Rank 64 matches the native MolmoAct2 baseline.")
+    alpha: int | None = Field(default=16, ge=1, description="Alpha 16 matches the native MolmoAct2 baseline.")
+
+
+class MolmoAct2TrainingDefaults(PolicyTrainingDefaults):
+    """Starting defaults for the general checkpoint and one robot."""
+
+    max_epochs: EpochCount | None = Field(
+        default=8,
+        description="Eight epochs is the single-robot reference budget on 200 SO101 episodes. Adjust for your dataset.",
+    )
+    lora: MolmoAct2LoraDefaults | None = Field(
+        default_factory=MolmoAct2LoraDefaults,
+        description="Adapt the VLM with LoRA while keeping the full action expert trainable.",
+    )
+
+
 POLICY_TRAINING_CONFIGURATIONS: dict[str, PolicyTrainingConfiguration] = {
     "act": PolicyTrainingConfiguration.from_defaults(ACTTrainingDefaults(num_workers=4)),
     "smolvla": PolicyTrainingConfiguration.from_defaults(SmolVLATrainingDefaults(max_epochs=None, num_workers=4)),
     "pi05": PolicyTrainingConfiguration.from_defaults(Pi05TrainingDefaults(compile_model=True)),
+    "molmoact2": PolicyTrainingConfiguration.from_defaults(MolmoAct2TrainingDefaults(batch_size=16, num_workers=8)),
 }
 """Per-policy recipe overrides; absent policies use the shared defaults."""
 

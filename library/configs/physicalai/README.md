@@ -5,15 +5,21 @@ They replace simulation workloads as Studio default references, not as benchmark
 They have **not** been validated with PhysicalAI physical rollouts. Upstream runs
 provide starting points, not guarantees for another arm, calibration, or camera setup.
 
-| Policy  | Recipe                                             | Dataset                             | Batch | Training limit |
-| ------- | -------------------------------------------------- | ----------------------------------- | ----: | -------------: |
-| ACT     | [SO101](act/so101/default.yaml)                    | `Daankrol/pick-and-place-multi-obj` |     8 |      10 epochs |
-| SmolVLA | [SO100 pick-and-place](smolvla/so100/default.yaml) | `lerobot/svla_so100_pickplace`      |    64 |   20,000 steps |
+| Policy    | Recipe                                                          | Dataset                             | Batch | Training limit |
+| --------- | --------------------------------------------------------------- | ----------------------------------- | ----: | -------------: |
+| ACT       | [SO101](act/so101/default.yaml)                                 | `Daankrol/pick-and-place-multi-obj` |     8 |      10 epochs |
+| SmolVLA   | [SO100 pick-and-place](smolvla/so100/default.yaml)              | `lerobot/svla_so100_pickplace`      |    64 |   20,000 steps |
+| MolmoAct2 | [Single robot, general checkpoint](molmoact2/single_robot.yaml) | `Daankrol/pick-and-place-multi-obj` |    16 |       8 epochs |
 
 ACT trains the task policy from scratch with a pretrained image backbone.
-SmolVLA trains its action expert and projections with the VLM frozen. The YAML
+SmolVLA trains its action expert and projections with the VLM frozen. MolmoAct2
+uses VLM LoRA with a fully trainable action expert; rank 64 and alpha 16 match
+its native defaults. The YAML
 examples pin the validation split seed to `42`. Studio uses the same holdout
 fraction but does not pin the seed, so it may hold out different episodes.
+Studio leaves gradient checkpointing at each policy's native default (enabled for
+MolmoAct2) and lets the device determine MolmoAct2's precision. Its YAML example
+explicitly uses BF16 mixed precision.
 
 ## Reference evidence
 
@@ -27,6 +33,12 @@ fraction but does not pin the seed, so it may hold out different episodes.
   the [saved config](https://huggingface.co/msnaga/widowx_250_pick_and_place_block_policy/blob/main/train_config.json)
   has batch 8, 4 workers, LR 1e-5, no AMP/augmentation, and a 100k-step limit.
   Its README reports 60k steps; the exact completed budget is not established.
+- [MolmoAct2 custom-data guidance](https://github.com/allenai/molmoact2/tree/main/experiments#fine-tuning-a-new-dataset):
+  prefer LoRA for small datasets and describe robot/action semantics accurately.
+  The [specialized SO101 recipe](molmoact2/so101.yaml) additionally uses the
+  SO100/101 checkpoint, joint-frame adaptation, Gaussian action initialization,
+  and different optimizer/scheduler settings. Studio's general baseline does not
+  reproduce those settings. Do not apply SO101 frame corrections to another robot.
 
 ## Provisional Studio defaults
 

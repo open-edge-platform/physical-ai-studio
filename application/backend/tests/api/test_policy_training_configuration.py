@@ -31,7 +31,7 @@ def _default_configuration(policy: str) -> PolicyTrainingConfiguration:
 
 
 def test_policy_recipe_overrides() -> None:
-    assert set(POLICY_TRAINING_CONFIGURATIONS) == {"act", "smolvla", "pi05"}
+    assert set(POLICY_TRAINING_CONFIGURATIONS) == {"act", "smolvla", "pi05", "molmoact2"}
 
 
 @pytest.mark.parametrize(
@@ -146,6 +146,7 @@ def test_lookup_does_not_load_policy_dependencies() -> None:
     [
         ("act", "act/so101/default.yaml"),
         ("smolvla", "smolvla/so100/default.yaml"),
+        ("molmoact2", "molmoact2/single_robot.yaml"),
     ],
 )
 def test_single_robot_recipe_matches_studio_defaults(policy: str, recipe: str) -> None:
