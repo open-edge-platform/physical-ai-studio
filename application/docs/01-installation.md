@@ -97,10 +97,11 @@ the UI. See [Hugging Face Integration](../backend/docs/huggingface_integration.m
 
 ### Frontend
 
-Install [Node.js v24](https://nodejs.org/en/download) (we recommend using nvm), then run:
+Use [Node.js 26.3.0 or later](https://nodejs.org/en/download) and npm 12.2.3 or later. If you use nvm, run `nvm install` from `ui/` to install and use the version pinned in `.nvmrc`. If your Node.js installation comes with an older npm, install the npm version used by CI before installing dependencies:
 
 ```bash
 cd ui
+npm i -g npm@12.2.3 # only needed if your npm is older
 npm install
 npm run start
 ```

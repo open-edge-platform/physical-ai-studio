@@ -12,6 +12,8 @@ FROM node:26-alpine3.22@sha256:c7932b9e5e337b0e733d6e16abc1b0e104759e8b05e59ed56
 
 WORKDIR /home/app/web_ui/
 
+RUN npm i -g npm@12.2.3
+
 COPY --link application/ui/package.json ./
 COPY --link application/ui/package-lock.json ./
 RUN npm ci --audit=false --ignore-scripts
