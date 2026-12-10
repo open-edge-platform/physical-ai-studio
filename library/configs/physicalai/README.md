@@ -28,6 +28,12 @@ fraction but does not pin the seed, so it may hold out different episodes.
   has batch 8, 4 workers, LR 1e-5, no AMP/augmentation, and a 100k-step limit.
   Its README reports 60k steps; the exact completed budget is not established.
 
+## Provisional Studio defaults
+
+- **Pi0.5:** Native LoRA at rank 32 and alpha 32, batch 16, 25 epochs, and model
+  compilation enabled. Studio leaves gradient checkpointing at its native default.
+  This is a starting point without a matching single-robot YAML or validated physical rollout.
+
 ## Choosing epochs or steps
 
 Studio offers one active training limit: epochs (dataset passes) or steps

@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from training.policy_training_configuration import (
     BatchSize,
     EpochCount,
+    LoraDefaults,
     PolicyCameraSlot,
     PolicyTrainingConfiguration,
     PolicyTrainingDefaults,
@@ -45,9 +46,39 @@ class SmolVLATrainingDefaults(PolicyTrainingDefaults):
     precision: Precision = Field(default="32-true", description="The single-robot reference uses FP32.")
 
 
+class Pi05LoraDefaults(LoraDefaults):
+    """Pi0.5 adapter settings for the native LoRA recipe."""
+
+    rank: int = Field(
+        default=32,
+        ge=1,
+        le=256,
+        description="Start at 32; try 16 if a small dataset overfits, or 64 for more capacity with plenty of data.",
+    )
+    alpha: int | None = Field(default=32, ge=1, description="Scaling numerator; null uses the rank.")
+
+
+class Pi05TrainingDefaults(PolicyTrainingDefaults):
+    """Provisional single-robot defaults for native Pi0.5 LoRA fine-tuning."""
+
+    batch_size: BatchSize = Field(
+        default=16,
+        description="Batch 16 is a provisional native LoRA starting point. Reduce it if memory is insufficient.",
+    )
+    max_epochs: EpochCount | None = Field(
+        default=25,
+        description="Twenty-five epochs is a starting point, not a budget validated by physical rollouts.",
+    )
+    lora: Pi05LoraDefaults | None = Field(
+        default_factory=Pi05LoraDefaults,
+        description="LoRA fine-tuning. The library automatically applies a 10x learning-rate multiplier.",
+    )
+
+
 POLICY_TRAINING_CONFIGURATIONS: dict[str, PolicyTrainingConfiguration] = {
     "act": PolicyTrainingConfiguration.from_defaults(ACTTrainingDefaults(num_workers=4)),
     "smolvla": PolicyTrainingConfiguration.from_defaults(SmolVLATrainingDefaults(max_epochs=None, num_workers=4)),
+    "pi05": PolicyTrainingConfiguration.from_defaults(Pi05TrainingDefaults(compile_model=True)),
 }
 """Per-policy recipe overrides; absent policies use the shared defaults."""
 

@@ -30,8 +30,8 @@ def _default_configuration(policy: str) -> PolicyTrainingConfiguration:
     return PolicyTrainingConfiguration.model_validate(response.json())
 
 
-def test_only_reference_policies_have_recipe_overrides() -> None:
-    assert set(POLICY_TRAINING_CONFIGURATIONS) == {"act", "smolvla"}
+def test_policy_recipe_overrides() -> None:
+    assert set(POLICY_TRAINING_CONFIGURATIONS) == {"act", "smolvla", "pi05"}
 
 
 @pytest.mark.parametrize(
@@ -47,7 +47,7 @@ def test_recipe_requires_one_matching_budget(limits: dict, error: str) -> None:
         PolicyTrainingDefaults(**limits)
 
 
-@pytest.mark.parametrize("policy", ["pi05", "rldx1", "xr0", "unknown-policy"])
+@pytest.mark.parametrize("policy", ["rldx1", "xr0", "unknown-policy"])
 def test_policies_without_recipes_use_the_shared_defaults(policy: str) -> None:
     configuration = _default_configuration(policy)
     assert configuration.defaults == PolicyTrainingDefaults()
@@ -66,7 +66,17 @@ def test_smolvla_camera_slots_are_ordered_and_documented() -> None:
     assert not _default_configuration("unknown-policy").camera_slots
 
 
-@pytest.mark.parametrize("policy", ["act", "smolvla", "pi05"])
+def test_pi05_uses_provisional_lora_defaults() -> None:
+    configuration = _default_configuration("pi05")
+    defaults = configuration.defaults
+    assert (defaults.batch_size, defaults.max_epochs, defaults.max_steps) == (16, 25, None)
+    assert defaults.compile_model
+    assert defaults.lora is not None
+    assert (defaults.lora.rank, defaults.lora.alpha) == (32, 32)
+    assert configuration.help["lora.rank"]
+
+
+@pytest.mark.parametrize("policy", [*POLICY_TRAINING_CONFIGURATIONS, "unknown-policy"])
 def test_defaults_are_valid_persistable_payloads(policy: str) -> None:
     defaults = _default_configuration(policy).defaults
     values = defaults.model_dump(exclude={"validation", "lora", "snapflow", "precision"})
