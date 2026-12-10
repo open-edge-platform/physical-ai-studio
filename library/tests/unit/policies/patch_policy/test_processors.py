@@ -14,6 +14,7 @@ from physicalai.policies.patch_policy.processors import (
     PatchPolicyPreprocessor,
     make_policy_processors,
     resolve_camera_name,
+    validate_action_normalization,
 )
 from physicalai.policies.utils.normalization import NormalizationType
 
@@ -133,6 +134,27 @@ def test_postprocessor_denormalizes_each_feature_and_trims_execution_horizon() -
 
     torch.testing.assert_close(result, torch.tensor([[[1.0, 2.0, 3.0], [3.0, 6.0, 8.0]]]))
     torch.testing.assert_close(actions, original)
+
+
+def test_clipped_diffusion_rejects_masked_dimensions_outside_clip_range() -> None:
+    feature = Feature(
+        name="matrix_action",
+        ftype=FeatureType.ACTION,
+        shape=(2, 2),
+        normalization_data=NormalizationParameters(
+            min=[[-1.0, 3.0], [-1.0, -1.0]],
+            max=[[1.0, 9.0], [1.0, 1.0]],
+            mask=[[True, False], [True, True]],
+        ),
+    )
+
+    with pytest.raises(ValueError, match=r"masked-out.*matrix_action.*\[-1.0, 1.0\]"):
+        validate_action_normalization(
+            [feature],
+            action_head="diffusion",
+            clip_sample=True,
+            clip_sample_range=1.0,
+        )
 
 
 @pytest.mark.parametrize(

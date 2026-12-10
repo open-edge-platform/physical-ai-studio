@@ -99,8 +99,12 @@ def test_model_only_processors_match_torch(
             Feature(
                 name="arm",
                 ftype=FeatureType.ACTION,
-                shape=(2,),
-                normalization_data=NormalizationParameters(min=[-2.0, 3.0], max=[6.0, 9.0], mask=[True, False]),
+                shape=(1, 2),
+                normalization_data=NormalizationParameters(
+                    min=[[-2.0, -0.5]] if clip_sample else [[-2.0, 3.0]],
+                    max=[[6.0, 0.5]] if clip_sample else [[6.0, 9.0]],
+                    mask=[[True, False]],
+                ),
             ),
             Feature(
                 name="gripper",

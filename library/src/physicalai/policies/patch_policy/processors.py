@@ -15,6 +15,7 @@ from itertools import starmap
 from math import prod
 from typing import TYPE_CHECKING, Any
 
+import numpy as np
 import torch
 from torch import Tensor, nn
 from torchvision.transforms.v2 import functional as tvf
@@ -36,11 +37,12 @@ def validate_action_normalization(
     *,
     action_head: str,
     clip_sample: bool,
+    clip_sample_range: float,
 ) -> None:
-    """Require action bounds when diffusion clips predictions in normalized space.
+    """Require action bounds compatible with diffusion prediction clipping.
 
     Raises:
-        ValueError: If clipped diffusion has incomplete action min/max statistics.
+        ValueError: If clipped diffusion has incomplete or incompatible action bounds.
     """
     if action_head != "diffusion" or not clip_sample:
         return
@@ -48,6 +50,21 @@ def validate_action_normalization(
         stats = feature.normalization_data
         if stats is None or stats.min is None or stats.max is None:
             msg = f"Clipped diffusion requires action min/max normalization data for {feature.name!r}."
+            raise ValueError(msg)
+        if not feature.shape or stats.mask is None:
+            continue
+        width = prod(feature.shape)
+        minimum = np.broadcast_to(np.asarray(stats.min).reshape(-1), (width,))
+        maximum = np.broadcast_to(np.asarray(stats.max).reshape(-1), (width,))
+        mask = np.broadcast_to(np.asarray(stats.mask, dtype=np.bool_).reshape(-1), (width,))
+        masked_out = ~mask
+        if np.any(minimum[masked_out] < -clip_sample_range) or np.any(
+            maximum[masked_out] > clip_sample_range
+        ):
+            msg = (
+                f"Clipped diffusion cannot preserve masked-out action dimensions for {feature.name!r} "
+                f"outside [-{clip_sample_range}, {clip_sample_range}]."
+            )
             raise ValueError(msg)
 
 
@@ -132,9 +149,10 @@ def _normalize_features(
             raise ValueError(msg)
         end = offset + prod(feature.shape)
         key = f"feature_{index}"
-        piece = {key: normalized[..., offset:end]}
+        flattened = normalized[..., offset:end]
+        piece = {key: flattened.clone().reshape(*flattened.shape[:-1], *feature.shape)}
         normalizer(piece)
-        normalized[..., offset:end] = piece[key]
+        normalized[..., offset:end] = piece[key].reshape_as(flattened)
         offset = end
     if values.shape[-1] != offset:
         msg = f"Feature width {values.shape[-1]} does not match configured width {offset}."

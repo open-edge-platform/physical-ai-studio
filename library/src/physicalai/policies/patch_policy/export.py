@@ -56,6 +56,7 @@ class PatchPolicyExportMixin(ExportablePolicyMixin):
             config.output_features,
             action_head=config.action_head,
             clip_sample=config.clip_sample,
+            clip_sample_range=config.clip_sample_range,
         )
         model = cast("PatchPolicyModel", self.model)
 
@@ -122,10 +123,10 @@ class PatchPolicyExportMixin(ExportablePolicyMixin):
                 width = prod(feature.shape)
                 normalization = feature.normalization_data
                 if normalization is not None and normalization.min is not None and normalization.max is not None:
-                    minimum.extend(np.broadcast_to(normalization.min, (width,)))
-                    maximum.extend(np.broadcast_to(normalization.max, (width,)))
+                    minimum.extend(np.broadcast_to(np.asarray(normalization.min).reshape(-1), (width,)))
+                    maximum.extend(np.broadcast_to(np.asarray(normalization.max).reshape(-1), (width,)))
                     feature_mask = normalization.mask if normalization.mask is not None else True
-                    mask.extend(np.broadcast_to(feature_mask, (width,)))
+                    mask.extend(np.broadcast_to(np.asarray(feature_mask).reshape(-1), (width,)))
                 else:
                     minimum.extend(np.zeros(width))
                     maximum.extend(np.zeros(width))

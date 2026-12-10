@@ -302,6 +302,7 @@ class PatchPolicy(PatchPolicyExportMixin, Policy):
             output_features,
             action_head=self._config.action_head if self._config is not None else self.action_head,
             clip_sample=self._config.clip_sample if self._config is not None else True,
+            clip_sample_range=self._config.clip_sample_range if self._config is not None else 1.0,
         )
         self.input_features = input_features
         self.output_features = output_features
@@ -583,6 +584,7 @@ class PatchPolicy(PatchPolicyExportMixin, Policy):
             self.config.output_features,
             action_head=self.config.action_head,
             clip_sample=self.config.clip_sample,
+            clip_sample_range=self.config.clip_sample_range,
         )
         values = batch.to(self.device).to_dict()
         if require_actions and not isinstance(values.get("action"), Tensor):
