@@ -189,6 +189,222 @@ class TestWrapPolicy:
         assert isinstance(action, torch.Tensor)
         assert torch.equal(action, torch.tensor([1.0, 2.0, 3.0], dtype=torch.float64))
 
+    def test_rejects_batched_observation_with_clear_value_error(self):
+        """_wrap_policy fails fast when observation.batch_size > 1."""
+        from physicalai.benchmark.gyms.benchmark import _wrap_policy
+        from physicalai.data import Observation
+        from physicalai.inference.model import InferenceModel
+
+        mock_model = MagicMock(spec=InferenceModel)
+        mock_model.policy_name = "test_policy"
+        wrapped = _wrap_policy(mock_model)
+
+        batched_obs = Observation(
+            images={"top": torch.rand(8, 3, 96, 96)},
+            state=torch.rand(8, 2),
+        )
+
+        with pytest.raises(
+            ValueError,
+            match=r"single-environment gyms \(num_envs=1\).*batch_size=8.*Set num_envs=1",
+        ):
+            wrapped.select_action(batched_obs)
+
+        mock_model.select_action.assert_not_called()
+
+    def test_propagates_reset_to_inference_model(self):
+        """_wrap_policy propagates reset() to the underlying InferenceModel."""
+        from physicalai.benchmark.gyms.benchmark import _wrap_policy
+        from physicalai.inference.model import InferenceModel
+
+        mock_model = MagicMock(spec=InferenceModel)
+        mock_model.policy_name = "test_policy"
+        _wrap_policy(mock_model).reset()
+
+        mock_model.reset.assert_called_once_with()
+
+    @pytest.mark.parametrize(
+        ("gym_kind", "expected_cams", "expected_img_shape", "state_dim", "action_dim"),
+        [
+            ("pusht", ("image",), (1, 3, 96, 96), 2, 2),
+            ("libero", ("image", "image2"), (1, 3, 256, 256), 8, 7),
+            (
+                "robocasa",
+                ("robot0_agentview_left", "robot0_agentview_right", "robot0_eye_in_hand"),
+                (1, 3, 256, 256),
+                16,
+                12,
+            ),
+        ],
+    )
+    def test_gym_observation_flows_through_wrap_policy_and_benchmark(
+        self,
+        gym_kind: str,
+        expected_cams: tuple[str, ...],
+        expected_img_shape: tuple[int, ...],
+        state_dim: int,
+        action_dim: int,
+    ):
+        """PushT, Libero, and RoboCasa observations strip None entries and flow through Benchmark.evaluate."""
+        import numpy as np
+
+        from physicalai.benchmark.gyms.benchmark import _wrap_policy
+        from physicalai.gyms.libero import LiberoGym
+        from physicalai.gyms.pusht import PushTGym
+        from physicalai.gyms.robocasa import DEFAULT_CAMERAS, RoboCasaGym
+        from physicalai.inference.model import InferenceModel
+
+        if gym_kind == "pusht":
+            gym = PushTGym(camera_keys=list(expected_cams))
+            try:
+                obs, _ = gym.reset(seed=42)
+            finally:
+                gym.close()
+        elif gym_kind == "libero":
+            stub = LiberoGym.__new__(LiberoGym)
+            stub.task_description = "pick up the black bowl"
+            obs = stub.to_observation({
+                "pixels": {cam: np.zeros((256, 256, 3), dtype=np.uint8) for cam in expected_cams},
+                "agent_pos": np.zeros(state_dim, dtype=np.float64),
+            })
+        else:
+            stub = RoboCasaGym.__new__(RoboCasaGym)
+            stub.camera_names = list(DEFAULT_CAMERAS)
+            stub.task_description = "close the fridge door"
+            obs = stub.to_observation({
+                "pixels": {cam: np.zeros((256, 256, 3), dtype=np.uint8) for cam in DEFAULT_CAMERAS},
+                "agent_pos": np.zeros(state_dim, dtype=np.float32),
+            })
+
+        mock_model = MagicMock(spec=InferenceModel)
+        mock_model.policy_name = f"{gym_kind}_plugin"
+        mock_model.select_action.return_value = np.zeros(action_dim, dtype=np.float32)
+
+        action = _wrap_policy(mock_model).select_action(obs)
+        assert isinstance(action, torch.Tensor)
+        assert action.shape == (action_dim,)
+
+        sent = mock_model.select_action.call_args.args[0]
+        assert set(sent.keys()) == {"images", "state", "task"}
+        assert all(v is not None for v in sent.values())
+        assert isinstance(sent["task"], list) and all(isinstance(t, str) for t in sent["task"])
+        assert isinstance(sent["state"], np.ndarray) and sent["state"].shape == (1, state_dim)
+        assert set(sent["images"].keys()) == set(expected_cams)
+        assert all(isinstance(v, np.ndarray) and v.shape == expected_img_shape for v in sent["images"].values())
+
+        step_actions: list[torch.Tensor] = []
+
+        def _step(step_action: torch.Tensor):
+            step_actions.append(step_action)
+            return obs, 1.0, True, False, {"is_success": True}
+
+        mock_env = MagicMock()
+        mock_env.task_suite_name, mock_env.task_id, mock_env.task_name = gym_kind, 0, gym_kind
+        mock_env.task_description = sent["task"][0]
+        mock_env.get_max_episode_steps.return_value = 10
+        mock_env.reset.return_value = (obs, {"is_success": False})
+        mock_env.step.side_effect = _step
+
+        mock_model.reset_mock()
+        mock_model.select_action.return_value = np.zeros(action_dim, dtype=np.float32)
+        results = Benchmark(gyms=[mock_env], num_episodes=1, max_steps=5).evaluate(
+            mock_model,
+            continue_on_error=False,
+        )
+        assert results.overall_success_rate == 100.0
+        assert step_actions[0].shape == (action_dim,)
+        mock_model.reset.assert_called_once_with()
+
+
+class TestPushTBenchmark:
+    """Tests for PushTBenchmark camera_keys and metadata handling."""
+
+    @pytest.mark.parametrize(
+        ("num_envs", "camera_keys", "expected_keys"),
+        [
+            (1, None, ["top"]),
+            (1, ["image"], ["image"]),
+            (2, ["image"], ["image"]),
+        ],
+    )
+    def test_camera_keys_forwarded_and_sets_frame_key(
+        self,
+        num_envs: int,
+        camera_keys: list[str] | None,
+        expected_keys: list[str],
+    ):
+        b = PushTBenchmark(num_envs=num_envs, camera_keys=camera_keys)
+        try:
+            assert b.camera_keys == expected_keys
+            assert b.frame_key == expected_keys[0]
+            assert b.gyms[0].camera_keys == expected_keys  # type: ignore[attr-defined]
+            obs, _ = b.gyms[0].reset(seed=42)
+            assert isinstance(obs.images, dict)
+            assert list(obs.images.keys()) == expected_keys
+        finally:
+            for gym in b.gyms:
+                gym.close()
+
+    def test_invalid_camera_keys_raises(self):
+        with pytest.raises(ValueError, match="must not be empty"):
+            PushTBenchmark(camera_keys=[])
+        with pytest.raises(TypeError, match="not str"):
+            PushTBenchmark(camera_keys="image")  # type: ignore[arg-type]
+
+    def test_build_metadata_uses_actual_seed_and_num_episodes(self):
+        b = PushTBenchmark(num_episodes=7, seed=12345)
+        try:
+            meta = b._build_metadata(MagicMock())
+            assert meta["seed"] == 12345
+            assert meta["num_episodes"] == 7
+        finally:
+            for gym in b.gyms:
+                gym.close()
+
+    def test_evaluate_pusht_benchmark_with_mock_inference_model(self):
+        import numpy as np
+
+        from physicalai.inference.model import InferenceModel
+
+        mock_model = MagicMock(spec=InferenceModel)
+        mock_model.policy_name = "lerobot_pusht"
+        mock_model.select_action.return_value = np.zeros(2, dtype=np.float32)
+
+        b = PushTBenchmark(num_episodes=2, max_steps=2, seed=777, camera_keys=["image"])
+        try:
+            results = b.evaluate(mock_model, continue_on_error=False)
+        finally:
+            for gym in b.gyms:
+                gym.close()
+
+        assert results.metadata["seed"] == 777
+        assert results.metadata["num_episodes"] == 2
+        assert mock_model.reset.call_count == 2
+        assert mock_model.select_action.call_count == 4
+        sent = mock_model.select_action.call_args.args[0]
+        assert set(sent.keys()) == {"images", "state", "task"}
+        assert list(sent["images"].keys()) == ["image"]
+
+    def test_vectorized_pusht_benchmark_rejects_inference_model_with_value_error(self):
+        """PushTBenchmark(num_envs=2).evaluate(InferenceModel) fails fast with actionable ValueError."""
+        from physicalai.inference.model import InferenceModel
+
+        mock_model = MagicMock(spec=InferenceModel)
+        mock_model.policy_name = "lerobot_pusht"
+
+        b = PushTBenchmark(num_envs=2, num_episodes=2, max_steps=2)
+        try:
+            with pytest.raises(
+                ValueError,
+                match=r"single-environment gyms \(num_envs=1\).*batch_size=2.*Set num_envs=1",
+            ):
+                b.evaluate(mock_model, continue_on_error=False)
+        finally:
+            for gym in b.gyms:
+                gym.close()
+
+        mock_model.select_action.assert_not_called()
+
 
 class TestPolicyNameExtraction:
     """Tests for policy name extraction."""

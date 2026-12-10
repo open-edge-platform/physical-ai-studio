@@ -41,6 +41,7 @@ class PushTGym(GymnasiumGym):
         obs_type: str = "pixels_agent_pos",
         device: str | torch.device = "cpu",
         task_description: str = DEFAULT_TASK_DESCRIPTION,
+        camera_keys: list[str] | None = None,
         **gym_kwargs: Any,  # noqa: ANN401
     ) -> None:
         """Initialize the PushT Gym environment.
@@ -52,8 +53,21 @@ class PushTGym(GymnasiumGym):
             task_description: Language instruction attached to every
                 observation (PushT has a single fixed task, unlike
                 Libero/RoboCasa which vary per episode).
+            camera_keys: Optional camera key names for ``Observation.images``.
+                Defaults to ``["top"]``.
             **gym_kwargs: Additional gym keyword arguments.
+
+        Raises:
+            TypeError: If ``camera_keys`` is passed as a bare string.
+            ValueError: If ``camera_keys`` is empty.
         """
+        if isinstance(camera_keys, str):
+            msg = "camera_keys must be a list of strings, not str"
+            raise TypeError(msg)
+        if camera_keys is not None and not camera_keys:
+            msg = "camera_keys must not be empty"
+            raise ValueError(msg)
+
         super().__init__(
             gym_id=gym_id,
             obs_type=obs_type,
@@ -61,6 +75,60 @@ class PushTGym(GymnasiumGym):
             **gym_kwargs,
         )
         self.task_description = task_description
+        self.camera_keys = list(camera_keys) if camera_keys is not None else ["top"]
+
+    @classmethod
+    def vectorize(
+        cls,
+        gym_id: str,
+        num_envs: int,
+        *,
+        async_mode: bool = False,
+        render_mode: str | None = "rgb_array",
+        device: str | torch.device = "cpu",
+        camera_keys: list[str] | None = None,
+        **gym_kwargs: Any,  # noqa: ANN401
+    ) -> "PushTGym":
+        """Create a vectorized ``PushTGym`` wrapper for parallel environments.
+
+        Args:
+            gym_id: Gymnasium environment ID.
+            num_envs: Number of environments to create.
+            async_mode: Whether to run environments asynchronously.
+            render_mode: Render mode for the environment.
+            device: Torch device for returned tensors.
+            camera_keys: Optional camera key names for ``Observation.images``.
+            **gym_kwargs: Additional arguments forwarded to ``gym.make``.
+
+        Returns:
+            A vectorized ``PushTGym`` instance.
+
+        Raises:
+            TypeError: If ``camera_keys`` is a bare string or the created gym
+                is not a ``PushTGym``.
+            ValueError: If ``camera_keys`` is empty.
+        """
+        if isinstance(camera_keys, str):
+            msg = "camera_keys must be a list of strings, not str"
+            raise TypeError(msg)
+        if camera_keys is not None and not camera_keys:
+            msg = "camera_keys must not be empty"
+            raise ValueError(msg)
+
+        gym = super().vectorize(
+            gym_id=gym_id,
+            num_envs=num_envs,
+            async_mode=async_mode,
+            render_mode=render_mode,
+            device=device,
+            **gym_kwargs,
+        )
+        if not isinstance(gym, PushTGym):
+            msg = f"Expected PushTGym instance, got {type(gym)}"
+            raise TypeError(msg)
+        if camera_keys is not None:
+            gym.camera_keys = list(camera_keys)
+        return gym
 
     def to_observation(
         self,
@@ -78,7 +146,7 @@ class PushTGym(GymnasiumGym):
         Returns:
             ``Observation`` with ``images``, ``state``, and ``task`` set.
         """
-        obs = self.convert_raw_to_observation(raw_obs=raw_obs)
+        obs = self.convert_raw_to_observation(raw_obs=raw_obs, camera_keys=self.camera_keys)
         if self.task_description:
             obs.task = [self.task_description]  # pyrefly: ignore[bad-assignment]
         return obs.to_torch(device=self.device)
@@ -99,9 +167,19 @@ class PushTGym(GymnasiumGym):
 
         Returns:
             Observation: With images in BCHW format and state in [B,dim].
+
+        Raises:
+            TypeError: If ``camera_keys`` is passed as a bare string.
+            ValueError: If ``camera_keys`` is empty.
         """
         if camera_keys is None:
             camera_keys = ["top"]
+        elif isinstance(camera_keys, str):
+            msg = "camera_keys must be a list of strings, not str"
+            raise TypeError(msg)
+        elif not camera_keys:
+            msg = "camera_keys must not be empty"
+            raise ValueError(msg)
 
         images: dict[str, torch.Tensor] | torch.Tensor | None = None
         state: torch.Tensor | None = None

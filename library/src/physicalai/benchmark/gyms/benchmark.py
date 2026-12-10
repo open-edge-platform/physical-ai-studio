@@ -432,7 +432,17 @@ def _wrap_policy(policy: Policy | InferenceModel) -> Policy:
             return self.select_action(batch)
 
         def select_action(self, observation: Observation) -> torch.Tensor:
-            np_inputs = observation.to_numpy().to_dict(flatten=False)
+            try:
+                batch_size = observation.batch_size
+            except ValueError:
+                batch_size = None
+            if isinstance(batch_size, int) and not isinstance(batch_size, bool) and batch_size > 1:
+                msg = (
+                    "InferenceModel evaluation currently supports single-environment gyms (num_envs=1); "
+                    f"got batch_size={batch_size}. Set num_envs=1 on the benchmark."
+                )
+                raise ValueError(msg)
+            np_inputs = {k: v for k, v in observation.to_numpy().to_dict(flatten=False).items() if v is not None}
             action = self._inf_model.select_action(np_inputs)
             return torch.from_numpy(action)
 

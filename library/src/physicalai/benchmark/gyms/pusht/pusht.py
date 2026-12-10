@@ -64,6 +64,8 @@ class PushTBenchmark(Benchmark):
         device: Torch device.
         video_dir: Directory to save episode videos. None disables recording.
         record_mode: "all", "successes", "failures", or "none".
+        camera_keys: Optional camera key names forwarded to ``PushTGym``.
+            Defaults to ``["top"]``. Also sets ``frame_key = camera_keys[0]``.
         show_progress: Show tqdm progress bar. "auto" = only when stderr is a tty.
 
     Example:
@@ -86,20 +88,35 @@ class PushTBenchmark(Benchmark):
         device: str | torch.device = "cpu",
         video_dir: str | Path | None = None,
         record_mode: str = "failures",
+        camera_keys: list[str] | None = None,
         *,
         show_progress: bool | Literal["auto"] = "auto",
     ) -> None:
-        """Initialize PushT benchmark with paper-protocol defaults."""
+        """Initialize PushT benchmark with paper-protocol defaults.
+
+        Raises:
+            TypeError: If ``camera_keys`` is passed as a bare string.
+            ValueError: If ``camera_keys`` is empty.
+        """
+        if isinstance(camera_keys, str):
+            msg = "camera_keys must be a list of strings, not str"
+            raise TypeError(msg)
+        if camera_keys is not None and not camera_keys:
+            msg = "camera_keys must not be empty"
+            raise ValueError(msg)
+        resolved_camera_keys = list(camera_keys) if camera_keys is not None else ["top"]
+
         if num_envs > 1:
-            gym = PushTGym.vectorize(
+            gym: PushTGym = PushTGym.vectorize(
                 "gym_pusht/PushT-v0",
                 num_envs,
                 async_mode=True,
                 obs_type=obs_type,
                 device=device,
+                camera_keys=resolved_camera_keys,
             )
         else:
-            gym = PushTGym(obs_type=obs_type, device=device)
+            gym = PushTGym(obs_type=obs_type, device=device, camera_keys=resolved_camera_keys)
 
         super().__init__(
             gyms=[gym],
@@ -113,14 +130,15 @@ class PushTBenchmark(Benchmark):
 
         self.num_envs = num_envs
         self.obs_type = obs_type
-        self.frame_key = "top"
+        self.camera_keys = resolved_camera_keys
+        self.frame_key = self.camera_keys[0]
 
     def _build_metadata(self, policy: Any) -> dict[str, Any]:  # noqa: ANN401
         meta = super()._build_metadata(policy)
         meta.update(
             {
-                "seed": BASE_SEED,
-                "num_episodes": NUM_EPISODES,
+                "seed": self.seed,
+                "num_episodes": self.num_episodes,
                 "num_envs": self.num_envs,
                 "obs_type": self.obs_type,
             },

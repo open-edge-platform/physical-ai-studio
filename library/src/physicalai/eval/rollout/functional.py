@@ -349,9 +349,11 @@ def run_rollout_loop(  # noqa: PLR0914
             policy_observation = observation.to(policy_device) if policy_device is not None else observation
             action = policy.select_action(policy_observation)  # shape: (B, action_dim)
 
-        # For non-vectorized envs (batch_size=1), squeeze the batch dimension
-        # LiberoGym and similar envs expect action shape (action_dim,) not (1, action_dim)
-        step_action = action.squeeze(0) if batch_size == 1 else action
+        # For non-vectorized envs (batch_size=1), squeeze the batch dimension.
+        # LiberoGym and similar envs expect action shape (action_dim,) not (1, action_dim).
+        # Guard ndim >= 2 so 1-D (1,) actions (action_dim == 1) from InferenceModel
+        # are not collapsed to 0-D scalars.
+        step_action = action.squeeze(0) if batch_size == 1 and action.ndim >= 2 and action.shape[0] == 1 else action  # noqa: PLR2004
 
         # Step environment
         observation, reward, terminated, truncated, info = env.step(step_action)
