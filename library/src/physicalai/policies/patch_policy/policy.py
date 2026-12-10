@@ -651,7 +651,8 @@ class PatchPolicy(PatchPolicyExportMixin, Policy):
         """
         action = batch.action
         if not isinstance(action, Tensor):
-            return super().log_action_error(batch, action_pred)
+            super().log_action_error(batch, action_pred)
+            return
         start = self.n_obs_steps - 1
         extra = dict(batch.extra or {})
         action_is_pad = extra.get("action_is_pad")
@@ -659,6 +660,7 @@ class PatchPolicy(PatchPolicyExportMixin, Policy):
             extra["action_is_pad"] = action_is_pad[:, start:]
         aligned_batch = replace(batch, action=action[:, start:], extra=extra)
         super().log_action_error(aligned_batch, action_pred)
+        return
 
     def training_step(self, batch: Observation, batch_idx: int) -> Tensor:
         """Compute and log training loss and metrics.

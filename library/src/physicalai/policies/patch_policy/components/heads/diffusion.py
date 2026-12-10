@@ -20,13 +20,15 @@ if TYPE_CHECKING:
     from physicalai.policies.components.action_heads import Context
     from physicalai.policies.components.action_heads.diffusion.diffusion import BetaSchedule, PredictionType
 
+_MIN_TIME_EMBEDDING_DIM = 4
+
 
 class _SinusoidalPositionalEmbedding(nn.Module):
     """Timestep embedding used by the original Patch Policy."""
 
     def __init__(self, hidden_dim: int) -> None:
         super().__init__()
-        if hidden_dim < 4 or hidden_dim % 2:
+        if hidden_dim < _MIN_TIME_EMBEDDING_DIM or hidden_dim % 2:
             msg = "hidden_dim must be even and at least 4 for the sinusoidal timestep embedding."
             raise ValueError(msg)
         self.hidden_dim = hidden_dim

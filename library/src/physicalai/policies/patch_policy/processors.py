@@ -59,7 +59,7 @@ def validate_action_normalization(
         mask = np.broadcast_to(np.asarray(stats.mask, dtype=np.bool_).reshape(-1), (width,))
         masked_out = ~mask
         if np.any(minimum[masked_out] < -clip_sample_range) or np.any(
-            maximum[masked_out] > clip_sample_range
+            maximum[masked_out] > clip_sample_range,
         ):
             msg = (
                 f"Clipped diffusion cannot preserve masked-out action dimensions for {feature.name!r} "

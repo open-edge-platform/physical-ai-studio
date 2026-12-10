@@ -15,7 +15,7 @@ from lightning.pytorch.callbacks import BatchSizeFinder, LearningRateFinder
 from lightning.pytorch.strategies import SingleDeviceStrategy
 from tqdm.auto import tqdm
 
-from physicalai.data.lerobot.dataset import _LeRobotDatasetAdapter, _concat_columns  # noqa: PLC2701
+from physicalai.data.lerobot.dataset import _concat_columns, _LeRobotDatasetAdapter  # noqa: PLC2701
 
 from .components.heads import BehaviourTransformerHead
 
