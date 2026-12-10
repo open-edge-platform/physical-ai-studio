@@ -557,10 +557,16 @@ class TestAssignedJob:
         assert update.await_count == int(not reattaching)
 
     @pytest.mark.anyio
-    async def test_policy_removed_after_scheduling_fails_before_dataset_preparation(self, worker) -> None:
-        payload = _make_payload()
-        payload.policy = "removed_plugin_policy"
-        job = _make_job(payload)
+    @pytest.mark.parametrize(
+        ("overrides", "message"),
+        [
+            ({"policy": "removed_plugin_policy"}, "not available"),
+            ({"base_model_id": uuid4()}, "Retraining from a Studio model is disabled"),
+        ],
+    )
+    async def test_unsupported_scheduled_job_fails_before_dataset_preparation(self, worker, overrides, message) -> None:
+        job = _make_job(_make_payload())
+        job.payload.update(overrides)
         worker.job_id = job.id
         failed = MagicMock()
         with (
@@ -572,7 +578,7 @@ class TestAssignedJob:
         run.assert_not_awaited()
         assert update.await_args is not None
         assert update.await_args.args == (job.id, JobStatus.FAILED)
-        assert "not available" in update.await_args.kwargs["message"]
+        assert message in update.await_args.kwargs["message"]
         assert worker.queue.get_nowait() == (EventType.JOB_UPDATE, failed)
 
     @pytest.mark.anyio

@@ -4,12 +4,7 @@ import { Button, ButtonGroup, Content, Dialog, Divider, Flex, Heading, Key, Text
 
 import { $api } from '../../../api/client';
 import { getApiErrorMessage } from '../../../api/errors';
-import {
-    SchemaDeviceInfo,
-    SchemaTrainJob as SchemaJob,
-    SchemaModalTrainingOptions,
-    SchemaModel,
-} from '../../../api/openapi-spec';
+import { SchemaDeviceInfo, SchemaTrainJob as SchemaJob, SchemaModalTrainingOptions } from '../../../api/openapi-spec';
 import { isOperationalIssue, issueToasts, showIssueError } from '../../../components/notification/issue-toasts';
 import { useProject } from '../../projects/use-project';
 import { InlineAlert } from '../../robots/setup-wizard/shared/inline-alert';
@@ -36,7 +31,6 @@ export type SchemaTrainJob = Omit<SchemaJob, 'payload'> & {
 };
 
 interface TrainModelDialogProps {
-    baseModel?: SchemaModel;
     close: (job: SchemaJob | undefined) => void;
     defaultMaxEpochs?: number;
 }
@@ -70,7 +64,7 @@ const formatSummaryDevice = (target: string, device: SchemaDeviceInfo | null, mo
     return `${target} — ${device.type.toUpperCase()} ${device.index} — ${device.name}${memory}`;
 };
 
-export const TrainModelDialog = ({ baseModel, close, defaultMaxEpochs = 5 }: TrainModelDialogProps) => {
+export const TrainModelDialog = ({ close, defaultMaxEpochs = 5 }: TrainModelDialogProps) => {
     const { devices: localDevices } = useTrainingDevices();
     const bestDevice = pickBestDevice(localDevices);
     const { data: remoteTrainers = [] } = $api.useQuery('get', '/api/remote-trainers');
@@ -89,11 +83,7 @@ export const TrainModelDialog = ({ baseModel, close, defaultMaxEpochs = 5 }: Tra
                     : []
             ),
         ]);
-    // Continuing an existing model needs its checkpoint, which only this machine
-    // has: the trainer protocol can receive a dataset but not a base checkpoint.
-    // So a resumed run offers local training only.
-    const canTrainRemotely = baseModel === undefined;
-    const remoteTrainerHealthById = useRemoteTrainersHealth(canTrainRemotely ? remoteTrainers.map((t) => t.id) : []);
+    const remoteTrainerHealthById = useRemoteTrainersHealth(remoteTrainers.map((t) => t.id));
     // One control lists every target type (local, direct-URL trainer - which
     // also covers an SSH-tunneled trainer) rather than a local/remote mode
     // toggle, so the derived `training_target` is always unambiguous. Each
@@ -107,42 +97,36 @@ export const TrainModelDialog = ({ baseModel, close, defaultMaxEpochs = 5 }: Tra
             statusVariant: 'positive',
             statusLabel: bestDevice ? bestDevice.type.toUpperCase() : 'CPU only',
         },
-        ...(canTrainRemotely
-            ? remoteTrainers.map((remoteTrainer) => {
-                  const entry = remoteTrainerHealthById.get(remoteTrainer.id);
-                  const displayHealth = getDisplayHealth(remoteTrainer.id, entry?.health, entry?.hasError ?? false);
-                  const isChecking = entry?.isChecking ?? false;
-                  const devices = ['aws_batch', 'modal'].includes(remoteTrainer.connection_mode)
-                      ? []
-                      : (displayHealth?.devices ?? []);
-                  const busyKeys = busyGpuKeysFor(remoteTrainer.id, devices);
-                  const isTraining = busyKeys.size > 0;
-                  const freeCount = devices.filter((device) => !busyKeys.has(gpuKey(device))).length;
-                  const healthy = displayHealth?.status === 'healthy';
-                  return {
-                      id: `trainer:${remoteTrainer.id}`,
-                      label: remoteTrainer.name,
-                      kind: 'trainer' as const,
-                      statusVariant:
-                          healthy && isTraining && freeCount === 0
-                              ? 'yellow'
-                              : healthVariant(displayHealth, isChecking),
-                      statusLabel:
-                          healthy && devices.length > 1
-                              ? `${freeCount}/${devices.length} GPUs free`
-                              : isTraining && healthy
-                                ? 'Training in progress'
-                                : healthLabel(displayHealth, isChecking),
-                  };
-              })
-            : []),
+        ...remoteTrainers.map((remoteTrainer) => {
+            const entry = remoteTrainerHealthById.get(remoteTrainer.id);
+            const displayHealth = getDisplayHealth(remoteTrainer.id, entry?.health, entry?.hasError ?? false);
+            const isChecking = entry?.isChecking ?? false;
+            const devices = ['aws_batch', 'modal'].includes(remoteTrainer.connection_mode)
+                ? []
+                : (displayHealth?.devices ?? []);
+            const busyKeys = busyGpuKeysFor(remoteTrainer.id, devices);
+            const isTraining = busyKeys.size > 0;
+            const freeCount = devices.filter((device) => !busyKeys.has(gpuKey(device))).length;
+            const healthy = displayHealth?.status === 'healthy';
+            return {
+                id: `trainer:${remoteTrainer.id}`,
+                label: remoteTrainer.name,
+                kind: 'trainer' as const,
+                statusVariant:
+                    healthy && isTraining && freeCount === 0 ? 'yellow' : healthVariant(displayHealth, isChecking),
+                statusLabel:
+                    healthy && devices.length > 1
+                        ? `${freeCount}/${devices.length} GPUs free`
+                        : isTraining && healthy
+                          ? 'Training in progress'
+                          : healthLabel(displayHealth, isChecking),
+            };
+        }),
     ];
 
-    const extraPayload = baseModel ? { base_model_id: baseModel.id! } : undefined;
-
     const [currentStep, setCurrentStep] = useState<WizardStep>('setup');
-    const [selectedPolicy, setSelectedPolicy] = useState<string>(baseModel?.policy ?? 'act');
-    const [customName, setCustomName] = useState<string | undefined>(baseModel?.name);
+    const [selectedPolicy, setSelectedPolicy] = useState('act');
+    const [customName, setCustomName] = useState<string>();
     const [targetId, setTargetId] = useState<Key | null>(LOCAL_TARGET_ID);
     const remoteTrainerId =
         targetId === null || targetId === LOCAL_TARGET_ID ? undefined : targetRawId(String(targetId));
@@ -161,7 +145,7 @@ export const TrainModelDialog = ({ baseModel, close, defaultMaxEpochs = 5 }: Tra
     );
     const { datasets, id: projectId } = useProject();
 
-    const defaultDatasetId = baseModel?.dataset_id ?? (datasets.length === 1 ? datasets[0].id : null) ?? null;
+    const defaultDatasetId = datasets.length === 1 ? (datasets[0].id ?? null) : null;
     const [selectedDataset, setSelectedDataset] = useState<Key | null>(defaultDatasetId);
     const { data: selectedDatasetEpisodes } = $api.useQuery(
         'get',
@@ -297,11 +281,7 @@ export const TrainModelDialog = ({ baseModel, close, defaultMaxEpochs = 5 }: Tra
         selectedGpuUnavailable ||
         policyAccessBlocksTraining;
 
-    // A policy without a fixed camera order has no feature-mapping step at all,
-    // and neither does retraining, so the steps -- and their numbering -- follow
-    // the selected policy.
-    const isRetraining = baseModel !== undefined;
-    const steps = useMemo(() => getWizardSteps(selectedPolicy, isRetraining), [selectedPolicy, isRetraining]);
+    const steps = useMemo(() => getWizardSteps(selectedPolicy), [selectedPolicy]);
     const hasFeatureMapping = steps.includes('feature-mapping');
     // Switching to a policy that skips a step can leave `currentStep` behind, and
     // the setup step is the only one every policy has.
@@ -400,7 +380,7 @@ export const TrainModelDialog = ({ baseModel, close, defaultMaxEpochs = 5 }: Tra
                 auto_scale_batch_size: autoScaleBatchSize,
                 precision: (precision?.toString() ?? 'bf16-mixed') as SchemaJob['payload']['precision'],
                 compile_model: compileModel,
-                // Empty without a mapping step (no fixed camera order, or retraining),
+                // Empty for policies without a fixed camera order,
                 // which the training side reads as "keep the order it already has".
                 image_key_reorder_map: hasFeatureMapping ? featureMapping.imageKeyReorderMap : {},
                 // Not a camera count: it pads the slots with masked blank images, which only
@@ -420,7 +400,6 @@ export const TrainModelDialog = ({ baseModel, close, defaultMaxEpochs = 5 }: Tra
                 augment_images: augmentImages,
                 val_split: TRAINING_VAL_SPLIT,
                 ...(submissionDevice ? { device: { type: submissionDevice.type, index: submissionDevice.index } } : {}),
-                ...extraPayload,
             } as const;
 
             // Built as an explicit per-branch literal (rather than a single object with
@@ -514,7 +493,6 @@ export const TrainModelDialog = ({ baseModel, close, defaultMaxEpochs = 5 }: Tra
                                 policiesUnavailable={policiesUnavailable}
                                 isLoadingPolicies={isLoadingPolicies}
                                 onSelectedPolicyChange={setSelectedPolicy}
-                                isPolicyDisabled={baseModel !== undefined}
                                 isModalTarget={isModalTarget}
                                 policyAccessBackend={targetConnectionMode ?? 'local'}
                                 modalGpu={modalGpu}
