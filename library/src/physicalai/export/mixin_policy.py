@@ -698,9 +698,9 @@ class ExportablePolicyMixin:
             preprocessors=extra_model_args.preprocessors_specs,
             postprocessors=extra_model_args.postprocessors_specs,
             callbacks=extra_model_args.callbacks_specs,
+            observation_history=extra_model_args.observation_history,
             input_names=list(input_sample.keys()),
             output_names=extra_model_args.output_names,
-            observation_history=extra_model_args.observation_history,
             input_features=self._to_component_specs(self.inputs_schema or []),
             output_features=self._to_component_specs(self.outputs_schema or []),
         )
