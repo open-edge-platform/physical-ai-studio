@@ -6,6 +6,7 @@ This directory records Physical AI Studio's agreed design for integrating first-
 
 - [User experience and architecture](policy-integration-experience.md)
 - [Research and evidence](policy-integration-research.md)
+- [LeRobot E2E validation & enablement plan](lerobot-e2e-validation-plan.md) — orchestrator multi-agent plan covering training parity with upstream `lerobot-train`, EMA/PEFT checkpoints, 3-backend export, Studio Gyms & `Benchmark` parity, and CLI pipeline (`V0`, `E1`–`E6`, `V1`)
 - [Robot deployment execution plan](robot-deployment-plan.md) — two-tier plan (`physicalai` `RobotRuntime` first, Studio application second) with closed-loop parity against upstream deployment routes
 
 ## Decisions

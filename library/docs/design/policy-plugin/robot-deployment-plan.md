@@ -4,6 +4,7 @@ Execution plan for deploying policy-plugin exports (`lerobot`, `gr00t`, `starvla
 
 Related design documents and PRs:
 
+- [LeRobot E2E Validation & Enablement Plan](./lerobot-e2e-validation-plan.md) — prerequisite training parity, EMA/PEFT checkpoints, Studio Gyms & `Benchmark` parity, and CLI pipeline (`V0`, `E1`–`E6`, `V1`)
 - [Policy Integration Experience](./policy-integration-experience.md)
 - [ADR 0004 — Official checkpoints and Runtime inference adapters](./0004-official-checkpoints-and-runtime-inference.md)
 - [Consolidating `InferenceModel`, `Execution`, and `PolicySource` for `inferencekit`](../inference-architecture-consolidation.md)
