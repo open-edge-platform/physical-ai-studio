@@ -283,7 +283,7 @@ describe('SessionWorkspace inference settings', () => {
     });
 
     it.each([
-        { name: 'out of range', stored: { task: 5, mode: 'rtc', hz: 250, threshold: 1.5 } },
+        { name: 'out of range', stored: { task: 5, mode: 'turbo', hz: 250, threshold: 1.5 } },
         { name: 'off the steps', stored: { mode: 'async', hz: 7, threshold: 0.33 } },
         { name: 'of the wrong type', stored: { task: ['x'], mode: 3, hz: '15', threshold: null } },
     ])('runs the defaults in place of stored values $name', async ({ stored }) => {

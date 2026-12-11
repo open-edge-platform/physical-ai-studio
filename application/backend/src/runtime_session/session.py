@@ -57,6 +57,7 @@ from runtime_session.bus import (
 )
 from runtime_session.controls import build_control
 from runtime_session.controls.base import CHANGED as CONTROL_CHANGED
+from runtime_session.controls.model import check_execution
 from runtime_session.dataset import COMPONENT as DATASET
 from runtime_session.dataset import Recording, dataset_spec
 from runtime_session.environment import COMPONENT as ENVIRONMENT
@@ -563,6 +564,12 @@ class RuntimeSession:
             )
         async with self._lock:
             loaded = self._environment.require("Load an environment first.")
+            if isinstance(config, ModelControlConfig):
+                # Before the running control and an open episode are stopped for a request that cannot run.
+                if self._model.value is not None:
+                    check_execution(self._model.value, config)
+                elif config.execution.mode == "rtc":
+                    raise ValueError("Load a model first")
             try:
                 await self._switch_control(loaded.environment, config)
             finally:
@@ -978,6 +985,7 @@ class RuntimeSession:
         """
         async with self._lock:
             environment = self._environment.require("Load an environment first.")
+            # Read the export first: one that does not fit is refused before the loaded model and its control stop.
             with self._registry.reading_model_export(model.id, backend, variant):
                 candidate = self._process_model(model, backend, device, variant)
                 await self._unload_model(environment.environment)
@@ -1195,7 +1203,12 @@ class RuntimeSession:
 def _describe_control(config: ControlConfig) -> str:
     """The control's settings as one line: ``task='pick', hz=30.0, grace_s=3.0, mode='sync', request_threshold=0.5``."""
     fields = config.model_dump(exclude={"type"})
-    fields.update(fields.pop("execution", {}))
+    execution = fields.pop("execution", {})
+    if execution:
+        # Only the settings the mode uses: the threshold for sync and async, the guidance for rtc.
+        rtc = {"execution_horizon", "max_guidance_weight"}
+        unused = {"request_threshold"} if execution["mode"] == "rtc" else rtc
+        fields.update({name: value for name, value in execution.items() if name not in unused})
     return ", ".join(f"{name}={value!r}" for name, value in fields.items())
 
 

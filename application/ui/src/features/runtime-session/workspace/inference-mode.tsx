@@ -1,21 +1,66 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 
-import { Button, Flex, Item, Picker, Slider, TextArea, toast } from '@geti-ui/ui';
+import { Button, Flex, Item, Picker, Slider, Text, TextArea, toast } from '@geti-ui/ui';
 
 import { SchemaExecutionConfig, SchemaModelControlConfig } from '../../../api/openapi-spec';
 import { ERROR_TOAST, failureOf, useRuntimeSession } from '../runtime-session-provider';
-import { HZ_RANGE, THRESHOLD_RANGE, useInferenceSettings } from './inference-settings';
+import { GUIDANCE_RANGE, HZ_RANGE, MAX_HORIZON, THRESHOLD_RANGE, useInferenceSettings } from './inference-settings';
 
-const EXECUTION_MODES: { key: SchemaExecutionConfig['mode']; label: string }[] = [
-    { key: 'sync', label: 'Synchronous' },
-    { key: 'async', label: 'Asynchronous' },
+type ExecutionMode = SchemaExecutionConfig['mode'];
+
+const EXECUTION_MODES: { key: ExecutionMode; label: string; unavailable: string }[] = [
+    { key: 'sync', label: 'Synchronous', unavailable: 'Needs a model exported without RTC' },
+    { key: 'async', label: 'Asynchronous', unavailable: 'Needs a model exported without RTC' },
+    { key: 'rtc', label: 'Real-time chunking (RTC)', unavailable: 'Needs a model exported with RTC' },
 ];
+
+/** An RTC export runs only with RTC, and an export without RTC only synchronously or asynchronously. */
+const fitsModel = (mode: ExecutionMode, modelTakesRtc: boolean | undefined) =>
+    modelTakesRtc === undefined || (mode === 'rtc') === modelTakesRtc;
+
+// The manifest decides, as in the runtime. A graph export is checked against it on load; a PyTorch checkpoint names
+// no graph inputs, so nothing checks that its policy uses the RTC inputs.
+const RTC_ONLY = "This export's manifest lists the RTC inputs, so it runs only with RTC.";
+const RTC_UNCHECKED =
+    'For a PyTorch checkpoint Studio cannot check that the policy uses them; ' +
+    'if it was exported with RTC by mistake, export it again without RTC.';
+
+// The horizon the RTC trials on the reBot ran with: guide 25 of a 50-action chunk.
+const RTC_HORIZON = 25;
 
 /** Inference mode's side bar: the task, the action rate and how chunks are requested, then play / stop. */
 export const InferenceMode = () => {
     const { state, statuses, send } = useRuntimeSession();
     // Held above this panel, which unmounts on every mode switch.
-    const { task, setTask, offerTask, mode, setMode, threshold, setThreshold, hz, setHz } = useInferenceSettings();
+    const {
+        task,
+        setTask,
+        offerTask,
+        mode: chosenMode,
+        setMode,
+        threshold,
+        setThreshold,
+        hz,
+        setHz,
+        horizon: chosenHorizon,
+        setHorizon,
+        guidance,
+        setGuidance,
+    } = useInferenceSettings();
+    // An export guides at most half its chunk; the default is the reBot trials' 25 when the chunk has room.
+    // The operator's horizon is kept as set and clamped to each export's limit, so a short-chunk export in between
+    // does not lower it for the next one.
+    const maxHorizon = Math.min(state?.model?.rtc_max_horizon ?? RTC_HORIZON, MAX_HORIZON);
+    const horizon = Math.min(chosenHorizon ?? RTC_HORIZON, maxHorizon);
+    // Unknown until a model is loaded; then its manifest decides which modes it can run in, as in the runtime.
+    const modelTakesRtc = state?.model == null ? undefined : state.model.rtc === true;
+    // New item objects whenever the export changes: the Picker caches what it rendered for an item object.
+    const modeItems = useMemo(
+        () => EXECUTION_MODES.map((item) => ({ ...item, isUnavailable: !fitsModel(item.key, modelTakesRtc) })),
+        [modelTakesRtc]
+    );
+    const unavailableModes = modeItems.filter((item) => item.isUnavailable).map((item) => item.key);
+    const mode = fitsModel(chosenMode, modelTakesRtc) ? chosenMode : modelTakesRtc ? 'rtc' : 'sync';
     const [isPending, setIsPending] = useState(false);
 
     // A model trained on a fixed set of tasks only takes one of them.
@@ -53,7 +98,14 @@ export const InferenceMode = () => {
             type: 'model',
             task: selectedTask,
             hz,
-            execution: { mode, request_threshold: threshold },
+            // Each mode reads its own settings: the threshold for sync and async, the rest for RTC, which measures
+            // its inference delay itself.
+            execution: {
+                mode,
+                request_threshold: threshold,
+                execution_horizon: horizon,
+                max_guidance_weight: guidance,
+            },
             // The follower eases onto the model's actions, which may start far from where it is.
             grace_s: 3,
         });
@@ -77,12 +129,25 @@ export const InferenceMode = () => {
             <Picker
                 label='Execution'
                 width='100%'
-                items={EXECUTION_MODES}
+                items={modeItems}
                 selectedKey={mode}
-                onSelectionChange={(key) => key !== null && setMode(key as SchemaExecutionConfig['mode'])}
+                disabledKeys={unavailableModes}
+                onSelectionChange={(key) => key !== null && setMode(key as ExecutionMode)}
+                description={
+                    modelTakesRtc
+                        ? state?.model?.backend === 'torch'
+                            ? `${RTC_ONLY} ${RTC_UNCHECKED}`
+                            : RTC_ONLY
+                        : undefined
+                }
                 isDisabled={isRunning}
             >
-                {(item) => <Item key={item.key}>{item.label}</Item>}
+                {(item) => (
+                    <Item key={item.key} textValue={item.label}>
+                        <Text>{item.label}</Text>
+                        {item.isUnavailable ? <Text slot='description'>{item.unavailable}</Text> : null}
+                    </Item>
+                )}
             </Picker>
             <Slider
                 label='Action rate'
@@ -95,17 +160,47 @@ export const InferenceMode = () => {
                 getValueLabel={(value) => `${value} Hz`}
                 isDisabled={isRunning}
             />
-            <Slider
-                label='Request the next chunk at'
-                width='100%'
-                minValue={THRESHOLD_RANGE.min}
-                maxValue={THRESHOLD_RANGE.max}
-                step={THRESHOLD_RANGE.step}
-                value={threshold}
-                onChange={setThreshold}
-                formatOptions={{ style: 'percent' }}
-                isDisabled={isRunning}
-            />
+            {mode === 'rtc' ? (
+                <>
+                    {maxHorizon > 1 ? (
+                        <Slider
+                            label='Guided actions (horizon)'
+                            width='100%'
+                            minValue={1}
+                            maxValue={maxHorizon}
+                            step={1}
+                            value={horizon}
+                            onChange={setHorizon}
+                            isDisabled={isRunning}
+                        />
+                    ) : (
+                        // A chunk of 2 or 3 actions guides exactly one: nothing to choose.
+                        <Text>Guided actions (horizon): 1</Text>
+                    )}
+                    <Slider
+                        label='Guidance weight'
+                        width='100%'
+                        minValue={GUIDANCE_RANGE.min}
+                        maxValue={GUIDANCE_RANGE.max}
+                        step={GUIDANCE_RANGE.step}
+                        value={guidance}
+                        onChange={setGuidance}
+                        isDisabled={isRunning}
+                    />
+                </>
+            ) : (
+                <Slider
+                    label='Request the next chunk at'
+                    width='100%'
+                    minValue={THRESHOLD_RANGE.min}
+                    maxValue={THRESHOLD_RANGE.max}
+                    step={THRESHOLD_RANGE.step}
+                    value={threshold}
+                    onChange={setThreshold}
+                    formatOptions={{ style: 'percent' }}
+                    isDisabled={isRunning}
+                />
+            )}
             {isRunning ? (
                 <Button variant='secondary' isPending={isPending} onPress={() => void setControl(null)}>
                     Stop

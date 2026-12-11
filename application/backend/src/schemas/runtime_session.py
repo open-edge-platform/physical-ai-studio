@@ -12,7 +12,7 @@ from __future__ import annotations
 from typing import Annotated, Any, Literal
 from uuid import UUID  # noqa: TC003 - pydantic resolves annotations at runtime
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from schemas.base import UTCDatetime
 from schemas.environment import CameraEnvironmentConfiguration, RobotEnvironmentConfiguration
@@ -45,10 +45,52 @@ class TeleopControlConfig(BaseModel):
 class ExecutionConfig(BaseModel):
     """How a model's action chunks are requested, as ``physicalai.runtime`` runs them."""
 
-    mode: Literal["sync", "async"] = "sync"
-    """``sync`` infers in the control's tick and waits; ``async`` infers alongside, while the queue plays."""
+    @model_validator(mode="before")
+    @classmethod
+    def _refuse_a_latency_seed(cls, data: Any) -> Any:
+        """Refuse ``initial_latency_s``, which RTC no longer takes, rather than drop it without a word.
+
+        Older clients send it as ``null`` (measure the delay), which is what RTC now always does, so that passes.
+
+        Raises:
+            ValueError: ``initial_latency_s`` is set.
+        """
+        if isinstance(data, dict) and data.get("initial_latency_s") is not None:
+            raise ValueError(
+                "initial_latency_s was removed; RTC measures the delay itself. Leave it out, or send null."
+            )
+        return data
+
+    mode: Literal["sync", "async", "rtc"] = Field(
+        default="sync",
+        description=(
+            "sync, async or rtc (real-time chunking). An RTC export (its manifest lists the RTC inputs) runs only "
+            "with rtc: send mode rtc for it, since the default sync is refused. An export without RTC inputs runs "
+            "only with sync or async"
+        ),
+    )
+    """``sync`` infers in the control's tick and waits; ``async`` infers alongside, while the queue plays;
+    ``rtc`` (real-time chunking) infers alongside and guides each new chunk to continue the actions still queued.
+    ``rtc`` needs an export made with RTC inputs, and such an export runs only with ``rtc``: give the mode
+    explicitly for it, since the default ``sync`` is refused. The manifest decides, as in ``physicalai.runtime``;
+    an export whose graph takes other RTC inputs than its manifest lists runs in no mode."""
     request_threshold: float = Field(
-        default=0.5, ge=0, le=1, description="Request the next chunk once this fraction of the current one is left"
+        default=0.5,
+        ge=0,
+        le=1,
+        description="Request the next chunk once this fraction of the current one is left (sync and async)",
+    )
+    execution_horizon: int | None = Field(
+        default=None,
+        ge=1,
+        le=100,
+        description=(
+            "RTC: how many of the queued actions the new chunk is guided to continue; at most half the chunk. "
+            "Empty: 25, or half the chunk if that is less"
+        ),
+    )
+    max_guidance_weight: float = Field(
+        default=5.0, ge=0, le=100, description="RTC: how strongly the new chunk is pulled towards the queued actions"
     )
 
 
@@ -303,6 +345,11 @@ class SessionModel(BaseModel):
     tasks: list[str] = []
     """The tasks the model takes, when it only knows a fixed set; empty if it takes any text."""
     variant: VariantId = "original"
+    rtc: bool = False
+    """The export's manifest lists the RTC inputs, so it runs only with ``rtc`` execution; without them, only with
+    ``sync`` or ``async``. An export whose graph disagrees with its manifest runs in no mode."""
+    rtc_max_horizon: int | None = None
+    """The longest RTC horizon the export's chunk has room for (half of it), when it takes RTC inputs."""
 
 
 AutopilotRecordingPhase = Literal[

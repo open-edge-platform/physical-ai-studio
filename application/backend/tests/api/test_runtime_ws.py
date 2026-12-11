@@ -12,6 +12,7 @@ from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 
 from api.dependencies import (
     get_camera_claim_registry,
@@ -25,7 +26,7 @@ from api.dependencies import (
 )
 from api.runtime_ws import _follow_simulations, observation_message
 from main import app
-from schemas.runtime_session import ObservationFrame, ObservationMessage
+from schemas.runtime_session import ExecutionConfig, ObservationFrame, ObservationMessage
 from schemas.simulation import Simulation, SimulationStatus, simulation_run
 from tests.runtime_session.fixtures import FOLLOWER_ID, LEADER_ID, make_environment
 
@@ -213,6 +214,26 @@ def test_bad_commands_get_a_failed_ack(client: TestClient) -> None:
         assert ack["request_id"] == "8" and ack["error"]["error_code"] == "invalid_command"
         websocket.send_text("not json")
         assert websocket.receive_json()["error"]["error_code"] == "invalid_command"
+
+
+def test_a_latency_seed_from_an_older_client_is_refused_unless_null(client: TestClient) -> None:
+    """``initial_latency_s`` was removed: ``null`` (measure it) is what RTC does now; a value would be dropped."""
+    execution = {"mode": "rtc", "initial_latency_s": 0.4}
+    with pytest.raises(ValidationError, match="initial_latency_s was removed; RTC measures the delay itself"):
+        ExecutionConfig.model_validate(execution)
+    assert ExecutionConfig.model_validate({"mode": "rtc", "initial_latency_s": None}) == ExecutionConfig(mode="rtc")
+    assert "initial_latency_s" not in ExecutionConfig.model_json_schema()["properties"]
+    with client.websocket_connect(_url()) as websocket:
+        websocket.receive_json()
+        socket = _Socket(websocket)
+        assert socket.ack({"command": "load_environment", "environment": _draft()})["ok"]
+        refused = socket.ack({"command": "set_control", "control": {"type": "model", "execution": execution}})
+        assert refused["error"]["error_code"] == "invalid_command"
+        assert "initial_latency_s was removed; RTC measures the delay itself" in refused["error"]["message"]
+        # ``null`` passes validation: the command then fails only for want of a loaded model.
+        execution["initial_latency_s"] = None
+        accepted = socket.ack({"command": "set_control", "control": {"type": "model", "execution": execution}})
+        assert accepted["error"]["error_code"] != "invalid_command"
 
 
 def test_sessions_socket_pushes_changes_and_stop_closes_the_session(client: TestClient) -> None:
