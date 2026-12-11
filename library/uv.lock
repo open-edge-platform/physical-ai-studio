@@ -3732,6 +3732,9 @@ smolvla = [
     { name = "safetensors" },
     { name = "transformers" },
 ]
+tensorboard = [
+    { name = "tensorboard" },
+]
 tests = [
     { name = "diffusers" },
     { name = "httpx" },
@@ -3739,6 +3742,9 @@ tests = [
     { name = "pytest" },
     { name = "pytest-examples" },
     { name = "pytest-mock" },
+]
+wandb = [
+    { name = "wandb" },
 ]
 xpu = [
     { name = "torch", version = "2.15.0+xpu", source = { registry = "https://download.pytorch.org/whl/xpu" } },
@@ -3803,6 +3809,7 @@ requires-dist = [
     { name = "physicalai-train", extras = ["rldx1"], marker = "extra == 'policies'" },
     { name = "physicalai-train", extras = ["smolvla"], marker = "extra == 'policies'" },
     { name = "physicalai-train", extras = ["tests"], marker = "extra == 'all'" },
+    { name = "physicalai-train", extras = ["wandb", "tensorboard"], marker = "extra == 'loggers'" },
     { name = "physicalai-train", extras = ["xr0"], marker = "extra == 'policies'" },
     { name = "pillow" },
     { name = "pillow", marker = "extra == 'cosmos3'", specifier = ">=13.0.0,<13.1.0" },
@@ -3822,7 +3829,7 @@ requires-dist = [
     { name = "safetensors", marker = "extra == 'xr0'", specifier = ">=0.4.3,<1.0.0" },
     { name = "scipy", marker = "extra == 'rldx1'", specifier = ">=1.11.0,<2.0.0" },
     { name = "sentencepiece", marker = "extra == 'pi05'", specifier = "<=0.2.1" },
-    { name = "tensorboard", marker = "extra == 'loggers'", specifier = ">=2.20" },
+    { name = "tensorboard", marker = "extra == 'tensorboard'", specifier = ">=2.20" },
     { name = "torch", marker = "extra == 'cpu'", index = "https://download.pytorch.org/whl/cpu", conflict = { package = "physicalai-train", extra = "cpu" } },
     { name = "torch", marker = "extra == 'cu132'", index = "https://download.pytorch.org/whl/cu132", conflict = { package = "physicalai-train", extra = "cu132" } },
     { name = "torch", marker = "extra == 'executorch'", specifier = ">=2.15,<2.16" },
@@ -3844,9 +3851,9 @@ requires-dist = [
     { name = "transformers", marker = "extra == 'smolvla'", specifier = ">=5.22.0,<5.23.0" },
     { name = "transformers", marker = "extra == 'xr0'", specifier = ">=5.22.0,<5.23.0" },
     { name = "uv", specifier = ">=0.13.4,<0.14" },
-    { name = "wandb", marker = "extra == 'loggers'", specifier = ">=0.22" },
+    { name = "wandb", marker = "extra == 'wandb'", specifier = ">0.25" },
 ]
-provides-extras = ["cpu", "cu132", "xpu", "tests", "loggers", "libero", "lerobot", "diffusion", "pi05", "smolvla", "molmoact2", "rldx1", "cosmos3", "nncf", "xr0", "executorch", "executorch-openvino", "policies", "all"]
+provides-extras = ["cpu", "cu132", "xpu", "tests", "wandb", "tensorboard", "loggers", "libero", "lerobot", "diffusion", "pi05", "smolvla", "molmoact2", "rldx1", "cosmos3", "nncf", "xr0", "executorch", "executorch-openvino", "policies", "all"]
 
 [package.metadata.requires-dev]
 dev = [

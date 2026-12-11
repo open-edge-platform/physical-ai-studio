@@ -140,7 +140,7 @@ jobs:
       - name: Install dependencies
         working-directory: library
         run: |
-          uv sync --frozen --extra tests --extra libero --extra policies --extra cpu --extra loggers --extra lerobot
+          uv sync --frozen --extra tests --extra libero --extra policies --extra cpu --extra tensorboard --extra lerobot
 
       - name: Run python unit tests
         working-directory: library
