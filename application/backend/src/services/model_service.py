@@ -40,6 +40,13 @@ class ModelService:
 
         return model
 
+    async def training_snapshot_path(self, model: Model) -> Path | None:
+        """Return the dataset snapshot used to train this model, if available."""
+        if model.snapshot_id is None:
+            return None
+        snapshot = await SnapshotRepository(self.session).get_by_id(model.snapshot_id)
+        return Path(snapshot.path) if snapshot is not None else None
+
     async def create_model(self, model: Model) -> Model:
         return await self.repo.save(model)
 

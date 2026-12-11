@@ -182,7 +182,7 @@ describe('DatasetEvaluationPage', () => {
         expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
     });
 
-    it('treats a null episode response as unavailable instead of spinning forever', async () => {
+    it.each([false, true])('hides results if the episode is unavailable or stale (stale: %s)', async (stale) => {
         server.use(
             http.get('/api/models/{model_id}/evaluations/{run_id}', () =>
                 HttpResponse.json({
@@ -230,7 +230,21 @@ describe('DatasetEvaluationPage', () => {
                     ],
                 })
             ),
-            http.get('/api/dataset/{dataset_id}/episodes/{episode_index}', () => HttpResponse.json(null as never)),
+            http.get('/api/dataset/{dataset_id}/episodes/{episode_index}', () =>
+                HttpResponse.json(
+                    stale
+                        ? {
+                              episode_index: 0,
+                              fps: 30,
+                              length: 10,
+                              tasks: ['edited task'],
+                              actions: [],
+                              action_keys: ['j0'],
+                              videos: {},
+                          }
+                        : null
+                )
+            ),
             http.post('/api/models/{model_id}/evaluations/{run_id}/episodes/{episode_index}', () =>
                 HttpResponse.json({
                     run_id: 'run-missing-ep',
@@ -250,7 +264,7 @@ describe('DatasetEvaluationPage', () => {
                     },
                     frames: [],
                     attention: {},
-                    dataset_stale: false,
+                    dataset_stale: stale,
                 })
             )
         );
@@ -260,7 +274,11 @@ describe('DatasetEvaluationPage', () => {
             route: '/projects/project-1/models/model-1/evaluations/run-missing-ep',
         });
 
-        expect(await screen.findByText(/Could not load episode #0 inspection data/)).toBeInTheDocument();
+        const message = stale
+            ? /The dataset changed after this inspection/
+            : /Could not load episode #0 inspection data/;
+        expect(await screen.findByText(message)).toBeInTheDocument();
+        expect(screen.queryByText('edited task')).not.toBeInTheDocument();
         expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
     });
 });

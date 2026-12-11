@@ -47,8 +47,11 @@ async def create_model_evaluation(
     """Start an offline evaluation run over selected episodes of a dataset."""
     model = await model_service.get_model_by_id(model_id)
     dataset = await dataset_service.get_dataset_by_id(payload.dataset_id)
+    training_snapshot = await model_service.training_snapshot_path(model)
     try:
-        return await asyncio.to_thread(manager.start_run, model=model, dataset=dataset, request=payload)
+        return await asyncio.to_thread(
+            manager.start_run, model=model, dataset=dataset, request=payload, training_snapshot=training_snapshot
+        )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     except RuntimeError as exc:

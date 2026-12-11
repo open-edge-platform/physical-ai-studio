@@ -415,12 +415,18 @@ def _align_vector_names(
     kind: str,
 ) -> tuple[np.ndarray, list[str]]:
     """Validate and, if merely reordered, reindex ``data`` columns to match ``expected_names``."""
-    if not expected_names or not actual_names or actual_names == expected_names:
+    if not expected_names:
         return data, actual_names
-    if sorted(actual_names) != sorted(expected_names):
+    if (
+        len(actual_names) != data.shape[1]
+        or len(set(actual_names)) != len(actual_names)
+        or sorted(actual_names) != sorted(expected_names)
+    ):
         raise ValueError(
             f"Dataset {kind} joints {actual_names} do not match the model's training schema {expected_names}"
         )
+    if actual_names == expected_names:
+        return data, actual_names
     index_by_name = {name: idx for idx, name in enumerate(actual_names)}
     order = [index_by_name[name] for name in expected_names]
     return data[:, order], list(expected_names)
@@ -883,6 +889,7 @@ class DatasetEvaluationManager:
         model: Model,
         dataset: Dataset,
         request: CreateDatasetEvaluationRequest,
+        training_snapshot: Path | None = None,
     ) -> DatasetEvaluationRun:
         """Create and start a background evaluation process for the selected episodes."""
         if request.backend not in model.available_backends:
@@ -907,9 +914,7 @@ class DatasetEvaluationManager:
                 "Increase frame stride or select fewer episodes."
             )
         fingerprint = _dataset_fingerprint(dataset_path)
-        training_dataset_path = (
-            str(get_settings().datasets_dir / str(model.dataset_id)) if model.dataset_id is not None else None
-        )
+        training_dataset_path = str(training_snapshot) if training_snapshot is not None else None
 
         with self._lock:
             # Reap finished processes before enforcing the single-active-evaluation limit.
@@ -1029,13 +1034,24 @@ class DatasetEvaluationManager:
             raise ResourceNotFoundError(ResourceType.DATASET, f"episode {episode_index}")
 
         ep_meta = json.loads(ep_meta_path.read_text(encoding="utf-8"))
+        current_fp = _dataset_fingerprint(get_settings().datasets_dir / str(run.dataset_id))
+        if run.dataset_fingerprint is not None and current_fp != run.dataset_fingerprint:
+            return EpisodeEvaluationDetail(
+                run_id=run.id,
+                episode_index=episode_index,
+                fps=int(ep_meta["fps"]),
+                length=int(ep_meta["length"]),
+                action_keys=list(ep_meta.get("action_keys", [])),
+                cameras=list(ep_meta.get("cameras", [])),
+                tasks=list(ep_meta.get("tasks", [])),
+                introspection=run.introspection,
+                frames=[],
+                dataset_stale=True,
+            )
         cam_specs = {
             name: ImageSpec(height=int(spec["height"]), width=int(spec["width"]))
             for name, spec in ep_meta["camera_specs"].items()
         }
-
-        current_fp = _dataset_fingerprint(get_settings().datasets_dir / str(run.dataset_id))
-        dataset_stale = bool(run.dataset_fingerprint and current_fp and run.dataset_fingerprint != current_fp)
 
         with np.load(ep_npz) as data:
             frame_indices = [int(i) for i in data["frame_indices"].tolist()]
@@ -1101,7 +1117,6 @@ class DatasetEvaluationManager:
                 introspection=run.introspection,
                 frames=[],
                 attention=attention,
-                dataset_stale=dataset_stale,
             )
 
         for pos, f_idx in enumerate(frame_indices):
@@ -1158,5 +1173,4 @@ class DatasetEvaluationManager:
             introspection=run.introspection,
             frames=frames,
             attention=attention,
-            dataset_stale=dataset_stale,
         )

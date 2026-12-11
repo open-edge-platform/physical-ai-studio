@@ -215,8 +215,10 @@ const EvaluationErrorChart = ({
     onSeek: (timeS: number) => void;
 }) => {
     const fps = episode.fps;
-    const jointNames = episode.action_keys.length > 0 ? episode.action_keys : detail.action_keys;
+    const jointNames = detail.action_keys.length > 0 ? detail.action_keys : episode.action_keys;
     const jointIndex = Math.max(0, jointNames.indexOf(selectedJoint));
+    const recordedJointIndex =
+        episode.action_keys.length > 0 ? episode.action_keys.indexOf(jointNames[jointIndex]) : jointIndex;
     const currentFrameIndex = Math.round(currentTime * fps);
     const activeFrame = useMemo(
         () => findNearestEvaluatedFrame(detail.frames, currentFrameIndex),
@@ -231,12 +233,12 @@ const EvaluationErrorChart = ({
             const ev = evalByFrame.get(idx);
             return {
                 time: Number((idx / fps).toFixed(3)),
-                gt: row[jointIndex],
+                gt: row[recordedJointIndex],
                 pred: ev ? ev.step0_action[jointIndex] : undefined,
                 mae: ev ? ev.step0_mae : undefined,
             };
         });
-    }, [episode.actions, detail.frames, jointIndex, fps]);
+    }, [episode.actions, detail.frames, jointIndex, recordedJointIndex, fps]);
 
     // Overlay only the active frame's predicted chunk; changes only when activeFrame changes.
     const chartData = useMemo(() => {
@@ -775,6 +777,10 @@ const DatasetEvaluationContent = ({
                                 <Loading mode='inline' />
                             </Flex>
                         ) : null
+                    ) : detail?.dataset_stale ? (
+                        <InlineAlert variant='warning'>
+                            The dataset changed after this inspection. Run the inspection again to view results.
+                        </InlineAlert>
                     ) : episodeError || detailError || (!loadingEpisode && episode === null) ? (
                         <InlineAlert variant='error'>
                             Could not load episode #{activeEpisodeIndex} inspection data.
@@ -785,12 +791,6 @@ const DatasetEvaluationContent = ({
                         </Flex>
                     ) : (
                         <>
-                            {detail.dataset_stale && (
-                                <InlineAlert variant='warning'>
-                                    The dataset was modified after this inspection ran. Displayed footage or prompts may
-                                    no longer match the cached predictions; re-run inspection for fresh results.
-                                </InlineAlert>
-                            )}
                             {episode.tasks.length > 0 && (
                                 <Text UNSAFE_style={{ fontSize: 13, opacity: 0.9 }}>
                                     <strong>Task:</strong> {episode.tasks.join(', ')}

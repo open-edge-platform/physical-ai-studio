@@ -22,6 +22,7 @@ from schemas.dataset_evaluation import DatasetEvaluationRun
 from schemas.runtime_session import VisionMapOptions
 from services.dataset_evaluation_service import (
     DatasetEvaluationManager,
+    _dataset_fingerprint,
     _dequantize_attention,
     _quantize_attention,
     _run_evaluation_worker,
@@ -169,8 +170,15 @@ def test_worker_evaluates_episode_and_manager_renders_with_different_options(
         lambda: type("S", (), {"cache_dir": cache_root, "datasets_dir": tmp_path})(),
     )
 
-    dataset_dir = tmp_path / "dataset"
+    dataset_id = uuid4()
+    dataset_dir = tmp_path / str(dataset_id)
     _make_fake_dataset(dataset_dir, num_frames=12, fps=30)
+    snapshot_dir = tmp_path / "training-snapshot"
+    (snapshot_dir / "meta").mkdir(parents=True)
+    (snapshot_dir / "meta" / "info.json").write_text(
+        json.dumps({"features": {name: {"names": ["j1.pos", "j0.pos"]} for name in ("observation.state", "action")}}),
+        encoding="utf-8",
+    )
     export_dir = tmp_path / "export"
     _make_fake_export(export_dir)
 
@@ -183,7 +191,7 @@ def test_worker_evaluates_episode_and_manager_renders_with_different_options(
         id=run_id,
         model_id=model_id,
         project_id=uuid4(),
-        dataset_id=uuid4(),
+        dataset_id=dataset_id,
         dataset_name="Test DS",
         model_name="Test Pi0.5",
         policy="pi05",
@@ -193,6 +201,7 @@ def test_worker_evaluates_episode_and_manager_renders_with_different_options(
         episode_indices=[0],
         status="pending",
         created_at=datetime.now(UTC),
+        dataset_fingerprint=_dataset_fingerprint(dataset_dir),
     )
     (run_dir / "meta.json").write_text(run.model_dump_json(), encoding="utf-8")
 
@@ -208,7 +217,7 @@ def test_worker_evaluates_episode_and_manager_renders_with_different_options(
 
         def predict_action_chunk(self, obs: dict) -> np.ndarray:
             state = obs["state"][0]
-            # Deliberately offset by +0.5 on joint 0 and +0.25 on joint 1 vs GT (+1.0, +0.5).
+            # In training order, ground truth is state + [0.5, 1.0].
             fake_vision.outputs.append(np.ones((1, 16, 4), dtype=np.float32))
             w = np.full((2, 2, 20), 0.01, dtype=np.float32)
             # Layer 0 head 0 focuses on (0, 0); Layer 1 head 1 focuses on (2, 2).
@@ -239,14 +248,20 @@ def test_worker_evaluates_episode_and_manager_renders_with_different_options(
         patch("physicalai.introspection.attach", return_value=fake_vision),
         patch("services.dataset_evaluation_service._sample_video_frames", side_effect=_fake_decode),
     ):
-        _run_evaluation_worker(str(run_dir), str(export_dir), str(dataset_dir), threading.Event())  # type: ignore[arg-type]
+        _run_evaluation_worker(
+            str(run_dir),
+            str(export_dir),
+            str(dataset_dir),
+            threading.Event(),
+            str(snapshot_dir),  # type: ignore[arg-type]
+        )
 
     manager = DatasetEvaluationManager()
     saved = manager.get_run(model_id, run_id)
     assert saved.status == "completed"
     assert saved.frames_done == 4  # indices 0, 4, 8, 11 (last frame appended)
     assert len(saved.episodes) == 1
-    assert saved.episodes[0].mae == pytest.approx(0.375, abs=1e-4)
+    assert saved.episodes[0].mae == pytest.approx(0.625, abs=1e-4)
 
     # Render episode with layer 1 head 1 and gallery on frame 4.
     detail = manager.render_episode(
@@ -256,6 +271,8 @@ def test_worker_evaluates_episode_and_manager_renders_with_different_options(
         VisionMapOptions(source="attention", layers=[1, 1], head=1, include_head_gallery=True),
         gallery_frame_index=4,
     )
+    assert detail.action_keys == ["j1.pos", "j0.pos"]
+    assert detail.frames[1].step0_action == [3.5, 4.75]
     assert [f.frame_index for f in detail.frames] == [0, 4, 8, 11]
     assert set(detail.attention.keys()) == {0, 4, 8, 11}
     assert detail.attention[4].head_gallery
@@ -270,6 +287,13 @@ def test_worker_evaluates_episode_and_manager_renders_with_different_options(
     )
     assert set(act_detail.attention.keys()) == {0, 4, 8, 11}
     assert "overview" in act_detail.attention[0].vision_maps
+
+    with (dataset_dir / "meta" / "info.json").open("a", encoding="utf-8") as metadata:
+        metadata.write("\n")
+    stale = manager.render_episode(model_id, run_id, 0, VisionMapOptions())
+    assert stale.dataset_stale
+    assert not stale.frames
+    assert not stale.attention
 
     # Cleanup helper deletes everything for the model.
     delete_model_evaluations(model_id)
@@ -356,6 +380,8 @@ def test_path_traversal_joint_alignment_per_frame_tasks_and_ownership(
     assert aligned.tolist() == [[20.0, 10.0]]
     with pytest.raises(ValueError, match="do not match"):
         _align_vector_names(vec, ["j0", "j2"], ["j0", "j1"], kind="action")
+    with pytest.raises(ValueError, match="training schema"):
+        _align_vector_names(vec, [], ["j0", "j1"], kind="action")
 
     # Per-frame task resolution from tasks.parquet + ignoring unused image-typed features.
     ds = tmp_path / "ds_multi_task"
