@@ -449,13 +449,11 @@ class SnapFlowPhaseCallback(Callback):
       key.
 
     Note:
-        Reconfiguring the optimizer rebuilds the LR scheduler, so phase 2 starts
-        with a fresh warmup. With ``scheduler_decay_steps=None``, the cosine decay
-        horizon is derived from ``Trainer.estimated_stepping_batches``, which
-        reports the *total* run budget rather than the phase-2 remainder, so the
-        phase-2 LR decays more slowly than a standalone phase-2 run would. Use
-        two explicit ``physicalai fit`` runs if you need an exact phase-2 decay
-        horizon.
+        Reconfiguring the optimizer restarts the LR schedule. The trainer's step
+        estimate still covers both phases. It sets the decay horizon when
+        ``scheduler_decay_steps=None`` and caps Pi0.5's fixed horizon in shorter
+        runs. Neither case uses the remaining phase-2 steps. To schedule phase 2
+        against its own budget, warm-start a separate run from the teacher's weights.
 
     Note:
         The ``save_last`` checkpoint keeps its stock ``last.ckpt`` name across

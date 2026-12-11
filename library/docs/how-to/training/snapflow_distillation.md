@@ -227,23 +227,19 @@ physicalai fit --config configs/physicalai/pi05/so101/snapflow.yaml \
 
 ### Caveat: the phase-2 LR horizon
 
-Rebuilding the optimizer also rebuilds the LR scheduler, so phase 2 gets a fresh
-warmup. With `scheduler_decay_steps: null`, the cosine decay horizon is derived
-from `Trainer.estimated_stepping_batches`, which reports the _total_ run budget
-rather than the phase-2 remainder. Phase 2 therefore decays more slowly than a
-standalone phase-2 run would. If you need an exact phase-2 decay horizon, use
-Option 3 (Python API), which warm-starts phase 2 from the phase-1 weights only
-and constructs a fresh `Trainer` — Option 2's `--fit.ckpt_path` is a full
-resume and has the same combined-horizon behavior as Option 1.
+Rebuilding the optimizer restarts the LR schedule. The trainer still estimates
+steps for both phases. With `scheduler_decay_steps: null`, that estimate sets the
+decay horizon. With Pi0.5's fixed horizon, it caps the horizon if the full run
+is shorter. Neither case uses the remaining phase-2 steps. To decay over phase 2
+alone, warm-start a separate run from the teacher's weights (Option 2 or 3) and
+set `scheduler_decay_steps: null` for that run.
 
 ---
 
 ## Option 2 — Two explicit runs
 
-Use this when you are distilling from a checkpoint you already have (for
-example a published checkpoint, or a phase-1 run from a separate machine or
-job). Note that `--fit.ckpt_path` is a full Lightning resume, so this does
-**not** give phase 2 an independent LR horizon — see the caveat below.
+Use this when you are distilling from a checkpoint you already have, such as a
+published checkpoint or the output of a separate phase-1 job.
 
 ```bash
 # Phase 1 — standard flow-matching training
@@ -353,9 +349,10 @@ total_steps     = max_epochs * steps_per_epoch
 warmup          = 0.05 * total_steps
 ```
 
-Set `scheduler_decay_steps: null` so the cosine horizon follows
-`Trainer.estimated_stepping_batches` and the LR lands on `scheduler_decay_lr`
-exactly at the end of the run. Pi0.5 otherwise decays over a fixed 30k steps.
+Set `scheduler_decay_steps: null` to use the trainer's step budget without
+proportionally scaling the warmup. If the configured warmup does not fit, the
+scheduler still clamps it. By default, Pi0.5 uses a 30k-step horizon and scales
+both warmup and decay for shorter runs.
 
 Hold out a validation split (`data.init_args.val_split`) on small datasets.
 Without it there is no way to distinguish convergence from memorisation.

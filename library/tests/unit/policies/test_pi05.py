@@ -312,7 +312,7 @@ class TestPi05ConfigureOptimizersSchedule:
     """Cosine decays over 30k steps and then holds, like openpi/LeRobot."""
 
     @staticmethod
-    def _lr_at(total_steps: int, step: int, **kwargs: object) -> float:
+    def _lr_at(total_steps: int | float, step: int, **kwargs: object) -> float:
         from unittest.mock import MagicMock
 
         policy = Pi05(optimizer_lr=2.5e-5, scheduler_decay_lr=2.5e-6, **kwargs)
@@ -321,18 +321,32 @@ class TestPi05ConfigureOptimizersSchedule:
         scheduler = policy.configure_optimizers()["lr_scheduler"]["scheduler"]
         return scheduler.lr_lambdas[0](step) * scheduler.base_lrs[0]
 
-    def test_long_run_holds_decay_lr_after_30k(self) -> None:
-        assert self._lr_at(100_000, 30_000) == pytest.approx(2.5e-6)
-        assert self._lr_at(100_000, 60_000) == pytest.approx(2.5e-6)
+    @pytest.mark.parametrize("total_steps", [100_000, float("inf"), -1, 0])
+    def test_fixed_schedule_when_budget_is_long_or_unknown(self, total_steps: int | float) -> None:
+        assert self._lr_at(total_steps, 0) == pytest.approx(2.5e-5 / 1_001)
+        assert self._lr_at(total_steps, 15_000) == pytest.approx((2.5e-5 + 2.5e-6) / 2)
+        assert self._lr_at(total_steps, 30_000) == pytest.approx(2.5e-6)
+        assert self._lr_at(total_steps, 60_000) == pytest.approx(2.5e-6)
 
     def test_short_run_compresses_warmup_and_decay(self) -> None:
         # 3k of 30k -> warmup 1000 scales to 100, decay ends at step 3000.
-        assert self._lr_at(3_000, 100) == pytest.approx(2.5e-5, rel=1e-2)
+        assert self._lr_at(3_000, 0) == pytest.approx(2.5e-5 / 101)
+        assert self._lr_at(3_000, 1_500) == pytest.approx((2.5e-5 + 2.5e-6) / 2)
         assert self._lr_at(3_000, 3_000) == pytest.approx(2.5e-6)
 
     def test_none_follows_trainer_budget(self) -> None:
         assert self._lr_at(100_000, 30_000, scheduler_decay_steps=None) > 1e-5
         assert self._lr_at(100_000, 100_000, scheduler_decay_steps=None) == pytest.approx(2.5e-6)
+
+    @pytest.mark.parametrize("total_steps", [float("inf"), -1, 0])
+    def test_none_requires_a_finite_positive_budget(self, total_steps: int | float) -> None:
+        with pytest.raises(ValueError, match="Set scheduler_decay_steps explicitly"):
+            self._lr_at(total_steps, 0, scheduler_decay_steps=None)
+
+    @pytest.mark.parametrize("decay_steps", [0, -1])
+    def test_rejects_nonpositive_decay_horizon(self, decay_steps: int) -> None:
+        with pytest.raises(ValueError, match="scheduler_decay_steps must be positive"):
+            Pi05Config(scheduler_decay_steps=decay_steps)
 
 
 # ============================================================================ #
