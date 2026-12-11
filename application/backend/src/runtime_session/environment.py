@@ -46,6 +46,7 @@ if TYPE_CHECKING:
     from schemas.project_camera import Camera
 
 
+_RESERVED_CAMERA_KEYS = frozenset({"follower", "leader"})
 UNSAVED_ENVIRONMENT_ID = UUID(int=0)
 """The id an environment from the form carries, which is not saved yet."""
 
@@ -105,8 +106,9 @@ async def describe_environment(
     is none: autopilot recording builds the leader it follows when it starts.
 
     Raises:
-        ValueError: The environment does not have exactly one robot, or two
-            cameras share a store key.
+        ValueError: The environment does not have exactly one robot, two
+            cameras share a store key, or a camera uses a reserved robot name
+            (``follower`` or ``leader``).
     """
     if len(environment.robots) != 1:
         raise ValueError(
@@ -128,6 +130,8 @@ async def describe_environment(
     cameras: dict[str, Camera] = {}
     for camera in environment.cameras:
         key = sanitize_camera_name(camera.name)
+        if key in _RESERVED_CAMERA_KEYS:
+            raise ValueError(f"Camera {camera.name!r} cannot be named {key!r}; 'follower' and 'leader' are reserved")
         if key in cameras:
             raise ValueError(f"Cameras {cameras[key].name!r} and {camera.name!r} would both be recorded as {key!r}")
         cameras[key] = camera

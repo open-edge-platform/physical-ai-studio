@@ -67,3 +67,10 @@ async def test_cameras_that_would_share_a_key_are_refused(test_environment, fact
     test_environment.cameras[1].name = "Grabber"
     with pytest.raises(ValueError, match="'grabber'"):
         await describe_environment(test_environment, factory)
+
+
+@pytest.mark.parametrize("name", ["follower", "Follower", "leader", "Leader"])
+async def test_cameras_with_reserved_robot_names_are_refused(test_environment, factory, name: str) -> None:
+    test_environment.cameras[0].name = name
+    with pytest.raises(ValueError, match="reserved"):
+        await describe_environment(test_environment, factory)
