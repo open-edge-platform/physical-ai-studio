@@ -12,6 +12,7 @@ from schemas.dataset_import_job import DatasetImportJobPayload
 from schemas.hardware import DeviceType
 from schemas.model_export import VariantId, VariantOperation
 from schemas.remote_trainer import ModalGpu
+from training.budget import DEFAULT_MAX_EPOCHS, TrainingBudget
 from training.job import PEFT_POLICIES, SNAPFLOW_POLICIES
 
 ModalCallId = Annotated[str, Field(pattern=r"^fc-[a-zA-Z0-9]+$", max_length=128)]
@@ -136,7 +137,6 @@ class TrainingDevice(BaseModel):
         return self
 
 
-_DEFAULT_MAX_EPOCHS = 5
 _DEFAULT_SNAPFLOW_DISTILL_EPOCHS = 3
 
 
@@ -154,7 +154,7 @@ class TrainJobPayloadBase(BaseModel):
     policy: str
     model_name: str
     max_epochs: int | None = Field(
-        default=_DEFAULT_MAX_EPOCHS,
+        default=DEFAULT_MAX_EPOCHS,
         ge=1,
         le=10_000,
         description="Number of training epochs (preferred over max_steps when both are provided)",
@@ -163,7 +163,7 @@ class TrainJobPayloadBase(BaseModel):
         default=None,
         ge=1,
         le=100_000,
-        description="Number of training steps (legacy; ignored when max_epochs is provided)",
+        description="Number of optimizer updates (ignored when max_epochs is provided)",
     )
     batch_size: int = Field(default=8, ge=1, le=256, description="Training batch size")
 
@@ -257,7 +257,7 @@ class TrainJobPayloadBase(BaseModel):
             f"Only available for flow-matching policies (e.g. {sorted(SNAPFLOW_POLICIES)})."
         ),
     )
-    snapflow_distill_epochs: int = Field(
+    snapflow_distill_epochs: int | None = Field(
         default=_DEFAULT_SNAPFLOW_DISTILL_EPOCHS,
         ge=1,
         le=10_000,
@@ -266,41 +266,25 @@ class TrainJobPayloadBase(BaseModel):
             "max_epochs teacher run. Ignored when snapflow_enabled is false."
         ),
     )
+    snapflow_distill_steps: int | None = Field(
+        default=None,
+        ge=1,
+        le=100_000,
+        # Preserve the stored JSON shape used to match pre-existing pending jobs.
+        exclude_if=lambda value: value is None,
+        description="Additional optimizer updates after max_steps. Required for step-budgeted SnapFlow runs.",
+    )
 
     @property
-    def snapflow_start_epoch(self) -> int | None:
-        """Epoch at which distillation begins, or None when it is disabled.
-
-        Zero-based, matching ``SnapFlowPhaseCallback(start_epoch=...)``: with
-        ``max_epochs=8`` and ``snapflow_distill_epochs=3``, epochs 0-7 train
-        with flow matching and epochs 8-10 distill (11 epochs total).
-        ``snapflow_distill_epochs`` is additive on top of ``max_epochs``, not
-        carved out of it, so raising the teacher budget never shortens
-        distillation (and vice versa).
-
-        Returns:
-            The phase boundary, or None for an ordinary flow-matching run.
-        """
-        if not self.snapflow_enabled:
-            return None
-        return self.max_epochs or _DEFAULT_MAX_EPOCHS
-
-    @property
-    def total_epochs(self) -> int:
-        """Total training epochs, including the SnapFlow distillation phase.
-
-        This is what should be handed to the trainer's epoch budget: the
-        teacher phase always runs the full ``max_epochs``, and distillation
-        (when enabled) extends the run rather than eating into it.
-
-        Returns:
-            ``max_epochs`` when SnapFlow is disabled, otherwise
-            ``max_epochs + snapflow_distill_epochs``.
-        """
-        max_epochs = self.max_epochs or _DEFAULT_MAX_EPOCHS
-        if not self.snapflow_enabled:
-            return max_epochs
-        return max_epochs + self.snapflow_distill_epochs
+    def budget(self) -> TrainingBudget:
+        """Resolve the active budget without rewriting historical payload fields."""
+        distill_epochs = self.snapflow_distill_epochs or _DEFAULT_SNAPFLOW_DISTILL_EPOCHS
+        return TrainingBudget.from_limits(
+            self.max_epochs,
+            self.max_steps,
+            distill_epochs=distill_epochs if self.snapflow_enabled else None,
+            distill_steps=self.snapflow_distill_steps if self.snapflow_enabled else None,
+        )
 
     # Set by the worker for every target (not just remote ones): a snapshot is
     # taken up front so a job's model has stable provenance, and a remote/SSH
@@ -396,12 +380,6 @@ class TrainJobRequestPayloadBase(TrainJobPayloadBase):
     """Validate new training requests without revalidating historical capabilities."""
 
     model_config = ConfigDict(extra="forbid")
-    max_epochs: int | None = Field(
-        default=None,
-        ge=1,
-        le=10_000,
-        description="Number of training epochs (preferred over max_steps when both are provided)",
-    )
 
     @field_validator("image_key_reorder_map")
     @classmethod
@@ -412,10 +390,12 @@ class TrainJobRequestPayloadBase(TrainJobPayloadBase):
     @model_validator(mode="after")
     def resolve_training_limit(self) -> "TrainJobRequestPayloadBase":
         """Resolve defaults for new requests; keep saved limits untouched on reads."""
-        if self.max_epochs is not None:
-            self.max_steps = None
-        else:
-            self.max_epochs = _DEFAULT_MAX_EPOCHS
+        # An omitted epoch limit must not inherit the saved payload's five-epoch
+        # default and override an explicitly requested step budget.
+        requested_epochs = self.max_epochs if "max_epochs" in self.model_fields_set else None
+        budget = TrainingBudget.from_limits(requested_epochs, self.max_steps)
+        self.max_epochs = budget.teacher_count if budget.unit == "epochs" else None
+        self.max_steps = budget.teacher_count if budget.unit == "steps" else None
         return self
 
     @model_validator(mode="after")
@@ -433,7 +413,16 @@ class TrainJobRequestPayloadBase(TrainJobPayloadBase):
     @model_validator(mode="after")
     def validate_snapflow(self) -> "TrainJobRequestPayloadBase":
         """Reject distillation requests for policies without a SnapFlow implementation."""
-        if self.snapflow_enabled and self.policy.lower() not in SNAPFLOW_POLICIES:
+        if not self.snapflow_enabled:
+            return self
+        if self.max_steps is not None:
+            if self.snapflow_distill_steps is None:
+                raise ValueError("Step-budgeted SnapFlow requires snapflow_distill_steps.")
+            self.snapflow_distill_epochs = None
+        else:
+            self.snapflow_distill_epochs = self.snapflow_distill_epochs or _DEFAULT_SNAPFLOW_DISTILL_EPOCHS
+            self.snapflow_distill_steps = None
+        if self.policy.lower() not in SNAPFLOW_POLICIES:
             raise ValueError(
                 f"SnapFlow distillation is not available for policy {self.policy!r}; "
                 f"it requires a flow-matching policy ({sorted(SNAPFLOW_POLICIES)})."

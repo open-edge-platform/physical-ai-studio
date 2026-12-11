@@ -36,10 +36,58 @@
     font-weight: 600;
 }
 
+.scheduleRow {
+    display: grid;
+    grid-template-columns: minmax(220px, 1fr) minmax(240px, 1.15fr);
+    align-items: start;
+    gap: var(--spectrum-global-dimension-size-300);
+}
+
+.budgetFieldWrapper {
+    position: relative;
+    width: 100%;
+}
+
+.budgetFieldWrapper :global(input) {
+    padding-right: 68px;
+}
+
+.unitToggleButton {
+    position: absolute;
+    top: 32px;
+    right: 30px;
+    height: 22px;
+    padding: 0 var(--spectrum-global-dimension-size-75);
+    border: 1px solid var(--spectrum-global-color-gray-400);
+    border-radius: 3px;
+    background-color: var(--spectrum-global-color-gray-100);
+    color: var(--spectrum-global-color-gray-800);
+    font-family: inherit;
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 1;
+    cursor: pointer;
+    transition:
+        background-color 130ms ease-out,
+        border-color 130ms ease-out,
+        color 130ms ease-out;
+}
+
+.unitToggleButton:hover {
+    background-color: var(--spectrum-global-color-gray-200);
+    border-color: var(--spectrum-global-color-gray-600);
+    color: var(--spectrum-global-color-gray-900);
+}
+
+.unitToggleButton:focus-visible {
+    outline: 2px solid var(--energy-blue);
+    outline-offset: 1px;
+}
+
 .batchSizeRow {
     display: flex;
     align-items: center;
-    gap: var(--spectrum-global-dimension-size-300);
+    gap: var(--spectrum-global-dimension-size-200);
 }
 
 .parameterGrid,
