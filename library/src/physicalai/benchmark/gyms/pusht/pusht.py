@@ -92,20 +92,7 @@ class PushTBenchmark(Benchmark):
         *,
         show_progress: bool | Literal["auto"] = "auto",
     ) -> None:
-        """Initialize PushT benchmark with paper-protocol defaults.
-
-        Raises:
-            TypeError: If ``camera_keys`` is passed as a bare string.
-            ValueError: If ``camera_keys`` is empty.
-        """
-        if isinstance(camera_keys, str):
-            msg = "camera_keys must be a list of strings, not str"
-            raise TypeError(msg)
-        if camera_keys is not None and not camera_keys:
-            msg = "camera_keys must not be empty"
-            raise ValueError(msg)
-        resolved_camera_keys = list(camera_keys) if camera_keys is not None else ["top"]
-
+        """Initialize PushT benchmark with paper-protocol defaults."""
         if num_envs > 1:
             gym: PushTGym = PushTGym.vectorize(
                 "gym_pusht/PushT-v0",
@@ -113,10 +100,10 @@ class PushTBenchmark(Benchmark):
                 async_mode=True,
                 obs_type=obs_type,
                 device=device,
-                camera_keys=resolved_camera_keys,
+                camera_keys=camera_keys,
             )
         else:
-            gym = PushTGym(obs_type=obs_type, device=device, camera_keys=resolved_camera_keys)
+            gym = PushTGym(obs_type=obs_type, device=device, camera_keys=camera_keys)
 
         super().__init__(
             gyms=[gym],
@@ -130,7 +117,7 @@ class PushTBenchmark(Benchmark):
 
         self.num_envs = num_envs
         self.obs_type = obs_type
-        self.camera_keys = resolved_camera_keys
+        self.camera_keys = gym.camera_keys
         self.frame_key = self.camera_keys[0]
 
     def _build_metadata(self, policy: Any) -> dict[str, Any]:  # noqa: ANN401

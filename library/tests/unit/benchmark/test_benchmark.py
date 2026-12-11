@@ -386,7 +386,7 @@ class TestPushTBenchmark:
         assert list(sent["images"].keys()) == ["image"]
 
     def test_vectorized_pusht_benchmark_rejects_inference_model_with_value_error(self):
-        """PushTBenchmark(num_envs=2).evaluate(InferenceModel) fails fast with actionable ValueError."""
+        """PushTBenchmark(num_envs=2).evaluate(InferenceModel) fails fast even with default continue_on_error=True."""
         from physicalai.inference.model import InferenceModel
 
         mock_model = MagicMock(spec=InferenceModel)
@@ -394,14 +394,33 @@ class TestPushTBenchmark:
 
         b = PushTBenchmark(num_envs=2, num_episodes=2, max_steps=2)
         try:
-            with pytest.raises(
-                ValueError,
-                match=r"single-environment gyms \(num_envs=1\).*batch_size=2.*Set num_envs=1",
-            ):
-                b.evaluate(mock_model, continue_on_error=False)
+            for kwargs in ({}, {"continue_on_error": False}):
+                with pytest.raises(
+                    ValueError,
+                    match=r"single-environment gyms \(num_envs=1\).*batch_size=2.*Set num_envs=1",
+                ):
+                    b.evaluate(mock_model, **kwargs)
         finally:
             for gym in b.gyms:
                 gym.close()
+
+        mock_model.select_action.assert_not_called()
+
+    def test_benchmark_evaluate_rejects_is_vectorized_gym_with_inference_model(self):
+        """Benchmark.evaluate() fails fast when any gym advertises is_vectorized=True."""
+        from physicalai.inference.model import InferenceModel
+
+        mock_model = MagicMock(spec=InferenceModel)
+        mock_model.policy_name = "test_policy"
+        mock_gym = MagicMock()
+        mock_gym.is_vectorized = True
+        mock_gym.num_envs = 1
+
+        with pytest.raises(
+            ValueError,
+            match=r"single-environment gyms \(num_envs=1\).*batch_size=>1.*Set num_envs=1",
+        ):
+            Benchmark(gyms=[mock_gym]).evaluate(mock_model)
 
         mock_model.select_action.assert_not_called()
 
