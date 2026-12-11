@@ -19,22 +19,14 @@ export const TimelineControls = ({
     }, [setTimeText, timeRef, duration]);
 
     useEffect(() => {
+        updateTime();
         if (isPlaying) {
             const interval = setInterval(() => {
                 updateTime();
             }, 1000);
             return () => clearInterval(interval);
         }
-    }, [isPlaying, updateTime]);
-
-    useEffect(() => {
-        if (isSeeking) {
-            const interval = setInterval(() => {
-                updateTime();
-            }, 1000 / 60);
-            return () => clearInterval(interval);
-        }
-    }, [isSeeking, updateTime]);
+    }, [isPlaying, isSeeking, updateTime]);
 
     return (
         <Flex direction={'row'}>

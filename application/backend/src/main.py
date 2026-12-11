@@ -11,6 +11,7 @@ from starlette.middleware.base import RequestResponseEndpoint
 
 from api.camera import router as camera_router
 from api.dataset import router as dataset_router
+from api.dataset_cleaned_copy import router as dataset_cleaned_copy_router
 from api.dataset_import import router as imports_router
 from api.dependencies import HealthServiceDep
 from api.environments import router as project_environments_router
@@ -65,6 +66,7 @@ app.include_router(project_environments_router)
 app.include_router(hardware_router)
 app.include_router(camera_router)
 app.include_router(dataset_router)
+app.include_router(dataset_cleaned_copy_router)
 app.include_router(remote_trainers_router)
 app.include_router(remote_servers_router)
 app.include_router(settings_router)

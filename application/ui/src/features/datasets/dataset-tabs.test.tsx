@@ -1,5 +1,5 @@
 import { rs } from '@rstest/core';
-import { screen } from '@testing-library/react';
+import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { Tabs } from 'react-aria-components';
 
@@ -77,6 +77,19 @@ describe('DatasetTabs', () => {
             '_blank',
             'noopener,noreferrer'
         );
+    });
+
+    it('asks before creating a separate dataset from approved trims', async () => {
+        const user = userEvent.setup();
+        renderDatasetTabs();
+        const selectedTab = await screen.findByRole('tab', { name: /first dataset/i });
+        const trigger = selectedTab.querySelector('[aria-haspopup="true"]');
+        if (!trigger) throw new Error('Missing dataset action menu');
+        await user.click(trigger);
+        await user.click(await screen.findByRole('menuitem', { name: 'Create cleaned copy' }));
+        expect(await screen.findByRole('button', { name: 'Create copy' })).toBeVisible();
+        await user.click(screen.getByRole('button', { name: 'Cancel' }));
+        await waitFor(() => expect(screen.queryByRole('button', { name: 'Create copy' })).toBeNull());
     });
 
     it('opens the add and import menu', async () => {

@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from pathlib import Path
 from shutil import rmtree
 from uuid import uuid4
@@ -15,7 +16,7 @@ class DeleteEpisodesMutation:
         self.cache_dir = settings.cache_dir / str(uuid4())
         self.source_dataset = source_dataset
 
-    def delete_episodes(self, episode_indices: list[int]) -> DatasetClient:
+    def delete_episodes(self, episode_indices: list[int], *, before_reindex: Callable[[], None]) -> DatasetClient:
         """Delete episodes. If all episodes are removed it deletes the dataset.
 
         NOTE: LeRobot does not allow empty datasets. This is an implementation detail of DatasetClient.
@@ -27,9 +28,11 @@ class DeleteEpisodesMutation:
         ]
         if remaining_episodes:
             self.cache_dataset = self.source_dataset.delete_episodes(episode_indices, self.cache_dir)
+            before_reindex()
             self.source_dataset.overwrite(self.cache_dataset)
             self.teardown()
         else:
+            before_reindex()
             self.source_dataset.delete()
 
         return self.source_dataset

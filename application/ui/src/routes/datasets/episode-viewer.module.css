@@ -21,8 +21,7 @@
 }
 
 .timeline {
-    position: absolute;
-    bottom: 0;
+    box-sizing: border-box;
     width: 100%;
     border: 1px solid var(--spectrum-global-color-gray-200);
     background-color: var(--spectrum-global-color-gray-75);

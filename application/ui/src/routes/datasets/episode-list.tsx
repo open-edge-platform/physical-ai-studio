@@ -1,9 +1,8 @@
-import { useMemo } from 'react';
-
-import { Checkbox, Flex, Size, View, type Selection } from '@geti-ui/ui';
+import { ActionButton, Checkbox, Flex, Size, View, type Selection } from '@geti-ui/ui';
 import { clsx } from 'clsx';
 
 import { fetchClient } from '../../api/client';
+import { SchemaEpisodeReview } from '../../api/openapi-spec';
 import { VirtualizedGridLayout } from '../../components/virtualized-grid-layout/virtualized-grid-layout';
 import { EpisodeTag } from '../../features/datasets/episodes/episode-tag';
 import { EpisodeThumbnail } from '../../features/datasets/episodes/episode-thumbnail/episode-thumbnail';
@@ -15,7 +14,8 @@ interface EpisodeListProps {
     episodes: EpisodeSummary[];
     onSelect: (index: number) => void;
     currentEpisode: number | null;
-    sortOrder: 'newest' | 'oldest';
+    reviews: Map<number, SchemaEpisodeReview>;
+    onSelectReason: (index: number, frame: number) => void;
     thumbnailCamera?: string;
     isThumbnailCameraLoading?: boolean;
 }
@@ -31,19 +31,12 @@ export const EpisodeList = ({
     episodes,
     onSelect,
     currentEpisode,
-    sortOrder,
+    reviews,
+    onSelectReason,
     thumbnailCamera,
     isThumbnailCameraLoading = false,
 }: EpisodeListProps) => {
     const { dataset_id, selectedEpisodes, setSelectedEpisodes } = useDataset();
-    const sortedEpisodes = useMemo(
-        () =>
-            [...episodes].sort((a, b) =>
-                sortOrder === 'newest' ? b.episode_index - a.episode_index : a.episode_index - b.episode_index
-            ),
-        [episodes, sortOrder]
-    );
-
     const toggleSelection = (episodeIndex: number) => {
         setSelectedEpisodes((list) =>
             list.includes(episodeIndex) ? list.filter((m) => m !== episodeIndex) : [...list, episodeIndex]
@@ -64,7 +57,7 @@ export const EpisodeList = ({
         <View UNSAFE_className={classes.episodePreviewList}>
             <div className={classes.episodePreviewListInner}>
                 <VirtualizedGridLayout
-                    items={sortedEpisodes}
+                    items={episodes}
                     ariaLabel='Episode list'
                     containerHeight='100%'
                     layoutOptions={episodeGridLayoutOptions}
@@ -113,6 +106,22 @@ export const EpisodeList = ({
                                     isLoading={isThumbnailCameraLoading}
                                     video={previewVideo}
                                 />
+                                <div className={classes.reasons}>
+                                    {reviews.get(episode.episode_index)?.reasons.map((reason) => (
+                                        <ActionButton
+                                            key={`${reason.frame}:${reason.message}`}
+                                            aria-label={
+                                                `${reason.message}, frame ${reason.frame}, ` +
+                                                `episode ${episode.episode_index + 1}`
+                                            }
+                                            onPress={() => onSelectReason(episode.episode_index, reason.frame)}
+                                        >
+                                            <span className={classes.reasonLabel}>
+                                                {reason.message} · frame {reason.frame}
+                                            </span>
+                                        </ActionButton>
+                                    ))}
+                                </div>
                                 <Flex
                                     alignItems={'center'}
                                     justifyContent={'space-between'}

@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from exceptions import ResourceNotFoundError, ResourceType
 from repositories import DatasetRepository
 from schemas import Dataset
+from services.dataset_review import discard_reviews
 
 
 class DatasetService:
@@ -39,6 +40,7 @@ class DatasetService:
             raise ResourceNotFoundError(ResourceType.DATASET, str(dataset_id))
 
         await self.repo.delete_by_id(dataset_id)
+        discard_reviews(dataset)
 
         if remove_files:
             shutil.rmtree(Path(dataset.path).expanduser(), ignore_errors=True)

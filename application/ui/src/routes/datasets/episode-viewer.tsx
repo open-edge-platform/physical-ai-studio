@@ -2,16 +2,22 @@ import { useEffect, useState } from 'react';
 
 import { Disclosure, DisclosurePanel, DisclosureTitle, Divider, Flex, Text } from '@geti-ui/ui';
 
-import { SchemaDatasetOutput, SchemaEnvironmentWithRelations, SchemaEpisode } from '../../api/openapi-spec';
+import {
+    SchemaDatasetOutput,
+    SchemaEnvironmentWithRelations,
+    SchemaEpisode,
+    SchemaEpisodeReview,
+} from '../../api/openapi-spec';
 import EpisodeChart from '../../components/episode-chart/episode-chart';
 import { EpisodeDockView } from '../../features/datasets/episodes/episode-dock-view';
+import { EpisodeReviewControls } from '../../features/datasets/episodes/episode-review-controls';
 import { EpisodeTag } from '../../features/datasets/episodes/episode-tag';
 import { EpisodeTask } from '../../features/datasets/episodes/episode-task';
 import {
     EpisodeViewerProvider,
     useEpisodeViewer,
 } from '../../features/datasets/episodes/episode-viewer-provider.component';
-import { Player } from '../../features/datasets/episodes/use-player';
+import { FrameSeek, Player } from '../../features/datasets/episodes/use-player';
 import { RobotModelsProvider } from '../../features/robots/robot-models-context';
 import { TimelineControls } from './timeline-controls';
 
@@ -21,6 +27,9 @@ interface EpisodeViewerProps {
     episode: SchemaEpisode;
     dataset: SchemaDatasetOutput;
     environment: SchemaEnvironmentWithRelations;
+    review?: SchemaEpisodeReview;
+    frameSeek?: FrameSeek;
+    onReviewNext?: () => void;
     /** The previous episode, shown while the selected one loads: not editable. */
     isPlaceholder?: boolean;
 }
@@ -61,7 +70,7 @@ const LiveEpisodeChart = ({ episode, player }: LiveEpisodeChartProps) => {
     );
 };
 
-const EpisodeTimelineComponent = () => {
+const EpisodeTimelineComponent = ({ children }: { children: React.ReactNode }) => {
     const { player, episode } = useEpisodeViewer();
 
     return (
@@ -72,15 +81,24 @@ const EpisodeTimelineComponent = () => {
                     <LiveEpisodeChart episode={episode} player={player} />
                 </DisclosurePanel>
             </Disclosure>
+            {children}
             {/* We reset the time controls state for the new episode */}
-            <TimelineControls key={episode.episode_index} player={player} />
+            <TimelineControls key={`timeline:${episode.episode_index}`} player={player} />
         </div>
     );
 };
 
-export const EpisodeViewer = ({ episode, dataset, environment, isPlaceholder = false }: EpisodeViewerProps) => {
+export const EpisodeViewer = ({
+    episode,
+    dataset,
+    environment,
+    review,
+    frameSeek,
+    onReviewNext,
+    isPlaceholder = false,
+}: EpisodeViewerProps) => {
     return (
-        <EpisodeViewerProvider episode={episode} environment={environment}>
+        <EpisodeViewerProvider key={dataset.id} frameSeek={frameSeek} episode={episode} environment={environment}>
             <RobotModelsProvider>
                 <Flex direction={'column'} height={'100%'} position={'relative'}>
                     <Flex gap='size-100' marginBottom='size-100'>
@@ -97,7 +115,7 @@ export const EpisodeViewer = ({ episode, dataset, environment, isPlaceholder = f
                             />
                         )}
                     </Flex>
-                    <Flex direction={'row'} flex gap={'size-100'}>
+                    <Flex direction={'row'} flex minHeight={0} gap={'size-100'}>
                         <EpisodeDockView
                             key={dataset.id}
                             episode={episode}
@@ -105,7 +123,16 @@ export const EpisodeViewer = ({ episode, dataset, environment, isPlaceholder = f
                             environment={environment}
                         />
                     </Flex>
-                    <EpisodeTimelineComponent />
+                    <EpisodeTimelineComponent>
+                        {!isPlaceholder && review && (
+                            <EpisodeReviewControls
+                                key={episode.episode_index}
+                                datasetId={dataset.id!}
+                                review={review}
+                                onReviewNext={onReviewNext}
+                            />
+                        )}
+                    </EpisodeTimelineComponent>
                 </Flex>
             </RobotModelsProvider>
         </EpisodeViewerProvider>
