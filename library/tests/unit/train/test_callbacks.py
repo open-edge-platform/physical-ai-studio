@@ -18,6 +18,7 @@ from physicalai.train.callbacks import (
     ProgressReportingCallback,
     RolloutVideoRecorderCallback,
     SnapFlowPhaseCallback,
+    TrainingInterruptedError,
 )
 
 
@@ -29,14 +30,17 @@ def _loss(value: float) -> MagicMock:
 
 
 def _trainer(
-    *, global_step: int, max_steps: int, estimated_steps: int | None = None, epoch: int = 0,
+    *,
+    global_step: int,
+    max_steps: int,
+    estimated_steps: int | None = None,
+    epoch: int = 0,
 ) -> MagicMock:
     trainer = MagicMock(spec=L.Trainer)
     trainer.global_step = global_step
     trainer.max_steps = max_steps
     trainer.estimated_stepping_batches = max_steps if estimated_steps is None else estimated_steps
     trainer.current_epoch = epoch
-    trainer.should_stop = False
     trainer.callback_metrics = {}
     # Real Trainers expose these as lists; MagicMock(spec=...) would hand back a
     # non-iterable mock and break the SnapFlow checkpoint-prefixing walk.
@@ -211,23 +215,19 @@ class TestProgressReportingCallback:
         assert progress == 0
         assert extra["max_steps"] is None
 
-    def test_honors_should_stop(self) -> None:
+    def test_train_batch_end_honors_cancel(self) -> None:
         cb, _ = self._callback(should_stop=True)
         trainer = _trainer(global_step=1, max_steps=10)
-        cb.on_fit_start(trainer, MagicMock())
 
-        cb.on_train_batch_end(trainer, MagicMock(), {"loss": _loss(0.5)}, None, 0)
-
-        assert trainer.should_stop is True
+        with pytest.raises(TrainingInterruptedError):
+            cb.on_train_batch_end(trainer, MagicMock(), {"loss": _loss(0.5)}, None, 0)
 
     def test_fit_start_honors_pending_cancel(self) -> None:
-        # A cancel requested before training starts must stop before the first batch.
         cb, _ = self._callback(should_stop=True)
         trainer = _trainer(global_step=0, max_steps=10)
 
-        cb.on_fit_start(trainer, MagicMock())
-
-        assert trainer.should_stop is True
+        with pytest.raises(TrainingInterruptedError):
+            cb.on_fit_start(trainer, MagicMock())
 
 
 class TestIterationTimer:
