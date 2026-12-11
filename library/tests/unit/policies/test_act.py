@@ -563,10 +563,10 @@ class TestACTMultiTask:
         dataset = MagicMock(spec=Dataset)
         dataset.tasks = tasks
         dataset.stats = _STATS
-        from physicalai.policies.act.policy import _features_from_stats
+        from physicalai.policies.utils.features import features_from_stats
         from physicalai.data import FeatureType
 
-        features = _features_from_stats(_STATS)
+        features = features_from_stats(_STATS)
         dataset.observation_features = {
             feature.name: feature for feature in features if feature.ftype is not FeatureType.ACTION
         }

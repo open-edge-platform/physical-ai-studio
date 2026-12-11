@@ -8,6 +8,9 @@ from typing import TYPE_CHECKING, Any
 
 from physicalai.data.observation import ACTION, STATE, FeatureType
 from physicalai.policies.pi05.pretrained_utils import extract_dataset_stats as pi05_extract_dataset_stats
+from physicalai.policies.pi05.pretrained_utils import validate_hub_filename
+
+__all__ = ["extract_dataset_stats", "fix_state_dict_keys", "parse_config_features", "validate_hub_filename"]
 
 if TYPE_CHECKING:
     from pathlib import Path

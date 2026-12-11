@@ -8,13 +8,46 @@ Fast, self-contained tests with no external dependencies (no HuggingFace model d
 
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 import torch
 from physicalai.config import Config
+from physicalai.data import Feature, FeatureType, NormalizationParameters
 from physicalai.policies.smolvla import SmolVLA, SmolVLAConfig
+
+
+def _feature(name: str, ftype: FeatureType, shape: tuple[int, ...], mean: float = 0.0, std: float = 1.0) -> Feature:
+    width = shape[0]
+    return Feature(
+        name=name,
+        ftype=ftype,
+        shape=shape,
+        normalization_data=NormalizationParameters(mean=[mean] * width, std=[std] * width),
+    )
+
+
+def _features(
+    state_dim: int = 10,
+    action_dim: int = 7,
+    cameras: tuple[str, ...] = ("image",),
+    image_shape: tuple[int, ...] = (3, 512, 512),
+) -> tuple[list[Feature], list[Feature]]:
+    inputs = [
+        _feature("state", FeatureType.STATE, (state_dim,)),
+        *(_feature(camera, FeatureType.VISUAL, image_shape) for camera in cameras),
+    ]
+    return inputs, [_feature("action", FeatureType.ACTION, (action_dim,))]
+
+
+def _config_with_features(**kwargs: Any) -> SmolVLAConfig:
+    feature_kwargs = {key: kwargs.pop(key) for key in ("state_dim", "action_dim", "cameras") if key in kwargs}
+    inputs, outputs = _features(**feature_kwargs)
+    return SmolVLAConfig(input_features=inputs, output_features=outputs, **kwargs)
+
 
 # ============================================================================ #
 # Configuration Tests                                                          #
@@ -34,26 +67,25 @@ class TestSmolVLAConfig:
         config = SmolVLAConfig(
             chunk_size=100,
             n_action_steps=50,
-            optimizer_lr=2e-4,
-            freeze_vision_encoder=False,
             num_vlm_layers=8,
         )
         assert config.chunk_size == 100
         assert config.n_action_steps == 50
-        assert config.optimizer_lr == 2e-4
-        assert config.freeze_vision_encoder is False
         assert config.num_vlm_layers == 8
 
-    def test_training_config_values(self) -> None:
-        """Test training-related configuration values."""
-        config = SmolVLAConfig()
-        assert config.optimizer_betas == (0.9, 0.95)
-        assert config.optimizer_eps == 1e-8
-        assert config.optimizer_weight_decay == 1e-10
-        assert config.optimizer_grad_clip_norm == 10
-        assert config.scheduler_warmup_steps == 1_000
-        assert config.scheduler_decay_steps is None
-        assert config.scheduler_decay_lr == 2.5e-6
+    def test_recipe_lives_on_the_policy(self) -> None:
+        """Optimizer, scheduler and fine-tuning settings belong to the policy, not the config."""
+        config_fields = set(SmolVLAConfig.__dataclass_fields__)
+        assert not {"optimizer_lr", "scheduler_warmup_steps", "train_expert_only", "compile_model"} & config_fields
+
+        policy = SmolVLA(pretrained_name_or_path=None)
+        assert policy.optimizer_betas == (0.9, 0.95)
+        assert policy.optimizer_eps == 1e-8
+        assert policy.optimizer_weight_decay == 1e-10
+        assert policy.optimizer_grad_clip_norm == 10
+        assert policy.scheduler_warmup_steps == 1_000
+        assert policy.scheduler_decay_steps is None
+        assert policy.scheduler_decay_lr == 2.5e-6
 
     def test_expert_config_values(self) -> None:
         """Test action expert configuration values."""
@@ -71,18 +103,36 @@ class TestSmolVLAConfig:
             SmolVLAConfig(chunk_size=50, n_action_steps=100)
 
     def test_inheritance_and_serialization(self) -> None:
-        """Test config inherits from base Config and supports serialization."""
-        config = SmolVLAConfig(chunk_size=100, optimizer_lr=2e-4)
+        """Test config inherits from base Config and round-trips with its features."""
+        config = _config_with_features(chunk_size=100, cameras=("top", "wrist"))
         assert isinstance(config, Config)
 
-        # to_dict / from_dict round-trip
         config_dict = config.to_dict()
         assert config_dict["chunk_size"] == 100
-        assert config_dict["optimizer_lr"] == 2e-4
 
         restored = SmolVLAConfig.from_dict(config_dict)
-        assert restored.chunk_size == 100
-        assert restored.optimizer_lr == 2e-4
+        assert restored == config
+        assert [feature.name for feature in restored.input_features] == ["state", "top", "wrist"]
+
+    @pytest.mark.parametrize(
+        ("kwargs", "match"),
+        [
+            ({"state_dim": 33}, "max_state_dim"),
+            ({"action_dim": 33}, "max_action_dim"),
+            ({"cameras": ()}, "visual feature"),
+        ],
+    )
+    def test_invalid_features_rejected(self, kwargs: dict[str, Any], match: str) -> None:
+        """Features that cannot fit the padded model are rejected at config construction."""
+        with pytest.raises(ValueError, match=match):
+            _config_with_features(**kwargs)
+
+    def test_requires_exactly_one_state_and_action(self) -> None:
+        inputs, outputs = _features()
+        with pytest.raises(ValueError, match="exactly one state"):
+            SmolVLAConfig(input_features=[*inputs, _feature("velocity", FeatureType.STATE, (3,))])
+        with pytest.raises(ValueError, match="exactly one action"):
+            SmolVLAConfig(output_features=[*outputs, _feature("gripper", FeatureType.ACTION, (1,))])
 
 
 # ============================================================================ #
@@ -99,19 +149,20 @@ class TestSmolVLAPolicy:
         assert policy.model is None
 
     def test_hyperparameters_saved(self) -> None:
-        """Test hyperparameters are saved for checkpoint."""
+        """Recipe and runtime settings are saved as hparams; architecture lives in the config."""
         policy = SmolVLA(
             pretrained_name_or_path=None,
             chunk_size=100,
+            num_steps=4,
             optimizer_lr=2e-4,
             freeze_vision_encoder=False,
         )
-        assert policy.hparams.chunk_size == 100
         assert policy.hparams.optimizer_lr == 2e-4
         assert policy.hparams.freeze_vision_encoder is False
-        # Config dict stored in hparams
-        assert "config" in policy.hparams
-        assert policy.hparams["config"]["chunk_size"] == 100
+        assert policy.hparams.num_steps == 4
+        assert "chunk_size" not in policy.hparams
+        assert "config" not in policy.hparams
+        assert policy.config.chunk_size == 100
 
     def test_save_hyperparameters_ignores_compile_model(self) -> None:
         """Test compile_model is excluded from saved hyperparameters."""
@@ -124,7 +175,7 @@ class TestSmolVLAPolicy:
 
         assert policy.config is not None
         assert policy.config.chunk_size == 100
-        assert policy.config.optimizer_lr == 2e-4
+        assert policy.optimizer_lr == 2e-4
 
     def test_n_action_steps(self) -> None:
         """Test n_action_steps is correctly set."""
@@ -160,7 +211,7 @@ class TestSmolVLAPolicy:
 
         checkpoint = {"state_dict": {"some.weight": torch.randn(2, 2)}}
 
-        policy.on_load_checkpoint(checkpoint)
+        policy._fill_missing_target_time_params(checkpoint["state_dict"])  # noqa: SLF001
 
         state_dict = checkpoint["state_dict"]
         assert "model._model.target_time_mlp_in.weight" in state_dict
@@ -201,7 +252,7 @@ class TestSmolVLAPreprocessor:
         preprocessor, postprocessor = make_smolvla_preprocessors(
             max_state_dim=32,
             max_action_dim=32,
-            stats=None,
+            features=None,
             image_resolution=(512, 512),
             max_token_len=48,
             token_pad_type="longest",
@@ -555,33 +606,29 @@ class TestFeatureNormalization:
         # Should have denormalizer set
         assert postprocessor._action_denormalizer is not None
 
-    def test_make_preprocessors_with_stats(self) -> None:
-        """Test make_smolvla_preprocessors with dataset statistics."""
+    def test_make_preprocessors_with_features(self) -> None:
+        """Normalizers are keyed by canonical names so legacy state_dict keys stay stable."""
         from physicalai.policies.smolvla.preprocessor import make_smolvla_preprocessors
 
-        stats: dict[str, dict[str, list[float] | str | tuple]] = {
-            "observation.state": {
-                "name": "observation.state",
-                "shape": (10,),
-                "mean": [0.0] * 10,
-                "std": [1.0] * 10,
-            },
-            "action": {
-                "name": "action",
-                "shape": (7,),
-                "mean": [0.0] * 7,
-                "std": [1.0] * 7,
-            },
-        }
+        inputs, outputs = _features()
+        inputs[0] = _feature("observation.state", FeatureType.STATE, (10,))
 
         preprocessor, postprocessor = make_smolvla_preprocessors(
             max_state_dim=32,
             max_action_dim=32,
-            stats=stats,
+            features=[*inputs, *outputs],
         )
 
-        assert preprocessor is not None
-        assert postprocessor is not None
+        assert set(preprocessor.state_dict()) == {
+            "_state_action_normalizer.buffer_state.mean",
+            "_state_action_normalizer.buffer_state.std",
+            "_state_action_normalizer.buffer_action.mean",
+            "_state_action_normalizer.buffer_action.std",
+        }
+        assert set(postprocessor.state_dict()) == {
+            "_action_denormalizer.buffer_action.mean",
+            "_action_denormalizer.buffer_action.std",
+        }
 
 
 # ============================================================================ #
@@ -611,9 +658,14 @@ class TestAttentionModes:
         q, k, v = (torch.randn(batch, seq, heads, head_dim) for _ in range(3))
         valid = torch.tensor([[True, True, True, False]])
         mask = valid[:, None, :] & valid[:, :, None]  # last row fully masked
-        expected = torch.nn.functional.scaled_dot_product_attention(
-            q.transpose(1, 2), k.transpose(1, 2), v.transpose(1, 2), attn_mask=valid[:, None, None, :]
-        ).transpose(1, 2).reshape(batch, seq, heads * head_dim)
+        expected = (
+            torch.nn.functional
+            .scaled_dot_product_attention(
+                q.transpose(1, 2), k.transpose(1, 2), v.transpose(1, 2), attn_mask=valid[:, None, None, :]
+            )
+            .transpose(1, 2)
+            .reshape(batch, seq, heads * head_dim)
+        )
 
         # Emulate the low-precision overflow of the masking constant.
         monkeypatch.setattr(torch, "finfo", lambda _dtype: SimpleNamespace(min=float("-inf")))
@@ -721,9 +773,9 @@ class TestSampleInput:
     """
 
     @staticmethod
-    def _call_sample_input(dataset_stats: dict) -> dict:
+    def _call_sample_input(cameras: tuple[str, ...]) -> dict:
         """Invoke the SmolVLA.sample_input property on a minimal stub."""
-        from physicalai.policies.smolvla import SmolVLA, SmolVLAConfig
+        from physicalai.policies.smolvla import SmolVLA
 
         class _InnerStub:
             def __init__(self) -> None:
@@ -735,13 +787,12 @@ class TestSampleInput:
                 self._model = _InnerStub()._model
 
         class _Stub:
-            def __init__(self, stats: dict) -> None:
-                self._dataset_stats = stats
+            def __init__(self) -> None:
                 self.model = _ModelStub()
-                self.config = SmolVLAConfig()
+                self.config = _config_with_features(cameras=cameras)
                 self.rtc_enabled = False
 
-        stub = _Stub(dataset_stats)
+        stub = _Stub()
         # inputs_schema is consumed by the base sample_input property.
         stub.inputs_schema = SmolVLA.inputs_schema.fget(stub)  # type: ignore[attr-defined]
         return SmolVLA.sample_input.fget(stub)  # type: ignore[attr-defined]
@@ -750,29 +801,17 @@ class TestSampleInput:
         """Single visual feature whose id contains 'image' produces IMAGES key."""
         from physicalai.data.observation import IMAGES, STATE
 
-        stats = {
-            "observation.state": {"name": "state", "shape": (10,), "type": "STATE"},
-            "observation.image": {"name": "image", "shape": (3, 512, 512), "type": "VISUAL"},
-        }
-        sample_input = self._call_sample_input(stats)
+        sample_input = self._call_sample_input(("image",))
         assert STATE in sample_input
         assert IMAGES in sample_input
         assert sample_input[STATE].shape == (1, 10)
         assert sample_input[IMAGES].shape == (1, 3, 512, 512)
 
     def test_sample_input_single_visual_feature_without_image_in_id(self) -> None:
-        """Visual feature without 'image' in id is still detected via the 'type' field."""
+        """Visual feature without 'image' in id is still detected via its type."""
         from physicalai.data.observation import IMAGES, STATE
 
-        stats = {
-            "observation.state": {"name": "state", "shape": (10,), "type": "STATE"},
-            "observation.front_cam": {
-                "name": "front_cam",
-                "shape": (3, 512, 512),
-                "type": "VISUAL",
-            },
-        }
-        sample_input = self._call_sample_input(stats)
+        sample_input = self._call_sample_input(("front_cam",))
         assert STATE in sample_input
         assert IMAGES in sample_input
         assert sample_input[IMAGES].shape == (1, 3, 512, 512)
@@ -781,20 +820,7 @@ class TestSampleInput:
         """Multiple visual features without 'image' in id produce per-feature IMAGES.<name> keys."""
         from physicalai.data.observation import IMAGES, STATE
 
-        stats = {
-            "observation.state": {"name": "state", "shape": (10,), "type": "STATE"},
-            "observation.front_cam": {
-                "name": "front_cam",
-                "shape": (3, 512, 512),
-                "type": "VISUAL",
-            },
-            "observation.wrist_cam": {
-                "name": "wrist_cam",
-                "shape": (3, 512, 512),
-                "type": "VISUAL",
-            },
-        }
-        sample_input = self._call_sample_input(stats)
+        sample_input = self._call_sample_input(("front_cam", "observation.images.wrist_cam"))
         assert STATE in sample_input
         assert f"{IMAGES}.front_cam" in sample_input
         assert f"{IMAGES}.wrist_cam" in sample_input
@@ -812,7 +838,7 @@ class TestRtc:
     @staticmethod
     def _call_sample_input_rtc(chunk_size: int = 50, action_dim: int = 7) -> dict:
         """Invoke the SmolVLA.sample_input property with RTC enabled on a minimal stub."""
-        from physicalai.policies.smolvla import SmolVLA, SmolVLAConfig
+        from physicalai.policies.smolvla import SmolVLA
 
         class _ModelStub:
             def __init__(self) -> None:
@@ -820,13 +846,12 @@ class TestRtc:
 
         class _Stub:
             def __init__(self) -> None:
-                self._dataset_stats = {
-                    "observation.state": {"name": "state", "shape": (10,), "type": "STATE"},
-                    "observation.image": {"name": "image", "shape": (3, 512, 512), "type": "VISUAL"},
-                    "action": {"name": "action", "shape": (action_dim,), "type": "ACTION"},
-                }
                 self.model = _ModelStub()
-                self.config = SmolVLAConfig(chunk_size=chunk_size, n_action_steps=chunk_size)
+                self.config = _config_with_features(
+                    action_dim=action_dim,
+                    chunk_size=chunk_size,
+                    n_action_steps=chunk_size,
+                )
                 self.rtc_enabled = True
 
         stub = _Stub()
@@ -931,7 +956,7 @@ class TestActionPaddingMask:
             _prepare_state=lambda b: None,
             _prepare_action=lambda b: None,
             _model=SimpleNamespace(forward=lambda *_a, **_kw: (losses.clone(), None)),
-            _dataset_stats={ACTION: {"shape": (action_dim,)}},
+            action_dim=action_dim,
         )
         loss, _ = SmolVLAModel.compute_loss(stub, batch)
         return float(loss)
@@ -1014,7 +1039,7 @@ class TestActionPaddingMask:
             _prepare_state=lambda b: None,
             _prepare_action=lambda b: None,
             _model=SimpleNamespace(forward=lambda *_a, **_kw: (source * 2.0, None)),
-            _dataset_stats={ACTION: {"shape": (2,)}},
+            action_dim=2,
         )
         batch: dict = {
             IMAGES: None,
@@ -1055,7 +1080,7 @@ class TestActionPaddingMask:
             _prepare_state=lambda b: None,
             _prepare_action=lambda b: None,
             _model=SimpleNamespace(forward=lambda *_a, **_kw: (losses.clone(), cd_idx)),
-            _dataset_stats={ACTION: {"shape": (2,)}},
+            action_dim=2,
         )
         batch: dict = {
             IMAGES: None,
@@ -1107,7 +1132,7 @@ class TestActionPaddingMask:
         stub = SimpleNamespace(
             _preprocess_batch=lambda b: b,
             _prepare_action=lambda _b: torch.zeros(bsize, chunk, action_dim),
-            _dataset_stats={ACTION: {"shape": (action_dim,)}},
+            action_dim=action_dim,
             predict_action_chunk=lambda _b: predicted,
         )
         loss, _ = SmolVLAModel.compute_val_loss(stub, batch)
@@ -1160,20 +1185,15 @@ class TestNoiseInput:
 
     @staticmethod
     def _stub(*, rtc: bool, random_noise: bool = True) -> Any:
-        from physicalai.policies.smolvla import SmolVLA, SmolVLAConfig
+        from physicalai.policies.smolvla import SmolVLA
 
         class _ModelStub:
             def __init__(self) -> None:
                 self._model = torch.nn.Linear(1, 1)
 
         stub = SimpleNamespace(
-            _dataset_stats={
-                "observation.state": {"name": "state", "shape": (10,), "type": "STATE"},
-                "observation.image": {"name": "image", "shape": (3, 512, 512), "type": "VISUAL"},
-                "action": {"name": "action", "shape": (7,), "type": "ACTION"},
-            },
             model=_ModelStub(),
-            config=SmolVLAConfig(
+            config=_config_with_features(
                 chunk_size=20, n_action_steps=20, max_action_dim=32, use_random_input_noise=random_noise
             ),
             rtc_enabled=rtc,
@@ -1239,3 +1259,504 @@ class TestNoiseInput:
         names = {NOISE, PREV_CHUNK_LEFT_OVER, RTC_INFERENCE_DELAY, RTC_MAX_GUIDANCE_WEIGHT, RTC_EXECUTION_HORIZON}
 
         assert names <= set(args["openvino"].inputs)
+
+    def test_manifest_normalizers_use_feature_statistics(self) -> None:
+        from physicalai.data.observation import ACTION, STATE
+        from physicalai.policies.smolvla import SmolVLA
+
+        args = SmolVLA.extra_export_args.fget(self._stub(rtc=False))  # type: ignore[attr-defined]
+        specs = {spec.type: spec.model_dump() for spec in args["openvino"].preprocessors_specs}
+        post = {spec.type: spec.model_dump() for spec in args["openvino"].postprocessors_specs}
+
+        assert specs["normalize"]["stats"] == {STATE: {"mean": [0.0] * 10, "std": [1.0] * 10}}
+        assert post["denormalize"]["stats"] == {ACTION: {"mean": [0.0] * 7, "std": [1.0] * 7}}
+
+
+# ============================================================================ #
+# Construction and checkpoint lifecycle                                        #
+# ============================================================================ #
+
+_TINY_VOCAB = 64
+_TINY_ARGS: dict[str, Any] = {
+    "num_vlm_layers": 2,
+    "num_expert_layers": -1,
+    "self_attn_every_n_layers": 2,
+    "chunk_size": 4,
+    "n_action_steps": 4,
+    "resize_imgs_with_padding": (32, 32),
+    "dtype": "float32",
+    "num_steps": 2,
+    "tokenizer_max_length": 8,
+    "max_state_dim": 8,
+    "max_action_dim": 8,
+}
+
+
+def _tiny_features(
+    state_dim: int = 6,
+    action_dim: int = 4,
+    cameras: tuple[str, ...] = ("top",),
+    mean: float = 0.1,
+) -> tuple[list[Feature], list[Feature]]:
+    inputs = [
+        _feature("state", FeatureType.STATE, (state_dim,), mean=mean, std=2.0),
+        *(_feature(camera, FeatureType.VISUAL, (3, 32, 32)) for camera in cameras),
+    ]
+    return inputs, [_feature("action", FeatureType.ACTION, (action_dim,), mean=mean, std=2.0)]
+
+
+def _tiny_obs(state_dim: int = 6, action_dim: int = 4, cameras: tuple[str, ...] = ("top",)) -> Any:
+    from physicalai.data import Observation
+
+    generator = torch.Generator().manual_seed(0)
+    return Observation(
+        state=torch.randn(2, state_dim, generator=generator),
+        images={camera: torch.rand(2, 3, 32, 32, generator=generator) for camera in cameras},
+        action=torch.randn(2, 4, action_dim, generator=generator),
+        task=["pick", "place"],
+    )
+
+
+def _predict(policy: SmolVLA, obs: Any) -> torch.Tensor:
+    policy.eval()
+    torch.manual_seed(0)
+    return policy.predict_action_chunk(obs)
+
+
+def _save(policy: SmolVLA, path: Any) -> dict[str, Any]:
+    from lightning.pytorch import __version__ as lightning_version
+
+    checkpoint = {
+        "state_dict": policy.state_dict(),
+        "hyper_parameters": dict(policy.hparams),
+        "pytorch-lightning_version": lightning_version,
+    }
+    policy.on_save_checkpoint(checkpoint)
+    torch.save(checkpoint, path)
+    return checkpoint
+
+
+def _attach_dataset(policy: SmolVLA, inputs: list[Feature], outputs: list[Feature]) -> None:
+    from unittest.mock import MagicMock
+
+    from physicalai.data import Dataset
+
+    dataset = MagicMock(spec=Dataset)
+    dataset.observation_features = {feature.name: feature for feature in inputs}
+    dataset.action_features = {feature.name: feature for feature in outputs}
+    policy.trainer = MagicMock()
+    policy.trainer.datamodule.train_dataset = dataset
+
+
+@pytest.fixture
+def tiny_vlm(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Replace the SmolVLM2 backbone and tokenizer with offline, randomly initialized miniatures."""
+    from transformers import AutoModel, AutoModelForImageTextToText, SmolVLMConfig, SmolVLMForConditionalGeneration
+
+    from physicalai.policies.smolvla import model as smolvla_model
+    from physicalai.policies.smolvla.preprocessor import SmolVLAPreprocessor
+
+    class _Config:
+        @staticmethod
+        def from_pretrained(_model_id: str) -> SmolVLMConfig:
+            return SmolVLMConfig(
+                text_config={
+                    "model_type": "llama",
+                    "hidden_size": 32,
+                    "intermediate_size": 64,
+                    "num_hidden_layers": 2,
+                    "num_attention_heads": 4,
+                    "num_key_value_heads": 2,
+                    "head_dim": 8,
+                    "vocab_size": _TINY_VOCAB,
+                },
+                vision_config={
+                    "hidden_size": 16,
+                    "intermediate_size": 32,
+                    "num_hidden_layers": 1,
+                    "num_attention_heads": 2,
+                    "image_size": 32,
+                    "patch_size": 8,
+                },
+                scale_factor=2,
+            )
+
+    class _Processor:
+        @staticmethod
+        def from_pretrained(_model_id: str) -> SimpleNamespace:
+            return SimpleNamespace(tokenizer=SimpleNamespace(fake_image_token_id=1, global_image_token_id=2))
+
+    def _tokenizer(_self: SmolVLAPreprocessor) -> Any:
+        def tokenize(text: list[str], max_length: int, **_kwargs: Any) -> dict[str, torch.Tensor]:
+            ids = torch.tensor([
+                [3 + (sum(map(ord, t)) + i) % (_TINY_VOCAB - 3) for i in range(max_length)] for t in text
+            ])
+            return {"input_ids": ids, "attention_mask": torch.ones_like(ids)}
+
+        return tokenize
+
+    monkeypatch.setattr(
+        smolvla_model,
+        "_lazy_import_transformers",
+        lambda: (_Config, AutoModel, AutoModelForImageTextToText, _Processor, SmolVLMForConditionalGeneration),
+    )
+    monkeypatch.setattr(SmolVLAPreprocessor, "tokenizer", property(_tokenizer))
+
+
+@pytest.mark.usefixtures("tiny_vlm")
+class TestSmolVLAConfigLifecycle:
+    """Feature-based construction and self-contained checkpoint reconstruction."""
+
+    @pytest.fixture
+    def policy(self) -> SmolVLA:
+        inputs, outputs = _tiny_features()
+        return SmolVLA(pretrained_name_or_path=None, input_features=inputs, output_features=outputs, **_TINY_ARGS)
+
+    def test_explicit_features_materialize_eagerly(self, policy: SmolVLA) -> None:
+        assert policy.model is not None
+        assert policy.model.action_dim == 4
+        assert _predict(policy, _tiny_obs()).shape == (2, 4, 4)
+
+    def test_lazy_policy_waits_for_features(self) -> None:
+        policy = SmolVLA(pretrained_name_or_path=None, **_TINY_ARGS)
+        assert policy.model is None
+        inputs, outputs = _tiny_features()
+        _attach_dataset(policy, inputs, outputs)
+        with patch("physicalai.policies.smolvla.policy.reformat_dataset_to_match_policy"):
+            policy.setup("validate")
+        assert policy.model is not None
+        assert policy.config.input_features == inputs
+
+    def test_from_config(self, policy: SmolVLA) -> None:
+        restored = SmolVLA.from_config(policy.config, optimizer_lr=3e-4)
+        assert restored.config == policy.config
+        assert restored.optimizer_lr == 3e-4
+        with pytest.raises(TypeError, match="recipe"):
+            SmolVLA.from_config(policy.config, chunk_size=8)
+
+    def test_checkpoint_round_trip_restores_offline(self, policy: SmolVLA, tmp_path: Path) -> None:
+        expected = _predict(policy, _tiny_obs())
+        checkpoint = _save(policy, tmp_path / "policy.ckpt")
+        assert checkpoint["policy_config_version"] == 1
+        assert "dataset_stats" not in checkpoint["hyper_parameters"]
+
+        with patch("physicalai.policies.smolvla.policy.hf_hub_download", side_effect=AssertionError("network")):
+            restored = SmolVLA.load_from_checkpoint(tmp_path / "policy.ckpt")
+
+        assert restored.config == policy.config
+        torch.testing.assert_close(_predict(restored, _tiny_obs()), expected)
+
+    def test_runtime_overrides_apply_on_checkpoint_load(self, policy: SmolVLA, tmp_path: Path) -> None:
+        _save(policy, tmp_path / "policy.ckpt")
+
+        restored = SmolVLA.load_from_checkpoint(
+            tmp_path / "policy.ckpt",
+            num_steps=1,
+            snapflow_enabled=True,
+            train_expert_only=False,
+            chunk_size=99,
+        )
+
+        assert restored.config.num_steps == 1
+        assert restored.config.snapflow_enabled is True
+        assert restored.inner_model._snapflow_enabled is True  # noqa: SLF001
+        assert restored.train_expert_only is False
+        assert restored.config.chunk_size == 4, "architecture comes from the checkpoint"
+
+    @pytest.mark.parametrize("state_name", ["state", "observation.state"])
+    @pytest.mark.parametrize("action_name", ["action", "observation.action"])
+    def test_legacy_checkpoint_migrates_without_changing_tensors(
+        self, policy: SmolVLA, tmp_path: Path, state_name: str, action_name: str
+    ) -> None:
+        from lightning.pytorch import __version__ as lightning_version
+
+        expected = _predict(policy, _tiny_obs())
+        legacy_config = {
+            **{k: v for k, v in policy.config.to_dict().items() if k not in {"input_features", "output_features"}},
+            "optimizer_lr": 1e-4,
+            "train_expert_only": True,
+            "compile_model": False,
+            "load_vlm_weights": False,
+        }
+        stats = {
+            "observation.state": {
+                "name": state_name, "type": "STATE", "shape": (6,), "mean": [0.5] * 6, "std": [2.0] * 6
+            },
+            "observation.images.top": {
+                "name": "top",
+                "type": "VISUAL",
+                "shape": (3, 32, 32),
+                "mean": [0.0] * 3,
+                "std": [1.0] * 3,
+            },
+            "action": {"name": action_name, "type": "ACTION", "shape": (4,), "mean": [0.0] * 4, "std": [1.0] * 4},
+        }
+        hparams = {"config": legacy_config, "dataset_stats": stats, **dict(policy.hparams), "chunk_size": 4}
+        state_dict = policy.state_dict()
+        if state_name == "observation.state":
+            for stat in ("mean", "std"):
+                prefix = "_preprocessor._state_action_normalizer.buffer_"
+                state_dict[f"{prefix}observation_state.{stat}"] = state_dict.pop(f"{prefix}state.{stat}")
+        if action_name == "observation.action":
+            for normalizer in ("_preprocessor._state_action_normalizer", "_postprocessor._action_denormalizer"):
+                for stat in ("mean", "std"):
+                    prefix = f"{normalizer}.buffer_"
+                    state_dict[f"{prefix}observation_action.{stat}"] = state_dict.pop(f"{prefix}action.{stat}")
+        torch.save(
+            {
+                "state_dict": state_dict,
+                "hyper_parameters": hparams,
+                "pytorch-lightning_version": lightning_version,
+            },
+            tmp_path / "legacy.ckpt",
+        )
+
+        restored = SmolVLA.load_from_checkpoint(tmp_path / "legacy.ckpt")
+
+        assert [f.name for f in restored.config.input_features] == [state_name, "top"]
+        assert restored.config.output_features[0].name == action_name
+        torch.testing.assert_close(_predict(restored, _tiny_obs()), expected)
+        state_norm = restored.config.input_features[0].normalization_data
+        assert state_norm is not None
+        assert state_norm.mean == pytest.approx([0.1] * 6)
+        # The saved action stats were stale; the restored config follows the checkpoint tensors.
+        action_norm = restored.config.output_features[0].normalization_data
+        assert action_norm is not None
+        assert action_norm.mean == pytest.approx([0.1] * 4)
+
+    def test_invalid_checkpoint_metadata_fails(self, policy: SmolVLA) -> None:
+        with pytest.raises(ValueError, match="policy_config_version"):
+            policy.on_load_checkpoint({"policy_config": policy.config.to_dict(), "policy_config_version": 2})
+        with pytest.raises(TypeError, match="dataset_stats"):
+            policy.on_load_checkpoint({"hyper_parameters": {"config": {}}})
+
+    def test_pretrained_features_are_replaced_by_the_dataset(self, policy: SmolVLA) -> None:
+        pretrained_config = policy.config
+        with patch.object(SmolVLA, "_from_hf", return_value=(pretrained_config, None)):
+            pretrained = SmolVLA(pretrained_name_or_path="stub/repo", **_TINY_ARGS)
+        model = pretrained.model
+
+        inputs, outputs = _tiny_features(state_dim=3, action_dim=2, cameras=("left", "right"), mean=0.5)
+        _attach_dataset(pretrained, inputs, outputs)
+        with patch("physicalai.policies.smolvla.policy.reformat_dataset_to_match_policy"):
+            pretrained.setup("fit")
+
+        assert pretrained.model is model, "features are a processor contract; the model is reused"
+        assert pretrained.model.action_dim == 2
+        assert pretrained.config.input_features == inputs
+        normalizer = pretrained._preprocessor._state_action_normalizer  # noqa: SLF001
+        assert normalizer.buffers_lookup["state"]["mean"].tolist() == pytest.approx([0.5] * 3)
+        assert _predict(pretrained, _tiny_obs(state_dim=3, action_dim=2, cameras=("left", "right"))).shape == (2, 4, 2)
+
+    def test_binding_features_reject_a_mismatched_dataset(self, policy: SmolVLA) -> None:
+        model = policy.model
+        inputs, outputs = _tiny_features(state_dim=3)
+        _attach_dataset(policy, inputs, outputs)
+        with pytest.raises(ValueError, match="training dataset features"):
+            policy.setup("fit")
+        assert policy.model is model
+
+    def test_fit_setup_adopts_dataset_statistics(self, policy: SmolVLA) -> None:
+        inputs, outputs = _tiny_features(mean=0.7)
+        _attach_dataset(policy, inputs, outputs)
+        with patch("physicalai.policies.smolvla.policy.reformat_dataset_to_match_policy"):
+            policy.setup("fit")
+        normalizer = policy._postprocessor._action_denormalizer  # noqa: SLF001
+        assert normalizer.buffers_lookup["action"]["mean"].tolist() == pytest.approx([0.7] * 4)
+
+    def test_enable_snapflow_keeps_the_materialized_contract(self, policy: SmolVLA, tmp_path: Path) -> None:
+        policy.enable_snapflow(alpha=0.3, num_inference_steps=1)
+
+        assert policy.train_expert_only is True
+        assert policy.hparams["snapflow_enabled"] is True
+        _save(policy, tmp_path / "snapflow.ckpt")
+        restored = SmolVLA.load_from_checkpoint(tmp_path / "snapflow.ckpt")
+        assert restored.config.snapflow_enabled is True
+        assert restored.config.snapflow_alpha == 0.3
+
+    def test_in_place_config_mutation_is_detected_before_save(self, policy: SmolVLA) -> None:
+        policy.config = SmolVLAConfig.from_dict({**policy.config.to_dict(), "max_period": 8.0})
+        with pytest.raises(ValueError, match="initialized model"):
+            policy.on_save_checkpoint({})
+
+
+class TestPretrainedResolution:
+    def test_remote_repo_requires_a_pinned_revision(self) -> None:
+        with pytest.raises(ValueError, match="commit SHA"):
+            SmolVLA(pretrained_name_or_path="someone/smolvla_finetune")
+
+    def test_base_repo_is_pinned_by_default(self) -> None:
+        from physicalai.policies.smolvla.policy import SMOLVLA_BASE_REVISION
+
+        with (
+            patch("physicalai.policies.smolvla.policy.hf_hub_download", side_effect=RuntimeError("stop")) as download,
+            pytest.raises(RuntimeError, match="stop"),
+        ):
+            SmolVLA()
+        assert download.call_args.kwargs["revision"] == SMOLVLA_BASE_REVISION
+
+    @pytest.mark.parametrize("name", ["../model.safetensors", "a/b.safetensors", "stats.pkl", ""])
+    def test_unsafe_state_file_names_are_rejected(self, name: str) -> None:
+        from physicalai.policies.smolvla.pretrained_utils import validate_hub_filename
+
+        with pytest.raises(ValueError, match="Unsafe"):
+            validate_hub_filename(name)
+
+
+class TestFullgraphCompilable:
+    """The image/time-embedding paths of ``sample_actions`` must not graph-break."""
+
+    @staticmethod
+    def _embeddings() -> torch.nn.Module:
+        from transformers.models.idefics3.configuration_idefics3 import Idefics3VisionConfig
+        from transformers.models.idefics3.modeling_idefics3 import Idefics3VisionEmbeddings
+
+        torch.manual_seed(0)
+        cfg = Idefics3VisionConfig(hidden_size=32, image_size=64, patch_size=16, num_channels=3)
+        return Idefics3VisionEmbeddings(cfg).eval()
+
+    @pytest.mark.parametrize("shape", [(1, 3, 64, 64), (2, 3, 64, 64), (1, 3, 32, 48), (3, 3, 48, 32)])
+    def test_all_valid_patch_embedding_matches_transformers(self, shape: tuple[int, ...]) -> None:
+        from physicalai.policies.smolvla.model import _embed_patches_all_valid
+
+        emb = self._embeddings()
+        pixels = torch.randn(*shape)
+        mask = torch.ones(shape[0], shape[2] // 16, shape[3] // 16, dtype=torch.bool)
+        with torch.no_grad():
+            assert torch.equal(_embed_patches_all_valid(emb, pixels), emb(pixels, mask))
+
+    def test_all_valid_patch_embedding_compiles_fullgraph(self) -> None:
+        from physicalai.policies.smolvla.model import _embed_patches_all_valid
+
+        emb = self._embeddings()
+        pixels = torch.randn(1, 3, 64, 64)
+        compiled = torch.compile(_embed_patches_all_valid, backend="eager", fullgraph=True)
+        with torch.no_grad():
+            assert torch.equal(compiled(emb, pixels), _embed_patches_all_valid(emb, pixels))
+
+    @pytest.mark.parametrize(("device", "has_fp64", "expected"), [("xpu", False, torch.float32), ("xpu", True, torch.float64)])
+    def test_safe_dtype_follows_xpu_fp64_capability(
+        self, monkeypatch: pytest.MonkeyPatch, device: str, has_fp64: bool, expected: torch.dtype
+    ) -> None:
+        from physicalai.policies.smolvla.model import _get_safe_dtype
+
+        monkeypatch.setattr(torch.xpu, "get_device_capability", lambda *_: {"has_fp64": has_fp64}, raising=False)
+        assert _get_safe_dtype(torch.float64, device) == expected
+        assert _get_safe_dtype(torch.float32, device) == torch.float32
+
+    def test_safe_dtype_other_devices(self) -> None:
+        from physicalai.policies.smolvla.model import _get_safe_dtype
+
+        assert _get_safe_dtype(torch.float64, "cpu") == torch.float64
+        assert _get_safe_dtype(torch.float64, torch.device("mps")) == torch.float32
+
+    @pytest.mark.parametrize(("has_fp64", "expected"), [(False, torch.float32), (True, torch.float64)])
+    def test_safe_dtype_compiles_fullgraph_and_queries_capability_once(
+        self, monkeypatch: pytest.MonkeyPatch, has_fp64: bool, expected: torch.dtype
+    ) -> None:
+        """Without ``assume_constant_result`` the capability dict query graph-breaks, which fullgraph rejects."""
+        from physicalai.policies.smolvla.model import _get_safe_dtype
+
+        torch._dynamo.reset()  # noqa: SLF001  # Dynamo caches the constant result across traces.
+        queries: list[int] = []
+
+        def capability(*_: object) -> dict[str, bool]:
+            queries.append(1)
+            return {"has_fp64": has_fp64}
+
+        monkeypatch.setattr(torch.xpu, "get_device_capability", capability, raising=False)
+
+        def fn(x: torch.Tensor) -> torch.Tensor:
+            return x.to(_get_safe_dtype(torch.float64, "xpu")) + 1
+
+        compiled = torch.compile(fn, backend="eager", fullgraph=True)
+        x = torch.ones(2)
+        assert compiled(x).dtype == expected
+        traced = len(queries)
+        assert traced >= 1
+        compiled(x)
+        compiled(x)
+        assert len(queries) == traced
+
+
+class TestCompileOptions:
+    """``compile_model`` limits Inductor fusion where the model runs on Intel XPU, where default fusion miscompiles it."""
+
+    @staticmethod
+    def _build_with_recorded_compile(
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> tuple[Any, list[tuple[str, dict[str, Any]]]]:
+        from physicalai.policies.smolvla import model as smolvla_model
+
+        calls: list[tuple[str, dict[str, Any]]] = []
+
+        def record(fn: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+            calls.append((fn.__name__, kwargs))
+            return fn
+
+        monkeypatch.setattr(smolvla_model, "VLAFlowMatching", lambda **_: torch.nn.Identity())
+        monkeypatch.setattr(torch, "compile", record)
+        monkeypatch.setattr(torch, "set_float32_matmul_precision", lambda *_: None)
+        return smolvla_model.SmolVLAModel(1, compile_model=True), calls
+
+    def test_options_limit_fusion_on_xpu(self) -> None:
+        from physicalai.policies.smolvla.model import _compile_kwargs
+
+        assert _compile_kwargs("xpu") == {"options": {"max_fusion_size": 1}}
+
+    @pytest.mark.parametrize("device_type", ["cpu", "cuda", "mps"])
+    def test_default_mode_on_other_devices(self, device_type: str) -> None:
+        from physicalai.policies.smolvla.model import _compile_kwargs
+
+        assert _compile_kwargs(device_type) == {"mode": "default"}
+
+    def test_option_name_exists_in_inductor_config(self) -> None:
+        inductor_config = pytest.importorskip("torch._inductor.config")
+        # No skip on a missing option: torch.compile raises on unknown options, so XPU users would hit it.
+        assert hasattr(inductor_config, "max_fusion_size")
+
+    def test_cpu_model_on_xpu_host_keeps_default_compilation(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(torch.xpu, "is_available", lambda: True)
+        _, calls = self._build_with_recorded_compile(monkeypatch)
+
+        assert [name for name, _ in calls] == ["predict_action_chunk", "forward"]
+        assert all(kwargs == {"mode": "default"} for _, kwargs in calls)
+        # torch.compile rejects `mode` together with `options`
+        assert all(not ({"mode", "options"} <= kwargs.keys()) for _, kwargs in calls)
+
+    def test_moving_between_device_types_reselects_options(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from physicalai.policies.smolvla.model import SmolVLAModel
+
+        model, calls = self._build_with_recorded_compile(monkeypatch)
+        calls.clear()
+
+        device_type = "xpu"
+        monkeypatch.setattr(SmolVLAModel, "_execution_device_type", lambda _self: device_type)
+        model._apply(lambda t: t)  # noqa: SLF001
+        assert calls == [
+            ("predict_action_chunk", {"options": {"max_fusion_size": 1}}),
+            ("forward", {"options": {"max_fusion_size": 1}}),
+        ]
+
+        calls.clear()
+        model._apply(lambda t: t)  # noqa: SLF001
+        assert calls == []  # same device type: nothing is re-wrapped
+
+        device_type = "cpu"
+        model._apply(lambda t: t)  # noqa: SLF001
+        assert [kwargs for _, kwargs in calls] == [{"mode": "default"}, {"mode": "default"}]
+
+    def test_moving_without_compile_model_does_not_compile(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from physicalai.policies.smolvla import model as smolvla_model
+
+        calls: list[str] = []
+
+        def record(fn: Any, **_kwargs: Any) -> Any:  # noqa: ANN401
+            calls.append(fn.__name__)
+            return fn
+
+        monkeypatch.setattr(smolvla_model, "VLAFlowMatching", lambda **_: torch.nn.Identity())
+        monkeypatch.setattr(torch, "compile", record)
+        model = smolvla_model.SmolVLAModel(1)
+        model._apply(lambda t: t)  # noqa: SLF001
+        assert calls == []

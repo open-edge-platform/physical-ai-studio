@@ -20,7 +20,8 @@ Handles:
 from __future__ import annotations
 
 import logging
-from typing import Any, cast
+from dataclasses import replace
+from typing import Any
 
 import torch
 import torch.nn.functional as F  # noqa: N812
@@ -28,6 +29,7 @@ import torch.nn.functional as F  # noqa: N812
 from physicalai.data import Feature, FeatureType, NormalizationParameters
 from physicalai.data.constants import IMAGE_MASKS, TOKENIZED_PROMPT, TOKENIZED_PROMPT_MASK
 from physicalai.data.observation import ACTION, EXTRA, IMAGES, STATE, TASK, Observation
+from physicalai.policies.utils.features import canonical_feature_name
 from physicalai.policies.utils.normalization import (
     FeatureNormalizeTransform,
     NormalizationType,
@@ -432,7 +434,7 @@ class SmolVLAPostprocessor(torch.nn.Module):
 def make_smolvla_preprocessors(
     max_state_dim: int = 32,
     max_action_dim: int = 32,
-    stats: dict[str, dict[str, list[float] | str | tuple]] | None = None,
+    features: list[Feature] | None = None,
     *,
     image_resolution: tuple[int, int] = (512, 512),
     image_key_reorder_map: dict[str, int] | None = None,
@@ -446,7 +448,7 @@ def make_smolvla_preprocessors(
     Args:
         max_state_dim: Maximum state dimension.
         max_action_dim: Maximum action dimension.
-        stats: Dataset statistics as nested dicts.
+        features: Ordered policy features; state and action features drive mean/std normalization.
         image_resolution: Target image resolution.
         image_key_reorder_map: Optional mapping from source image keys to policy camera indices.
         num_cameras: Total number of camera slots; unused slots are filled with masked dummy images.
@@ -457,24 +459,21 @@ def make_smolvla_preprocessors(
     Returns:
         Tuple of (preprocessor, postprocessor).
     """
-    features: dict[str, Feature] = {}
-    if stats is not None:
-        for key, stat in stats.items():
-            if ACTION in key:
-                feature_type = FeatureType.ACTION
-            elif STATE in key:
-                feature_type = FeatureType.STATE
-            else:
-                continue
-            features[str(stat["name"])] = Feature(
-                name=str(stat["name"]),
-                ftype=feature_type,
-                shape=cast("tuple[int, ...]", stat["shape"]),
-                normalization_data=NormalizationParameters(
-                    mean=cast("list[float]", stat["mean"]),
-                    std=cast("list[float]", stat["std"]),
-                ),
-            )
+    normalized: dict[str, Feature] = {}
+    for feature in features or []:
+        if feature.ftype not in {FeatureType.STATE, FeatureType.ACTION}:
+            continue
+        name = canonical_feature_name(feature)
+        norm = feature.normalization_data
+        # Only mean/std buffers, so the processors' state_dict layout stays stable.
+        normalized[str(name)] = replace(
+            feature,
+            name=name,
+            normalization_data=NormalizationParameters(
+                mean=None if norm is None else norm.mean,
+                std=None if norm is None else norm.std,
+            ),
+        )
 
     preprocessor = SmolVLAPreprocessor(
         max_state_dim=max_state_dim,
@@ -482,14 +481,14 @@ def make_smolvla_preprocessors(
         image_resolution=image_resolution,
         image_key_reorder_map=image_key_reorder_map,
         num_cameras=num_cameras,
-        features=features,
+        features=normalized,
         max_token_len=max_token_len,
         padding=token_pad_type,
         tokenizer_name=tokenizer_name,
     )
 
     postprocessor = SmolVLAPostprocessor(
-        features=features,
+        features=normalized,
     )
 
     return preprocessor, postprocessor

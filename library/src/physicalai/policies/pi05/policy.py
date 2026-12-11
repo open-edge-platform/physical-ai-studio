@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
 
@@ -42,6 +43,7 @@ from .preprocessor import make_pi05_preprocessors
 from .pretrained_utils import detect_normalization_mode as _detect_normalization_mode
 from .pretrained_utils import extract_dataset_stats as _extract_dataset_stats
 from .pretrained_utils import fix_state_dict_keys as _fix_state_dict_keys
+from .pretrained_utils import validate_hub_filename
 
 if TYPE_CHECKING:
     from physicalai.data import Observation
@@ -96,8 +98,9 @@ class Pi05(PeftPolicyMixin, SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolic
         optimizer_weight_decay: Weight decay coefficient. Default: 0.01.
         optimizer_grad_clip_norm: Maximum gradient norm for clipping. Default: 1.0.
         scheduler_warmup_steps: Number of linear warmup steps. Default: 1000.
-        scheduler_decay_steps: Explicit cosine decay horizon in steps. When ``None``,
-            the horizon follows the trainer's total step budget. Default: None.
+        scheduler_decay_steps: Cosine decay horizon in steps. Shorter runs scale
+            down both warmup and decay. ``None`` requires a finite step budget and
+            uses it as the horizon. Default: 30000.
         scheduler_decay_lr: Final learning rate after cosine decay. Default: 2.5e-6.
         dataset_stats: Dataset stats for eager initialization. Default: None.
 
@@ -175,7 +178,7 @@ class Pi05(PeftPolicyMixin, SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolic
         optimizer_grad_clip_norm: float = 1.0,
         # Scheduler
         scheduler_warmup_steps: int = 1_000,
-        scheduler_decay_steps: int | None = None,
+        scheduler_decay_steps: int | None = 30_000,
         scheduler_decay_lr: float = 2.5e-6,
         # Eager initialization
         dataset_stats: dict[str, dict[str, list[float] | str | tuple]] | None = None,
@@ -409,7 +412,7 @@ class Pi05(PeftPolicyMixin, SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolic
         optimizer_weight_decay: float = 0.01,
         optimizer_grad_clip_norm: float = 1.0,
         scheduler_warmup_steps: int = 1_000,
-        scheduler_decay_steps: int | None = None,
+        scheduler_decay_steps: int | None = 30_000,
         scheduler_decay_lr: float = 2.5e-6,
         **kwargs: Any,  # noqa: ANN401
     ) -> tuple[Pi05Config, dict[str, dict[str, list[float] | str | tuple]], Path]:
@@ -503,7 +506,7 @@ class Pi05(PeftPolicyMixin, SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolic
                 for step in preproc_data.get("steps", []):
                     sf = step.get("state_file")
                     if sf:
-                        hf_hub_download(pretrained_name_or_path, sf, **hub_kwargs)  # nosec B615
+                        hf_hub_download(pretrained_name_or_path, validate_hub_filename(sf), **hub_kwargs)  # nosec B615
             except Exception:  # noqa: BLE001
                 preprocessor_file = None
                 preprocessor_dir = None
@@ -740,10 +743,11 @@ class Pi05(PeftPolicyMixin, SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolic
     def configure_optimizers(self) -> dict[str, Any]:
         """Configure optimizer and scheduler.
 
-        The cosine decay horizon defaults to the total training step budget
-        (``self.trainer.estimated_stepping_batches``, derived from ``max_steps``
-        or ``max_epochs``), so the LR reaches ``scheduler_decay_lr`` exactly at
-        the end of training. Set ``scheduler_decay_steps`` to override it.
+        Follows openpi/LeRobot: the cosine decays over ``scheduler_decay_steps``
+        and then holds at ``scheduler_decay_lr``. When the total training step
+        budget (``self.trainer.estimated_stepping_batches``) is shorter, warmup and
+        decay are compressed to fit it. ``scheduler_decay_steps=None`` requires a
+        finite, positive budget and decays over the whole budget.
 
         When LoRA/DoRA is enabled, ``optimizer_lr`` and ``scheduler_decay_lr`` are scaled
         by ``self.config.lora_lr_scale`` (see ``PeftConfigMixin``), since adapter training
@@ -751,6 +755,9 @@ class Pi05(PeftPolicyMixin, SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolic
 
         Returns:
             Dict with optimizer and lr_scheduler config.
+
+        Raises:
+            ValueError: If ``scheduler_decay_steps`` is ``None`` and no positive, finite step budget is available.
         """
         params = [p for p in self.parameters() if p.requires_grad]
 
@@ -777,15 +784,29 @@ class Pi05(PeftPolicyMixin, SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolic
             eps=self.config.optimizer_eps,
         )
 
+        total_steps = self.trainer.estimated_stepping_batches
+        has_step_budget = math.isfinite(total_steps) and total_steps > 0
         num_decay_steps = self.config.scheduler_decay_steps
+        num_warmup_steps = self.config.scheduler_warmup_steps
         if num_decay_steps is None:
-            num_decay_steps = int(self.trainer.estimated_stepping_batches)
+            if not has_step_budget:
+                msg = "Set scheduler_decay_steps explicitly when the trainer has no positive, finite step budget."
+                raise ValueError(msg)
+            num_decay_steps = int(total_steps)
+        elif has_step_budget and total_steps < num_decay_steps:
+            num_warmup_steps = int(num_warmup_steps * total_steps / num_decay_steps)
+            num_decay_steps = int(total_steps)
+            logger.info(
+                "Compressed Pi0.5 LR schedule to %d warmup steps and a %d-step horizon.",
+                num_warmup_steps,
+                num_decay_steps,
+            )
 
         scheduler = cosine_decay_with_warmup_scheduler(
             optimizer,
             peak_lr=peak_lr,
             decay_lr=decay_lr,
-            num_warmup_steps=self.config.scheduler_warmup_steps,
+            num_warmup_steps=num_warmup_steps,
             num_decay_steps=num_decay_steps,
         )
 
