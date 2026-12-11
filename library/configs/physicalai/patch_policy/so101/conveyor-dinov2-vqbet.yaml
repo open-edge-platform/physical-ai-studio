@@ -1,0 +1,47 @@
+# DINOv2 VQ-BeT SO101 conveyor sorting recipe
+model:
+  class_path: physicalai.policies.PatchPolicy
+  init_args:
+    n_obs_steps: 5
+    hidden_dim: 512
+    optimizer_lr: 5.5e-5
+    optimizer_weight_decay: 2e-4
+    compile_model: false
+
+data:
+  class_path: physicalai.data.lerobot.LeRobotDataModule
+  init_args:
+    repo_id: physicalai-studio/conveyor-sort-sim-demos-100-episodes
+    revision: 17db8f758b32141d795a71a064cfa9f5c6341b5b
+    train_batch_size: 8
+    val_batch_size: 8
+    data_format: physicalai
+    num_workers: 0
+    val_split: 0.1
+    val_split_seed: 42
+
+trainer:
+  max_epochs: 60
+  accelerator: gpu
+  devices: 1
+  precision: 32-true
+  num_sanity_val_steps: 1
+  check_val_every_n_epoch: 1
+  log_every_n_steps: 100
+  default_root_dir: experiments
+  logger:
+    class_path: lightning.pytorch.loggers.CSVLogger
+    init_args:
+      name: patch-so101-conveyor
+      save_dir: experiments
+  callbacks:
+    - class_path: lightning.pytorch.callbacks.ModelCheckpoint
+      init_args:
+        monitor: val/loss
+        mode: min
+        save_top_k: 5
+        save_last: true
+        save_weights_only: false
+        filename: "patch-so101-conveyor-{epoch:03d}-{val/loss:.4f}"
+        auto_insert_metric_name: false
+    - class_path: physicalai.train.IterationTimer
