@@ -93,6 +93,7 @@ xpu = [
 # Simulation is off unless a simulation plugin is installed: without one Studio offers no
 # simulated robot types, so nothing about simulation shows.
 mujoco = ["physicalai-mujoco-plugin~=0.6.1"]
+franka = ["physicalai-franka-plugin"]
 
 sim-e2e = ["physicalai-mujoco-plugin~=0.6.1", "defusedxml>=0.7.1"]
 
@@ -140,9 +141,10 @@ url = "https://download.pytorch.org/whl/xpu"
 explicit = false
 
 [tool.uv.sources]
-# Same Runtime as the library: main, for `physicalai.isolate` with its cache API (openvinotoolkit/physicalai#490);
-# move to the PyPI release once one includes it.
-physicalai = { git = "https://github.com/openvinotoolkit/physicalai.git", rev = "9a1420d7e36d55ee5262c542860fd617e558e8b1" }
+# Keep the Runtime, SDK, and draft Franka plugin on the same local checkout.
+physicalai = { path = "../../../physicalai-franka-studio", editable = true }
+physicalai-studio-plugin = { path = "../../../physicalai-franka-studio/plugins/physicalai-studio-plugin", editable = true }
+physicalai-franka-plugin = { path = "../../../physicalai-franka-studio/plugins/robots/physicalai-franka-plugin", editable = true }
 physicalai-train = { path = "../../library", editable = true }
 torchao = [
     { index = "pytorch-cpu", extra = "cpu" },

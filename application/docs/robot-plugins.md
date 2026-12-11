@@ -89,6 +89,25 @@ persistent deployment method. Rebuilding or replacing the container can remove
 the package. Use a custom image or a development setup when the plugin must
 survive container replacement.
 
+## Local Franka / GELLO Development
+
+This branch uses sibling Git worktrees named `studio-franka` and
+`physicalai-franka-studio`. Keep both on their matching `albert/franka-studio`
+branches. From `studio-franka/application/backend`, run:
+
+```bash
+uv sync --locked --extra cpu --extra franka --extra mujoco
+uv run --no-sync physicalai-studio serve
+```
+
+Use a current uv release that can read this branch's lockfiles. The `franka`
+extra loads the GELLO and Franka catalog entries, but does not install the
+physical FR3 driver binding: this Studio backend uses Python 3.13, while the
+handoff's `pylibfranka` 0.21.3 wheel supports Python 3.12. For testing on this
+branch, select **GELLO Leader** with its matching calibration and **MuJoCo
+Franka Research 3 Follower**. Do not select the physical follower for this
+simulation setup.
+
 ## Plugin Structure
 
 A minimal plugin can have this structure:
