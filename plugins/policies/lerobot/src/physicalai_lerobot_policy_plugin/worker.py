@@ -10,6 +10,7 @@ Plain Python module executed inside ``envs/train/`` by ``physicalai.isolate.Work
 
 from __future__ import annotations
 
+import importlib.util
 import logging
 import math
 import os
@@ -17,7 +18,7 @@ import re
 import shutil
 import sys
 import tempfile
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -37,6 +38,8 @@ _REMOTE_CODE_POLICIES = frozenset({"fineart_vla", "gaussian_actor", "groot", "pi
 _SUPPORTED_REWARD_MODEL_TYPES: frozenset[str] = frozenset()
 _CHECK_DEVICE_ENV = "PHYSICALAI_LEROBOT_OV_CHECK_DEVICE"
 _ENABLEMENT_OV_PACKAGE = "physicalai_lerobot_policy_plugin.enablements.openvino"
+_ET_OV_PATCH_PACKAGE = "_physicalai_lerobot_ov_groupnorm_patch"
+_PATCH_MARKER = "physicalai_groupnorm_patched"
 
 
 def _require_supported_training(config: TrainPipelineConfig) -> None:
@@ -229,6 +232,102 @@ def _has_backend_plugin_arg(arguments: Sequence[str]) -> bool:
     )
 
 
+def _needs_executorch_openvino_patch(arguments: Sequence[str]) -> bool:
+    return any(
+        arg == "--backend.type=executorch_openvino"
+        or (arg == "--backend.type" and index + 1 < len(arguments) and arguments[index + 1] == "executorch_openvino")
+        for index, arg in enumerate(arguments)
+    )
+
+
+def _groupnorm_module_path() -> Path:
+    here = Path(__file__).resolve()
+    sibling = here.with_name("_groupnorm.py")
+    if sibling.is_file():
+        return sibling
+    return here.parent / "enablements" / "openvino" / "_groupnorm.py"
+
+
+def _load_decompose_group_norm() -> Callable[[Any], bool]:
+    if __package__:
+        sibling_mod = sys.modules.get(f"{__package__}._groupnorm")
+        if sibling_mod is not None:
+            return sibling_mod.decompose_group_norm  # type: ignore[no-any-return]
+        if not Path(__file__).resolve().with_name("_groupnorm.py").is_file():
+            from .enablements.openvino._groupnorm import decompose_group_norm  # ruff: ignore[import-outside-top-level]
+
+            return decompose_group_norm
+
+    path = _groupnorm_module_path()
+    spec = importlib.util.spec_from_file_location("_physicalai_lerobot_groupnorm", path)
+    if spec is None or spec.loader is None:
+        msg = f"Cannot load GroupNorm decomposition helper from {path}."
+        raise ImportError(msg)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.decompose_group_norm  # type: ignore[no-any-return]
+
+
+def _stage_executorch_openvino_patch(staging_root: Path) -> str:
+    """Stage a transient ``lerobot-export`` plugin so compile subprocesses patch ``ExecuTorchOpenVINOConfig``.
+
+    Returns:
+        Importable plugin package name created inside *staging_root*.
+    """
+    package_dir = staging_root / _ET_OV_PATCH_PACKAGE
+    package_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(Path(__file__).resolve(), package_dir / "_worker.py")
+    shutil.copy2(_groupnorm_module_path(), package_dir / "_groupnorm.py")
+    (package_dir / "__init__.py").write_text(
+        "from ._worker import _install_executorch_openvino_patch\n\n_install_executorch_openvino_patch()\n",
+        encoding="utf-8",
+    )
+    return _ET_OV_PATCH_PACKAGE
+
+
+def _install_executorch_openvino_patch() -> Callable[[], None]:
+    """Wrap ``ExecuTorchOpenVINOConfig.compile`` idempotently.
+
+    Returns:
+        Callback that restores the original ``ExecuTorchOpenVINOConfig.compile`` method.
+    """
+    from lerobot.export.backends.executorch_openvino import (  # ruff: ignore[import-outside-top-level]
+        ExecuTorchOpenVINOConfig,
+    )
+
+    current_compile = ExecuTorchOpenVINOConfig.compile
+    if getattr(current_compile, _PATCH_MARKER, False):
+        return lambda: None
+
+    decompose_group_norm = _load_decompose_group_norm()
+
+    def _wrapped_compile(
+        self: Any,  # ruff: ignore[any-type]
+        program: Any,  # ruff: ignore[any-type]
+        path: Path,
+    ) -> object:
+        decompose_group_norm(program)
+        return current_compile(self, program, path)
+
+    setattr(_wrapped_compile, _PATCH_MARKER, True)
+    ExecuTorchOpenVINOConfig.compile = _wrapped_compile  # type: ignore[method-assign]
+
+    def _restore() -> None:
+        if ExecuTorchOpenVINOConfig.compile is _wrapped_compile:
+            ExecuTorchOpenVINOConfig.compile = current_compile  # type: ignore[method-assign]
+
+    return _restore
+
+
+@contextmanager
+def _patched_executorch_openvino_compile() -> Iterator[None]:
+    restore = _install_executorch_openvino_patch()
+    try:
+        yield
+    finally:
+        restore()
+
+
 def export(
     argv: Sequence[str],
     *,
@@ -247,8 +346,13 @@ def export(
     previous_pythonpath = os.environ.get("PYTHONPATH")
     previous_check_device = os.environ.get(_CHECK_DEVICE_ENV)
     added_sys_path: str | None = None
+    needs_et_ov_patch = _needs_executorch_openvino_patch(export_args)
     with tempfile.TemporaryDirectory(prefix="physicalai-lerobot-enablement-") as staging:
         staged_parent = _stage_openvino_enablement(Path(staging), openvino_enablement_dir)
+        if needs_et_ov_patch:
+            patch_package = _stage_executorch_openvino_patch(Path(staging))
+            staged_parent = staged_parent or staging
+            export_args.append(f"--backend.groupnorm_discover_packages_path={patch_package}")
         if staged_parent is not None:
             entries = [staged_parent, *([previous_pythonpath] if previous_pythonpath else [])]
             os.environ["PYTHONPATH"] = os.pathsep.join(entries)
@@ -260,7 +364,8 @@ def export(
         if ov_device is not None:
             os.environ[_CHECK_DEVICE_ENV] = ov_device
         try:
-            bundle_dir = lerobot_export.export(export_args)
+            with _patched_executorch_openvino_compile() if needs_et_ov_patch else nullcontext():
+                bundle_dir = lerobot_export.export(export_args)
         finally:
             if previous_check_device is None:
                 os.environ.pop(_CHECK_DEVICE_ENV, None)

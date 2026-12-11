@@ -9,13 +9,18 @@ Training through the real worker is covered by ``library/tests/regression/test_p
 from __future__ import annotations
 
 import logging
+import os
 import subprocess
 import sys
 from importlib import resources
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 
+import numpy as np
+import openvino as ov
 import pytest
+import torch
+from torch import nn
 
 from physicalai_lerobot_policy_plugin import validation, worker
 
@@ -75,3 +80,131 @@ def test_worker_staging_device_forwarding_and_isolation_boundaries(tmp_path: Pat
         )
         result = subprocess.run([sys.executable, "-P", "-c", code], capture_output=True, text=True, check=False)
         assert result.returncode == 0, result.stderr
+
+
+class _TinyConvGroupNorm(nn.Module):
+    def __init__(self, *, affine: bool = True) -> None:
+        super().__init__()
+        self.conv = nn.Conv2d(3, 8, kernel_size=3, padding=1)
+        self.gn = nn.GroupNorm(4, 8, affine=affine)
+        self.relu = nn.ReLU()
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.relu(self.gn(self.conv(x)))
+
+
+def test_worker_export_wraps_and_restores_executorch_openvino_compile(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    assert worker._needs_executorch_openvino_patch(["--backend.type=executorch_openvino"]) is True
+    assert worker._needs_executorch_openvino_patch(["--backend.type", "executorch_openvino"]) is True
+    assert worker._needs_executorch_openvino_patch(["--backend.type=openvino"]) is False
+
+    observed_programs: list[object] = []
+
+    class _FakeExecuTorchOpenVINOConfig:
+        def compile(self, program: object, path: Path) -> None:
+            del path
+            observed_programs.append(program)
+
+    original_compile = _FakeExecuTorchOpenVINOConfig.compile
+
+    lerobot_pkg = sys.modules.get("lerobot") or ModuleType("lerobot")
+    scripts_mod = ModuleType("lerobot.scripts")
+    lerobot_export_mod = ModuleType("lerobot.scripts.lerobot_export")
+    utils_mod = ModuleType("lerobot.utils")
+    export_pkg = ModuleType("lerobot.export")
+    backends_pkg = ModuleType("lerobot.export.backends")
+    et_ov_mod = ModuleType("lerobot.export.backends.executorch_openvino")
+    et_ov_mod.ExecuTorchOpenVINOConfig = _FakeExecuTorchOpenVINOConfig  # type: ignore[attr-defined]
+    utils_mod.init_logging = lambda: None  # type: ignore[attr-defined]
+
+    model = _TinyConvGroupNorm(affine=True).eval()
+    sample = torch.randn(2, 3, 10, 10)
+    with torch.no_grad():
+        ep_pre_decomp = torch.export.export(model, (sample,), strict=False).run_decompositions({})
+        ep_post_decomp = torch.export.export(model, (sample,), strict=False).run_decompositions()
+
+    out_bundle = tmp_path / "bundle_out"
+    seen_args: list[list[str]] = []
+
+    def fake_export(args: list[str]) -> Path:
+        seen_args.append(list(args))
+        assert _FakeExecuTorchOpenVINOConfig.compile is not original_compile
+        plugin_flag = next(a for a in args if a.startswith("--backend.groupnorm_discover_packages_path="))
+        pkg_name = plugin_flag.split("=", 1)[1]
+        staged_root = Path(os.environ["PYTHONPATH"].split(os.pathsep)[0])
+        assert (staged_root / pkg_name / "__init__.py").is_file()
+        assert (staged_root / pkg_name / "_worker.py").is_file()
+        assert (staged_root / pkg_name / "_groupnorm.py").is_file()
+
+        cfg = _FakeExecuTorchOpenVINOConfig()
+        cfg.compile(ep_pre_decomp, tmp_path / "encoder.pte")
+        cfg.compile(ep_post_decomp, tmp_path / "step.pte")
+        return out_bundle
+
+    lerobot_export_mod.export = fake_export  # type: ignore[attr-defined]
+    scripts_mod.lerobot_export = lerobot_export_mod  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "lerobot", lerobot_pkg)
+    monkeypatch.setitem(sys.modules, "lerobot.scripts", scripts_mod)
+    monkeypatch.setitem(sys.modules, "lerobot.scripts.lerobot_export", lerobot_export_mod)
+    monkeypatch.setitem(sys.modules, "lerobot.utils", utils_mod)
+    monkeypatch.setitem(sys.modules, "lerobot.export", export_pkg)
+    monkeypatch.setitem(sys.modules, "lerobot.export.backends", backends_pkg)
+    monkeypatch.setitem(sys.modules, "lerobot.export.backends.executorch_openvino", et_ov_mod)
+
+    result = worker.export(["--backend.type=executorch_openvino", f"--output_dir={out_bundle}"])
+    assert result == {"output_dir": str(out_bundle), "checkpoint": str(out_bundle)}
+    assert _FakeExecuTorchOpenVINOConfig.compile is original_compile
+    assert len(observed_programs) == 2
+
+    with torch.no_grad():
+        expected = model(sample).numpy()
+    for compiled_program in observed_programs:
+        nodes = list(compiled_program.graph.nodes)  # type: ignore[attr-defined]
+        assert not any(
+            n.op == "call_function"
+            and n.target in {torch.ops.aten.group_norm.default, torch.ops.aten.native_group_norm.default}
+            for n in nodes
+        )
+        compiled_program.validate()  # type: ignore[attr-defined]
+        ov_model = ov.convert_model(compiled_program)
+        assert all(op.get_type_name() != "GroupNormalization" for op in ov_model.get_ops())
+        cm = ov.Core().compile_model(ov_model, "CPU", {"INFERENCE_PRECISION_HINT": "f32"})
+        ov_out = cm([sample.numpy()])[cm.outputs[0]]
+        np.testing.assert_allclose(ov_out, expected, atol=1e-5, rtol=1e-5)
+
+    # Restore holds even if lerobot_export.export raises.
+    def failing_export(_args: list[str]) -> Path:
+        assert _FakeExecuTorchOpenVINOConfig.compile is not original_compile
+        msg = "boom"
+        raise RuntimeError(msg)
+
+    lerobot_export_mod.export = failing_export  # type: ignore[attr-defined]
+    with pytest.raises(RuntimeError, match="boom"):
+        worker.export(["--backend.type=executorch_openvino", f"--output_dir={out_bundle}"])
+    assert _FakeExecuTorchOpenVINOConfig.compile is original_compile
+
+
+def test_worker_staged_executorch_openvino_patch_loads_in_subprocess(tmp_path: Path) -> None:
+    pkg_name = worker._stage_executorch_openvino_patch(tmp_path)
+    code = (
+        "import importlib, sys, types; "
+        "lerobot = types.ModuleType('lerobot'); "
+        "export = types.ModuleType('lerobot.export'); "
+        "backends = types.ModuleType('lerobot.export.backends'); "
+        "et_ov = types.ModuleType('lerobot.export.backends.executorch_openvino'); "
+        "orig = lambda self, program, path: 'orig'; "
+        "ExecuTorchOpenVINOConfig = type('ExecuTorchOpenVINOConfig', (), {'compile': orig}); "
+        "et_ov.ExecuTorchOpenVINOConfig = ExecuTorchOpenVINOConfig; "
+        "sys.modules.update({'lerobot': lerobot, 'lerobot.export': export, "
+        "'lerobot.export.backends': backends, 'lerobot.export.backends.executorch_openvino': et_ov}); "
+        f"importlib.import_module({pkg_name!r}); "
+        "assert ExecuTorchOpenVINOConfig.compile is not orig; "
+        f"assert getattr(ExecuTorchOpenVINOConfig.compile, {worker._PATCH_MARKER!r}, False); "
+        "assert 'torch' not in sys.modules"
+    )
+    env = {**os.environ, "PYTHONPATH": str(tmp_path)}
+    result = subprocess.run([sys.executable, "-P", "-c", code], env=env, capture_output=True, text=True, check=False)
+    assert result.returncode == 0, result.stderr
