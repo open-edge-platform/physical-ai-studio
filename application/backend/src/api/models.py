@@ -337,5 +337,5 @@ async def remove_model(
     model = await model_service.get_model_by_id(model_id)
     if model is None:
         raise ResourceNotFoundError(ResourceType.MODEL, model_id)
-    await asyncio.to_thread(evaluation_manager.stop_model_runs, model.id)
-    await model_service.delete_model(model)
+    async with evaluation_manager.block_model_runs(model.id):
+        await model_service.delete_model(model)

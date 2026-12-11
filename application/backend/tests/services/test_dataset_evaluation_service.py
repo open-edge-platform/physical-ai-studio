@@ -247,6 +247,7 @@ def test_worker_evaluates_episode_and_manager_renders_with_different_options(
         patch("physicalai.introspection.capabilities_of", return_value=caps),
         patch("physicalai.introspection.attach", return_value=fake_vision),
         patch("services.dataset_evaluation_service._sample_video_frames", side_effect=_fake_decode),
+        patch("services.dataset_evaluation_service._ATTENTION_CHUNK_FRAMES", 2),
     ):
         _run_evaluation_worker(
             str(run_dir),
@@ -262,6 +263,20 @@ def test_worker_evaluates_episode_and_manager_renders_with_different_options(
     assert saved.frames_done == 4  # indices 0, 4, 8, 11 (last frame appended)
     assert len(saved.episodes) == 1
     assert saved.episodes[0].mae == pytest.approx(0.625, abs=1e-4)
+    # 4 frames flushed with chunk size 2 must produce 2 bounded chunk files.
+    assert len(list((run_dir / "episodes").glob("episode_0_chunk_*.npz"))) == 2
+
+    # Gallery-only render loads only the chunk containing frame 8.
+    gallery_only = manager.render_episode(
+        model_id,
+        run_id,
+        0,
+        VisionMapOptions(source="attention", layers=[1, 1], head=1, include_head_gallery=True),
+        gallery_frame_index=8,
+        gallery_only=True,
+    )
+    assert set(gallery_only.attention.keys()) == {8}
+    assert gallery_only.attention[8].head_gallery
 
     # Render episode with layer 1 head 1 and gallery on frame 4.
     detail = manager.render_episode(
@@ -359,6 +374,24 @@ def test_start_run_rejects_concurrent_runs_and_frame_cap(tmp_path: Path, monkeyp
                 variant="int8",
             ),
         )
+
+    # While a model is being deleted, start_run must be rejected even with no active worker.
+    manager._active.clear()
+    manager._deleting_models.add(model_id)
+    with pytest.raises(RuntimeError, match="being deleted"):
+        manager.start_run(
+            model=fake_model,  # type: ignore[arg-type]
+            dataset=fake_dataset,  # type: ignore[arg-type]
+            request=CreateDatasetEvaluationRequest(
+                dataset_id=fake_dataset.id,
+                episode_indices=[0],
+                frame_stride=100,
+                backend="openvino",
+                device="cpu",
+                variant="int8",
+            ),
+        )
+    manager._deleting_models.discard(model_id)
 
 
 def test_path_traversal_joint_alignment_per_frame_tasks_and_ownership(

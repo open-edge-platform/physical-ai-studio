@@ -56,6 +56,7 @@ MAX_EVALUATED_FRAMES_PER_RUN = 2000
 _META_FILE = "meta.json"
 _EPISODES_DIR = "episodes"
 _VIDEO_BATCH_SIZE = 32
+_ATTENTION_CHUNK_FRAMES = 64
 
 
 def _resolve_under_root(root: Path, relative: str | Path) -> Path:
@@ -551,6 +552,34 @@ def _resolve_camera_map(
     return resolved
 
 
+def _write_attention_chunk(
+    chunk_path: Path, batch: list[_QuantizedCapture], *, cam_specs: dict[str, ImageSpec]
+) -> bool:
+    """Write one bounded chunk of quantized attention & activation tensors to disk."""
+    arrays: dict[str, np.ndarray] = {}
+    attn_frames = [cap for cap in batch if cap.attn_u8 is not None and cap.attn_scales is not None and cap.slices]
+    has_attention = len(attn_frames) == len(batch) and len(attn_frames) > 0
+    if has_attention:
+        max_k = max(cap.attn_u8.shape[-1] for cap in attn_frames if cap.attn_u8 is not None)
+        first_u8 = attn_frames[0].attn_u8
+        first_scales = attn_frames[0].attn_scales
+        assert first_u8 is not None and first_scales is not None  # noqa: S101
+        quant = np.zeros((len(attn_frames), first_u8.shape[0], first_u8.shape[1], max_k), dtype=np.uint8)
+        scales = np.empty((len(attn_frames), *first_scales.shape), dtype=np.float16)
+        for i, cap in enumerate(attn_frames):
+            assert cap.attn_u8 is not None and cap.attn_scales is not None  # noqa: S101
+            quant[i, :, :, : cap.attn_u8.shape[-1]] = cap.attn_u8
+            scales[i] = cap.attn_scales
+        arrays["attention_u8"] = quant
+        arrays["attention_scales"] = scales
+    for cam_name in cam_specs:
+        grids = [cap.activations_u8[cam_name] for cap in batch if cam_name in cap.activations_u8]
+        if len(grids) == len(batch) and grids:
+            arrays[f"act_{cam_name}_u8"] = np.stack(grids, axis=0)
+    np.savez_compressed(chunk_path, **arrays)  # type: ignore[arg-type]
+    return has_attention
+
+
 def _persist_episode_artifacts(  # noqa: PLR0913
     *,
     episodes_dir: Path,
@@ -561,7 +590,14 @@ def _persist_episode_artifacts(  # noqa: PLR0913
     step0_maes: list[float],
     chunk_maes: list[float],
     per_joint_errs: list[list[float]],
-    captured: list[_QuantizedCapture],
+    chunk_meta: list[dict[str, Any]],
+    has_attention: bool,
+    layers: list[int],
+    slices_serialized: list[list[dict[str, Any]]],
+    text_pieces: list[list[str]],
+    text_offsets: list[int],
+    strip_prefix: str,
+    activation_cameras: list[str],
 ) -> EpisodeEvaluationSummary:
     ep_idx = plan.episode_index
     ep_npz = episodes_dir / f"episode_{ep_idx}.npz"
@@ -573,31 +609,6 @@ def _persist_episode_artifacts(  # noqa: PLR0913
         "chunk_mae": np.asarray(chunk_maes, dtype=np.float32),
         "per_joint_abs_error": np.asarray(per_joint_errs, dtype=np.float32),
     }
-
-    attn_frames = [cap for cap in captured if cap.attn_u8 is not None and cap.attn_scales is not None and cap.slices]
-    has_attention = len(attn_frames) == len(valid_indices) and len(attn_frames) > 0
-    if has_attention:
-        max_k = max(cap.attn_u8.shape[-1] for cap in attn_frames if cap.attn_u8 is not None)
-        first_u8 = attn_frames[0].attn_u8
-        first_scales = attn_frames[0].attn_scales
-        assert first_u8 is not None and first_scales is not None  # noqa: S101
-        num_frames = len(attn_frames)
-        quant = np.zeros((num_frames, first_u8.shape[0], first_u8.shape[1], max_k), dtype=np.uint8)
-        scales = np.empty((num_frames, *first_scales.shape), dtype=np.float16)
-        for i, cap in enumerate(attn_frames):
-            assert cap.attn_u8 is not None and cap.attn_scales is not None  # noqa: S101
-            quant[i, :, :, : cap.attn_u8.shape[-1]] = cap.attn_u8
-            scales[i] = cap.attn_scales
-        arrays["attention_u8"] = quant
-        arrays["attention_scales"] = scales
-
-    activation_cameras: list[str] = []
-    for cam_name in cam_specs:
-        grids = [cap.activations_u8[cam_name] for cap in captured if cam_name in cap.activations_u8]
-        if len(grids) == len(valid_indices) and grids:
-            arrays[f"act_{cam_name}_u8"] = np.stack(grids, axis=0)
-            activation_cameras.append(cam_name)
-
     np.savez_compressed(ep_npz, **arrays)  # type: ignore[arg-type]
 
     ep_meta = {
@@ -609,16 +620,18 @@ def _persist_episode_artifacts(  # noqa: PLR0913
         "camera_specs": {k: {"height": v.height, "width": v.width} for k, v in cam_specs.items()},
         "tasks": plan.tasks,
         "has_attention": has_attention,
-        "layers": attn_frames[0].layers if has_attention else [],
-        "slices": [_serialize_slices(cap.slices) for cap in attn_frames] if has_attention else [],
-        "text_pieces": [cap.text_pieces for cap in attn_frames] if has_attention else [],
-        "text_offsets": [cap.text_slice_offset for cap in attn_frames] if has_attention else [],
-        "strip_prefix": attn_frames[0].strip_prefix if has_attention else "",
+        "layers": layers if has_attention else [],
+        "slices": slices_serialized if has_attention else [],
+        "text_pieces": text_pieces if has_attention else [],
+        "text_offsets": text_offsets if has_attention else [],
+        "strip_prefix": strip_prefix if has_attention else "",
         "activation_cameras": activation_cameras,
+        "attention_chunks": chunk_meta,
     }
     _write_json_atomic(ep_meta_path, ep_meta)
 
-    ep_size = ep_npz.stat().st_size + ep_meta_path.stat().st_size
+    chunk_bytes = sum((episodes_dir / entry["file"]).stat().st_size for entry in chunk_meta)
+    ep_size = ep_npz.stat().st_size + ep_meta_path.stat().st_size + chunk_bytes
     worst_pos = int(np.argmax(step0_maes))
     all_step0_sq = [float(np.mean(np.square(err))) for err in per_joint_errs]
     return EpisodeEvaluationSummary(
@@ -644,6 +657,55 @@ def _predict_chunk_2d(model: Any, obs: dict[str, Any]) -> np.ndarray:
     return raw_chunk
 
 
+class _ChunkWriter:
+    """Accumulates quantized captures up to ``_ATTENTION_CHUNK_FRAMES`` and flushes bounded ``.npz`` chunks."""
+
+    def __init__(self, episodes_dir: Path, episode_index: int) -> None:
+        self._episodes_dir = episodes_dir
+        self._episode_index = episode_index
+        self._pending: list[_QuantizedCapture] = []
+        self.chunk_meta: list[dict[str, Any]] = []
+        self.all_have_attention = True
+        self.layers: list[int] = []
+        self.strip_prefix = ""
+        self.slices_serialized: list[list[dict[str, Any]]] = []
+        self.text_pieces: list[list[str]] = []
+        self.text_offsets: list[int] = []
+        self._activation_sets: list[set[str]] = []
+
+    def append(self, cap: _QuantizedCapture, cam_specs: dict[str, ImageSpec]) -> None:
+        self._pending.append(cap)
+        if len(self._pending) >= _ATTENTION_CHUNK_FRAMES:
+            self.flush(cam_specs)
+
+    def flush(self, cam_specs: dict[str, ImageSpec]) -> None:
+        if not self._pending:
+            return
+        chunk_idx = len(self.chunk_meta)
+        start_pos = sum(int(item["count"]) for item in self.chunk_meta)
+        chunk_name = f"episode_{self._episode_index}_chunk_{chunk_idx:04d}.npz"
+        chunk_has_attn = _write_attention_chunk(self._episodes_dir / chunk_name, self._pending, cam_specs=cam_specs)
+        self.all_have_attention = self.all_have_attention and chunk_has_attn
+        if chunk_has_attn:
+            if not self.layers:
+                self.layers = list(self._pending[0].layers)
+                self.strip_prefix = self._pending[0].strip_prefix
+            for cap in self._pending:
+                self.slices_serialized.append(_serialize_slices(cap.slices))
+                self.text_pieces.append(cap.text_pieces)
+                self.text_offsets.append(cap.text_slice_offset)
+        self._activation_sets.append(
+            {cam for cam in cam_specs if all(cam in cap.activations_u8 for cap in self._pending)}
+        )
+        self.chunk_meta.append({"file": chunk_name, "start": start_pos, "count": len(self._pending)})
+        self._pending.clear()
+
+    def activation_cameras(self, cam_specs: dict[str, ImageSpec]) -> list[str]:
+        if not self._activation_sets:
+            return []
+        return [cam for cam in cam_specs if all(cam in s for s in self._activation_sets)]
+
+
 def _evaluate_episode(
     *,
     model: Any,
@@ -663,7 +725,7 @@ def _evaluate_episode(
     step0_maes: list[float] = []
     chunk_maes: list[float] = []
     per_joint_errs: list[list[float]] = []
-    captured: list[_QuantizedCapture] = []
+    chunk_writer = _ChunkWriter(episodes_dir, plan.episode_index)
 
     unique_cams = list(dict.fromkeys(resolved_images.values()))
     # Decode in bounded frame batches to keep RGB memory small and respond quickly to cancellation.
@@ -690,19 +752,17 @@ def _evaluate_episode(
         for f_idx in batch_indices:
             if cancel_event.is_set():
                 return None
-            obs: dict[str, Any] = {"state": plan.states[f_idx : f_idx + 1]}
             frames_for_idx = {model_key: decoded_by_cam[cam].get(f_idx) for model_key, cam in resolved_images.items()}
             if any(img is None for img in frames_for_idx.values()):
                 on_frame()
                 continue
+            obs: dict[str, Any] = {"state": plan.states[f_idx : f_idx + 1]}
             for model_key, img in frames_for_idx.items():
                 obs[model_key] = img[np.newaxis]  # type: ignore[index]
-            frame_task = plan.frame_tasks[f_idx] if f_idx < len(plan.frame_tasks) else ""
-            if frame_task:
-                obs["task"] = [frame_task]
+            if f_idx < len(plan.frame_tasks) and plan.frame_tasks[f_idx]:
+                obs["task"] = [plan.frame_tasks[f_idx]]
 
             raw_chunk = _predict_chunk_2d(model, obs)
-
             horizon = min(raw_chunk.shape[0], len(plan.actions) - f_idx)
             abs_err_slice = np.abs(raw_chunk[:horizon] - plan.actions[f_idx : f_idx + horizon])
             step0_err = abs_err_slice[0]
@@ -713,11 +773,18 @@ def _evaluate_episode(
             chunk_maes.append(float(abs_err_slice.mean()))
             per_joint_errs.append(np.round(step0_err, 5).tolist())
             if vision is not None:
-                captured.append(_quantize_captured_frame(vision.capture(cam_specs)))
+                chunk_writer.append(_quantize_captured_frame(vision.capture(cam_specs)), cam_specs)
             on_frame()
 
     if not valid_indices:
         raise ValueError(f"No frames could be evaluated for episode {plan.episode_index}")
+
+    chunk_writer.flush(cam_specs)
+    has_attention = (
+        bool(chunk_writer.chunk_meta)
+        and chunk_writer.all_have_attention
+        and len(chunk_writer.slices_serialized) == len(valid_indices)
+    )
 
     return _persist_episode_artifacts(
         episodes_dir=episodes_dir,
@@ -728,7 +795,14 @@ def _evaluate_episode(
         step0_maes=step0_maes,
         chunk_maes=chunk_maes,
         per_joint_errs=per_joint_errs,
-        captured=captured,
+        chunk_meta=chunk_writer.chunk_meta,
+        has_attention=has_attention,
+        layers=chunk_writer.layers,
+        slices_serialized=chunk_writer.slices_serialized,
+        text_pieces=chunk_writer.text_pieces,
+        text_offsets=chunk_writer.text_offsets,
+        strip_prefix=chunk_writer.strip_prefix,
+        activation_cameras=chunk_writer.activation_cameras(cam_specs),
     )
 
 
@@ -839,6 +913,7 @@ class DatasetEvaluationManager:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._active: dict[UUID, tuple[UUID, BaseProcess, MpEvent]] = {}
+        self._deleting_models: set[UUID] = set()
 
     def list_runs(self, model_id: UUID) -> list[DatasetEvaluationRun]:
         """Return all cached evaluation runs for ``model_id``, newest first."""
@@ -917,6 +992,8 @@ class DatasetEvaluationManager:
         training_dataset_path = str(training_snapshot) if training_snapshot is not None else None
 
         with self._lock:
+            if model.id in self._deleting_models:
+                raise RuntimeError("Model is being deleted.")
             # Reap finished processes before enforcing the single-active-evaluation limit.
             for active_id, (_mid, proc, _ev) in list(self._active.items()):
                 if not proc.is_alive():
@@ -1005,6 +1082,18 @@ class DatasetEvaluationManager:
             self._stop_active_run(rid, model_id=model_id)
         delete_model_evaluations(model_id)
 
+    @contextlib.asynccontextmanager
+    async def block_model_runs(self, model_id: UUID) -> Any:
+        """Reject new runs for ``model_id`` and stop active ones until the deletion finishes."""
+        with self._lock:
+            self._deleting_models.add(model_id)
+        try:
+            await asyncio.to_thread(self.stop_model_runs, model_id)
+            yield
+        finally:
+            with self._lock:
+                self._deleting_models.discard(model_id)
+
     async def shutdown(self) -> None:
         """Cancel and join any active evaluation workers during app shutdown."""
         with self._lock:
@@ -1012,7 +1101,7 @@ class DatasetEvaluationManager:
         for rid in run_ids:
             await asyncio.to_thread(self._stop_active_run, rid)
 
-    def render_episode(
+    def render_episode(  # noqa: PLR0915
         self,
         model_id: UUID,
         run_id: UUID,
@@ -1059,12 +1148,10 @@ class DatasetEvaluationManager:
             step0_mae = data["step0_mae"]
             chunk_mae = data["chunk_mae"]
             per_joint_err = data["per_joint_abs_error"]
-            has_attention = bool(ep_meta.get("has_attention")) and "attention_u8" in data
-            attn_u8 = data["attention_u8"] if has_attention else None
-            attn_scales = data["attention_scales"] if has_attention else None
-            act_arrays = {
-                cam: data[f"act_{cam}_u8"] for cam in ep_meta.get("activation_cameras", []) if f"act_{cam}_u8" in data
-            }
+
+        chunk_entries: list[dict[str, Any]] = list(ep_meta.get("attention_chunks", []))
+        has_attention = bool(ep_meta.get("has_attention")) and bool(chunk_entries)
+        activation_cameras = list(ep_meta.get("activation_cameras", []))
 
         frames: list[EvaluatedFramePrediction] = []
         attention: dict[int, AttentionSnapshot] = {}
@@ -1076,20 +1163,18 @@ class DatasetEvaluationManager:
         text_offsets = ep_meta.get("text_offsets", [])
         strip_prefix = str(ep_meta.get("strip_prefix", ""))
 
-        # Default gallery frame to the first evaluated frame when gallery is requested without a specific target.
-        effective_gallery_frame = (
-            gallery_frame_index if gallery_frame_index is not None else (frame_indices[0] if frame_indices else None)
-        )
-
-        if gallery_only and effective_gallery_frame is not None and effective_gallery_frame in frame_indices:
-            pos = frame_indices.index(effective_gallery_frame)
+        def build_captured(pos: int, chunk_data: Any, local_pos: int) -> CapturedFrame:
             attn_tensor = (
-                _dequantize_attention(attn_u8[pos], attn_scales[pos])
-                if has_attention and attn_u8 is not None and attn_scales is not None
+                _dequantize_attention(chunk_data["attention_u8"][local_pos], chunk_data["attention_scales"][local_pos])
+                if has_attention and "attention_u8" in chunk_data and "attention_scales" in chunk_data
                 else None
             )
-            activations = {cam: (arr[pos].astype(np.float32) / 255.0) for cam, arr in act_arrays.items()}
-            captured = CapturedFrame(
+            activations = {
+                cam: (chunk_data[f"act_{cam}_u8"][local_pos].astype(np.float32) / 255.0)
+                for cam in activation_cameras
+                if f"act_{cam}_u8" in chunk_data
+            }
+            return CapturedFrame(
                 layers=layers,
                 attention=attn_tensor,
                 slices=_deserialize_slices(raw_slices[pos]) if has_attention and pos < len(raw_slices) else [],
@@ -1098,14 +1183,30 @@ class DatasetEvaluationManager:
                 text_slice_offset=int(text_offsets[pos]) if has_attention and pos < len(text_offsets) else 0,
                 strip_prefix=strip_prefix,
             )
-            gallery_opts = LibVisionMapOptions.model_validate(
-                options.model_copy(update={"include_head_gallery": True}).model_dump()
+
+        # Default gallery frame to the first evaluated frame when gallery is requested without a specific target.
+        effective_gallery_frame = (
+            gallery_frame_index if gallery_frame_index is not None else (frame_indices[0] if frame_indices else None)
+        )
+
+        if gallery_only and effective_gallery_frame is not None and effective_gallery_frame in frame_indices:
+            pos = frame_indices.index(effective_gallery_frame)
+            entry = next(
+                (item for item in chunk_entries if int(item["start"]) <= pos < int(item["start"]) + int(item["count"])),
+                None,
             )
-            snap = render_captured_frame(captured, cam_specs, gallery_opts)
-            if snap.head_gallery:
-                attention[effective_gallery_frame] = AttentionSnapshot(
-                    head_gallery=AttentionSnapshot.model_validate(snap.model_dump()).head_gallery
+            if entry is not None:
+                chunk_path = _resolve_under_root(ep_dir, str(entry["file"]))
+                with np.load(chunk_path) as chunk_data:
+                    captured = build_captured(pos, chunk_data, pos - int(entry["start"]))
+                gallery_opts = LibVisionMapOptions.model_validate(
+                    options.model_copy(update={"include_head_gallery": True}).model_dump()
                 )
+                snap = render_captured_frame(captured, cam_specs, gallery_opts)
+                if snap.head_gallery:
+                    attention[effective_gallery_frame] = AttentionSnapshot(
+                        head_gallery=AttentionSnapshot.model_validate(snap.model_dump()).head_gallery
+                    )
             return EpisodeEvaluationDetail(
                 run_id=run.id,
                 episode_index=episode_index,
@@ -1132,35 +1233,33 @@ class DatasetEvaluationManager:
                 )
             )
 
-            attn_tensor = (
-                _dequantize_attention(attn_u8[pos], attn_scales[pos])
-                if has_attention and attn_u8 is not None and attn_scales is not None
-                else None
-            )
-            activations = {cam: (arr[pos].astype(np.float32) / 255.0) for cam, arr in act_arrays.items()}
-            captured = CapturedFrame(
-                layers=layers,
-                attention=attn_tensor,
-                slices=_deserialize_slices(raw_slices[pos]) if has_attention and pos < len(raw_slices) else [],
-                activations=activations,
-                text_pieces=text_pieces_all[pos] if has_attention and pos < len(text_pieces_all) else [],
-                text_slice_offset=int(text_offsets[pos]) if has_attention and pos < len(text_offsets) else 0,
-                strip_prefix=strip_prefix,
-            )
-            frame_opts = LibVisionMapOptions.model_validate(
-                (
-                    options.model_copy(
-                        update={
-                            "include_head_gallery": options.include_head_gallery and f_idx == effective_gallery_frame
-                        }
+        for entry in chunk_entries:
+            start = int(entry["start"])
+            count = int(entry["count"])
+            chunk_path = _resolve_under_root(ep_dir, str(entry["file"]))
+            with np.load(chunk_path) as chunk_data:
+                for local_pos in range(count):
+                    pos = start + local_pos
+                    if pos >= len(frame_indices):
+                        break
+                    f_idx = frame_indices[pos]
+                    captured = build_captured(pos, chunk_data, local_pos)
+                    frame_opts = LibVisionMapOptions.model_validate(
+                        (
+                            options.model_copy(
+                                update={
+                                    "include_head_gallery": (
+                                        options.include_head_gallery and f_idx == effective_gallery_frame
+                                    )
+                                }
+                            )
+                            if options.include_head_gallery
+                            else options
+                        ).model_dump()
                     )
-                    if options.include_head_gallery
-                    else options
-                ).model_dump()
-            )
-            snap = render_captured_frame(captured, cam_specs, frame_opts, ema_scores=ema_scores)
-            if snap.vision_maps or snap.modality_shares or snap.token_attention or snap.head_gallery:
-                attention[f_idx] = AttentionSnapshot.model_validate(snap.model_dump())
+                    snap = render_captured_frame(captured, cam_specs, frame_opts, ema_scores=ema_scores)
+                    if snap.vision_maps or snap.modality_shares or snap.token_attention or snap.head_gallery:
+                        attention[f_idx] = AttentionSnapshot.model_validate(snap.model_dump())
 
         return EpisodeEvaluationDetail(
             run_id=run.id,
