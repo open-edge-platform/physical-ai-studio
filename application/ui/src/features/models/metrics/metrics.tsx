@@ -34,7 +34,6 @@ export interface MetricSeries {
     getY: (metricsEntry: MetricsEntry) => number | null | undefined;
     lines?: MetricLine[];
     formatY?: (y: number) => string;
-    highlightMinimum?: boolean;
 }
 
 interface MetricsViewProps {
@@ -62,25 +61,22 @@ export const MetricsView = ({ series, isLoading }: MetricsViewProps) => {
             columns='repeat(auto-fit, minmax(min(100%, var(--spectrum-global-dimension-size-6000)), 1fr))'
             gap='size-200'
         >
-            {seriesReadyToRender.map(
-                ({ title, helpText, xLabel, yLabel, data, color, getX, getY, lines, formatY, highlightMinimum }) => (
-                    <MetricGraph
-                        key={title}
-                        syncId={syncId}
-                        title={title}
-                        helpText={helpText}
-                        yAxisLabel={yLabel}
-                        xAxisLabel={xLabel}
-                        data={data}
-                        color={color}
-                        getX={getX}
-                        getY={getY}
-                        lines={lines}
-                        formatY={formatY}
-                        highlightMinimum={highlightMinimum}
-                    />
-                )
-            )}
+            {seriesReadyToRender.map(({ title, helpText, xLabel, yLabel, data, color, getX, getY, lines, formatY }) => (
+                <MetricGraph
+                    key={title}
+                    syncId={syncId}
+                    title={title}
+                    helpText={helpText}
+                    yAxisLabel={yLabel}
+                    xAxisLabel={xLabel}
+                    data={data}
+                    color={color}
+                    getX={getX}
+                    getY={getY}
+                    lines={lines}
+                    formatY={formatY}
+                />
+            ))}
         </Grid>
     );
 };
@@ -204,9 +200,7 @@ export const buildMetricSeries = (data: MetricsEntry[]): MetricSeries[] => {
             helpText:
                 'Loss on held-out demonstrations, not task success. It can rise while the policy improves, ' +
                 'especially for flow-matching policies such as SmolVLA and Pi0.5. ' +
-                'Evaluate task success on your robot or in simulation. ' +
-                'The best checkpoint is saved at the lowest validation loss, marked on the graph.',
-            highlightMinimum: true,
+                'Evaluate task success on your robot or in simulation.',
             xLabel: 'Step',
             yLabel: 'Loss',
             data,

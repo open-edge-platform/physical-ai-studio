@@ -35,6 +35,7 @@ from training.job import (
     PEFT_POLICIES,
     PRETRAINED_BASE_CHECKPOINTS,
     SNAPFLOW_CHECKPOINT_NAME,
+    SNAPFLOW_CHECKPOINT_PREFIX,
     _load_policy_from_checkpoint,
     build_policy,
     resolve_checkpoint,
@@ -550,8 +551,8 @@ class TestRunTrainingJob:
         assert (tmp_path / "model" / CHECKPOINT_NAME).is_file()
         assert not (tmp_path / "cache" / "job").exists()
 
-    def test_a_model_checkpoint_callback_is_configured_to_keep_the_best_epoch(self, tmp_path: Path) -> None:
-        """The callback is the sole source of the published checkpoint; assert it stays configured that way."""
+    def test_a_model_checkpoint_callback_is_configured_to_keep_the_last_epoch(self, tmp_path: Path) -> None:
+        """The callback overwrites model.ckpt at each epoch end without deleting earlier phase checkpoints."""
         from lightning.pytorch.callbacks import ModelCheckpoint
 
         trainer_class = _run(TrainingJobSpec(policy="act"), tmp_path)
@@ -561,7 +562,60 @@ class TestRunTrainingJob:
         assert len(checkpoint_callbacks) == 1
         callback = checkpoint_callbacks[0]
         assert callback.dirpath == str(tmp_path / "cache" / "job")
-        assert (callback.monitor, callback.mode, callback.save_top_k) == ("val/loss", "min", 1)
+        assert (callback.monitor, callback.save_top_k, callback._enable_version_counter) == (None, -1, False)
+
+    def test_checkpoint_callback_keeps_the_last_epoch_and_preserves_phase_one_on_prefix(self, tmp_path: Path) -> None:
+        """Verify with a real Lightning Trainer that the final epoch wins even if val/loss worsens,
+        and that prefixing filename for phase 2 does not delete phase 1's model.ckpt."""
+        import lightning
+        import torch
+        from lightning.pytorch.callbacks import Callback, ModelCheckpoint
+
+        class _ToyModule(lightning.LightningModule):
+            def __init__(self) -> None:
+                super().__init__()
+                self.weight = torch.nn.Parameter(torch.zeros(1))
+
+            def training_step(self, batch: torch.Tensor, _batch_idx: int) -> torch.Tensor:
+                return (self.weight - batch).pow(2).mean()
+
+            def validation_step(self, _batch: torch.Tensor, _batch_idx: int) -> None:
+                # Rising val/loss would have pinned epoch 0 under monitor="val/loss".
+                self.log("val/loss", float(self.current_epoch + 1))
+
+            def configure_optimizers(self) -> torch.optim.Optimizer:
+                return torch.optim.SGD(self.parameters(), lr=0.1)
+
+        class _PrefixAtEpoch2(Callback):
+            def on_train_epoch_start(self, trainer: lightning.Trainer, _pl_module: lightning.LightningModule) -> None:
+                if trainer.current_epoch == 2:
+                    for cb in trainer.checkpoint_callbacks:
+                        if isinstance(cb, ModelCheckpoint) and cb.filename is not None:
+                            cb.filename = f"{SNAPFLOW_CHECKPOINT_PREFIX}{cb.filename}"
+
+        callback = ModelCheckpoint(
+            dirpath=tmp_path,
+            filename=Path(CHECKPOINT_NAME).stem,
+            save_top_k=-1,
+            monitor=None,
+            enable_version_counter=False,
+        )
+        dataloader = torch.utils.data.DataLoader(torch.ones(4, 1), batch_size=2)
+        trainer = lightning.Trainer(
+            max_epochs=4,
+            callbacks=[callback, _PrefixAtEpoch2()],
+            logger=False,
+            enable_progress_bar=False,
+            enable_model_summary=False,
+        )
+        trainer.fit(_ToyModule(), dataloader, dataloader)
+
+        files = sorted(path.name for path in tmp_path.iterdir())
+        assert files == [CHECKPOINT_NAME, SNAPFLOW_CHECKPOINT_NAME]
+        phase1 = torch.load(tmp_path / CHECKPOINT_NAME, weights_only=False)
+        phase2 = torch.load(tmp_path / SNAPFLOW_CHECKPOINT_NAME, weights_only=False)
+        assert phase1["epoch"] == 1
+        assert phase2["epoch"] == 3
 
     def test_missing_checkpoint_from_the_callback_falls_back_to_an_explicit_save(self, tmp_path: Path) -> None:
         """A run with nothing for the callback to monitor (e.g. no validation split) still gets a checkpoint."""
@@ -768,6 +822,7 @@ class TestSnapFlowDistillation:
         # Phase-2 checkpoints must land beside phase 1's rather than replace
         # them; the prefix is what SNAPFLOW_CHECKPOINT_NAME relies on.
         assert callback.checkpoint_prefix == "snapflow-"
+        assert callback.restore_best_teacher is False
 
     def test_both_checkpoints_are_kept_side_by_side(self, tmp_path: Path) -> None:
         """Neither file is renamed or deleted: a distilled model still ships its teacher."""

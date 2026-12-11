@@ -339,11 +339,10 @@ def run_training_job(
 
     On success ``output_dir`` holds a checkpoint (:data:`CHECKPOINT_NAME`),
     the Lightning CSV logs, and an :data:`EXPORTS_DIRNAME` directory per
-    successful export backend. That checkpoint is normally the best epoch,
+    successful export backend. That checkpoint is the last completed epoch,
     written by the ``ModelCheckpoint`` callback during ``fit``; this function
     only saves a checkpoint of its own as a fallback when the callback did
-    not produce one (e.g. the monitored metric never logged), so it never
-    overwrites a best checkpoint with the final-epoch weights (see
+    not produce one (e.g. early stop before the first epoch finishes, see
     :func:`_ensure_checkpoint_exists`).
 
     When ``spec.snapflow_start_epoch`` is set the run has two phases: standard
@@ -402,12 +401,15 @@ def run_training_job(
         )
         policy = build_policy(spec, resume_from=spec.run_options.resume_from)
 
+        # Overwrite model.ckpt at each epoch end so the latest completed epoch
+        # is kept; save_top_k=-1 ensures phase 2 (snapflow-model.ckpt) does not
+        # delete phase 1's model.ckpt when SnapFlowPhaseCallback rewrites filename.
         checkpoint_callback = ModelCheckpoint(
             dirpath=cache_dir,
             filename=Path(CHECKPOINT_NAME).stem,
-            save_top_k=1,
-            monitor="val/loss",
-            mode="min",
+            save_top_k=-1,
+            monitor=None,
+            enable_version_counter=False,
         )
 
         trainer: Trainer | None = None
@@ -466,6 +468,7 @@ def _build_snapflow_callback(spec: TrainingJobSpec) -> Any:
     return SnapFlowPhaseCallback(
         start_epoch=spec.snapflow_start_epoch,
         checkpoint_prefix=SNAPFLOW_CHECKPOINT_PREFIX,
+        restore_best_teacher=False,
     )
 
 
@@ -498,12 +501,9 @@ def _load_policy_from_checkpoint(spec: TrainingJobSpec, checkpoint: Path) -> Pol
 def _ensure_checkpoint_exists(trainer: Any, cache_dir: Path) -> None:
     """Save a final checkpoint only if the ``ModelCheckpoint`` callback did not already write one.
 
-    The callback is the preferred source of :data:`CHECKPOINT_NAME`: it tracks
-    the best monitored epoch, not just the last one. But it only saves when
-    its monitored metric was actually logged (e.g. a run with no validation
-    split never logs ``val/loss``), so this is a fallback for that case —
-    saving the trainer's current (final-epoch) weights — rather than a second
-    source of truth that could overwrite the callback's best checkpoint.
+    The callback writes :data:`CHECKPOINT_NAME` at each epoch end, keeping the
+    last completed epoch. This fallback covers runs where no epoch finished
+    before stopping (e.g. cooperative early stop during epoch 0).
     """
     checkpoint = cache_dir / CHECKPOINT_NAME
     if not checkpoint.is_file():
@@ -516,10 +516,8 @@ def _finalize_checkpoints(trainer: Any, cache_dir: Path, *, snapflow_callback: A
 
     :data:`CHECKPOINT_NAME` is always ensured (see
     :func:`_ensure_checkpoint_exists`). When the run reached the SnapFlow
-    phase, :data:`SNAPFLOW_CHECKPOINT_NAME` is ensured too: normally
-    ``SnapFlowPhaseCallback`` already wrote it, but a run with nothing for the
-    monitored metric to log in phase 2 (e.g. no validation split) would
-    otherwise ship no distilled checkpoint at all despite having trained one.
+    phase, :data:`SNAPFLOW_CHECKPOINT_NAME` is ensured too in case phase 2
+    stopped before finishing an epoch.
 
     Args:
         trainer: The Lightning trainer that just finished fitting.
@@ -567,11 +565,10 @@ def resolve_checkpoint(model_dir: Path | str) -> Path:
 def _export_policy(spec: TrainingJobSpec, output_dir: Path) -> Policy:
     """Return the selected checkpoint reloaded for export.
 
-    Export must match ``resolve_checkpoint`` (and therefore resume/download),
-    rather than the final-epoch weights left in memory.  This matters for every
-    policy: an ordinary ``ModelCheckpoint`` selects the best validation epoch,
-    while the live policy contains the final epoch.  For SnapFlow,
-    ``resolve_checkpoint`` additionally selects the distilled checkpoint.
+    Export reloads from ``resolve_checkpoint`` (and therefore matches
+    resume/download) after the trainer and datamodule have been detached and
+    freed. For SnapFlow, ``resolve_checkpoint`` selects the distilled
+    checkpoint.
 
     Returns:
         The policy instance to hand to the export backends.

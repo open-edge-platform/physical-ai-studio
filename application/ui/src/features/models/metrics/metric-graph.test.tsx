@@ -152,28 +152,4 @@ describe('metric series controls', () => {
         expect(screen.getByRole('tooltip')).toHaveTextContent('Loss: 4');
         expect(screen.getByRole('tooltip')).not.toHaveTextContent('Epoch:');
     });
-
-    it.each(['0', '1'])('explains checkpoint selection only at the minimum sample (index %s)', (activeIndex) => {
-        const minimumEntry = { ...data[0], step: 65, val_loss: 0.2 };
-        render(
-            <MetricTooltipContent
-                title='Validation loss'
-                active
-                label={999}
-                activeIndex={activeIndex}
-                data={[minimumEntry, { ...minimumEntry, step: 131, val_loss: 0.5 }]}
-                getX={graphProps.getX}
-                minimumEntry={minimumEntry}
-                payload={[{ name: 'Loss', value: activeIndex === '0' ? 0.2 : 0.5, graphicalItemId: 'loss' }]}
-                onHighlight={() => {}}
-            />
-        );
-
-        if (activeIndex === '0') {
-            expect(screen.getByRole('tooltip')).toHaveTextContent('Lowest validation loss.');
-            expect(screen.getByRole('tooltip')).toHaveTextContent('Checkpoint saved at this step.');
-        } else {
-            expect(screen.getByRole('tooltip')).not.toHaveTextContent('Checkpoint saved');
-        }
-    });
 });
