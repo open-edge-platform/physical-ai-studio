@@ -515,9 +515,12 @@ class PatchPolicy(PatchPolicyExportMixin, Policy):
             clip_sample_range=self.config.clip_sample_range,
         )
         values = batch.to(self.device).to_dict()
-        if require_actions and not isinstance(values.get("action"), Tensor):
-            msg = "Training requires tensor actions."
-            raise TypeError(msg)
+        if require_actions:
+            if not isinstance(values.get("action"), Tensor):
+                msg = "Training requires tensor actions."
+                raise TypeError(msg)
+        else:
+            values.pop("action", None)
         return self._preprocessor(values)
 
     def forward(self, batch: Observation) -> Tensor | tuple[Tensor, dict[str, Tensor | float]]:
