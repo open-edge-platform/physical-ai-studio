@@ -194,16 +194,8 @@ COPY --from=docker.io/astral/uv:0.12.17@sha256:10787c682e4184e4f290de1171fd4703d
 ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=0
 
 # Build-time system dependencies (not shipped in final image)
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends \
-        g++ \
-        build-essential \
-        libclang-dev \
-        libusb-1.0-0-dev \
-        pkg-config \
-        git \
-        libgl1 \
-        libglib2.0-0 \
+RUN --mount=type=bind,source=scripts/install-studio.sh,target=/tmp/install-studio.sh,ro \
+    bash -c 'source /tmp/install-studio.sh; apt-get update; install_system_packages debian-13 python-build' \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
@@ -367,21 +359,8 @@ RUN groupadd --gid "${APP_GID}" appuser \
 # libegl1 (the EGL loader) with Mesa's EGL and DRI drivers lets simulation plugins
 # (MuJoCo) render camera images without a display: on Intel GPUs (iris) or in software
 # (llvmpipe). On NVIDIA the container toolkit adds its own EGL driver (see runtime-cuda).
-RUN apt-get update && apt-get install -y --no-install-recommends \
-        build-essential \
-        git \
-        libegl1 \
-        libegl-mesa0 \
-        libgl1-mesa-dri \
-        libgl1 \
-        libglib2.0-0 \
-        libusb-1.0-0 \
-        libvpl2 \
-        libva2 \
-        libva-drm2 \
-        libvpx9 \
-        libnuma1 \
-        libdav1d7 \
+RUN --mount=type=bind,source=scripts/install-studio.sh,target=/tmp/install-studio.sh,ro \
+    bash -c 'source /tmp/install-studio.sh; apt-get update; install_system_packages debian-13 runtime' \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 
@@ -457,10 +436,10 @@ RUN uv pip install --python /app/application/backend/.venv/bin/python --no-deps 
 
 # Replace PyAV with the wheel built against the custom LGPL FFmpeg.
 RUN --mount=type=bind,from=ffmpeg-builder,source=/dist,target=/dist,ro \
+    --mount=type=bind,source=scripts/install-studio.sh,target=/tmp/install-studio.sh,ro \
     uv pip install --python /app/application/backend/.venv/bin/python \
         --no-deps --force-reinstall /dist/av-*.whl \
-    && /app/application/backend/.venv/bin/python -c \
-        "import av; print('PyAV', av.__version__, av.library_versions)"
+    && bash -c 'source /tmp/install-studio.sh; verify_video_runtime /app/application/backend/.venv/bin/python'
 
 WORKDIR /app/application/backend
 USER appuser
@@ -477,23 +456,10 @@ FROM runtime-base AS runtime-xpu
 # Based on: https://dgpu-docs.intel.com/driver/client/overview.html
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
-RUN echo "deb [arch=amd64 trusted=yes] https://ppa.launchpadcontent.net/kobuk-team/intel-graphics/ubuntu noble main" \
+RUN --mount=type=bind,source=scripts/install-studio.sh,target=/tmp/install-studio.sh,ro \
+    echo "deb [arch=amd64 trusted=yes] https://ppa.launchpadcontent.net/kobuk-team/intel-graphics/ubuntu noble main" \
         > /etc/apt/sources.list.d/kobuk-intel.list \
-    && apt-get update && apt-get install -y --no-install-recommends \
-        libze-intel-gpu1 \
-        libze1 \
-        libze-dev \
-        intel-opencl-icd \
-        intel-metrics-discovery \
-        intel-gsc \
-        intel-ocloc \
-        clinfo \
-        intel-media-va-driver-non-free \
-        libmfx-gen1 \
-        libvpl-tools \
-        libva-glx2 \
-        va-driver-all \
-        vainfo \
+    && bash -c 'source /tmp/install-studio.sh; apt-get update; install_system_packages debian-13 intel-runtime' \
     && rm -rf /var/lib/apt/lists/*
 
 SHELL ["/bin/sh", "-c"]
@@ -521,10 +487,10 @@ RUN uv pip install --python /app/application/backend/.venv/bin/python --no-deps 
 
 # Replace PyAV with the wheel built against the custom LGPL FFmpeg.
 RUN --mount=type=bind,from=ffmpeg-builder,source=/dist,target=/dist,ro \
+    --mount=type=bind,source=scripts/install-studio.sh,target=/tmp/install-studio.sh,ro \
     uv pip install --python /app/application/backend/.venv/bin/python \
         --no-deps --force-reinstall /dist/av-*.whl \
-    && /app/application/backend/.venv/bin/python -c \
-        "import av; print('PyAV', av.__version__, av.library_versions)"
+    && bash -c 'source /tmp/install-studio.sh; verify_video_runtime /app/application/backend/.venv/bin/python'
 
 WORKDIR /app/application/backend
 USER appuser
@@ -585,10 +551,10 @@ RUN uv pip install --python /app/application/backend/.venv/bin/python --no-deps 
 
 # Replace PyAV with the wheel built against the custom LGPL FFmpeg.
 RUN --mount=type=bind,from=ffmpeg-builder,source=/dist,target=/dist,ro \
+    --mount=type=bind,source=scripts/install-studio.sh,target=/tmp/install-studio.sh,ro \
     uv pip install --python /app/application/backend/.venv/bin/python \
         --no-deps --force-reinstall /dist/av-*.whl \
-    && /app/application/backend/.venv/bin/python -c \
-        "import av; print('PyAV', av.__version__, av.library_versions)"
+    && bash -c 'source /tmp/install-studio.sh; verify_video_runtime /app/application/backend/.venv/bin/python'
 
 WORKDIR /app/application/backend
 USER appuser
@@ -611,10 +577,10 @@ COPY --link --from=builder-cpu-redistributable --chown=${APP_UID}:${APP_GID} \
 COPY --link --from=app-source --chown=${APP_UID}:${APP_GID} /app /app
 RUN uv pip install --python /app/application/backend/.venv/bin/python --no-deps /app/application/backend
 RUN --mount=type=bind,from=ffmpeg-builder,source=/dist,target=/dist,ro \
+    --mount=type=bind,source=scripts/install-studio.sh,target=/tmp/install-studio.sh,ro \
     uv pip install --python /app/application/backend/.venv/bin/python \
         --no-deps --force-reinstall /dist/av-*.whl \
-    && /app/application/backend/.venv/bin/python -c \
-        "import av; print('PyAV', av.__version__, av.library_versions)"
+    && bash -c 'source /tmp/install-studio.sh; verify_video_runtime /app/application/backend/.venv/bin/python'
 WORKDIR /app/application/backend
 USER appuser
 CMD ["./run.sh"]
@@ -636,10 +602,10 @@ COPY --link --from=builder-xpu-redistributable --chown=${APP_UID}:${APP_GID} \
 COPY --link --from=app-source --chown=${APP_UID}:${APP_GID} /app /app
 RUN uv pip install --python /app/application/backend/.venv/bin/python --no-deps /app/application/backend
 RUN --mount=type=bind,from=ffmpeg-builder,source=/dist,target=/dist,ro \
+    --mount=type=bind,source=scripts/install-studio.sh,target=/tmp/install-studio.sh,ro \
     uv pip install --python /app/application/backend/.venv/bin/python \
         --no-deps --force-reinstall /dist/av-*.whl \
-    && /app/application/backend/.venv/bin/python -c \
-        "import av; print('PyAV', av.__version__, av.library_versions)"
+    && bash -c 'source /tmp/install-studio.sh; verify_video_runtime /app/application/backend/.venv/bin/python'
 WORKDIR /app/application/backend
 USER appuser
 CMD ["./run.sh"]
@@ -661,10 +627,10 @@ COPY --link --from=builder-cuda-redistributable --chown=${APP_UID}:${APP_GID} \
 COPY --link --from=app-source --chown=${APP_UID}:${APP_GID} /app /app
 RUN uv pip install --python /app/application/backend/.venv/bin/python --no-deps /app/application/backend
 RUN --mount=type=bind,from=ffmpeg-builder,source=/dist,target=/dist,ro \
+    --mount=type=bind,source=scripts/install-studio.sh,target=/tmp/install-studio.sh,ro \
     uv pip install --python /app/application/backend/.venv/bin/python \
         --no-deps --force-reinstall /dist/av-*.whl \
-    && /app/application/backend/.venv/bin/python -c \
-        "import av; print('PyAV', av.__version__, av.library_versions)"
+    && bash -c 'source /tmp/install-studio.sh; verify_video_runtime /app/application/backend/.venv/bin/python'
 WORKDIR /app/application/backend
 USER appuser
 CMD ["./run.sh"]
