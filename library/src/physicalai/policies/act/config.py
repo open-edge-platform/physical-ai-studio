@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from physicalai.config import Config
 
 from physicalai.data import Feature, FeatureType
+from physicalai.policies.utils.features import validate_features
 
 
 @dataclass(frozen=True)
@@ -137,8 +138,8 @@ class ACTConfig(Config):
         ):
             msg = "tasks must contain zero or at least two unique, non-empty prompts."
             raise ValueError(msg)
-        _validate_features(self.input_features)
-        _validate_features(self.output_features)
+        validate_features(self.input_features)
+        validate_features(self.output_features)
         if self.input_features:
             if sum(feature.ftype is FeatureType.STATE for feature in self.input_features) != 1:
                 msg = "ACT requires exactly one state feature."
@@ -154,18 +155,3 @@ class ACTConfig(Config):
 
 
 _IMAGE_DIMENSIONS = 2
-
-
-def _validate_features(features: list[Feature]) -> None:
-    """Validate an ordered feature list before model construction.
-
-    Raises:
-        ValueError: If names or feature shapes are invalid.
-    """
-    names = [feature.name for feature in features]
-    if any(not name for name in names) or len(names) != len(set(names)):
-        msg = "Feature names must be non-empty and unique."
-        raise ValueError(msg)
-    if any(not feature.shape or any(size <= 0 for size in feature.shape) for feature in features):
-        msg = "Features require concrete, positive shapes."
-        raise ValueError(msg)

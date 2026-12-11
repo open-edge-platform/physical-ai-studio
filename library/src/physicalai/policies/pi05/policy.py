@@ -42,6 +42,7 @@ from .preprocessor import make_pi05_preprocessors
 from .pretrained_utils import detect_normalization_mode as _detect_normalization_mode
 from .pretrained_utils import extract_dataset_stats as _extract_dataset_stats
 from .pretrained_utils import fix_state_dict_keys as _fix_state_dict_keys
+from .pretrained_utils import validate_hub_filename
 
 if TYPE_CHECKING:
     from physicalai.data import Observation
@@ -503,7 +504,7 @@ class Pi05(PeftPolicyMixin, SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolic
                 for step in preproc_data.get("steps", []):
                     sf = step.get("state_file")
                     if sf:
-                        hf_hub_download(pretrained_name_or_path, sf, **hub_kwargs)  # nosec B615
+                        hf_hub_download(pretrained_name_or_path, validate_hub_filename(sf), **hub_kwargs)  # nosec B615
             except Exception:  # noqa: BLE001
                 preprocessor_file = None
                 preprocessor_dir = None

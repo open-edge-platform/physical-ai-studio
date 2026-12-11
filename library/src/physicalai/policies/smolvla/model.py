@@ -78,7 +78,7 @@ class SmolVLAModel(RTCModelMixin, Model):
 
     def __init__(  # noqa: PLR0913
         self,
-        dataset_stats: dict[str, dict[str, list[float] | str | tuple[int, ...]]],
+        action_dim: int,
         *,
         dtype: Literal["bfloat16", "float32"] = "bfloat16",
         chunk_size: int = 50,
@@ -112,9 +112,7 @@ class SmolVLAModel(RTCModelMixin, Model):
         """Initialize the SmolVLA model.
 
         Args:
-            dataset_stats: Dictionary containing dataset statistics with keys mapping to
-                dictionaries that hold statistics values (lists of floats), string metadata,
-                or tuple information used for normalization and preprocessing.
+            action_dim: Unpadded action width; predictions and losses are trimmed to it.
             dtype: Precision used for model weights. Can be either "bfloat16" or "float32".
             chunk_size: Size of action chunks for prediction.
             max_state_dim: Maximum dimension for state vectors; shorter vectors will be padded.
@@ -182,7 +180,7 @@ class SmolVLAModel(RTCModelMixin, Model):
             snapflow_lambda=snapflow_lambda,
             snapflow_num_inference_steps=snapflow_num_inference_steps,
         )
-        self._dataset_stats = dataset_stats
+        self.action_dim = action_dim
 
         if compile_model:
             torch.set_float32_matmul_precision("high")
@@ -240,8 +238,7 @@ class SmolVLAModel(RTCModelMixin, Model):
         losses, cd_idx = self._model.forward(images, img_masks, lang_tokens, lang_masks, state, actions)
 
         # Truncate losses to actual action dimensions to avoid dilution from padding
-        original_action_dim = int(self._dataset_stats[ACTION]["shape"][-1])
-        losses = losses[:, :, :original_action_dim]
+        losses = losses[:, :, : self.action_dim]
 
         # Mask out action steps that only exist because the chunk query was
         # clamped at an episode boundary. SnapFlow consistency-distillation
@@ -278,9 +275,8 @@ class SmolVLAModel(RTCModelMixin, Model):
         predicted = self.predict_action_chunk(batch)
 
         # Compare in the original (unpadded) action space
-        original_action_dim = int(self._dataset_stats[ACTION]["shape"][-1])
-        gt_trimmed = gt_actions[:, :, :original_action_dim]
-        pred_trimmed = predicted[:, :, :original_action_dim]
+        gt_trimmed = gt_actions[:, :, : self.action_dim]
+        pred_trimmed = predicted[:, :, : self.action_dim]
 
         min_len = min(gt_trimmed.shape[1], pred_trimmed.shape[1])
         losses = F.mse_loss(pred_trimmed[:, :min_len], gt_trimmed[:, :min_len], reduction="none")
@@ -348,8 +344,7 @@ class SmolVLAModel(RTCModelMixin, Model):
         )
 
         # Unpad actions
-        original_action_dim = int(self._dataset_stats[ACTION]["shape"][-1])
-        actions = actions[:, :, :original_action_dim]
+        actions = actions[:, :, : self.action_dim]
 
         if self._adapt_to_pi_aloha:
             actions = self._pi_aloha_encode_actions(actions)
@@ -384,10 +379,6 @@ class SmolVLAModel(RTCModelMixin, Model):
             list[int]: A list of relative observation indices.
         """
         return [0]
-
-    def set_dataset_stats(self, dataset_stats: dict) -> None:
-        """Update dataset statistics used for normalization."""
-        self._dataset_stats = dataset_stats
 
     def _preprocess_batch(self, batch: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
         if self._adapt_to_pi_aloha:

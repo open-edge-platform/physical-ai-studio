@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from safetensors.torch import load_file
@@ -24,11 +25,26 @@ from physicalai.data.observation import ACTION
 from physicalai.policies.utils.features import infer_shape_from_stats
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
     import torch
 
 logger = logging.getLogger(__name__)
+
+_SAFE_HUB_SUFFIXES = frozenset({".safetensors", ".json", ".txt", ".md"})
+
+
+def validate_hub_filename(name: str) -> str:
+    """Reject file names read from pretrained metadata that could escape the snapshot directory.
+
+    Returns:
+        ``name`` unchanged when it is a plain file name with an allowed extension.
+
+    Raises:
+        ValueError: If the name contains path separators, ``..``, or a disallowed extension.
+    """
+    if not name or any(token in name for token in ("/", "\\", "..")) or Path(name).suffix not in _SAFE_HUB_SUFFIXES:
+        msg = f"Unsafe file name in pretrained metadata: {name!r}"
+        raise ValueError(msg)
+    return name
 
 
 def detect_normalization_mode(preprocessor_file: Path) -> str | None:
@@ -136,7 +152,7 @@ def parse_preprocessor_stats(
         if not state_file or preprocessor_dir is None:
             continue
 
-        state_path = preprocessor_dir / state_file
+        state_path = preprocessor_dir / validate_hub_filename(state_file)
         if not state_path.exists():
             msg = f"Normalizer state file not found: {state_path}"
             logger.warning(msg)

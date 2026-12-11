@@ -37,6 +37,13 @@ from physicalai.policies.act.model import ACT as ACTModel  # noqa: N811
 from physicalai.policies.act.model_config import ACTModelConfig
 from physicalai.policies.act.preprocessor import ACTPreprocessor
 from physicalai.policies.base import Policy
+from physicalai.policies.utils.features import (
+    closest_feature,
+    feature_contract,
+    feature_from_normalizer,
+    features_from_stats,
+    without_normalization,
+)
 from physicalai.train.optimizers import build_adamw_auto_precision
 from physicalai.train.utils import reformat_dataset_to_match_policy
 
@@ -242,7 +249,7 @@ class ACT(ExportablePolicyMixin, Policy):
             if requested is None:
                 continue
             if resolved:
-                if _feature_contract(requested) != _feature_contract(resolved):
+                if feature_contract(requested) != feature_contract(resolved):
                     msg = f"Explicit ACT {kind} features do not match the resolved config."
                     raise ValueError(msg)
                 continue
@@ -416,11 +423,11 @@ class ACT(ExportablePolicyMixin, Policy):
         config = ACTConfig(
             input_features=[
                 feature
-                for feature in _features_from_stats(dataset_stats)
+                for feature in features_from_stats(dataset_stats)
                 if feature.ftype in {FeatureType.STATE, FeatureType.VISUAL}
             ],
             output_features=[
-                feature for feature in _features_from_stats(dataset_stats) if feature.ftype is FeatureType.ACTION
+                feature for feature in features_from_stats(dataset_stats) if feature.ftype is FeatureType.ACTION
             ],
             n_obs_steps=hf_config.get("n_obs_steps", 1),
             chunk_size=hf_config["chunk_size"],
@@ -609,7 +616,7 @@ class ACT(ExportablePolicyMixin, Policy):
             (self.config.input_features, input_features),
             (self.config.output_features, output_features),
         ):
-            if configured and _feature_contract(configured) != _feature_contract(observed):
+            if configured and feature_contract(configured) != feature_contract(observed):
                 msg = "Configured ACT features do not match the training dataset features."
                 raise ValueError(msg)
         if self.hparams.get("tasks") is None:
@@ -990,46 +997,6 @@ class ACT(ExportablePolicyMixin, Policy):
         return extra_args
 
 
-def _features_from_stats(stats: Mapping[str, Any]) -> list[Feature]:
-    """Translate legacy feature metadata without changing its iteration order.
-
-    Returns:
-        Ordered features including their normalization metadata.
-    """
-    return [
-        Feature(
-            name=stat["name"],
-            ftype=FeatureType(stat["type"]),
-            shape=tuple(stat["shape"]),
-            normalization_data=NormalizationParameters(mean=stat.get("mean"), std=stat.get("std")),
-        )
-        for stat in stats.values()
-    ]
-
-
-def _feature_contract(features: list[Feature]) -> list[tuple[str | None, FeatureType | None, tuple[int, ...] | None]]:
-    """Return ordered feature identity, excluding normalization values.
-
-    Returns:
-        Ordered canonical feature names, types, and shapes.
-    """
-    return [(_canonical_feature_name(feature), feature.ftype, feature.shape) for feature in features]
-
-
-def _canonical_feature_name(feature: Feature) -> str | None:
-    """Strip LeRobot column prefixes the same way the LeRobot dataset adapter does.
-
-    Returns:
-        The feature name without ``observation.`` and, for cameras, ``images.``/``image.`` prefixes.
-    """
-    if feature.name is None:
-        return None
-    name = str(feature.name).removeprefix("observation.")
-    if feature.ftype is FeatureType.VISUAL:
-        name = name.removeprefix("images.").removeprefix("image.")
-    return name
-
-
 def _config_with_model_normalization(config: ACTConfig, model: ACTModel) -> ACTConfig:
     """Store the loaded model's actual mean/std buffers in its feature config.
 
@@ -1046,10 +1013,10 @@ def _config_with_model_normalization(config: ACTConfig, model: ACTModel) -> ACTC
         else:
             input_features.append(feature)
             continue
-        input_features.append(_feature_from_normalizer(feature, key, model._input_normalizer))  # noqa: SLF001
+        input_features.append(feature_from_normalizer(feature, key, model._input_normalizer))  # noqa: SLF001
 
     action_feature = config.output_features[0]
-    output_feature = _feature_from_normalizer(action_feature, ACTION, model._output_denormalizer)  # noqa: SLF001
+    output_feature = feature_from_normalizer(action_feature, ACTION, model._output_denormalizer)  # noqa: SLF001
     return replace(config, input_features=input_features, output_features=[output_feature])
 
 
@@ -1076,53 +1043,12 @@ def _config_with_checkpoint_normalization(
     return replace(
         config,
         input_features=list(
-            itertools.starmap(_closest_feature, zip(config.input_features, loaded.input_features, strict=True)),
+            itertools.starmap(closest_feature, zip(config.input_features, loaded.input_features, strict=True)),
         ),
         output_features=list(
-            itertools.starmap(_closest_feature, zip(config.output_features, loaded.output_features, strict=True)),
+            itertools.starmap(closest_feature, zip(config.output_features, loaded.output_features, strict=True)),
         ),
     )
-
-
-def _closest_feature(saved: Feature, actual: Feature) -> Feature:
-    """Keep saved statistics unless they differ from the tensors beyond float32 rounding.
-
-    Returns:
-        ``saved`` when its mean/std match ``actual``, otherwise ``actual``.
-    """
-    saved_norm, actual_norm = saved.normalization_data, actual.normalization_data
-    if saved_norm is None or actual_norm is None:
-        return actual
-    for saved_values, actual_values in ((saved_norm.mean, actual_norm.mean), (saved_norm.std, actual_norm.std)):
-        if saved_values is None or actual_values is None:
-            return actual
-        saved_tensor = torch.as_tensor(saved_values, dtype=torch.float32).reshape(-1)
-        actual_tensor = torch.as_tensor(actual_values, dtype=torch.float32).reshape(-1)
-        if saved_tensor.shape != actual_tensor.shape or not torch.allclose(saved_tensor, actual_tensor):
-            return actual
-    return saved
-
-
-def _feature_from_normalizer(feature: Feature, key: str, normalizer: Any) -> Feature:  # noqa: ANN401
-    """Copy the normalizer's concrete buffers into the feature metadata.
-
-    Returns:
-        The feature with normalization values read from the model.
-
-    Raises:
-        RuntimeError: If the normalizer lacks mean or standard deviation buffers.
-    """
-    buffers = normalizer.buffers_lookup.get(key)
-    if buffers is None or "mean" not in buffers or "std" not in buffers:
-        msg = f"ACT normalizer is missing mean/std buffers for feature {feature.name!r}."
-        raise RuntimeError(msg)
-    mask = buffers["mask"].detach().cpu().reshape(-1).tolist() if "mask" in buffers else None
-    normalization = NormalizationParameters(
-        mean=buffers["mean"].detach().cpu().reshape(-1).tolist(),
-        std=buffers["std"].detach().cpu().reshape(-1).tolist(),
-        mask=mask,
-    )
-    return replace(feature, normalization_data=normalization)
 
 
 def _model_contract(config: ACTConfig) -> ACTConfig:
@@ -1133,8 +1059,8 @@ def _model_contract(config: ACTConfig) -> ACTConfig:
     """
     return replace(
         config,
-        input_features=[replace(feature, normalization_data=None) for feature in config.input_features],
-        output_features=[replace(feature, normalization_data=None) for feature in config.output_features],
+        input_features=without_normalization(config.input_features),
+        output_features=without_normalization(config.output_features),
         tasks=sorted(config.tasks),
     )
 
@@ -1181,7 +1107,7 @@ def _legacy_checkpoint_config(checkpoint: Mapping[str, Any]) -> ACTConfig:
     if not isinstance(stats, Mapping) or not stats:
         msg = "Legacy ACT checkpoint is missing dataset_stats required to reconstruct its features."
         raise TypeError(msg)
-    features = _features_from_stats(stats)
+    features = features_from_stats(stats)
     values = {
         field.name: getattr(legacy, field.name)
         for field in fields(ACTConfig)

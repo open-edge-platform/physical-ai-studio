@@ -23,14 +23,24 @@ from typing import Literal
 
 from physicalai.config import Config
 
+from physicalai.data import Feature, FeatureType
 from physicalai.policies.mixins import SnapFlowConfigMixin
+from physicalai.policies.utils.features import validate_features
 
 
 @dataclass(frozen=True)
 class SmolVLAConfig(SnapFlowConfigMixin, Config):
     """Configuration for SmolVLA flow matching model.
 
+    Features preserve observation and action ordering. SmolVLA requires exactly one
+    state feature, at least one camera, and exactly one action feature; state and action
+    widths must fit ``max_state_dim``/``max_action_dim``. Empty feature lists are allowed
+    while a policy waits for dataset setup. Normalization metadata travels with the
+    features. Optimizer, scheduler, fine-tuning and compilation settings belong to the policy.
+
     Attributes:
+        input_features: Ordered state and camera features without batch or temporal dimensions.
+        output_features: Ordered action features without batch or temporal dimensions.
         dtype: Model precision type, either "bfloat16" or "float32". Defaults to "bfloat16".
         n_obs_steps: Number of observation steps to use. Defaults to 1.
         chunk_size: Size of action chunks for prediction. Defaults to 50.
@@ -49,22 +59,8 @@ class SmolVLAConfig(SnapFlowConfigMixin, Config):
         tokenizer_max_length: Maximum length for tokenizer output. Defaults to 48.
         num_steps: Number of decoding steps for flow matching. Defaults to 10.
         use_cache: Whether to use attention caching for efficiency. Defaults to True.
-        freeze_vision_encoder: Whether to freeze the vision encoder during fine-tuning. Defaults to True.
-        train_expert_only: Whether to train only the action expert during fine-tuning. Defaults to True.
-        train_state_proj: Whether to train the state projection layer. Defaults to True.
-        optimizer_lr: Learning rate for the optimizer. Defaults to 1e-4.
-        optimizer_betas: Beta coefficients for Adam optimizer. Defaults to (0.9, 0.95).
-        optimizer_eps: Epsilon value for numerical stability in optimizer. Defaults to 1e-8.
-        optimizer_weight_decay: Weight decay coefficient for regularization. Defaults to 1e-10.
-        optimizer_grad_clip_norm: Maximum gradient norm for gradient clipping. Defaults to 10.
-        scheduler_warmup_steps: Number of warmup steps for learning rate scheduler. Defaults to 1000.
-        scheduler_decay_steps: Explicit cosine decay horizon in steps. When ``None``, the horizon
-            follows the trainer's total step budget (``max_steps``/``max_epochs``). Defaults to None.
-        scheduler_decay_lr: Final learning rate after decay. Defaults to 2.5e-6.
         vlm_model_name: Name or path of the VLM backbone model to use.
             Defaults to "HuggingFaceTB/SmolVLM2-500M-Video-Instruct".
-        load_vlm_weights: Whether to load pretrained VLM weights. Set to True when training expert from scratch.
-            Defaults to False.
         add_image_special_tokens: Whether to add special tokens around image features. Defaults to False.
         attention_mode: Type of attention mechanism to use. Defaults to "cross_attn".
         prefix_length: Length of prefix for attention. Negative values indicate default behavior. Defaults to -1.
@@ -82,6 +78,9 @@ class SmolVLAConfig(SnapFlowConfigMixin, Config):
     See :class:`~physicalai.policies.mixins.SnapFlowConfigMixin` for the
     inherited ``snapflow_*`` attributes.
     """
+
+    input_features: list[Feature] = field(default_factory=list)
+    output_features: list[Feature] = field(default_factory=list)
 
     dtype: Literal["bfloat16", "float32"] = "bfloat16"
 
@@ -106,22 +105,7 @@ class SmolVLAConfig(SnapFlowConfigMixin, Config):
 
     use_cache: bool = True
 
-    freeze_vision_encoder: bool = True
-    train_expert_only: bool = True
-    train_state_proj: bool = True
-
-    optimizer_lr: float = 1e-4
-    optimizer_betas: tuple[float, float] = (0.9, 0.95)
-    optimizer_eps: float = 1e-8
-    optimizer_weight_decay: float = 1e-10
-    optimizer_grad_clip_norm: float = 10
-
-    scheduler_warmup_steps: int = 1_000
-    scheduler_decay_steps: int | None = None
-    scheduler_decay_lr: float = 2.5e-6
-
     vlm_model_name: str = "HuggingFaceTB/SmolVLM2-500M-Video-Instruct"
-    load_vlm_weights: bool = False
 
     add_image_special_tokens: bool = False
 
@@ -143,17 +127,11 @@ class SmolVLAConfig(SnapFlowConfigMixin, Config):
 
     use_random_input_noise: bool = True
 
-    compile_model: bool = False
-
     def __post_init__(self) -> None:
-        """Validate configuration parameters after initialization.
-
-        Ensures that the number of action steps does not exceed the chunk size,
-        as the chunk size represents the upper bound for action steps per model invocation.
+        """Validate configuration parameters and supplied feature contracts.
 
         Raises:
-            ValueError: If n_action_steps is greater than chunk_size, or if a
-                SnapFlow flag falls outside its valid range.
+            ValueError: If horizons, dtype, SnapFlow flags, or features are invalid.
         """
         if self.n_action_steps > self.chunk_size:
             msg = (
@@ -167,3 +145,28 @@ class SmolVLAConfig(SnapFlowConfigMixin, Config):
         if self.dtype not in {"bfloat16", "float32"}:
             msg = f"Invalid dtype: {self.dtype}"
             raise ValueError(msg)
+
+        self._validate_features()
+
+    def _validate_features(self) -> None:
+        validate_features(self.input_features)
+        validate_features(self.output_features)
+        if self.input_features:
+            states = [feature for feature in self.input_features if feature.ftype is FeatureType.STATE]
+            if len(states) != 1:
+                msg = "SmolVLA requires exactly one state feature."
+                raise ValueError(msg)
+            if states[0].shape[-1] > self.max_state_dim:  # type: ignore[index]
+                msg = f"State width {states[0].shape[-1]} exceeds max_state_dim={self.max_state_dim}."  # type: ignore[index]
+                raise ValueError(msg)
+            if not any(feature.ftype is FeatureType.VISUAL for feature in self.input_features):
+                msg = "SmolVLA requires at least one visual feature."
+                raise ValueError(msg)
+        if self.output_features:
+            if len(self.output_features) != 1 or self.output_features[0].ftype is not FeatureType.ACTION:
+                msg = "SmolVLA requires exactly one action feature."
+                raise ValueError(msg)
+            action_dim = self.output_features[0].shape[-1]  # type: ignore[index]
+            if action_dim > self.max_action_dim:
+                msg = f"Action width {action_dim} exceeds max_action_dim={self.max_action_dim}."
+                raise ValueError(msg)
