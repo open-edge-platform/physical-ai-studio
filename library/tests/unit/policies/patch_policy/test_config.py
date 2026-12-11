@@ -67,7 +67,7 @@ def test_defaults_match_real_robot_recipe(tiny_encoder) -> None:
     for instance in (policy, restored):
         assert instance.optimizer_lr == 3e-4
         assert instance.optimizer_weight_decay == 1e-4
-        assert instance.compile_model is True
+        assert instance.compile_model is False
         assert instance.vqvae_iters == 1000
         assert instance.vqvae_batch_size == 1024
     assert config.vq_latent_dim == 512
@@ -86,7 +86,7 @@ def test_pusht_yaml_preserves_reference_recipe() -> None:
     assert (model.vqvae_iters, model.vqvae_batch_size) == (1000, 1024)
     assert model.optimizer_lr == 5.5e-5
     assert model.optimizer_weight_decay == 2e-4
-    assert model.compile_model is True
+    assert model.compile_model is False
     assert model.use_random_noise is True
     data = cfg.data.init_args
     assert data.repo_id == "ugenc/pushT-224x224"

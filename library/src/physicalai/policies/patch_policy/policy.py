@@ -97,7 +97,7 @@ class PatchPolicy(PatchPolicyExportMixin, Policy):
         tasks: list[str] | None = None,
         optimizer_lr: float = 3e-4,
         optimizer_weight_decay: float = 1e-4,
-        compile_model: bool = True,
+        compile_model: bool = False,
     ) -> None:
         """Initialize policy settings and configure the model when features are available.
 
@@ -250,7 +250,7 @@ class PatchPolicy(PatchPolicyExportMixin, Policy):
         encoder_pretrained: bool = True,
         optimizer_lr: float = 3e-4,
         optimizer_weight_decay: float = 1e-4,
-        compile_model: bool = True,
+        compile_model: bool = False,
         vqvae_iters: int = 1000,
         vqvae_batch_size: int = 1024,
     ) -> PatchPolicy:
