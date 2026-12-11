@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 
 import { Button, Flex, Heading, Loading, Text } from '@geti-ui/ui';
 
@@ -20,6 +20,7 @@ const MOTOR_NAMES = ['shoulder_pan', 'shoulder_lift', 'elbow_flex', 'wrist_flex'
 export const CalibrationStep = () => {
     const { wsState, calibrationPhase: phase } = useSetupState();
     const { goNext, goBack, markCompleted, commands, setCalibrationPhase } = useSetupActions();
+    const { enterCalibration, startRecording } = commands;
 
     // Tracks whether we've already auto-started recording after homing completes.
     // Reset when going back to instructions for recalibration.
@@ -44,12 +45,14 @@ export const CalibrationStep = () => {
         [setCalibrationPhase]
     );
 
-    // Tell the backend to enter CALIBRATION_INSTRUCTIONS phase so it starts
-    // streaming raw positions.  Uses the "adjusting state during render" pattern.
-    if (phase === 'instructions' && !enteredCalibration) {
-        setEnteredCalibration(true);
-        commands.enterCalibration();
-    }
+    // The command resets provider state as well as starting raw streaming, so
+    // send it after render rather than updating the provider from a child render.
+    useEffect(() => {
+        if (phase === 'instructions' && !enteredCalibration) {
+            setEnteredCalibration(true);
+            enterCalibration();
+        }
+    }, [phase, enteredCalibration, enterCalibration]);
 
     const { homingResult, positions, calibrationResult, error } = wsState;
 
@@ -63,21 +66,21 @@ export const CalibrationStep = () => {
     const isRecording = phase === 'recording';
     const calibrationDone = calibrationResult !== null;
 
-    // Auto-start recording as soon as homing offsets are applied.
-    // Uses the "adjusting state during render" pattern instead of useEffect.
-    // See https://react.dev/learn/you-might-not-need-an-effect#adjusting-some-state-when-a-prop-changes
-    if (phase === 'homing' && homingDone && !prevHomingDone) {
-        setPrevHomingDone(true);
-        changePhase('recording');
-        commands.startRecording();
-    }
+    // Only advance after verified homing, never from a stale result on an error.
+    useEffect(() => {
+        if (!error && phase === 'homing' && homingDone && !prevHomingDone) {
+            setPrevHomingDone(true);
+            changePhase('recording');
+            startRecording();
+        }
+    }, [error, phase, homingDone, prevHomingDone, changePhase, startRecording]);
 
     const handleStopRecording = () => {
         commands.stopRecording();
         changePhase('done');
     };
 
-    if (error && phase !== 'done') {
+    if (error) {
         return (
             <Flex direction='column' gap='size-200'>
                 <InlineAlert variant='error'>
