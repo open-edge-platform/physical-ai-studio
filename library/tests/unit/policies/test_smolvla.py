@@ -1388,8 +1388,13 @@ class TestCompileOptions:
         from physicalai.policies.smolvla import model as smolvla_model
 
         calls: list[str] = []
+
+        def record(fn: Any, **_kwargs: Any) -> Any:  # noqa: ANN401
+            calls.append(fn.__name__)
+            return fn
+
         monkeypatch.setattr(smolvla_model, "VLAFlowMatching", lambda **_: torch.nn.Identity())
-        monkeypatch.setattr(torch, "compile", lambda fn, **_: calls.append(fn.__name__) or fn)
+        monkeypatch.setattr(torch, "compile", record)
         model = smolvla_model.SmolVLAModel({})
         model._apply(lambda t: t)  # noqa: SLF001
         assert calls == []

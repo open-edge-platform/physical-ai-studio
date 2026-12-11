@@ -688,8 +688,11 @@ def _embed_patches_all_valid(embeddings: nn.Module, pixel_values: torch.Tensor) 
     Returns:
         Patch embeddings plus position embeddings, shape ``(batch, num_patches, hidden)``.
     """
+    # The argument is a lazily imported HF ``Idefics3VisionEmbeddings``; its non-tensor
+    # attributes (``patch_size``, ``num_patches_per_side``) would otherwise infer as ``Tensor``.
+    emb = cast("Any", embeddings)
     batch_size, _, height, width = pixel_values.shape
-    side = embeddings.num_patches_per_side
+    side = emb.num_patches_per_side
     device = pixel_values.device
     boundaries = torch.arange(1 / side, 1.0, 1 / side, device=device)
 
@@ -698,11 +701,11 @@ def _embed_patches_all_valid(embeddings: nn.Module, pixel_values: torch.Tensor) 
         coords = torch.clamp(torch.arange(num_patches, device=device, dtype=torch.float32) * step, max=1.0 - 1e-6)
         return torch.bucketize(coords, boundaries, right=True)
 
-    bucket_h = bucket(height // embeddings.patch_size)
-    bucket_w = bucket(width // embeddings.patch_size)
+    bucket_h = bucket(height // emb.patch_size)
+    bucket_w = bucket(width // emb.patch_size)
     pos_ids = (bucket_h[:, None] * side + bucket_w[None, :]).reshape(1, -1).expand(batch_size, -1)
-    patch_embeds = embeddings.patch_embedding(pixel_values).flatten(2).transpose(1, 2)
-    return patch_embeds + embeddings.position_embedding(pos_ids)
+    patch_embeds = emb.patch_embedding(pixel_values).flatten(2).transpose(1, 2)
+    return patch_embeds + emb.position_embedding(pos_ids)
 
 
 def _make_att_2d_masks(pad_masks: torch.Tensor, att_masks: torch.Tensor) -> torch.Tensor:
