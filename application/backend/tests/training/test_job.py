@@ -579,10 +579,10 @@ class TestRunTrainingJob:
                 super().__init__()
                 self.weight = torch.nn.Parameter(torch.zeros(1))
 
-            def training_step(self, batch: torch.Tensor, _batch_idx: int) -> torch.Tensor:
-                return (self.weight - batch).pow(2).mean()
+            def training_step(self, batch: list[torch.Tensor], _batch_idx: int) -> torch.Tensor:
+                return (self.weight - batch[0]).pow(2).mean()
 
-            def validation_step(self, _batch: torch.Tensor, _batch_idx: int) -> None:
+            def validation_step(self, _batch: list[torch.Tensor], _batch_idx: int) -> None:
                 # Rising val/loss would have pinned epoch 0 under monitor="val/loss".
                 self.log("val/loss", float(self.current_epoch + 1))
 
@@ -603,7 +603,8 @@ class TestRunTrainingJob:
             monitor=None,
             enable_version_counter=False,
         )
-        dataloader = torch.utils.data.DataLoader(torch.ones(4, 1), batch_size=2)
+        dataset = torch.utils.data.TensorDataset(torch.ones(4, 1))
+        dataloader = torch.utils.data.DataLoader(dataset, batch_size=2)
         trainer = lightning.Trainer(
             max_epochs=4,
             callbacks=[callback, _PrefixAtEpoch2()],
