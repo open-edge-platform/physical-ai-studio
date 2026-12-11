@@ -635,8 +635,8 @@ class TestRunTrainingJob:
                 super().__init__()
                 self.weight = torch.nn.Parameter(torch.zeros(1))
 
-            def training_step(self, batch: torch.Tensor, _batch_idx: int) -> torch.Tensor:
-                return (self.weight - batch).pow(2).mean()
+            def training_step(self, batch: list[torch.Tensor], _batch_idx: int) -> torch.Tensor:
+                return (self.weight - batch[0]).pow(2).mean()
 
             def configure_optimizers(self) -> torch.optim.Optimizer:
                 return torch.optim.SGD(self.parameters(), lr=0.1)
@@ -651,7 +651,8 @@ class TestRunTrainingJob:
         callback = _build_milestone_callback(spec, tmp_path)
         assert callback is not None
 
-        dataloader = torch.utils.data.DataLoader(torch.ones(4, 1), batch_size=2)
+        dataset = torch.utils.data.TensorDataset(torch.ones(4, 1))
+        dataloader = torch.utils.data.DataLoader(dataset, batch_size=2)
         trainer = lightning.Trainer(
             max_epochs=4,
             callbacks=[callback],
