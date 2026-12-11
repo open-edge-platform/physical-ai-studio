@@ -12,6 +12,7 @@ import { paths } from '../../paths';
 import { ImportDatasetDialog } from '../../routes/datasets/import/dataset-import-button';
 import { NewDatasetForm } from '../../routes/datasets/new-dataset.component';
 import { useProjectId } from '../projects/use-project';
+import { CleanedCopyDialog } from './cleaned-copy-dialog';
 import { DeleteDatasetDialog } from './delete-dataset-dialog';
 import { RenameDatasetDialog } from './rename-dataset-dialog';
 
@@ -21,6 +22,7 @@ type Dataset = SchemaDatasetOutput;
 
 const ACTIONS = [
     { key: 'rename', label: 'Edit dataset name' },
+    { key: 'clean', label: 'Create cleaned copy' },
     { key: 'export', label: 'Export dataset' },
     { key: 'delete', label: 'Delete dataset' },
 ] satisfies ManagedTabAction[];
@@ -34,7 +36,7 @@ export const DatasetTabs = ({
 }) => {
     const { project_id } = useProjectId();
     const navigate = useNavigate();
-    const [action, setAction] = useState<null | 'rename' | 'delete' | 'create' | 'import'>(null);
+    const [action, setAction] = useState<null | 'rename' | 'delete' | 'create' | 'import' | 'clean'>(null);
     const selectedDataset = datasets.find((dataset) => dataset.id === selectedDatasetId);
 
     const openDatasetDownload = (datasetId: string) => {
@@ -52,6 +54,7 @@ export const DatasetTabs = ({
                     openDatasetDownload(selectedDatasetId);
                 }
                 return;
+            case 'clean':
             case 'delete':
             case 'rename':
                 setAction(itemAction);
@@ -147,6 +150,9 @@ export const DatasetTabs = ({
                     <Suspense>
                         <NewDatasetForm project_id={project_id} onDone={handleCreateDataset} />
                     </Suspense>
+                )}
+                {action === 'clean' && selectedDataset !== undefined && (
+                    <CleanedCopyDialog dataset={selectedDataset} onDone={handleCreateDataset} />
                 )}
                 {action === 'rename' && selectedDataset !== undefined && (
                     <RenameDatasetDialog

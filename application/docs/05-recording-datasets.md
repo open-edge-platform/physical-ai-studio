@@ -73,6 +73,16 @@ Keyboard shortcuts in recording view:
 After you've finished recording your episodes you may review each individual episode.
 Episodes can be replayed in the UI and a graph of the joint states is shown to help you find bad episodes.
 
+### Review unusual episodes and trim idle edges
+
+Open **Needs review** to focus on episodes with a reason to check, rather than replaying every take. Select a reason to jump to the relevant point and compare the action trace with the camera footage. An unusual episode is not necessarily a bad one: choose **Keep original** if the wait, hold, or recovery is part of the task.
+
+For an episode with idle time at the beginning or end, inspect the suggested kept range. Drag either boundary and preview the retained motion, including the first approach and the final grasp or release. Apply only the range you want to keep. Suggestions do not remove pauses in the middle or discard motionless episodes.
+
+**Applying a trim records a decision; it does not edit the recording.** To train on or export trimmed data, choose **Create cleaned copy** in the dataset tab menu. Studio creates a separate dataset with the approved range applied to robot data and all camera streams. Episodes without an approved trim are copied in full. Select the copy for training or use its **Export dataset** action; exporting the original still exports its full episodes. Creating the copy re-encodes video and needs additional disk space.
+
+If you plan to delete episodes, delete them **before** reviewing trims. Deletion renumbers episodes, so Studio clears that dataset’s review decisions rather than risking applying a trim to the wrong recording.
+
 ### Export dataset
 
 At any time you may export a dataset in [LeRobot v3](https://huggingface.co/docs/lerobot/lerobot-dataset-v3) format.

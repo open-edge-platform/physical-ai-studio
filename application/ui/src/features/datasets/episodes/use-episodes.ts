@@ -2,6 +2,7 @@ import { useQueryClient } from '@tanstack/react-query';
 
 import { $api } from '../../../api/client';
 import { getEpisodesQueryKey } from './episodes-query-key';
+import { getReviewQueryKey } from './use-episode-review';
 
 export const useDeleteEpisodeQuery = (dataset_id: string) => {
     const queryClient = useQueryClient();
@@ -10,6 +11,7 @@ export const useDeleteEpisodeQuery = (dataset_id: string) => {
         meta: {
             invalidates: [
                 getEpisodesQueryKey(dataset_id),
+                getReviewQueryKey(dataset_id),
                 ['get', '/api/dataset/{dataset_id}', { params: { path: { dataset_id } } }],
             ],
         },
