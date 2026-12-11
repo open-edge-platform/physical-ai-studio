@@ -233,8 +233,6 @@ export const AttentionInspectorCell = () => {
     const maxHead = Math.max(0, caps.num_heads - 1);
     const [firstLayer, lastLayer] = effectiveOptions.layers ?? caps.default_layers ?? [0, maxLayer];
     const headMode = typeof effectiveOptions.head === 'number' ? 'one' : effectiveOptions.head;
-    const isRunning = state?.control?.type === 'model';
-    const liveEditBlocked = isRunning && !caps.supports_live_toggle;
     const selectedHeads = snapshot?.selected_heads ?? {};
     const firstSelected = Object.entries(selectedHeads)[0];
     const galleryCameras = Object.keys(snapshot?.head_gallery ?? {});
@@ -383,7 +381,6 @@ export const AttentionInspectorCell = () => {
                         <Picker
                             label='Map source'
                             selectedKey={effectiveOptions.source}
-                            isDisabled={liveEditBlocked}
                             onSelectionChange={(key) => {
                                 if (key === 'attention' || key === 'activation') {
                                     applyOptions({ source: key });

@@ -95,8 +95,6 @@ export const InferenceMode = () => {
         });
     };
 
-    const toggleBlocked = isRunning && introspection?.supports_live_toggle === false;
-
     return (
         <Flex direction='column' gap='size-200'>
             {tasks.length > 0 ? (
@@ -150,15 +148,12 @@ export const InferenceMode = () => {
                     <Switch
                         isEmphasized
                         isSelected={activeVisionMaps !== null}
-                        isDisabled={isPending || isTogglingInspector || toggleBlocked}
+                        isDisabled={isPending || isTogglingInspector}
                         onChange={(enabled) => void toggleInspector(enabled)}
                     >
                         Inspect attention
                     </Switch>
                     {isTogglingInspector && <Text>Updating attention taps…</Text>}
-                    {toggleBlocked && (
-                        <Text>Stop playback to toggle overlays on this backend (requires recompilation).</Text>
-                    )}
                 </Flex>
             )}
             {isRunning ? (
