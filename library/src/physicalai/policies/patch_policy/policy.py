@@ -43,78 +43,6 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 
-def _feature_key(feature: Feature) -> tuple[FeatureType | None, str | None]:
-    name = resolve_camera_name(feature) if feature.ftype is FeatureType.VISUAL else feature.name
-    return feature.ftype, name
-
-
-def _without_normalization(config: PatchPolicyConfig) -> PatchPolicyConfig:
-    return replace(
-        config,
-        input_features=[
-            replace(feature, name=_feature_key(feature)[1], normalization_data=None)
-            for feature in config.input_features
-        ],
-        output_features=[replace(feature, normalization_data=None) for feature in config.output_features],
-    )
-
-
-def _copy_normalization_data(features: list[Feature], sources: list[Feature]) -> list[Feature]:
-    """Replace configured statistics with matching training dataset statistics.
-
-    Returns:
-        Features with statistics copied from matching dataset features.
-
-    Raises:
-        ValueError: If matching features have different shapes.
-    """
-    source_features = {_feature_key(feature): feature for feature in sources}
-    resolved = []
-    for feature in features:
-        source = source_features.get(_feature_key(feature))
-        if source is None:
-            resolved.append(feature)
-            continue
-        if feature.shape != source.shape:
-            msg = f"Feature {feature.name!r} shape {feature.shape} does not match dataset feature shape {source.shape}."
-            raise ValueError(msg)
-        if feature.normalization_data is not None and feature.normalization_data != source.normalization_data:
-            warnings.warn(
-                f"Replacing normalization statistics for feature {feature.name!r} with training dataset statistics.",
-                stacklevel=2,
-            )
-        resolved.append(replace(feature, normalization_data=source.normalization_data))
-    return resolved
-
-
-def _attach_encoder_normalization(
-    features: list[Feature],
-    mean: Tensor,
-    std: Tensor,
-) -> list[Feature]:
-    """Attach the selected timm encoder's input statistics to visual features.
-
-    Returns:
-        Features with encoder statistics attached to visual inputs.
-    """
-    normalization = NormalizationParameters(
-        mean=mean.flatten().detach().cpu().tolist(),
-        std=std.flatten().detach().cpu().tolist(),
-    )
-    resolved = []
-    for feature in features:
-        if feature.ftype is not FeatureType.VISUAL:
-            resolved.append(feature)
-            continue
-        if feature.normalization_data is not None and feature.normalization_data != normalization:
-            warnings.warn(
-                f"Replacing normalization statistics for visual feature {feature.name!r} with encoder statistics.",
-                stacklevel=2,
-            )
-        resolved.append(replace(feature, normalization_data=normalization))
-    return resolved
-
-
 class PatchPolicy(PatchPolicyExportMixin, Policy):
     """Train a timm visual encoder followed by a diffusion or Behavior Transformer head.
 
@@ -723,3 +651,75 @@ class PatchPolicy(PatchPolicyExportMixin, Policy):
         # A skipped GradScaler step does not run the optimizer's post-step hooks.
         optimizer.register_step_post_hook(lambda *_args, **_kwargs: model.update_ema())
         return optimizer
+
+
+def _feature_key(feature: Feature) -> tuple[FeatureType | None, str | None]:
+    name = resolve_camera_name(feature) if feature.ftype is FeatureType.VISUAL else feature.name
+    return feature.ftype, name
+
+
+def _without_normalization(config: PatchPolicyConfig) -> PatchPolicyConfig:
+    return replace(
+        config,
+        input_features=[
+            replace(feature, name=_feature_key(feature)[1], normalization_data=None)
+            for feature in config.input_features
+        ],
+        output_features=[replace(feature, normalization_data=None) for feature in config.output_features],
+    )
+
+
+def _copy_normalization_data(features: list[Feature], sources: list[Feature]) -> list[Feature]:
+    """Replace configured statistics with matching training dataset statistics.
+
+    Returns:
+        Features with statistics copied from matching dataset features.
+
+    Raises:
+        ValueError: If matching features have different shapes.
+    """
+    source_features = {_feature_key(feature): feature for feature in sources}
+    resolved = []
+    for feature in features:
+        source = source_features.get(_feature_key(feature))
+        if source is None:
+            resolved.append(feature)
+            continue
+        if feature.shape != source.shape:
+            msg = f"Feature {feature.name!r} shape {feature.shape} does not match dataset feature shape {source.shape}."
+            raise ValueError(msg)
+        if feature.normalization_data is not None and feature.normalization_data != source.normalization_data:
+            warnings.warn(
+                f"Replacing normalization statistics for feature {feature.name!r} with training dataset statistics.",
+                stacklevel=2,
+            )
+        resolved.append(replace(feature, normalization_data=source.normalization_data))
+    return resolved
+
+
+def _attach_encoder_normalization(
+    features: list[Feature],
+    mean: Tensor,
+    std: Tensor,
+) -> list[Feature]:
+    """Attach the selected timm encoder's input statistics to visual features.
+
+    Returns:
+        Features with encoder statistics attached to visual inputs.
+    """
+    normalization = NormalizationParameters(
+        mean=mean.flatten().detach().cpu().tolist(),
+        std=std.flatten().detach().cpu().tolist(),
+    )
+    resolved = []
+    for feature in features:
+        if feature.ftype is not FeatureType.VISUAL:
+            resolved.append(feature)
+            continue
+        if feature.normalization_data is not None and feature.normalization_data != normalization:
+            warnings.warn(
+                f"Replacing normalization statistics for visual feature {feature.name!r} with encoder statistics.",
+                stacklevel=2,
+            )
+        resolved.append(replace(feature, normalization_data=normalization))
+    return resolved
