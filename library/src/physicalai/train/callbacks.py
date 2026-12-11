@@ -171,14 +171,18 @@ class SnapFlowCapable(Protocol):
         ...
 
 
+class TrainingInterruptedError(Exception):
+    """The training job's cancellation probe requested a stop."""
+
+
 class ProgressReportingCallback(Callback):
     """Stream standardized training/validation telemetry to a sink.
 
     Forwards progress, step loss, and validation events through a ``report``
     callable so any consumer (a job store, an SSE stream, or logs) sees an
     identical telemetry schema, and honors cooperative cancellation via
-    ``should_stop``. This keeps in-process and remote runners emitting the same
-    data without duplicating the Lightning hook logic.
+    ``should_stop``. When the probe returns True, raise
+    :class:`TrainingInterruptedError` to exit Lightning's fit loop.
 
     ``report`` receives ``(progress, message, extra_info)`` where ``progress``
     is 0-100 and ``extra_info`` carries:
@@ -290,15 +294,15 @@ class ProgressReportingCallback(Callback):
             return 100
         return min(99, int(trainer.global_step / total_steps * 100))
 
-    def _check_stop(self, trainer: L.Trainer) -> None:
-        """Stop the trainer cooperatively when cancellation was requested."""
+    def _check_stop(self) -> None:
         if self._should_stop():
-            trainer.should_stop = True
+            # Lightning does not check trainer.should_stop inside validation.
+            raise TrainingInterruptedError
 
     def on_fit_start(self, trainer: L.Trainer, _pl_module: L.LightningModule) -> None:
         """Resolve the logging cadence and honor a cancel requested before training."""
+        self._check_stop()
         self._every_n_steps = self._auto_every_n_steps(self._total_steps(trainer) or 0)
-        self._check_stop(trainer)
 
     def on_train_batch_end(
         self,
@@ -317,7 +321,7 @@ class ProgressReportingCallback(Callback):
             extra["max_steps"] = self._total_steps(trainer)
             extra["epoch"] = trainer.current_epoch
         self._report(self._progress(trainer), None, extra)
-        self._check_stop(trainer)
+        self._check_stop()
 
     def on_validation_start(self, trainer: L.Trainer, _pl_module: L.LightningModule) -> None:
         """Report the start of a validation pass; honor cancellation."""
@@ -327,7 +331,7 @@ class ProgressReportingCallback(Callback):
             None,
             {"val_event": "start", "global_step": trainer.global_step, "max_steps": self._total_steps(trainer)},
         )
-        self._check_stop(trainer)
+        self._check_stop()
 
     def on_validation_batch_end(
         self,
@@ -346,7 +350,7 @@ class ProgressReportingCallback(Callback):
                 None,
                 {"val_event": "batch", "val_batch": current, "val/loss_step": self._extract_loss(outputs)},
             )
-        self._check_stop(trainer)
+        self._check_stop()
 
     def on_validation_epoch_end(self, trainer: L.Trainer, _pl_module: L.LightningModule) -> None:
         """Report the validation summary with aggregated loss and elapsed time."""

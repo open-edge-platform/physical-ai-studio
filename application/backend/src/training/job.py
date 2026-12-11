@@ -379,7 +379,7 @@ def run_training_job(
     from lightning.pytorch.callbacks import ModelCheckpoint
     from lightning.pytorch.loggers import CSVLogger
     from physicalai.data import LeRobotDataModule
-    from physicalai.train.callbacks import ProgressReportingCallback
+    from physicalai.train.callbacks import ProgressReportingCallback, TrainingInterruptedError
     from physicalai.train.trainer import Trainer
     from physicalai.transforms import DefaultImageAugmentations
 
@@ -434,7 +434,8 @@ def run_training_job(
         )
 
         report(0, "Training model", {})
-        trainer.fit(model=policy, datamodule=datamodule)
+        with contextlib.suppress(TrainingInterruptedError):
+            trainer.fit(model=policy, datamodule=datamodule)
         if should_stop():
             logger.info("Training canceled; skipping checkpoint and export")
             return
