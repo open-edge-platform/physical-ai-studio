@@ -164,6 +164,8 @@ def _openvino_extensions() -> list[object]:
 def _normalize_for_openvino(program: ExportedProgram) -> None:
     """Normalize PyTorch FX idioms not directly accepted by OpenVINO's PyTorch frontend.
 
+    - ``aten.native_group_norm.default`` -> explicit ``reshape -> mean -> sub/mul/add/rsqrt``
+      (avoids OpenVINO CPU ``GroupNormalization`` matcher-pass crashes on dynamic shapes).
     - ``aten.empty_permuted.default`` -> ``aten.empty.memory_format`` (stride layout is irrelevant to IR).
     - ``aten.trunc.default(x)`` -> ``where(x >= 0, floor(x), ceil(x))`` (missing translator in OV frontend).
     - Drop 1-D empty ``(0,)`` tensors from ``aten.cat.default`` (PyTorch treats them as no-ops even when
@@ -171,6 +173,9 @@ def _normalize_for_openvino(program: ExportedProgram) -> None:
     """
     import torch  # ruff: ignore[import-outside-top-level]
 
+    from ._groupnorm import decompose_group_norm  # ruff: ignore[import-outside-top-level]
+
+    decompose_group_norm(program)
     graph = program.graph
     changed = False
     for node in list(graph.nodes):
