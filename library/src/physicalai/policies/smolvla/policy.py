@@ -636,6 +636,8 @@ class SmolVLA(SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolicyMixin, Policy
         self.configure_model()
 
         state_dict = checkpoint.get("state_dict")
+        if "policy_config" not in checkpoint and isinstance(state_dict, dict):
+            _migrate_legacy_normalizer_keys(config, state_dict)
         if isinstance(state_dict, Mapping) and self._preprocessor is not None:
             self.config = _config_with_checkpoint_normalization(config, self._preprocessor, state_dict)
             self._materialized_config = copy.deepcopy(self.config)
@@ -1116,6 +1118,24 @@ def _model_contract(config: SmolVLAConfig) -> SmolVLAConfig:
         input_features=without_normalization(config.input_features),
         output_features=without_normalization(config.output_features),
     )
+
+
+def _migrate_legacy_normalizer_keys(config: SmolVLAConfig, state_dict: dict[str, Any]) -> None:
+    """Rename legacy feature buffers to match canonical processor feature names."""
+    for feature in (*config.input_features, *config.output_features):
+        if feature.ftype not in {FeatureType.STATE, FeatureType.ACTION} or feature.name is None:
+            continue
+        canonical = canonical_feature_name(feature)
+        if canonical is None or canonical == feature.name:
+            continue
+        for normalizer in ("_preprocessor._state_action_normalizer", "_postprocessor._action_denormalizer"):
+            old_prefix = f"{normalizer}.buffer_{feature.name.replace('.', '_')}."
+            new_prefix = f"{normalizer}.buffer_{canonical.replace('.', '_')}."
+            for key in list(state_dict):
+                if key.startswith(old_prefix):
+                    new_key = new_prefix + key.removeprefix(old_prefix)
+                    if new_key not in state_dict:
+                        state_dict[new_key] = state_dict.pop(key)
 
 
 def _config_with_checkpoint_normalization(

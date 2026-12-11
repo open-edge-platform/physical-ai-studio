@@ -1463,7 +1463,11 @@ class TestSmolVLAConfigLifecycle:
         assert restored.train_expert_only is False
         assert restored.config.chunk_size == 4, "architecture comes from the checkpoint"
 
-    def test_legacy_checkpoint_migrates_without_changing_tensors(self, policy: SmolVLA, tmp_path: Path) -> None:
+    @pytest.mark.parametrize("state_name", ["state", "observation.state"])
+    @pytest.mark.parametrize("action_name", ["action", "observation.action"])
+    def test_legacy_checkpoint_migrates_without_changing_tensors(
+        self, policy: SmolVLA, tmp_path: Path, state_name: str, action_name: str
+    ) -> None:
         from lightning.pytorch import __version__ as lightning_version
 
         expected = _predict(policy, _tiny_obs())
@@ -1475,7 +1479,9 @@ class TestSmolVLAConfigLifecycle:
             "load_vlm_weights": False,
         }
         stats = {
-            "observation.state": {"name": "state", "type": "STATE", "shape": (6,), "mean": [0.1] * 6, "std": [2.0] * 6},
+            "observation.state": {
+                "name": state_name, "type": "STATE", "shape": (6,), "mean": [0.5] * 6, "std": [2.0] * 6
+            },
             "observation.images.top": {
                 "name": "top",
                 "type": "VISUAL",
@@ -1483,12 +1489,22 @@ class TestSmolVLAConfigLifecycle:
                 "mean": [0.0] * 3,
                 "std": [1.0] * 3,
             },
-            "action": {"name": "action", "type": "ACTION", "shape": (4,), "mean": [0.0] * 4, "std": [1.0] * 4},
+            "action": {"name": action_name, "type": "ACTION", "shape": (4,), "mean": [0.0] * 4, "std": [1.0] * 4},
         }
         hparams = {"config": legacy_config, "dataset_stats": stats, **dict(policy.hparams), "chunk_size": 4}
+        state_dict = policy.state_dict()
+        if state_name == "observation.state":
+            for stat in ("mean", "std"):
+                prefix = "_preprocessor._state_action_normalizer.buffer_"
+                state_dict[f"{prefix}observation_state.{stat}"] = state_dict.pop(f"{prefix}state.{stat}")
+        if action_name == "observation.action":
+            for normalizer in ("_preprocessor._state_action_normalizer", "_postprocessor._action_denormalizer"):
+                for stat in ("mean", "std"):
+                    prefix = f"{normalizer}.buffer_"
+                    state_dict[f"{prefix}observation_action.{stat}"] = state_dict.pop(f"{prefix}action.{stat}")
         torch.save(
             {
-                "state_dict": policy.state_dict(),
+                "state_dict": state_dict,
                 "hyper_parameters": hparams,
                 "pytorch-lightning_version": lightning_version,
             },
@@ -1497,8 +1513,12 @@ class TestSmolVLAConfigLifecycle:
 
         restored = SmolVLA.load_from_checkpoint(tmp_path / "legacy.ckpt")
 
-        assert [f.name for f in restored.config.input_features] == ["state", "top"]
+        assert [f.name for f in restored.config.input_features] == [state_name, "top"]
+        assert restored.config.output_features[0].name == action_name
         torch.testing.assert_close(_predict(restored, _tiny_obs()), expected)
+        state_norm = restored.config.input_features[0].normalization_data
+        assert state_norm is not None
+        assert state_norm.mean == pytest.approx([0.1] * 6)
         # The saved action stats were stale; the restored config follows the checkpoint tensors.
         action_norm = restored.config.output_features[0].normalization_data
         assert action_norm is not None
