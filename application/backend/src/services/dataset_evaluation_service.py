@@ -7,7 +7,7 @@ Runs in a child process (so model loading/compilation and inference never block
 the API event loop), stores compact quantized attention + action predictions on
 disk under ``settings.cache_dir / "evaluations" / <model_id> / <run_id>``, and
 renders per-episode :class:`AttentionSnapshot` maps on demand using the exact
-same :mod:`workers.vision_maps` scoring logic as live inference.
+same :mod:`physicalai.introspection` scoring logic as live inference.
 """
 
 from __future__ import annotations
@@ -37,21 +37,15 @@ from schemas.dataset_evaluation import (
     EpisodeEvaluationSummary,
     EvaluatedFramePrediction,
 )
-from schemas.runtime_session import AttentionSnapshot, VisionMapOptions
+from schemas.runtime_session import AttentionSnapshot, IntrospectionCapabilities, VisionMapOptions
 from settings import get_settings
-from workers.vision_maps import (
-    AttentionSlice,
-    CapturedFrame,
-    VisionMaps,
-    attach,
-    capabilities_of,
-    render_captured_frame,
-)
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
     from multiprocessing.process import BaseProcess
     from multiprocessing.synchronize import Event as MpEvent
+
+    from physicalai.introspection import AttentionSlice, CapturedFrame, VisionMaps
 
     from schemas.dataset import Dataset
     from schemas.model import Model
@@ -147,6 +141,8 @@ def _serialize_slices(slices: list[AttentionSlice]) -> list[dict[str, Any]]:
 
 
 def _deserialize_slices(raw: list[dict[str, Any]]) -> list[AttentionSlice]:
+    from physicalai.introspection import AttentionSlice
+
     return [
         AttentionSlice(
             kind=item["kind"],
@@ -782,12 +778,18 @@ def _run_evaluation_worker(  # noqa: PLR0915
         run.frames_total = total_frames
         save_meta()
 
+        from physicalai.inference.adapters.pytorch import TorchAdapter
+        from physicalai.introspection import attach, capabilities_of
+
         model = InferenceModel(export_dir, backend=run.backend, device=run.device)
-        run.introspection = capabilities_of(
-            model, policy_name=run.policy, backend=run.backend, has_images=bool(image_map)
-        )
-        if run.introspection.sources:
-            vision = attach(model, attention="attention" in run.introspection.sources, policy_name=run.policy)
+        torch_policy = model.adapter.policy if isinstance(model.adapter, TorchAdapter) else None
+        if torch_policy is not None:
+            lib_caps = capabilities_of(torch_policy, policy_name=run.policy, has_images=bool(image_map))
+            run.introspection = IntrospectionCapabilities.model_validate(lib_caps.model_dump())
+        else:
+            run.introspection = IntrospectionCapabilities()
+        if run.introspection.sources and torch_policy is not None:
+            vision = attach(torch_policy, attention="attention" in run.introspection.sources, policy_name=run.policy)
             if vision is None:
                 run.introspection = run.introspection.model_copy(
                     update={"sources": [], "supports_modality": False, "supports_tokens": False}
@@ -822,7 +824,7 @@ def _run_evaluation_worker(  # noqa: PLR0915
         finish("failed", error=str(exc))
     finally:
         if vision is not None:
-            vision.cleanup.close()
+            vision.close()
 
 
 class DatasetEvaluationManager:
@@ -1016,6 +1018,9 @@ class DatasetEvaluationManager:
         gallery_only: bool = False,
     ) -> EpisodeEvaluationDetail:
         """Load cached episode predictions and render attention snapshots for ``options``."""
+        from physicalai.introspection import CapturedFrame, render_captured_frame
+        from physicalai.introspection import VisionMapOptions as LibVisionMapOptions
+
         run = self.get_run(model_id, run_id)
         ep_dir = evaluations_root(model_id) / str(run_id) / _EPISODES_DIR
         ep_npz = ep_dir / f"episode_{episode_index}.npz"
@@ -1077,10 +1082,14 @@ class DatasetEvaluationManager:
                 text_slice_offset=int(text_offsets[pos]) if has_attention and pos < len(text_offsets) else 0,
                 strip_prefix=strip_prefix,
             )
-            gallery_opts = options.model_copy(update={"include_head_gallery": True})
+            gallery_opts = LibVisionMapOptions.model_validate(
+                options.model_copy(update={"include_head_gallery": True}).model_dump()
+            )
             snap = render_captured_frame(captured, cam_specs, gallery_opts)
             if snap.head_gallery:
-                attention[effective_gallery_frame] = AttentionSnapshot(head_gallery=snap.head_gallery)
+                attention[effective_gallery_frame] = AttentionSnapshot(
+                    head_gallery=AttentionSnapshot.model_validate(snap.model_dump()).head_gallery
+                )
             return EpisodeEvaluationDetail(
                 run_id=run.id,
                 episode_index=episode_index,
@@ -1123,16 +1132,20 @@ class DatasetEvaluationManager:
                 text_slice_offset=int(text_offsets[pos]) if has_attention and pos < len(text_offsets) else 0,
                 strip_prefix=strip_prefix,
             )
-            frame_opts = (
-                options.model_copy(
-                    update={"include_head_gallery": options.include_head_gallery and f_idx == effective_gallery_frame}
-                )
-                if options.include_head_gallery
-                else options
+            frame_opts = LibVisionMapOptions.model_validate(
+                (
+                    options.model_copy(
+                        update={
+                            "include_head_gallery": options.include_head_gallery and f_idx == effective_gallery_frame
+                        }
+                    )
+                    if options.include_head_gallery
+                    else options
+                ).model_dump()
             )
             snap = render_captured_frame(captured, cam_specs, frame_opts, ema_scores=ema_scores)
             if snap.vision_maps or snap.modality_shares or snap.token_attention or snap.head_gallery:
-                attention[f_idx] = snap
+                attention[f_idx] = AttentionSnapshot.model_validate(snap.model_dump())
 
         return EpisodeEvaluationDetail(
             run_id=run.id,

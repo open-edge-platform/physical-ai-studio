@@ -12,10 +12,14 @@ from uuid import uuid4
 import numpy as np
 import pandas as pd
 import pytest
+from physicalai.inference.adapters.pytorch import TorchAdapter
+from physicalai.introspection import CapturedText, VisionMaps, probe_for, render_captured_frame
+from physicalai.introspection import IntrospectionCapabilities as LibIntrospectionCapabilities
+from physicalai.introspection import VisionMapOptions as LibVisionMapOptions
 
 from runtime_session.store import ImageSpec
 from schemas.dataset_evaluation import DatasetEvaluationRun
-from schemas.runtime_session import IntrospectionCapabilities, VisionMapOptions
+from schemas.runtime_session import VisionMapOptions
 from services.dataset_evaluation_service import (
     DatasetEvaluationManager,
     _dequantize_attention,
@@ -23,8 +27,6 @@ from services.dataset_evaluation_service import (
     _run_evaluation_worker,
     delete_model_evaluations,
 )
-from workers.vision_maps import VisionMaps, probe_for, render_captured_frame
-from workers.vision_maps.scoring import CapturedText
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -142,7 +144,7 @@ def test_capture_and_render_captured_frame_matches_live_drain() -> None:
         )
 
     cams = {"overview": ImageSpec(height=40, width=40)}
-    opts = VisionMapOptions(source="attention", layers=[1, 1], head=0, include_self=False)
+    opts = LibVisionMapOptions(source="attention", layers=[1, 1], head=0, include_self=False)
 
     live_maps = VisionMaps(probe=probe_for("pi05"))
     _populate(live_maps)
@@ -195,8 +197,12 @@ def test_worker_evaluates_episode_and_manager_renders_with_different_options(
     (run_dir / "meta.json").write_text(run.model_dump_json(), encoding="utf-8")
 
     fake_vision = VisionMaps(probe=probe_for("pi05"))
+    fake_adapter = TorchAdapter()
+    fake_adapter._policy = object()  # type: ignore[assignment]
 
     class _FakeModel:
+        adapter = fake_adapter
+
         def reset(self) -> None:
             pass
 
@@ -218,20 +224,19 @@ def test_worker_evaluates_episode_and_manager_renders_with_different_options(
         _ = cancel_event
         return {idx: np.zeros((48, 64, 3), dtype=np.uint8) for idx in indices}
 
-    caps = IntrospectionCapabilities(
+    caps = LibIntrospectionCapabilities(
         sources=["attention", "activation"],
         num_layers=2,
         num_heads=2,
         default_layers=[0, 1],
         supports_modality=True,
         supports_tokens=False,
-        supports_live_toggle=False,
     )
 
     with (
         patch("physicalai.inference.InferenceModel", return_value=_FakeModel()),
-        patch("services.dataset_evaluation_service.capabilities_of", return_value=caps),
-        patch("services.dataset_evaluation_service.attach", return_value=fake_vision),
+        patch("physicalai.introspection.capabilities_of", return_value=caps),
+        patch("physicalai.introspection.attach", return_value=fake_vision),
         patch("services.dataset_evaluation_service._sample_video_frames", side_effect=_fake_decode),
     ):
         _run_evaluation_worker(str(run_dir), str(export_dir), str(dataset_dir), threading.Event())  # type: ignore[arg-type]
@@ -460,18 +465,23 @@ def test_load_run_file_rechecks_metadata_and_worker_clears_sources_on_attach_fai
         encoding="utf-8",
     )
 
+    fake_adapter = TorchAdapter()
+    fake_adapter._policy = object()  # type: ignore[assignment]
+
     class _SimpleModel:
+        adapter = fake_adapter
+
         def reset(self) -> None:
             pass
 
         def predict_action_chunk(self, obs: dict) -> np.ndarray:
             return np.zeros((4, 2), dtype=np.float32)
 
-    caps = IntrospectionCapabilities(sources=["attention"], num_layers=2, num_heads=2, supports_modality=True)
+    caps = LibIntrospectionCapabilities(sources=["attention"], num_layers=2, num_heads=2, supports_modality=True)
     with (
         patch("physicalai.inference.InferenceModel", return_value=_SimpleModel()),
-        patch("services.dataset_evaluation_service.capabilities_of", return_value=caps),
-        patch("services.dataset_evaluation_service.attach", return_value=None),
+        patch("physicalai.introspection.capabilities_of", return_value=caps),
+        patch("physicalai.introspection.attach", return_value=None),
         patch(
             "services.dataset_evaluation_service._sample_video_frames",
             side_effect=lambda _p, _s, _f, idxs, cancel_event=None: {

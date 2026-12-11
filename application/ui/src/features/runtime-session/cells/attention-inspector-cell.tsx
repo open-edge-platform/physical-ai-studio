@@ -142,7 +142,6 @@ export interface AttentionInspectorPanelProps {
     overlayPrefs: OverlayPrefs;
     updateOverlayPrefs: (patch: Partial<OverlayPrefs>) => void;
     onChangeOptions: (next: SchemaVisionMapOptions) => void;
-    liveEditBlocked?: boolean;
     history?: HistoryPoint[];
     emptyText?: string;
     waitingText?: string;
@@ -155,7 +154,6 @@ export const AttentionInspectorPanel = ({
     overlayPrefs,
     updateOverlayPrefs,
     onChangeOptions,
-    liveEditBlocked = false,
     history = [],
     emptyText = 'Enable Inspect attention in the Inference sidebar to stream live maps.',
     waitingText = 'Waiting for next predicted chunk…',
@@ -353,7 +351,6 @@ export const AttentionInspectorPanel = ({
                         <Picker
                             label='Map source'
                             selectedKey={options.source}
-                            isDisabled={liveEditBlocked}
                             onSelectionChange={(key) => {
                                 if (key === 'attention' || key === 'activation') {
                                     onChangeOptions({ ...options, source: key });
@@ -572,9 +569,6 @@ export const AttentionInspectorCell = () => {
         });
     };
 
-    const isRunning = state?.control?.type === 'model';
-    const liveEditBlocked = isRunning && !caps?.supports_live_toggle;
-
     return (
         <AttentionInspectorPanel
             caps={model ? caps : undefined}
@@ -583,7 +577,6 @@ export const AttentionInspectorCell = () => {
             overlayPrefs={overlayPrefs}
             updateOverlayPrefs={updateOverlayPrefs}
             onChangeOptions={applyOptions}
-            liveEditBlocked={liveEditBlocked}
             history={history}
         />
     );

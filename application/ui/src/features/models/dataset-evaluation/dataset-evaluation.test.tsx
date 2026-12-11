@@ -167,7 +167,6 @@ describe('DatasetEvaluationPage', () => {
                         default_layers: null,
                         supports_modality: false,
                         supports_tokens: false,
-                        supports_live_toggle: false,
                     },
                     episodes: [],
                 })
@@ -214,7 +213,6 @@ describe('DatasetEvaluationPage', () => {
                         default_layers: null,
                         supports_modality: false,
                         supports_tokens: false,
-                        supports_live_toggle: false,
                     },
                     episodes: [
                         {
@@ -249,7 +247,6 @@ describe('DatasetEvaluationPage', () => {
                         default_layers: null,
                         supports_modality: false,
                         supports_tokens: false,
-                        supports_live_toggle: false,
                     },
                     frames: [],
                     attention: {},
