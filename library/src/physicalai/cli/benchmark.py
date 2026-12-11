@@ -7,8 +7,9 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Protocol, cast
+from typing import Any, Protocol, cast
 
 from jsonargparse import ActionConfigFile, ArgumentParser, Namespace
 from physicalai.cli._spec import SubcommandSpec  # noqa: PLC2701
@@ -65,12 +66,53 @@ def build_parser() -> ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--device",
+        type=str | None,
+        default=None,
+        help="Inference device (e.g., cpu, cuda, xpu, CPU, or GPU).",
+    )
+    parser.add_argument(
+        "--backend",
+        type=str | None,
+        default=None,
+        help="Inference backend for InferenceModel (e.g., auto, openvino, or lerobot).",
+    )
+    parser.add_argument(
+        "--model_kwargs",
+        type=dict[str, Any] | None,
+        default=None,
+        help=(
+            "Optional keyword arguments forwarded to InferenceModel "
+            "(supports YAML/JSON dict or dotted flags like --model_kwargs.verify=false)."
+        ),
+    )
+    parser.add_argument(
         "--output_dir",
         type=str,
         default="./results/benchmark",
         help="Directory to save benchmark results.",
     )
     return parser
+
+
+def _normalize_model_kwargs(raw_kwargs: object) -> dict[str, Any] | None:
+    if raw_kwargs is None:
+        return None
+    if isinstance(raw_kwargs, Namespace):
+        return raw_kwargs.as_dict()
+    if isinstance(raw_kwargs, Mapping):
+        return dict(raw_kwargs)
+    msg = f"--model_kwargs must be a mapping, got {type(raw_kwargs).__name__}."
+    raise TypeError(msg)
+
+
+def _close_resource(resource: object, label: str) -> None:
+    close = getattr(resource, "close", None)
+    if callable(close):
+        try:
+            close()
+        except Exception:  # Continue closing remaining resources on cleanup failure.
+            logger.exception("Failed to close %s", label)
 
 
 def run(parser: ArgumentParser, cfg: Namespace) -> int:
@@ -86,18 +128,29 @@ def run(parser: ArgumentParser, cfg: Namespace) -> int:
     configure_console_logging()
     instantiated = cast("Namespace", parser.instantiate(Namespace(benchmark=cfg.benchmark)))
     benchmark = instantiated.benchmark
-    policy, device = load_policy(cfg.policy, cfg.ckpt_path)
-
-    logger.info("Benchmark: %s", benchmark)
-    logger.info("Policy: %s", type(policy).__name__)
-    logger.info("Device: %s", device)
+    policy: Any = None
 
     try:
+        model_kwargs = _normalize_model_kwargs(getattr(cfg, "model_kwargs", None))
+        policy, device = load_policy(
+            cfg.policy,
+            cfg.ckpt_path,
+            device=getattr(cfg, "device", None),
+            backend=getattr(cfg, "backend", None),
+            model_kwargs=model_kwargs,
+        )
+
+        logger.info("Benchmark: %s", benchmark)
+        logger.info("Policy: %s", type(policy).__name__)
+        logger.info("Device: %s", device)
+
         results = benchmark.evaluate(policy=policy)
         _write_results(results, cfg.output_dir)
     finally:
-        for gym in benchmark.gyms:
-            gym.close()
+        if policy is not None:
+            _close_resource(policy, f"policy {type(policy).__name__}")
+        for idx, gym in enumerate(benchmark.gyms):
+            _close_resource(gym, f"gym[{idx}] ({type(gym).__name__})")
 
     return 0
 

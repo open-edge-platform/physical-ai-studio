@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+import subprocess
+import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 from unittest.mock import MagicMock, patch
@@ -20,9 +22,11 @@ from physicalai.cli import fit as fit_module
 from physicalai.cli import predict as predict_module
 from physicalai.cli import test as test_module
 from physicalai.cli import validate as validate_module
+from physicalai.cli._policy import load_policy  # noqa: PLC2701
 from physicalai.cli._spec import SubcommandSpec  # noqa: PLC2701
 from physicalai.data.lerobot import LeRobotDataModule
 from physicalai.data.observation import Feature, FeatureType, NormalizationParameters
+from physicalai.engine import Engine
 from physicalai.train import Trainer
 
 if TYPE_CHECKING:
@@ -83,6 +87,50 @@ class TestHelp:
         with pytest.raises(SystemExit) as exc:
             parser.parse_args(["--help"])
         assert exc.value.code == 0
+
+    def test_export_help_and_parser_avoid_heavy_imports(self) -> None:
+        code = (
+            "import sys; "
+            "from physicalai.cli import export; "
+            "export.print_help('physicalai export'); "
+            "export.build_parser(); "
+            "heavy = ('torch', 'lerobot', 'lightning', 'physicalai.inference'); "
+            "loaded = [m for m in sys.modules if any(m == h or m.startswith(h + '.') for h in heavy)]; "
+            "assert not loaded, f'Unexpected heavy imports: {loaded}'"
+        )
+        result = subprocess.run([sys.executable, "-c", code], check=False, capture_output=True, text=True)
+        assert result.returncode == 0, result.stderr
+
+    def test_benchmark_print_help_avoids_heavy_imports(self) -> None:
+        code = (
+            "import sys; "
+            "from physicalai.cli import benchmark; "
+            "benchmark.print_help('physicalai benchmark'); "
+            "heavy = ('torch', 'lerobot', 'lightning', 'physicalai.inference'); "
+            "loaded = [m for m in sys.modules if any(m == h or m.startswith(h + '.') for h in heavy)]; "
+            "assert not loaded, f'Unexpected heavy imports: {loaded}'"
+        )
+        result = subprocess.run([sys.executable, "-c", code], check=False, capture_output=True, text=True)
+        assert result.returncode == 0, result.stderr
+
+    def test_print_help_documents_engine_export_and_benchmark_options(
+        self,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        export_module.print_help("physicalai export")
+        export_help = capsys.readouterr().out
+        assert "--policy" in export_help
+        assert "--engine" in export_help
+        assert "--export_options" in export_help
+        assert "--interpreter" in export_help
+        assert "physicalai export --policy" in export_help
+        assert "physicalai export --engine lerobot" in export_help
+
+        benchmark_module.print_help("physicalai benchmark")
+        benchmark_help = capsys.readouterr().out
+        assert "--device" in benchmark_help
+        assert "--backend" in benchmark_help
+        assert "--model_kwargs" in benchmark_help
 
 
 class TestConfigParsing:
@@ -487,3 +535,300 @@ class TestDispatch:
 
         assert exit_code == 0
         fake_policy.export.assert_called_once_with("exports/act", backend="openvino")
+
+    def test_export_dispatch_policy_mode_forwards_export_options(self) -> None:
+        parser = export_module.register().parser
+        cfg = parser.parse_args(
+            [
+                "--policy=physicalai.policies.ACT",
+                "--ckpt_path=checkpoints/best.ckpt",
+                "--backend=openvino",
+                "--output_dir=exports/act",
+                "--export_options.via_onnx=true",
+            ],
+        )
+        fake_policy = MagicMock()
+
+        with patch("physicalai.cli.export.load_policy", return_value=(fake_policy, "cpu")):
+            exit_code = export_module.run(cast("ArgumentParser", parser), cast("Namespace", cfg))
+
+        assert exit_code == 0
+        fake_policy.export.assert_called_once_with("exports/act", backend="openvino", via_onnx=True)
+
+    @pytest.mark.parametrize("backend", ["native", "openvino", "executorch_openvino"])
+    def test_export_dispatch_engine_mode_forwards_backend_and_dotted_export_options(self, backend: str) -> None:
+        parser = export_module.register().parser
+        cfg = parser.parse_args(
+            [
+                "--engine=lerobot",
+                "--ckpt_path=runs/act",
+                f"--backend={backend}",
+                "--output_dir=exports/act_out",
+                "--export_options.quantize=fp16",
+                "--export_options.n_action_steps=50",
+                "--export_options.task=Push the T",
+            ],
+        )
+        fake_engine = MagicMock()
+        fake_engine.__name__ = "FakeLeRobotEngine"
+        fake_engine.export.return_value = Path("exports/act_out")
+
+        with patch.object(Engine, "get", return_value=fake_engine) as get_engine:
+            exit_code = export_module.run(cast("ArgumentParser", parser), cast("Namespace", cfg))
+
+        assert exit_code == 0
+        get_engine.assert_called_once_with("lerobot")
+        fake_engine.export.assert_called_once_with(
+            "runs/act",
+            "exports/act_out",
+            backend=backend,
+            quantize="fp16",
+            n_action_steps=50,
+            task="Push the T",
+        )
+        assert "interpreter" not in fake_engine.export.call_args.kwargs
+
+    def test_export_dispatch_engine_mode_forwards_json_export_options_and_interpreter(self) -> None:
+        parser = export_module.register().parser
+        cfg = parser.parse_args(
+            [
+                "--engine=lerobot",
+                "--ckpt_path=runs/act",
+                "--backend=executorch_openvino",
+                "--output_dir=exports/act_et",
+                '--export_options={"quantize": "int8", "tolerance": 0.01}',
+                "--interpreter=/opt/lerobot/bin/python",
+            ],
+        )
+        fake_engine = MagicMock()
+        fake_engine.__name__ = "FakeLeRobotEngine"
+        fake_engine.export.return_value = Path("exports/act_et")
+
+        with patch.object(Engine, "get", return_value=fake_engine):
+            exit_code = export_module.run(cast("ArgumentParser", parser), cast("Namespace", cfg))
+
+        assert exit_code == 0
+        fake_engine.export.assert_called_once_with(
+            "runs/act",
+            "exports/act_et",
+            backend="executorch_openvino",
+            quantize="int8",
+            tolerance=0.01,
+            interpreter=Path("/opt/lerobot/bin/python"),
+        )
+
+    def test_export_dispatch_engine_backend_validation_error_propagates(self) -> None:
+        parser = export_module.register().parser
+        cfg = parser.parse_args(
+            [
+                "--engine=lerobot",
+                "--ckpt_path=runs/act",
+                "--backend=unsupported_backend",
+                "--output_dir=exports/act_bad",
+            ],
+        )
+        fake_engine = MagicMock()
+        fake_engine.__name__ = "FakeLeRobotEngine"
+        fake_engine.export.side_effect = ValueError("lerobot does not support backend 'unsupported_backend'")
+
+        with (
+            patch.object(Engine, "get", return_value=fake_engine),
+            pytest.raises(ValueError, match="unsupported_backend"),
+        ):
+            export_module.run(cast("ArgumentParser", parser), cast("Namespace", cfg))
+
+    def test_export_dispatch_requires_exactly_one_of_policy_or_engine(self) -> None:
+        parser = export_module.register().parser
+
+        both_cfg = parser.parse_args(
+            [
+                "--policy=physicalai.policies.ACT",
+                "--engine=lerobot",
+                "--ckpt_path=checkpoints/best.ckpt",
+                "--backend=openvino",
+                "--output_dir=exports/act",
+            ],
+        )
+        with pytest.raises(ValueError, match="--policy or --engine"):
+            export_module.run(cast("ArgumentParser", parser), cast("Namespace", both_cfg))
+
+        neither_cfg = parser.parse_args(
+            [
+                "--ckpt_path=checkpoints/best.ckpt",
+                "--backend=openvino",
+                "--output_dir=exports/act",
+            ],
+        )
+        with pytest.raises(ValueError, match="--policy or --engine"):
+            export_module.run(cast("ArgumentParser", parser), cast("Namespace", neither_cfg))
+
+    def test_export_dispatch_rejects_interpreter_in_policy_mode(self) -> None:
+        parser = export_module.register().parser
+        cfg = parser.parse_args(
+            [
+                "--policy=physicalai.policies.ACT",
+                "--ckpt_path=checkpoints/best.ckpt",
+                "--backend=openvino",
+                "--output_dir=exports/act",
+                "--interpreter=/opt/lerobot/bin/python",
+            ],
+        )
+        with pytest.raises(ValueError, match=r"--interpreter.*--engine"):
+            export_module.run(cast("ArgumentParser", parser), cast("Namespace", cfg))
+
+    def test_benchmark_dispatch_forwards_inference_options_and_closes_policy(self, tmp_path: Path) -> None:
+        cache_dir = str(tmp_path / "ov_cache")
+        parser = benchmark_module.register().parser
+        cfg = parser.parse_args(
+            [
+                f"--config={_libero_config_path()}",
+                "--policy=physicalai.inference.InferenceModel",
+                "--ckpt_path=exports/pusht_diff_ov",
+                "--device=CPU",
+                "--backend=openvino",
+                "--model_kwargs.verify=false",
+                f"--model_kwargs.cache_dir={cache_dir}",
+                f"--output_dir={tmp_path}",
+            ],
+        )
+        fake_policy = MagicMock()
+        fake_results = MagicMock()
+        fake_results.summary.return_value = "summary"
+        fake_benchmark = MagicMock()
+        fake_benchmark.evaluate.return_value = fake_results
+        fake_benchmark.gyms = [MagicMock(), MagicMock()]
+
+        with (
+            patch.object(parser, "instantiate", return_value=MagicMock(benchmark=fake_benchmark)),
+            patch("physicalai.cli.benchmark.load_policy", return_value=(fake_policy, "CPU")) as mock_load_policy,
+            patch("builtins.print"),
+        ):
+            exit_code = benchmark_module.run(cast("ArgumentParser", parser), cast("Namespace", cfg))
+
+        assert exit_code == 0
+        mock_load_policy.assert_called_once_with(
+            "physicalai.inference.InferenceModel",
+            "exports/pusht_diff_ov",
+            device="CPU",
+            backend="openvino",
+            model_kwargs={"verify": False, "cache_dir": cache_dir},
+        )
+        fake_benchmark.evaluate.assert_called_once_with(policy=fake_policy)
+        fake_policy.close.assert_called_once_with()
+        for gym in fake_benchmark.gyms:
+            gym.close.assert_called_once_with()
+
+    def test_benchmark_dispatch_closes_policy_and_gyms_when_evaluate_and_close_fail(self, tmp_path: Path) -> None:
+        parser = benchmark_module.register().parser
+        cfg = parser.parse_args(
+            [
+                f"--config={_libero_config_path()}",
+                "--policy=physicalai.inference.InferenceModel",
+                "--ckpt_path=exports/pusht_diff_et",
+                f"--output_dir={tmp_path}",
+            ],
+        )
+        fake_policy = MagicMock()
+        fake_policy.close.side_effect = RuntimeError("worker close failure")
+        gym_one = MagicMock()
+        gym_one.close.side_effect = RuntimeError("gym one failure")
+        gym_two = MagicMock()
+        fake_benchmark = MagicMock()
+        fake_benchmark.evaluate.side_effect = RuntimeError("evaluate boom")
+        fake_benchmark.gyms = [gym_one, gym_two]
+
+        with (
+            patch.object(parser, "instantiate", return_value=MagicMock(benchmark=fake_benchmark)),
+            patch("physicalai.cli.benchmark.load_policy", return_value=(fake_policy, "cpu")),
+            pytest.raises(RuntimeError, match="evaluate boom"),
+        ):
+            benchmark_module.run(cast("ArgumentParser", parser), cast("Namespace", cfg))
+
+        fake_policy.close.assert_called_once_with()
+        gym_one.close.assert_called_once_with()
+        gym_two.close.assert_called_once_with()
+
+    def test_benchmark_dispatch_closes_gyms_when_load_policy_fails(self, tmp_path: Path) -> None:
+        parser = benchmark_module.register().parser
+        cfg = parser.parse_args(
+            [
+                f"--config={_libero_config_path()}",
+                "--policy=physicalai.inference.InferenceModel",
+                f"--output_dir={tmp_path}",
+            ],
+        )
+        fake_benchmark = MagicMock()
+        fake_benchmark.gyms = [MagicMock(), MagicMock()]
+
+        with (
+            patch.object(parser, "instantiate", return_value=MagicMock(benchmark=fake_benchmark)),
+            patch("physicalai.cli.benchmark.load_policy", side_effect=ValueError("missing ckpt")),
+            pytest.raises(ValueError, match="missing ckpt"),
+        ):
+            benchmark_module.run(cast("ArgumentParser", parser), cast("Namespace", cfg))
+
+        for gym in fake_benchmark.gyms:
+            gym.close.assert_called_once_with()
+
+
+class TestLoadPolicy:
+    """Unit tests for ``physicalai.cli._policy.load_policy``."""
+
+    def test_load_policy_inference_model_backward_compatible_defaults(self) -> None:
+        fake_model = MagicMock(device="cpu")
+        with patch("physicalai.inference.InferenceModel", return_value=fake_model) as inf_cls:
+            policy, device = load_policy("physicalai.inference.InferenceModel", "exports/act")
+
+        assert policy is fake_model
+        assert device == "cpu"
+        inf_cls.assert_called_once_with("exports/act")
+
+    def test_load_policy_inference_model_forwards_device_backend_and_model_kwargs(self) -> None:
+        fake_model = MagicMock(device="CPU")
+        with patch("physicalai.inference.InferenceModel", return_value=fake_model) as inf_cls:
+            policy, device = load_policy(
+                "physicalai.inference.InferenceModel",
+                "exports/act_ov",
+                device="CPU",
+                backend="openvino",
+                model_kwargs={"verify": False, "offline": True},
+            )
+
+        assert policy is fake_model
+        assert device == "CPU"
+        inf_cls.assert_called_once_with(
+            "exports/act_ov",
+            verify=False,
+            offline=True,
+            backend="openvino",
+            device="CPU",
+        )
+
+    def test_load_policy_inference_model_requires_ckpt_path(self) -> None:
+        with pytest.raises(ValueError, match="InferenceModel requires --ckpt_path"):
+            load_policy("physicalai.inference.InferenceModel", None)
+
+    def test_load_policy_pytorch_policy_respects_explicit_and_default_device(self) -> None:
+        fake_policy_cls = MagicMock()
+        fake_instance = MagicMock()
+        fake_policy_cls.load_from_checkpoint.return_value = fake_instance
+        fake_policy_cls.return_value = fake_instance
+
+        with (
+            patch("physicalai.policies.ACT", fake_policy_cls),
+            patch("physicalai.devices.get_available_device", return_value="cpu"),
+        ):
+            policy, device = load_policy("physicalai.policies.ACT", "model.ckpt")
+            assert policy is fake_instance
+            assert device == "cpu"
+            fake_policy_cls.load_from_checkpoint.assert_called_once_with("model.ckpt")
+            fake_instance.to.assert_called_with("cpu")
+            fake_instance.eval.assert_called()
+
+            fake_instance.reset_mock()
+            policy2, device2 = load_policy("physicalai.policies.ACT", None, device="cuda:1")
+            assert policy2 is fake_instance
+            assert device2 == "cuda:1"
+            fake_policy_cls.assert_called_once_with()
+            fake_instance.to.assert_called_once_with("cuda:1")
+            fake_instance.eval.assert_called_once_with()
