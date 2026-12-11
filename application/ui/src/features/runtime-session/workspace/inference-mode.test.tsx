@@ -22,7 +22,6 @@ const model: SchemaSessionModel = {
         default_layers: [14, 16],
         supports_modality: true,
         supports_tokens: true,
-        supports_live_toggle: true,
     },
     vision_maps: null,
 };
@@ -40,7 +39,6 @@ beforeEach(() => {
         default_layers: [14, 16],
         supports_modality: true,
         supports_tokens: true,
-        supports_live_toggle: true,
     };
 });
 
@@ -126,7 +124,6 @@ describe('InferenceMode', () => {
             default_layers: null,
             supports_modality: false,
             supports_tokens: false,
-            supports_live_toggle: true,
         };
         renderInferenceMode();
         expect(screen.queryByRole('switch', { name: 'Inspect attention' })).not.toBeInTheDocument();

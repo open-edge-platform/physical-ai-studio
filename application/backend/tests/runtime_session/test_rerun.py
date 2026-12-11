@@ -355,10 +355,9 @@ async def test_model_control_captures_maps_only_when_requested(callback_observer
     second.on_stop()
 
 
-async def test_session_set_vision_maps_blocks_live_toggle_and_source_switch_on_static_backend(store: Store) -> None:
+async def test_session_set_vision_maps_updates_live_and_rejects_unsupported_source(store: Store) -> None:
     import asyncio
 
-    from exceptions import RuntimeSessionCommandError
     from runtime_session.session import RuntimeSession
 
     session = object.__new__(RuntimeSession)
@@ -368,9 +367,7 @@ async def test_session_set_vision_maps_blocks_live_toggle_and_source_switch_on_s
     model = MagicMock(
         wraps=_FarModel(),
         inputs=_FarModel.inputs,
-        introspection=IntrospectionCapabilities(
-            sources=["attention", "activation"], num_layers=2, num_heads=2, supports_live_toggle=False
-        ),
+        introspection=IntrospectionCapabilities(sources=["attention", "activation"], num_layers=2, num_heads=2),
         vision_map_options=VisionMapOptions(source="attention", layers=[0, 1], head="auto"),
         on_attention=None,
     )
@@ -378,25 +375,24 @@ async def test_session_set_vision_maps_blocks_live_toggle_and_source_switch_on_s
     session._model = MagicMock(require=MagicMock(return_value=model))
     session._control = MagicMock(value=control)
 
-    # Layer/head tweaks are allowed live without recompiling.
+    # Layer/head tweaks, source switch, and live toggle all work without stopping playback.
     await session.set_vision_maps(VisionMapOptions(source="attention", layers=[1, 1], head=0))
     assert model.vision_map_options == VisionMapOptions(source="attention", layers=[1, 1], head=0)
 
-    # Toggling off or switching source during playback requires recompilation, so it must be refused.
-    with pytest.raises(RuntimeSessionCommandError, match="Stop playback"):
-        await session.set_vision_maps(None)
-    with pytest.raises(RuntimeSessionCommandError, match="Stop playback"):
-        await session.set_vision_maps(VisionMapOptions(source="activation"))
+    await session.set_vision_maps(VisionMapOptions(source="activation"))
+    assert model.vision_map_options == VisionMapOptions(source="activation")
+
+    await session.set_vision_maps(None)
+    assert model.vision_map_options is None
 
     # Unsupported source is always rejected.
-    model.introspection = IntrospectionCapabilities(sources=["activation"], supports_live_toggle=True)
+    model.introspection = IntrospectionCapabilities(sources=["activation"])
     with pytest.raises(ValueError, match="does not support"):
         await session.set_vision_maps(VisionMapOptions(source="attention"))
 
 
-async def test_session_set_vision_maps_preconfigures_worker_when_idle() -> None:
+async def test_session_set_vision_maps_stores_options_when_idle() -> None:
     import asyncio
-    from unittest.mock import AsyncMock
 
     from runtime_session.session import RuntimeSession
 
@@ -405,37 +401,15 @@ async def test_session_set_vision_maps_preconfigures_worker_when_idle() -> None:
     session._emit = MagicMock()
     session.state = MagicMock(return_value=SessionState(session_id="s1"))
     model = MagicMock(
-        introspection=IntrospectionCapabilities(sources=["attention"], supports_live_toggle=False),
+        introspection=IntrospectionCapabilities(sources=["attention"]),
         vision_map_options=None,
-        configure_vision=AsyncMock(),
     )
     session._model = MagicMock(require=MagicMock(return_value=model))
     session._control = MagicMock(value=None)
 
     opts = VisionMapOptions(source="attention", head="auto")
     await session.set_vision_maps(opts)
-    model.configure_vision.assert_awaited_once_with(opts)
     assert model.vision_map_options == opts
-
-
-def test_model_worker_configure_vision_survives_reset(store: Store) -> None:
-    from workers.model_worker import Empty, Inference, VisionRequest
-
-    fake_vision = MagicMock()
-    fake_model = MagicMock()
-    inference = Inference(fake_model, store, {"images.cam": "cam"}, policy_name="pi05", backend="openvino")
-    opts = VisionMapOptions(source="attention", head="auto")
-    with patch("workers.model_worker.attach", return_value=fake_vision) as mock_attach:
-        inference.configure_vision(VisionRequest(vision_maps=opts))
-        assert mock_attach.call_count == 1
-        # PolicySource.connect() calls model.reset() before the first infer(); taps must stay installed.
-        inference.reset(Empty())
-        fake_model.reset.assert_called_once()
-        fake_vision.cleanup.close.assert_not_called()
-        inference.set_vision_options(opts)
-        assert mock_attach.call_count == 1
-        inference.configure_vision(VisionRequest(vision_maps=None))
-        fake_vision.cleanup.close.assert_called_once()
 
 
 @pytest.mark.parametrize("grace_remaining", [0, 0.5])

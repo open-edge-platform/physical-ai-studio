@@ -24,17 +24,17 @@ from runtime_session.bus import Bus
 from runtime_session.store import FeatureSpec, Store
 from schemas.runtime_session import AttentionSnapshot, CommandDone, IntrospectionCapabilities, VisionMapOptions
 from workers.base import ProcessWorker
-from workers.vision_maps import VisionMaps, attach, capabilities_of
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Mapping
     from pathlib import Path
 
+    from physicalai.introspection import VisionMaps
+
 INFER = "rpc/model/infer"
 RESET = "rpc/model/reset"
 READY = "rpc/model/ready"
 CAPABILITIES = "rpc/model/capabilities"
-SET_VISION = "rpc/model/set_vision"
 
 # The model input names physicalai.inference expects.
 STATE = "state"
@@ -45,8 +45,12 @@ class Empty(BaseModel):
     pass
 
 
-class VisionRequest(BaseModel):
-    vision_maps: VisionMapOptions | None = None
+def _torch_policy(model: Any) -> Any:
+    """Return the loaded PyTorch ``Policy`` when ``model`` wraps a :class:`TorchAdapter`, else ``None``."""
+    from physicalai.inference.adapters.pytorch import TorchAdapter
+
+    adapter = getattr(model, "adapter", None)
+    return adapter.policy if isinstance(adapter, TorchAdapter) else None
 
 
 class InferRequest(BaseModel):
@@ -86,24 +90,32 @@ class Inference:
     _capture_failed: bool = field(default=False, init=False)
 
     def capabilities(self, _request: Empty | None = None) -> IntrospectionCapabilities:
-        return capabilities_of(
-            self.model, policy_name=self.policy_name, backend=self.backend, has_images=bool(self.images)
-        )
+        from physicalai.introspection import capabilities_of
+
+        policy = _torch_policy(self.model)
+        if policy is None:
+            return IntrospectionCapabilities()
+        caps = capabilities_of(policy, policy_name=self.policy_name, has_images=bool(self.images))
+        return IntrospectionCapabilities.model_validate(caps.model_dump())
 
     def set_vision_options(self, options: VisionMapOptions | None) -> None:
-        """Install taps only when enable/source mode changes; layer/head edits never re-hook or recompile."""
+        """Install Torch hooks only when enable/source mode changes; layer/head edits never re-hook."""
+        from physicalai.introspection import attach
+
         desired: tuple[bool, bool] | None = (True, options.source == "attention") if options is not None else None
         if desired == self._hook_mode:
             return
         if self.vision is not None:
-            self.vision.cleanup.close()
+            self.vision.close()
             self.vision = None
         self._hook_mode = desired
         self._capture_failed = False
-        if desired is not None:
-            self.vision = attach(self.model, attention=desired[1], policy_name=self.policy_name)
+        if desired is not None and (policy := _torch_policy(self.model)) is not None:
+            self.vision = attach(policy, attention=desired[1], policy_name=self.policy_name)
 
     def infer(self, request: InferRequest) -> ActionChunk:
+        from physicalai.introspection import VisionMapOptions as LibVisionMapOptions
+
         observation: dict[str, Any] = {STATE: np.array([request.state], dtype=np.float32)}
         for name, camera in self.images.items():
             frame = self.store.read_observation(camera)
@@ -123,19 +135,19 @@ class Inference:
             return ActionChunk(actions=actions)
         try:
             cameras = {camera: self.store.spec.observations[camera] for camera in self.images.values()}
-            snapshot = self.vision.drain(cameras, request.vision_maps)
+            lib_options = LibVisionMapOptions.model_validate(request.vision_maps.model_dump())
+            snapshot = self.vision.drain(cameras, lib_options)
             has_data = bool(snapshot.vision_maps or snapshot.modality_shares or snapshot.token_attention)
-            return ActionChunk(actions=actions, attention=snapshot if has_data else None)
+            return ActionChunk(
+                actions=actions,
+                attention=AttentionSnapshot.model_validate(snapshot.model_dump()) if has_data else None,
+            )
         except Exception:
             logger.exception("Could not render vision maps; disabling capture until toggled")
-            self.vision.cleanup.close()
+            self.vision.close()
             self.vision = None
             self._capture_failed = True
             return ActionChunk(actions=actions)
-
-    def configure_vision(self, request: VisionRequest) -> CommandDone:
-        self.set_vision_options(request.vision_maps)
-        return CommandDone()
 
     def reset(self, _request: Empty) -> CommandDone:
         self.model.reset()
@@ -191,7 +203,6 @@ class ModelWorker(ProcessWorker[Inference]):
                 bus.serve(RESET, Empty, inference.reset)
                 bus.serve(READY, Empty, lambda _request: CommandDone())
                 bus.serve(CAPABILITIES, Empty, inference.capabilities)
-                bus.serve(SET_VISION, VisionRequest, inference.configure_vision)
                 try:
                     yield inference
                 finally:

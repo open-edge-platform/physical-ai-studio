@@ -82,7 +82,6 @@ class IntrospectionCapabilities(BaseModel):
     default_layers: list[NonNegativeInt] | None = Field(default=None, min_length=2, max_length=2)
     supports_modality: bool = False
     supports_tokens: bool = False
-    supports_live_toggle: bool = True
 
 
 class TokenAttention(BaseModel):

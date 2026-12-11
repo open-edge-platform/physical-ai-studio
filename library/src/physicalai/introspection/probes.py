@@ -1,43 +1,42 @@
-"""Per-policy introspection probes and probe registry."""
+# Copyright (C) 2026 Intel Corporation
+# SPDX-License-Identifier: Apache-2.0
+
+"""Per-policy Torch introspection probes and probe registry."""
 
 from __future__ import annotations
 
+import logging
 import math
 import re
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, override
 
-from loguru import logger
+import torch
+import torch.nn.functional as nn_functional
 
-from schemas.runtime_session import IntrospectionCapabilities, TokenAttention, VisionMapSource
-from workers.vision_maps.openvino_tap import (
-    OvAttentionSpec,
-    discover_ov_attention_ops,
-    find_ov_vision_taps,
-    openvino_compiled,
-    openvino_model_path,
-    tap_openvino_model,
-)
-from workers.vision_maps.scoring import (
+from physicalai.introspection.scoring import (
     GENERIC_VISION_TAPS,
-    AttentionSlice,
     CapturedData,
-    PadMode,
     as_numpy,
     default_layer_range,
     tokens_to_words,
 )
-from workers.vision_maps.torch_hooks import (
+from physicalai.introspection.torch_hooks import (
     compute_eager_weights_bhk,
     connector_tokens_hook,
     eager_attention_hook,
-    find_model_tokenizer,
     find_module_by_suffix,
     hook_policy_preprocessor_for_text,
-    hook_preprocessors_for_text,
     infer_num_heads,
     sdpa_weights_bhk,
-    torch_policy,
     vision_hook,
+)
+from physicalai.introspection.types import (
+    AttentionSlice,
+    CameraSize,
+    IntrospectionCapabilities,
+    PadMode,
+    TokenAttention,
+    VisionMapSource,
 )
 
 if TYPE_CHECKING:
@@ -46,29 +45,25 @@ if TYPE_CHECKING:
 
     import numpy as np
 
-    from runtime_session.store import ImageSpec
+logger = logging.getLogger(__name__)
 
 _PI05_EXPERT_ATTN = re.compile(r"gemma_expert\.model\.layers\.(\d+)\.self_attn$")
 _SDPA_BLOCK_RE = re.compile(r"(?:layers|blocks)\.(\d+)\.(?:self_attn|cross_attn)$")
 
 
 class ModelProbe:
-    """Base introspection adapter for a policy family."""
+    """Base Torch introspection adapter for a policy family."""
 
     policy_name: str = ""
     pad_mode: PadMode = "center"
     supports_text_tokens: bool = False
 
-    def capabilities(self, model: Any, backend: str, *, has_images: bool) -> IntrospectionCapabilities:
-        """Inspect a loaded ``InferenceModel`` and report supported introspection features."""
-        policy = torch_policy(model)
-        if policy is not None:
-            return self._torch_capabilities(policy, has_images=has_images)
-        if openvino_compiled(model) is not None and has_images and backend == "openvino":
-            return self._openvino_capabilities(model)
-        return IntrospectionCapabilities()
+    def capabilities(self, policy: torch.nn.Module, *, has_images: bool = True) -> IntrospectionCapabilities:
+        """Inspect a Torch policy module and report its supported introspection features.
 
-    def _torch_capabilities(self, policy: Any, *, has_images: bool) -> IntrospectionCapabilities:
+        Returns:
+            Dynamic :class:`IntrospectionCapabilities` for ``policy``.
+        """
         sources: list[VisionMapSource] = []
         attn_modules = self._find_attention_modules(policy)
         num_layers = len(attn_modules)
@@ -85,47 +80,11 @@ class ModelProbe:
             default_layers=default_layers,
             supports_modality=num_layers > 0,
             supports_tokens=num_layers > 0 and self.supports_text_tokens,
-            supports_live_toggle=True,
         )
 
-    def _openvino_capabilities(self, model: Any) -> IntrospectionCapabilities:
-        model_path = openvino_model_path(model)
-        if model_path is None:
-            return IntrospectionCapabilities()
-        try:
-            import openvino as ov
-
-            ov_model = ov.Core().read_model(str(model_path))
-        except Exception:
-            logger.exception("Could not inspect OpenVINO model graph for introspection capabilities")
-            return IntrospectionCapabilities()
-
-        vision_ops = find_ov_vision_taps(ov_model)
-        attn_spec = self._find_ov_attention_ops(ov_model)
-        sources: list[VisionMapSource] = []
-        num_layers = len(attn_spec.layer_ops) if attn_spec is not None else 0
-        num_heads = attn_spec.num_heads if attn_spec is not None else 0
-        if num_layers > 0:
-            sources.append("attention")
-        if vision_ops:
-            sources.append("activation")
-        has_tokenizer = self.supports_text_tokens and find_model_tokenizer(model) is not None
-        return IntrospectionCapabilities(
-            sources=sources,
-            num_layers=num_layers,
-            num_heads=num_heads,
-            default_layers=default_layer_range(num_layers) if num_layers > 0 else None,
-            supports_modality=num_layers > 0,
-            supports_tokens=num_layers > 0 and has_tokenizer,
-            supports_live_toggle=False,
-        )
-
-    def _find_ov_attention_ops(self, ov_model: Any) -> OvAttentionSpec | None:
-        return discover_ov_attention_ops(ov_model)
-
-    def _find_vision_modules(self, policy: Any) -> list[tuple[str, Any]]:
-        """Modules whose forward output is a spatial feature map or patch grid."""
-        found: list[tuple[str, Any]] = []
+    def _find_vision_modules(self, policy: torch.nn.Module) -> list[tuple[str, torch.nn.Module]]:  # noqa: PLR6301
+        """Return modules whose forward output is a spatial feature map or patch grid."""
+        found: list[tuple[str, torch.nn.Module]] = []
         for name, module in policy.named_modules():
             leaf = name.rsplit(".", 1)[-1]
             # Exclude DiT/action-expert norms that happen to be called post_layernorm (e.g. XR0),
@@ -140,37 +99,24 @@ class ModelProbe:
                 found.append((name, module))
         return found
 
-    def _find_attention_modules(self, policy: Any) -> dict[int, Any]:  # noqa: ARG002
+    def _find_attention_modules(self, policy: torch.nn.Module) -> dict[int, torch.nn.Module]:  # noqa: ARG002, PLR6301
         return {}
 
-    def attach_torch(self, model: Any, policy: Any, data: CapturedData, stack: ExitStack, *, attention: bool) -> bool:
-        """Install forward hooks on a torch export; returns whether any tap was attached."""
+    def attach(self, policy: torch.nn.Module, data: CapturedData, stack: ExitStack, *, attention: bool) -> bool:
+        """Install forward hooks on a Torch policy.
+
+        Returns:
+            ``True`` if at least one vision or attention hook was attached.
+        """
         taps = 0
         for _name, module in self._find_vision_modules(policy):
             stack.callback(module.register_forward_hook(vision_hook(data)).remove)
             taps += 1
         if attention:
-            taps += self._hook_attention(model, policy, data, stack)
+            taps += self._hook_attention(policy, data, stack)
         return taps > 0
 
-    def attach_openvino(self, model: Any, data: CapturedData, stack: ExitStack, *, attention: bool) -> bool:
-        """Recompile the OpenVINO model with vision and (optionally) attention mean outputs."""
-        adapter = model.adapter
-        compiled = adapter.compiled_model
-        model_path = openvino_model_path(model)
-        if model_path is None:
-            return False
-        stack.callback(setattr, adapter, "compiled_model", compiled)
-        if attention:
-            hook_preprocessors_for_text(model, data, stack)
-        return tap_openvino_model(
-            adapter,
-            model_path,
-            data,
-            attention_finder=self._find_ov_attention_ops if attention else None,
-        )
-
-    def _hook_attention(self, model: Any, policy: Any, data: CapturedData, stack: ExitStack) -> int:  # noqa: ARG002
+    def _hook_attention(self, policy: torch.nn.Module, data: CapturedData, stack: ExitStack) -> int:
         modules = self._find_attention_modules(policy)
         for layer_idx, module in modules.items():
             stack.callback(module.register_forward_hook(eager_attention_hook(data, layer_idx)).remove)
@@ -179,10 +125,14 @@ class ModelProbe:
     def key_slices(
         self,
         total_keys: int,
-        cameras: Mapping[str, ImageSpec],
+        cameras: Mapping[str, CameraSize],
         data: CapturedData,
     ) -> list[AttentionSlice]:
-        """Partition the attention key dimension into cameras, state, text, and self."""
+        """Partition the attention key dimension into cameras, state, text, and self.
+
+        Returns:
+            Ordered list of :class:`AttentionSlice` segments.
+        """
         tokens = self._camera_token_count(cameras, data)
         if tokens is None:
             return []
@@ -202,26 +152,53 @@ class ModelProbe:
                     end=offset + tokens,
                     grid_shape=(side, side),
                     pad_mode=self.pad_mode,
-                )
+                ),
             )
             offset += tokens
         return slices
 
-    def _camera_token_count(self, cameras: Mapping[str, ImageSpec], data: CapturedData) -> int | None:
+    def _camera_token_count(self, cameras: Mapping[str, CameraSize], data: CapturedData) -> int | None:  # noqa: PLR6301
         if not data.vision_outputs or not cameras:
             return None
         first = as_numpy(data.vision_outputs[0])
-        if first.ndim != 3:
+        if first.ndim != 3:  # noqa: PLR2004
             return None
         return int(first.shape[1])
 
     def token_words(
         self,
-        weights_1d: np.ndarray,  # noqa: ARG002
+        weights_1d: np.ndarray,
+        slices: Sequence[AttentionSlice],
+        data: CapturedData,
+    ) -> list[TokenAttention]:
+        """Aggregate attention over the text slice into readable words.
+
+        Returns:
+            List of per-word :class:`TokenAttention` items.
+        """
+        text_slice = next((s for s in slices if s.kind == "text"), None)
+        if text_slice is None:
+            return []
+        ids, start, strip_prefix = self.text_token_span(slices, data)
+        if not ids or data.text.tokenizer is None:
+            return []
+        end = min(start + len(ids), text_slice.end)
+        if end <= start:
+            return []
+        return tokens_to_words(
+            ids[: end - start],
+            weights_1d[start:end],
+            data.text.tokenizer,
+            strip_prefix=strip_prefix,
+        )
+
+    def text_token_span(  # noqa: PLR6301
+        self,
         slices: Sequence[AttentionSlice],  # noqa: ARG002
         data: CapturedData,  # noqa: ARG002
-    ) -> list[TokenAttention]:
-        return []
+    ) -> tuple[list[int], int, str]:
+        """Return ``(token_ids, slice_start_index, strip_prefix)`` aligned with the text attention slice."""
+        return [], 0, ""
 
 
 class Pi05Probe(ModelProbe):
@@ -231,7 +208,8 @@ class Pi05Probe(ModelProbe):
     pad_mode: PadMode = "center"
     supports_text_tokens = True
 
-    def _find_vision_modules(self, policy: Any) -> list[tuple[str, Any]]:
+    @override
+    def _find_vision_modules(self, policy: torch.nn.Module) -> list[tuple[str, torch.nn.Module]]:
         found = [
             (n, m)
             for n, m in policy.named_modules()
@@ -239,41 +217,35 @@ class Pi05Probe(ModelProbe):
         ]
         return found or super()._find_vision_modules(policy)
 
-    def _find_attention_modules(self, policy: Any) -> dict[int, Any]:
-        layers: dict[int, Any] = {}
+    @override
+    def _find_attention_modules(self, policy: torch.nn.Module) -> dict[int, torch.nn.Module]:
+        layers: dict[int, torch.nn.Module] = {}
         for name, module in policy.named_modules():
             if match := _PI05_EXPERT_ATTN.search(name):
                 layers[int(match[1])] = module
         return layers
 
-    def _hook_attention(self, model: Any, policy: Any, data: CapturedData, stack: ExitStack) -> int:
-        count = super()._hook_attention(model, policy, data, stack)
-        hook_preprocessors_for_text(model, data, stack)
+    @override
+    def _hook_attention(self, policy: torch.nn.Module, data: CapturedData, stack: ExitStack) -> int:
+        count = super()._hook_attention(policy, data, stack)
         hook_policy_preprocessor_for_text(policy, data, stack)
-        empty_cameras = _find_pi05_empty_cameras(model, policy)
+        empty_cameras = _find_pi05_empty_cameras(policy)
         if empty_cameras > 0:
             data.persistent["empty_cameras"] = empty_cameras
         return count
 
-    def attach_openvino(self, model: Any, data: CapturedData, stack: ExitStack, *, attention: bool) -> bool:
-        empty_cameras = _find_pi05_empty_cameras(model, None)
-        if empty_cameras > 0:
-            data.persistent["empty_cameras"] = empty_cameras
-        return super().attach_openvino(model, data, stack, attention=attention)
-
-    def _camera_token_count(self, cameras: Mapping[str, ImageSpec], data: CapturedData) -> int | None:
-        tokens = super()._camera_token_count(cameras, data)
-        if tokens is not None:
-            return tokens
-        # Pi0.5 ONNX->OV exports drop vision tap names; PaliGemma SigLIP 224/14 produces 16x16 = 256 tokens/camera.
-        return 256 if cameras else None
-
-    def key_slices(
+    @override
+    def key_slices(  # noqa: PLR0914
         self,
         total_keys: int,
-        cameras: Mapping[str, ImageSpec],
+        cameras: Mapping[str, CameraSize],
         data: CapturedData,
     ) -> list[AttentionSlice]:
+        """Partition Pi0.5 attention keys into cameras, prompt text, embedded state, and actions.
+
+        Returns:
+            Ordered list of :class:`AttentionSlice` segments.
+        """
         slices = super().key_slices(total_keys, cameras, data)
         if not slices:
             return []
@@ -282,7 +254,7 @@ class Pi05Probe(ModelProbe):
         total_cam_slots = len(slices) + int(data.persistent.get("empty_cameras", 0))
         if data.vision_outputs:
             first = as_numpy(data.vision_outputs[0])
-            if first.ndim == 3 and first.shape[0] > total_cam_slots:
+            if first.ndim == 3 and first.shape[0] > total_cam_slots:  # noqa: PLR2004
                 total_cam_slots = int(first.shape[0])
         prefix_end = min(total_cam_slots * tokens_per_cam, total_keys)
         token_ids = data.text.token_ids
@@ -298,20 +270,22 @@ class Pi05Probe(ModelProbe):
         prompt_end = min(prompt_start + prompt_len, total_keys)
         valid_len = sum(1 for flag in mask[: prompt_end - prompt_start] if flag)
         task_range, state_range = _split_pi05_prompt_spans(
-            data.text.raw_text, token_ids[:valid_len], data.text.tokenizer
+            data.text.raw_text,
+            token_ids[:valid_len],
+            data.text.tokenizer,
         )
 
         if task_range is not None:
             t_start, t_end = task_range
             if t_end > t_start:
                 slices.append(
-                    AttentionSlice(kind="text", name="prompt", start=prompt_start + t_start, end=prompt_start + t_end)
+                    AttentionSlice(kind="text", name="prompt", start=prompt_start + t_start, end=prompt_start + t_end),
                 )
         if state_range is not None:
             s_start, s_end = state_range
             if s_end > s_start:
                 slices.append(
-                    AttentionSlice(kind="state", name="state", start=prompt_start + s_start, end=prompt_start + s_end)
+                    AttentionSlice(kind="state", name="state", start=prompt_start + s_start, end=prompt_start + s_end),
                 )
         if task_range is None and state_range is None and valid_len > 0:
             slices.append(AttentionSlice(kind="text", name="prompt", start=prompt_start, end=prompt_start + valid_len))
@@ -320,93 +294,65 @@ class Pi05Probe(ModelProbe):
             slices.append(AttentionSlice(kind="self", name="actions", start=prompt_end, end=total_keys))
         return slices
 
-    def token_words(
-        self, weights_1d: np.ndarray, slices: Sequence[AttentionSlice], data: CapturedData
-    ) -> list[TokenAttention]:
+    @override
+    def text_token_span(self, slices: Sequence[AttentionSlice], data: CapturedData) -> tuple[list[int], int, str]:
+        """Return prompt token IDs aligned with Pi0.5's task text slice."""
         text_slice = next((s for s in slices if s.kind == "text"), None)
-        if text_slice is None or not data.text.token_ids or data.text.tokenizer is None:
-            return []
+        if text_slice is None or not data.text.token_ids:
+            return [], 0, ""
         cam_slices = [s for s in slices if s.kind == "camera"]
         tokens_per_cam = (cam_slices[0].end - cam_slices[0].start) if cam_slices else 0
         total_cam_slots = len(cam_slices) + int(data.persistent.get("empty_cameras", 0))
         if data.vision_outputs:
             first = as_numpy(data.vision_outputs[0])
-            if first.ndim == 3 and first.shape[0] > total_cam_slots:
+            if first.ndim == 3 and first.shape[0] > total_cam_slots:  # noqa: PLR2004
                 total_cam_slots = int(first.shape[0])
         prompt_start = total_cam_slots * tokens_per_cam
-        rel_start = text_slice.start - prompt_start
-        rel_end = text_slice.end - prompt_start
-        ids = data.text.token_ids[rel_start:rel_end]
-        w = weights_1d[text_slice.start : text_slice.end]
-        return tokens_to_words(ids, w, data.text.tokenizer, strip_prefix="Task:")
+        rel_start = max(0, text_slice.start - prompt_start)
+        rel_end = max(rel_start, text_slice.end - prompt_start)
+        return data.text.token_ids[rel_start:rel_end], prompt_start + rel_start, "Task:"
 
 
 class ActProbe(ModelProbe):
-    """ACT: ResNet backbone + transformer decoder cross-attention over [latent, state, (env), (task), cameras]."""
+    """ACT: ResNet backbone + transformer decoder cross-attention over ``[latent, state, (env), (task), cameras]``."""
 
     policy_name = "act"
     pad_mode: PadMode = "center"
 
-    def _find_vision_modules(self, policy: Any) -> list[tuple[str, Any]]:
+    @override
+    def _find_vision_modules(self, policy: torch.nn.Module) -> list[tuple[str, torch.nn.Module]]:
         return [(n, m) for n, m in policy.named_modules() if n.rsplit(".", 1)[-1] == "backbone"]
 
-    def _find_attention_modules(self, policy: Any) -> dict[int, Any]:
-        layers: dict[int, Any] = {}
+    @override
+    def _find_attention_modules(self, policy: torch.nn.Module) -> dict[int, torch.nn.Module]:
+        layers: dict[int, torch.nn.Module] = {}
         for name, module in policy.named_modules():
             if match := re.search(r"decoder\.layers\.(\d+)\.multihead_attn$", name):
                 layers[int(match[1])] = module
         return layers
 
-    def _find_ov_attention_ops(self, ov_model: Any) -> OvAttentionSpec | None:
-        # ACT's decoder cross-attention lowers to 3D Softmax [H, Q, K] (or SDPA) under
-        # ``decoder.layers.<i>.multihead_attn`` and ``explain_attention_layer`` (the last decoder layer alias).
-        layer_ops: dict[int, Any] = {}
-        explain_op: Any = None
-        num_heads = 0
-        for op in ov_model.get_ordered_ops():
-            if op.get_type_name() not in {"Softmax", "ScaledDotProductAttention"}:
-                continue
-            name = op.get_friendly_name()
-            port = op.output(0) if op.get_type_name() == "Softmax" else op.input(0)
-            ps = port.get_partial_shape()
-            if not ps.rank.is_static or ps.rank.get_length() not in {3, 4}:
-                continue
-            h_dim = ps[0] if ps.rank.get_length() == 3 else ps[1]
-            heads = int(h_dim.get_length()) if h_dim.is_static else 0
-            if match := re.search(r"decoder\.layers\.(\d+)\.multihead_attn", name):
-                layer_ops[int(match[1])] = op
-                if heads > 0:
-                    num_heads = heads
-            elif "explain_attention_layer" in name:
-                explain_op = op
-                if heads > 0:
-                    num_heads = heads
-        if explain_op is not None:
-            next_idx = (max(layer_ops) + 1) if layer_ops else 0
-            layer_ops[next_idx] = explain_op
-        return OvAttentionSpec(layer_ops=layer_ops, num_heads=num_heads) if layer_ops else None
-
-    def _hook_attention(self, model: Any, policy: Any, data: CapturedData, stack: ExitStack) -> int:  # noqa: ARG002
-        import torch
-
+    @override
+    def _hook_attention(self, policy: torch.nn.Module, data: CapturedData, stack: ExitStack) -> int:
         modules = self._find_attention_modules(policy)
         for layer_idx, module in modules.items():
             # Request per-head attention weights from nn.MultiheadAttention without altering output.
             def _pre(
-                _mod: Any, args: tuple[Any, ...], kwargs: dict[str, Any]
-            ) -> tuple[tuple[Any, ...], dict[str, Any]]:
+                _mod: object,
+                args: tuple[object, ...],
+                kwargs: dict[str, object],
+            ) -> tuple[tuple[object, ...], dict[str, object]]:
                 updated = dict(kwargs)
                 updated["need_weights"] = True
                 updated["average_attn_weights"] = False
                 return args, updated
 
             def _post(layer: int) -> Callable[..., None]:
-                def _capture(_mod: Any, _inp: Any, output: Any) -> None:
+                def _capture(_mod: object, _inp: object, output: object) -> None:
                     if isinstance(output, tuple) and len(output) > 1 and isinstance(output[1], torch.Tensor):
                         weights = output[1].detach()
-                        if weights.ndim == 4:
+                        if weights.ndim == 4:  # noqa: PLR2004
                             data.attention[layer] = weights.mean(dim=2)
-                        elif weights.ndim == 3:
+                        elif weights.ndim == 3:  # noqa: PLR2004
                             data.attention[layer] = weights.mean(dim=1, keepdim=True)
 
                 return _capture
@@ -418,19 +364,23 @@ class ActProbe(ModelProbe):
             data.persistent["act_config"] = inner
         return len(modules)
 
+    @override
     def key_slices(
         self,
         total_keys: int,
-        cameras: Mapping[str, ImageSpec],
+        cameras: Mapping[str, CameraSize],
         data: CapturedData,
     ) -> list[AttentionSlice]:
-        # ACT encoder sequence: [latent, (robot_state), (env_state), (task), img_0_tokens, img_1_tokens, ...]
+        """Partition ACT cross-attention keys into latent, state, optional env/task, and cameras.
+
+        Returns:
+            Ordered list of :class:`AttentionSlice` segments.
+        """
         grids: list[tuple[int, int]] = []
         for out in data.vision_outputs:
             arr = as_numpy(out)
-            if arr.ndim == 4:
-                for _ in range(arr.shape[0]):
-                    grids.append((int(arr.shape[2]), int(arr.shape[3])))
+            if arr.ndim == 4:  # noqa: PLR2004
+                grids.extend((int(arr.shape[2]), int(arr.shape[3])) for _ in range(arr.shape[0]))
         img_total = sum(h * w for h, w in grids[: len(cameras)])
         prefix_tokens = max(0, total_keys - img_total)
 
@@ -440,7 +390,7 @@ class ActProbe(ModelProbe):
             slices.append(AttentionSlice(kind="other", name="latent", start=0, end=1))
             idx = 1
         cfg = data.persistent.get("act_config")
-        has_state = getattr(cfg, "robot_state_feature", True) if cfg is not None else prefix_tokens >= 2
+        has_state = getattr(cfg, "robot_state_feature", True) if cfg is not None else prefix_tokens >= 2  # noqa: PLR2004
         if has_state and idx < prefix_tokens:
             slices.append(AttentionSlice(kind="state", name="state", start=idx, end=idx + 1))
             idx += 1
@@ -456,7 +406,14 @@ class ActProbe(ModelProbe):
             if idx + n > total_keys:
                 break
             slices.append(
-                AttentionSlice(kind="camera", name=camera, start=idx, end=idx + n, grid_shape=(h, w), pad_mode="center")
+                AttentionSlice(
+                    kind="camera",
+                    name=camera,
+                    start=idx,
+                    end=idx + n,
+                    grid_shape=(h, w),
+                    pad_mode="center",
+                ),
             )
             idx += n
         return slices
@@ -469,12 +426,18 @@ class SmolVlaProbe(ModelProbe):
     pad_mode: PadMode = "top_left"
     supports_text_tokens = True
 
-    def _torch_capabilities(self, policy: Any, *, has_images: bool) -> IntrospectionCapabilities:
+    @override
+    def capabilities(self, policy: torch.nn.Module, *, has_images: bool = True) -> IntrospectionCapabilities:
+        """Inspect a SmolVLA Torch policy and report its introspection capabilities.
+
+        Returns:
+            Dynamic :class:`IntrospectionCapabilities` for ``policy``.
+        """
         vlm_with_expert = _find_smolvla_vlm_with_expert(policy)
         num_layers = 0
         if vlm_with_expert is not None:
             num_layers = int(
-                getattr(vlm_with_expert, "num_expert_layers", 0) or getattr(vlm_with_expert, "num_vlm_layers", 0)
+                getattr(vlm_with_expert, "num_expert_layers", 0) or getattr(vlm_with_expert, "num_vlm_layers", 0),
             )
         num_heads = 0
         if vlm_with_expert is not None:
@@ -494,33 +457,33 @@ class SmolVlaProbe(ModelProbe):
             default_layers=default_layer_range(num_layers) if num_layers > 0 else None,
             supports_modality=num_layers > 0,
             supports_tokens=num_layers > 0,
-            supports_live_toggle=True,
         )
 
-    def _find_vision_modules(self, policy: Any) -> list[tuple[str, Any]]:
+    @override
+    def _find_vision_modules(self, policy: torch.nn.Module) -> list[tuple[str, torch.nn.Module]]:
         found = [(n, m) for n, m in policy.named_modules() if n.endswith("vision_model.post_layernorm")]
         return found or super()._find_vision_modules(policy)
 
-    def attach_torch(self, model: Any, policy: Any, data: CapturedData, stack: ExitStack, *, attention: bool) -> bool:
-        taps = super().attach_torch(model, policy, data, stack, attention=attention)
+    @override
+    def attach(self, policy: torch.nn.Module, data: CapturedData, stack: ExitStack, *, attention: bool) -> bool:
+        """Install vision, connector, camera-layout, and expert attention hooks on SmolVLA.
+
+        Returns:
+            ``True`` if at least one hook was attached.
+        """
+        taps = super().attach(policy, data, stack, attention=attention)
         # SmolVLA's connector pixel-shuffles 1024 (32x32) SigLIP patches down to 64 (8x8) VLM tokens per camera.
         connector = find_module_by_suffix(policy, "vlm.model.connector")
         if connector is not None:
             stack.callback(connector.register_forward_hook(connector_tokens_hook(data)).remove)
-        _hook_smolvla_camera_layout(model, policy, data, stack)
+        _hook_smolvla_camera_layout(policy, data, stack)
         return taps
 
-    def attach_openvino(self, model: Any, data: CapturedData, stack: ExitStack, *, attention: bool) -> bool:
-        taps = super().attach_openvino(model, data, stack, attention=attention)
-        if taps:
-            _hook_smolvla_camera_layout(model, None, data, stack)
-        return taps
-
-    def _hook_attention(self, model: Any, policy: Any, data: CapturedData, stack: ExitStack) -> int:
+    @override
+    def _hook_attention(self, policy: torch.nn.Module, data: CapturedData, stack: ExitStack) -> int:
         vlm_with_expert = _find_smolvla_vlm_with_expert(policy)
         if vlm_with_expert is None:
             return 0
-        hook_preprocessors_for_text(model, data, stack)
         hook_policy_preprocessor_for_text(policy, data, stack)
         orig_get_attn = getattr(vlm_with_expert, "get_attention_interface", None)
         if orig_get_attn is None:
@@ -536,13 +499,13 @@ class SmolVlaProbe(ModelProbe):
             base_fn = orig_get_attn()
 
             def capturing_attn(
-                attention_mask: Any,
+                attention_mask: torch.Tensor | None,
                 batch_size: int,
                 head_dim: int,
-                query_states: Any,
-                key_states: Any,
-                value_states: Any,
-            ) -> Any:
+                query_states: torch.Tensor,
+                key_states: torch.Tensor,
+                value_states: torch.Tensor,
+            ) -> object:
                 out = base_fn(attention_mask, batch_size, head_dim, query_states, key_states, value_states)
                 q_len = int(query_states.shape[1])
                 k_len = int(key_states.shape[1])
@@ -551,8 +514,7 @@ class SmolVlaProbe(ModelProbe):
                     layer_idx = layer_counter["idx"] % active_layers
                     layer_counter["idx"] += 1
                     weights = compute_eager_weights_bhk(query_states, key_states, attention_mask, head_dim)
-                    if weights is not None:
-                        data.attention[layer_idx] = weights
+                    data.attention[layer_idx] = weights
                 return out
 
             return capturing_attn
@@ -561,23 +523,24 @@ class SmolVlaProbe(ModelProbe):
         vlm_with_expert.get_attention_interface = wrapped_get_attn
         return num_expert
 
-    def _camera_token_count(self, cameras: Mapping[str, ImageSpec], data: CapturedData) -> int | None:
-        # Prefer the post-connector token count (e.g. 64 after 4x4 pixel shuffle); fallback to 64 or vision output.
+    @override
+    def _camera_token_count(self, cameras: Mapping[str, CameraSize], data: CapturedData) -> int | None:
+        # Prefer the post-connector token count (e.g. 64 after 4x4 pixel shuffle); fallback to vision output.
         connector_tokens = data.extra.get("connector_tokens")
         if isinstance(connector_tokens, int) and connector_tokens > 0:
             return connector_tokens
         if data.vision_outputs:
             first = as_numpy(data.vision_outputs[0])
-            if first.ndim == 3:
+            if first.ndim == 3:  # noqa: PLR2004
                 raw = int(first.shape[1])
                 # SigLIP 512/16 = 32x32 (1024) pixel-shuffled by scale_factor=4 -> 8x8 (64) in SmolVLM2.
-                return raw // 16 if raw == 1024 else raw
+                return raw // 16 if raw == 1024 else raw  # noqa: PLR2004
         return 64 if cameras else None
 
     def _camera_slices(
         self,
         total_keys: int,
-        cameras: Mapping[str, ImageSpec],
+        cameras: Mapping[str, CameraSize],
         data: CapturedData,
     ) -> tuple[list[AttentionSlice], int]:
         slot_layout = data.extra.get("camera_slots")
@@ -604,17 +567,22 @@ class SmolVlaProbe(ModelProbe):
                         end=start + tokens,
                         grid_shape=(side, side),
                         pad_mode=self.pad_mode,
-                    )
+                    ),
                 )
         return slices, min(len(slot_layout) * tokens, total_keys)
 
+    @override
     def key_slices(
         self,
         total_keys: int,
-        cameras: Mapping[str, ImageSpec],
+        cameras: Mapping[str, CameraSize],
         data: CapturedData,
     ) -> list[AttentionSlice]:
-        # SmolVLA prefix: [slot_0..slot_N (connector tokens each, including empty slots), lang_tokens, state_emb (1)]
+        """Partition SmolVLA keys into camera slots, prompt tokens, state embedding, and action tokens.
+
+        Returns:
+            Ordered list of :class:`AttentionSlice` segments.
+        """
         slices, offset = self._camera_slices(total_keys, cameras, data)
         if not slices:
             return []
@@ -632,40 +600,37 @@ class SmolVlaProbe(ModelProbe):
             slices.append(AttentionSlice(kind="state", name="state", start=offset, end=min(offset + 1, total_keys)))
         return slices
 
-    def token_words(
-        self, weights_1d: np.ndarray, slices: Sequence[AttentionSlice], data: CapturedData
-    ) -> list[TokenAttention]:
+    @override
+    def text_token_span(self, slices: Sequence[AttentionSlice], data: CapturedData) -> tuple[list[int], int, str]:
+        """Return prompt token IDs aligned with SmolVLA's text slice."""
         text_slice = next((s for s in slices if s.kind == "text"), None)
-        if text_slice is None or not data.text.token_ids or data.text.tokenizer is None:
-            return []
+        if text_slice is None or not data.text.token_ids:
+            return [], 0, ""
         length = text_slice.end - text_slice.start
-        return tokens_to_words(
-            data.text.token_ids[:length], weights_1d[text_slice.start : text_slice.end], data.text.tokenizer
-        )
+        return data.text.token_ids[:length], text_slice.start, ""
 
 
 class SdpaPolicyProbe(ModelProbe):
     """Opt-in eager fallback for SDPA-based action experts (XR0, MolmoAct2, future policies)."""
 
     def __init__(self, policy_name: str, attn_pattern: re.Pattern[str] = _SDPA_BLOCK_RE) -> None:
+        """Create an SDPA probe matching attention submodules by ``attn_pattern``."""
         self.policy_name = policy_name
         self._attn_pattern = attn_pattern
 
-    def _find_attention_modules(self, policy: Any) -> dict[int, Any]:
-        layers: dict[int, Any] = {}
+    @override
+    def _find_attention_modules(self, policy: torch.nn.Module) -> dict[int, torch.nn.Module]:
+        layers: dict[int, torch.nn.Module] = {}
         for name, module in policy.named_modules():
             if match := self._attn_pattern.search(name):
                 layers[int(match[1])] = module
         return layers
 
-    def _hook_attention(self, model: Any, policy: Any, data: CapturedData, stack: ExitStack) -> int:
-        import torch
-        import torch.nn.functional as nn_functional
-
+    @override
+    def _hook_attention(self, policy: torch.nn.Module, data: CapturedData, stack: ExitStack) -> int:
         modules = self._find_attention_modules(policy)
         if not modules:
             return 0
-        hook_preprocessors_for_text(model, data, stack)
         hook_policy_preprocessor_for_text(policy, data, stack)
 
         active_layer: list[int | None] = [None]
@@ -676,23 +641,23 @@ class SdpaPolicyProbe(ModelProbe):
             query: torch.Tensor,
             key: torch.Tensor,
             value: torch.Tensor,
-            *args: Any,
-            **kwargs: Any,
+            *args: Any,  # noqa: ANN401
+            **kwargs: Any,  # noqa: ANN401
         ) -> torch.Tensor:
             layer_idx = active_layer[0]
             if layer_idx is not None:
                 attn_mask = args[0] if len(args) > 0 else kwargs.get("attn_mask")
-                is_causal = args[2] if len(args) > 2 else kwargs.get("is_causal", False)
-                scale = args[3] if len(args) > 3 else kwargs.get("scale")
+                is_causal = args[2] if len(args) > 2 else kwargs.get("is_causal", False)  # noqa: PLR2004
+                scale = args[3] if len(args) > 3 else kwargs.get("scale")  # noqa: PLR2004
                 weights = sdpa_weights_bhk(query, key, attn_mask=attn_mask, is_causal=is_causal, scale=scale)
                 if weights is not None:
                     data.attention[layer_idx] = weights
             return orig_sdpa(query, key, value, *args, **kwargs)
 
-        def _wrap_forward(module: Any, layer: int) -> Callable[..., Any]:
+        def _wrap_forward(module: torch.nn.Module, layer: int) -> Callable[..., Any]:
             orig_forward = module.forward
 
-            def guarded_forward(*args: Any, **kwargs: Any) -> Any:
+            def guarded_forward(*args: Any, **kwargs: Any) -> Any:  # noqa: ANN401
                 prev = active_layer[0]
                 active_layer[0] = layer
                 try:
@@ -703,10 +668,10 @@ class SdpaPolicyProbe(ModelProbe):
             return guarded_forward
 
         stack.callback(setattr, nn_functional, "scaled_dot_product_attention", orig_sdpa)
-        nn_functional.scaled_dot_product_attention = wrapped_sdpa
+        nn_functional.scaled_dot_product_attention = wrapped_sdpa  # type: ignore[assignment]
         for layer_idx, module in modules.items():
             stack.callback(setattr, module, "forward", module.forward)
-            module.forward = _wrap_forward(module, layer_idx)
+            module.forward = _wrap_forward(module, layer_idx)  # type: ignore[method-assign]
         return len(modules)
 
 
@@ -723,8 +688,15 @@ def probe_for(policy_name: str | None) -> ModelProbe:
     return _PROBES.get((policy_name or "").lower(), DEFAULT_PROBE)
 
 
-def detect_probe_from_module(policy: Any) -> ModelProbe:
-    """Best-effort probe detection when ``hook_torch`` is called directly on an ``nn.Module`` in tests."""
+def detect_probe_from_module(policy: torch.nn.Module) -> ModelProbe:
+    """Detect a probe from a PyTorch policy class or module structure.
+
+    Returns:
+        Matching :class:`ModelProbe`, or :data:`DEFAULT_PROBE` if unrecognized.
+    """
+    class_name = type(policy).__name__.lower()
+    if class_name in _PROBES:
+        return _PROBES[class_name]
     names = [name for name, _ in policy.named_modules()]
     if any(_PI05_EXPERT_ATTN.search(n) for n in names):
         return _PROBES["pi05"]
@@ -736,9 +708,15 @@ def detect_probe_from_module(policy: Any) -> ModelProbe:
 
 
 def _split_pi05_prompt_spans(
-    raw_text: str, token_ids: list[int], tokenizer: Any
+    raw_text: str,
+    token_ids: list[int],
+    tokenizer: Any,  # noqa: ANN401
 ) -> tuple[tuple[int, int] | None, tuple[int, int] | None]:
-    """Locate (task_span, state_span) in Pi0.5's ``Task: ..., State: ...;\\nAction: `` prompt."""
+    r"""Locate ``(task_span, state_span)`` in Pi0.5's ``Task: ..., State: ...;\nAction: `` prompt.
+
+    Returns:
+        Tuple of ``(task_span, state_span)`` half-open token index pairs, or ``None`` if absent.
+    """
     if not token_ids or tokenizer is None:
         return None, None
     if raw_text and "State:" in raw_text and callable(tokenizer):
@@ -771,7 +749,7 @@ def _split_pi05_prompt_spans(
                 task_span = (task_indices[0], task_indices[-1] + 1) if task_indices else None
                 state_span = (state_indices[0], state_indices[-1] + 1) if state_indices else None
                 return task_span, state_span
-        except Exception:
+        except Exception:  # noqa: BLE001
             logger.debug("Offset mapping unavailable on tokenizer; falling back to token scan")
 
     pieces = [tokenizer.decode([tid]) for tid in token_ids]
@@ -789,20 +767,17 @@ def _split_pi05_prompt_spans(
     return (0, state_idx), (state_start, action_idx)
 
 
-def _find_pi05_empty_cameras(model: Any, policy: Any) -> int:
-    """Read ``empty_cameras`` from a Pi0.5 Torch policy's preprocessor or InferenceModel preprocessors."""
-    if policy is not None:
-        preproc = getattr(policy, "_preprocessor", None)
-        if isinstance(val := getattr(preproc, "empty_cameras", None), int) and val > 0:
-            return val
-    for prep in getattr(model, "preprocessors", None) or ():
-        for attr in ("_empty_cameras", "empty_cameras"):
-            if isinstance(val := getattr(prep, attr, None), int) and val > 0:
-                return val
+def _find_pi05_empty_cameras(policy: object) -> int:
+    """Return ``empty_cameras`` from a Pi0.5 Torch policy's internal preprocessor."""
+    if policy is None:
+        return 0
+    preproc = getattr(policy, "_preprocessor", None)
+    if isinstance(val := getattr(preproc, "empty_cameras", None), int) and val > 0:
+        return val
     return 0
 
 
-def _find_act_config(policy: Any) -> Any:
+def _find_act_config(policy: torch.nn.Module) -> object:
     for _, module in policy.named_modules():
         cfg = getattr(module, "config", None)
         if cfg is not None and hasattr(cfg, "robot_state_feature"):
@@ -810,7 +785,7 @@ def _find_act_config(policy: Any) -> Any:
     return None
 
 
-def _find_smolvla_vlm_with_expert(policy: Any) -> Any:
+def _find_smolvla_vlm_with_expert(policy: torch.nn.Module) -> Any:  # noqa: ANN401
     for _, module in policy.named_modules():
         if hasattr(module, "get_attention_interface") and hasattr(module, "lm_expert"):
             return module
@@ -826,32 +801,17 @@ def _strip_camera_key(key: str | None) -> str | None:
     return key
 
 
-def _hook_smolvla_camera_layout(model: Any, policy: Any, data: CapturedData, stack: ExitStack) -> None:
+def _hook_smolvla_camera_layout(policy: object, data: CapturedData, stack: ExitStack) -> None:
     """Record the preprocessor's resolved camera slot order (including empty slots) per forward pass."""
     preproc = getattr(policy, "_preprocessor", None) if policy is not None else None
-    if preproc is not None and callable(getattr(preproc, "_camera_slot_layout", None)):
-        orig = preproc._camera_slot_layout
-
-        def wrapped_torch(batch_img_keys: list[str]) -> list[str | None]:
-            layout = orig(batch_img_keys)
-            data.extra["camera_slots"] = [_strip_camera_key(k) for k in layout]
-            return layout
-
-        stack.callback(setattr, preproc, "_camera_slot_layout", orig)
-        preproc._camera_slot_layout = wrapped_torch
+    if preproc is None or not callable(getattr(preproc, "_camera_slot_layout", None)):
         return
+    orig = preproc._camera_slot_layout  # noqa: SLF001
 
-    for prep in getattr(model, "preprocessors", None) or ():
-        if callable(getattr(prep, "_camera_slot_layout", None)):
-            orig = prep._camera_slot_layout
+    def wrapped(batch_img_keys: list[str]) -> list[str | None]:
+        layout = orig(batch_img_keys)
+        data.extra["camera_slots"] = [_strip_camera_key(k) for k in layout]
+        return layout
 
-            def wrapped_ov(
-                image_keys: list[str], _orig: Callable[[list[str]], list[str | None]] = orig
-            ) -> list[str | None]:
-                layout = _orig(image_keys)
-                data.extra["camera_slots"] = [_strip_camera_key(k) for k in layout]
-                return layout
-
-            stack.callback(setattr, prep, "_camera_slot_layout", orig)
-            prep._camera_slot_layout = wrapped_ov
-            return
+    stack.callback(setattr, preproc, "_camera_slot_layout", orig)
+    preproc._camera_slot_layout = wrapped  # noqa: SLF001

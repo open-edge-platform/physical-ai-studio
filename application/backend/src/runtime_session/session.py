@@ -352,7 +352,8 @@ class RuntimeSession:
         """Update the loaded model's live introspection options without stopping playback.
 
         Raises:
-            RuntimeSessionCommandError: No model is loaded, or the model does not support the requested mode.
+            RuntimeSessionCommandError: No model is loaded.
+            ValueError: The loaded model does not support the requested vision map source.
         """
         async with self._lock:
             model = self._model.require("Load a model first.")
@@ -360,18 +361,8 @@ class RuntimeSession:
                 raise ValueError("The loaded model does not support the requested vision map")
             control = self._control.value
             if isinstance(control, ModelControl):
-                current_mode = (
-                    (True, model.vision_map_options.source) if model.vision_map_options is not None else (False, None)
-                )
-                desired_mode = (True, options.source) if options is not None else (False, None)
-                if not model.introspection.supports_live_toggle and current_mode != desired_mode:
-                    raise RuntimeSessionCommandError(
-                        "Stop playback before toggling vision overlays on this backend.",
-                        error_code="invalid_session_command",
-                    )
                 control.set_vision_maps(options)
             else:
-                await model.configure_vision(options)
                 model.vision_map_options = options
         self._emit(StateMessage(data=self.state()))
 
@@ -619,9 +610,6 @@ class RuntimeSession:
             )
         try:
             if isinstance(config, ModelControlConfig):
-                model = self._model.value
-                if model is not None:
-                    await model.configure_vision(config.vision_maps)
                 await self._start_observer(environment.store, hz=config.hz)
             control = build_control(
                 config, environment.store, environment.leader, self._model.value, self.bus, observer=self._observer

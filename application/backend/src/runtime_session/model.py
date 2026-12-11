@@ -47,9 +47,6 @@ _READY_S = 10.0
 _INFER_S = 30.0
 """A backstop for one inference; a slow first one compiles."""
 
-_CONFIGURE_VISION_S = 300.0
-"""Static backends (e.g. OpenVINO) recompile the full graph when vision taps change."""
-
 _IMAGES = "images"
 
 
@@ -197,15 +194,6 @@ class ProcessModel:
         if chunk.attention is not None and (sink := self.on_attention) is not None:
             sink(chunk.attention)
         return np.asarray(chunk.actions, dtype=np.float32)
-
-    async def configure_vision(self, options: VisionMapOptions | None) -> None:
-        """Install or tear down vision taps in the worker before playback (may recompile on OpenVINO)."""
-        await self._loaded_bus().request(
-            model_rpc.SET_VISION,
-            model_rpc.VisionRequest(vision_maps=options),
-            CommandDone,
-            timeout=_CONFIGURE_VISION_S,
-        )
 
     def reset(self) -> None:
         self._loaded_bus().request_sync(model_rpc.RESET, model_rpc.Empty(), CommandDone, timeout=_INFER_S)
