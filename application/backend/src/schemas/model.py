@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, computed_field
 from schemas.base import BaseIDModel, Field, UTCDatetime
 from schemas.job import ExportBackend
 from schemas.model_export import VARIANT_IDS, ExportPackage, VariantId, VariantInfo, VariantOperation
+from training.job import ExtraCheckpoints
 
 LORA_PROPERTY = "lora_enabled"
 DORA_PROPERTY = "lora_use_dora"
@@ -234,6 +235,17 @@ class TrainingSummary(BaseModel):
     lora_use_dora: bool | None = None
     snapflow_enabled: bool | None = None
     snapflow_distill_epochs: int | None = None
+    extra_checkpoints: ExtraCheckpoints | None = None
+
+
+class ModelCheckpointInfo(BaseModel):
+    filename: str
+    label: str
+    epoch: int | None = None
+    step: int | None = None
+    percentage: int | None = None
+    size_bytes: int
+    created_at: UTCDatetime
 
 
 class ModelExportAction(BaseModel):
@@ -247,3 +259,4 @@ class ModelDetailResponse(BaseModel):
     training_summary: TrainingSummary | None = None
     hparams: dict | None = None
     available_actions: list[ModelExportAction] = Field(default_factory=list)
+    checkpoints: list[ModelCheckpointInfo] = Field(default_factory=list)

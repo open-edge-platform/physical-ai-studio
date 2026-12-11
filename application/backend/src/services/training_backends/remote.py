@@ -369,6 +369,8 @@ class RemoteTrainingBackend:
         excluded = {"run_options"}
         if spec.snapflow_start_epoch is None:
             excluded.add("snapflow_start_epoch")
+        if spec.extra_checkpoints.is_empty:
+            excluded.add("extra_checkpoints")
         body: dict[str, Any] = {
             "spec": spec.model_dump(mode="json", exclude=excluded),
             "dataset_transfer": "http",

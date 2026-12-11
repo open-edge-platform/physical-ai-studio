@@ -1,9 +1,10 @@
 import { Suspense } from 'react';
 
-import { Grid, Loading, repeat } from '@geti-ui/ui';
+import { Flex, Grid, Loading, repeat } from '@geti-ui/ui';
 
 import { $api } from '../../../api/client';
 import type { SchemaModel } from '../../../api/openapi-spec';
+import { ModelCheckpoints } from './model-checkpoints';
 import { ModelInterface } from './model-interface';
 import { TrainingConfiguration } from './training-configuration';
 
@@ -17,17 +18,20 @@ const ModelDetailsContent = ({ model }: { model: SchemaModel }) => {
     });
 
     return (
-        <Grid
-            areas={{
-                L: ['model-interface training', 'model-interface training'],
-                M: ['model-interface', 'training'],
-            }}
-            gap='size-200'
-            columns={repeat('auto-fit', 'minmax(var(--spectrum-global-dimension-size-4600), 1fr)')}
-        >
-            <ModelInterface exports={modelDetail.exports} />
-            <TrainingConfiguration summary={modelDetail.training_summary} hparams={modelDetail.hparams} />
-        </Grid>
+        <Flex direction='column' gap='size-200'>
+            <ModelCheckpoints model={model} checkpoints={modelDetail.checkpoints ?? []} />
+            <Grid
+                areas={{
+                    L: ['model-interface training', 'model-interface training'],
+                    M: ['model-interface', 'training'],
+                }}
+                gap='size-200'
+                columns={repeat('auto-fit', 'minmax(var(--spectrum-global-dimension-size-4600), 1fr)')}
+            >
+                <ModelInterface exports={modelDetail.exports} />
+                <TrainingConfiguration summary={modelDetail.training_summary} hparams={modelDetail.hparams} />
+            </Grid>
+        </Flex>
     );
 };
 

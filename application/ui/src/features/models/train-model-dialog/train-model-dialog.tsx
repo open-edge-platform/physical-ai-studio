@@ -14,6 +14,7 @@ import { useRemoteTrainerHealth } from '../../training-targets/use-remote-traine
 import { supportsLora } from '../shared/peft';
 import { supportsSnapflow } from '../shared/snapflow';
 import { ExportStep } from './export-step';
+import { DEFAULT_CHECKPOINT_PERCENTAGES, parsePositiveIntList } from './extra-checkpoints';
 import { FeatureMappingStep } from './feature-mapping-step';
 import { formatBytes } from './policies';
 import { DEFAULT_MODAL_GPU, SetupStep } from './setup-step';
@@ -170,6 +171,10 @@ export const TrainModelDialog = ({ close, defaultMaxEpochs }: TrainModelDialogPr
     const [snapflowEnabled, setSnapflowEnabled] = useState<boolean>(false);
     const [snapflowDistillEpochs, setSnapflowDistillEpochs] = useState<number>(DEFAULT_SNAPFLOW_DISTILL_EPOCHS);
     const [augmentImages, setAugmentImages] = useState<boolean>(false);
+    const [extraCheckpointsEnabled, setExtraCheckpointsEnabled] = useState<boolean>(false);
+    const [checkpointPercentages, setCheckpointPercentages] = useState<number[]>([...DEFAULT_CHECKPOINT_PERCENTAGES]);
+    const [checkpointEpochsInput, setCheckpointEpochsInput] = useState<string>('');
+    const [checkpointStepsInput, setCheckpointStepsInput] = useState<string>('');
     const [appliedPolicy, setAppliedPolicy] = useState<string | null>(null);
     const [selectedGpuKey, setSelectedGpuKey] = useState<Key | null>(null);
     // A Modal health check does not allocate or report GPUs; select one for the job.
@@ -267,6 +272,10 @@ export const TrainModelDialog = ({ close, defaultMaxEpochs }: TrainModelDialogPr
         setPrecisionTouched(defaults.precision !== null);
         setCompileModel(defaults.compile_model);
         setAugmentImages(defaults.augment_images);
+        setExtraCheckpointsEnabled(false);
+        setCheckpointPercentages([...DEFAULT_CHECKPOINT_PERCENTAGES]);
+        setCheckpointEpochsInput('');
+        setCheckpointStepsInput('');
         setValSplit(defaults.validation.split);
         setLoraEnabled(defaults.lora !== null);
         setLoraRank(defaults.lora?.rank ?? 32);
@@ -332,9 +341,15 @@ export const TrainModelDialog = ({ close, defaultMaxEpochs }: TrainModelDialogPr
     const currentStepIndex = steps.indexOf(activeStep);
     const isLastStep = currentStepIndex === steps.length - 1;
 
+    const parsedCheckpointEpochs = useMemo(() => parsePositiveIntList(checkpointEpochsInput), [checkpointEpochsInput]);
+    const parsedCheckpointSteps = useMemo(() => parsePositiveIntList(checkpointStepsInput), [checkpointStepsInput]);
+    const hasInvalidExtraCheckpoints =
+        extraCheckpointsEnabled && (parsedCheckpointEpochs.error !== null || parsedCheckpointSteps.error !== null);
+
     const isStepBlocked =
         isSetupIncomplete ||
         ((activeStep === 'training-parameters' || activeStep === 'export') && !name.trim()) ||
+        ((activeStep === 'training-parameters' || activeStep === 'export') && hasInvalidExtraCheckpoints) ||
         // Checked on every step from the mapping on, not just its own: the dataset's
         // cameras can finish loading after Next was pressed and turn the mapping invalid.
         (hasFeatureMapping && activeStep !== 'setup' && featureMapping.error !== null) ||
@@ -441,6 +456,13 @@ export const TrainModelDialog = ({ close, defaultMaxEpochs }: TrainModelDialogPr
                 snapflow_enabled: isSnapflowRequested,
                 snapflow_distill_epochs: snapflowDistillEpochs,
                 augment_images: augmentImages,
+                extra_checkpoints: extraCheckpointsEnabled
+                    ? {
+                          percentages: checkpointPercentages,
+                          epochs: parsedCheckpointEpochs.values,
+                          steps: parsedCheckpointSteps.values,
+                      }
+                    : { percentages: [], epochs: [], steps: [] },
                 val_split: valSplit,
                 ...(submissionDevice ? { device: { type: submissionDevice.type, index: submissionDevice.index } } : {}),
             } as const;
@@ -581,6 +603,16 @@ export const TrainModelDialog = ({ close, defaultMaxEpochs }: TrainModelDialogPr
                                 onCompileModelChange={setCompileModel}
                                 augmentImages={augmentImages}
                                 onAugmentImagesChange={setAugmentImages}
+                                extraCheckpointsEnabled={extraCheckpointsEnabled}
+                                onExtraCheckpointsEnabledChange={setExtraCheckpointsEnabled}
+                                checkpointPercentages={checkpointPercentages}
+                                onCheckpointPercentagesChange={setCheckpointPercentages}
+                                checkpointEpochsInput={checkpointEpochsInput}
+                                onCheckpointEpochsInputChange={setCheckpointEpochsInput}
+                                checkpointEpochsError={parsedCheckpointEpochs.error}
+                                checkpointStepsInput={checkpointStepsInput}
+                                onCheckpointStepsInputChange={setCheckpointStepsInput}
+                                checkpointStepsError={parsedCheckpointSteps.error}
                                 isAutoScaleBatchDisabled={deviceType !== 'cuda'}
                                 deviceType={deviceType}
                                 recommendedPrecision={policyConfiguration?.defaults.precision}

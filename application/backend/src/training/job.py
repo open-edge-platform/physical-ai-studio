@@ -32,12 +32,13 @@ from __future__ import annotations
 import contextlib
 import gc
 import logging
+import math
 import os
 import shutil
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
 
 if TYPE_CHECKING:
     from physicalai.policies.base import Policy
@@ -47,6 +48,9 @@ logger = logging.getLogger(__name__)
 
 CHECKPOINT_NAME = "model.ckpt"
 """Filename of the ordinary (flow-matching) checkpoint."""
+
+CHECKPOINTS_DIRNAME = "checkpoints"
+"""Subdirectory inside a model directory holding optional milestone checkpoints."""
 
 SNAPFLOW_CHECKPOINT_PREFIX = "snapflow-"
 """Prefix :class:`~physicalai.train.callbacks.SnapFlowPhaseCallback` applies to
@@ -83,6 +87,53 @@ PRETRAINED_BASE_CHECKPOINTS: dict[str, str] = {
 PEFT_POLICIES = frozenset({"pi05", "molmoact2"})
 """Policies whose ``Config`` mixes in ``physicalai.policies.mixins.peft.PeftConfigMixin`` and
 support LoRA/DoRA fine-tuning."""
+
+
+_MAX_EXTRA_PERCENTAGES = 20
+_MAX_EXTRA_MILESTONES = 50
+
+
+class ExtraCheckpoints(BaseModel):
+    """Optional intermediate checkpoints saved during training (weights only)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    percentages: list[int] = Field(
+        default_factory=list,
+        max_length=_MAX_EXTRA_PERCENTAGES,
+        description="Progress percentages (1-99) of full training at which to save a checkpoint (e.g. [50, 75]).",
+    )
+    epochs: list[int] = Field(
+        default_factory=list,
+        max_length=_MAX_EXTRA_MILESTONES,
+        description="1-based epoch numbers at which to save a checkpoint (e.g. [3, 6]).",
+    )
+    steps: list[int] = Field(
+        default_factory=list,
+        max_length=_MAX_EXTRA_MILESTONES,
+        description="1-based optimizer step numbers at which to save a checkpoint (e.g. [500, 1000]).",
+    )
+
+    @field_validator("percentages")
+    @classmethod
+    def validate_percentages(cls, value: list[int]) -> list[int]:
+        if any(pct < 1 or pct > 99 for pct in value):
+            msg = "Checkpoint percentages must be between 1 and 99."
+            raise ValueError(msg)
+        return sorted(set(value))
+
+    @field_validator("epochs", "steps")
+    @classmethod
+    def validate_positive(cls, value: list[int]) -> list[int]:
+        if any(item < 1 for item in value):
+            msg = "Checkpoint epochs and steps must be positive integers (>= 1)."
+            raise ValueError(msg)
+        return sorted(set(value))
+
+    @property
+    def is_empty(self) -> bool:
+        """Whether no extra checkpoints were requested."""
+        return not (self.percentages or self.epochs or self.steps)
 
 
 class RunOptions(BaseModel):
@@ -130,6 +181,10 @@ class TrainingJobSpec(BaseModel):
     augment_images: bool = Field(
         default=False,
         description="Whether to augment training images with the default pipeline.",
+    )
+    extra_checkpoints: ExtraCheckpoints = Field(
+        default_factory=ExtraCheckpoints,
+        description="Optional intermediate weight-only checkpoints saved during training.",
     )
     auto_scale_batch_size: bool = Field(default=False, description="Whether to search for the largest fitting batch.")
     image_key_reorder_map: dict[str, int] = Field(
@@ -419,6 +474,9 @@ def run_training_job(
             return should_stop() or (trainer is not None and trainer.global_step > 0 and should_keep_checkpoints())
 
         callbacks: list[Any] = [checkpoint_callback, ProgressReportingCallback(report=report, should_stop=stop_fit)]
+        milestone_callback = _build_milestone_callback(spec, cache_dir)
+        if milestone_callback is not None:
+            callbacks.append(milestone_callback)
         snapflow_callback = _build_snapflow_callback(spec)
         if snapflow_callback is not None:
             callbacks.append(snapflow_callback)
@@ -450,6 +508,105 @@ def run_training_job(
         _release_memory()
         export_policy = _export_policy(spec, output_dir)
         _export(export_policy, output_dir, report, spec.export_backends)
+
+
+def _resolve_percentage_targets(
+    percentages: list[int],
+    estimated_batches: Any,
+    max_epochs: Any,
+) -> tuple[dict[int, int], dict[int, int]]:
+    """Map progress percentages to target steps (preferred) or epochs."""
+    pct_steps: dict[int, int] = {}
+    pct_epochs: dict[int, int] = {}
+    if isinstance(estimated_batches, (int, float)) and math.isfinite(estimated_batches) and estimated_batches >= 2:
+        total_steps = int(estimated_batches)
+        for pct in percentages:
+            target_step = round(total_steps * pct / 100)
+            if 1 <= target_step < total_steps and target_step not in pct_steps:
+                pct_steps[target_step] = pct
+        return pct_steps, pct_epochs
+    if isinstance(max_epochs, int) and max_epochs >= 2:
+        for pct in percentages:
+            target_epoch = round(max_epochs * pct / 100)
+            if 1 <= target_epoch < max_epochs and target_epoch not in pct_epochs:
+                pct_epochs[target_epoch] = pct
+    return pct_steps, pct_epochs
+
+
+def _build_milestone_callback(spec: TrainingJobSpec, cache_dir: Path) -> Any:
+    """Build the milestone checkpoint callback when extra checkpoints are requested.
+
+    Returns:
+        A Lightning ``Callback`` saving weight-only milestone checkpoints into
+        ``cache_dir / CHECKPOINTS_DIRNAME``, or ``None`` when none are requested.
+    """
+    if spec.extra_checkpoints.is_empty:
+        return None
+
+    from lightning.pytorch.callbacks import Callback
+
+    checkpoints_dir = cache_dir / CHECKPOINTS_DIRNAME
+    requested = spec.extra_checkpoints
+    snapflow_start_epoch = spec.snapflow_start_epoch
+
+    class _MilestoneCheckpointCallback(Callback):
+        def __init__(self) -> None:
+            self._pct_steps: dict[int, int] = {}
+            self._pct_epochs: dict[int, int] = {}
+            self._target_steps: set[int] = set(requested.steps)
+            self._target_epochs: set[int] = set(requested.epochs)
+            self._saved_steps: set[int] = set()
+
+        def on_fit_start(self, trainer: Any, pl_module: Any) -> None:
+            del pl_module
+            if not requested.percentages:
+                return
+            self._pct_steps, self._pct_epochs = _resolve_percentage_targets(
+                requested.percentages,
+                trainer.estimated_stepping_batches,
+                trainer.max_epochs,
+            )
+
+        def _save(self, trainer: Any, stem: str) -> None:
+            step = int(trainer.global_step)
+            if step in self._saved_steps:
+                return
+            prefix = (
+                SNAPFLOW_CHECKPOINT_PREFIX
+                if snapflow_start_epoch is not None and trainer.current_epoch >= snapflow_start_epoch
+                else ""
+            )
+            checkpoints_dir.mkdir(parents=True, exist_ok=True)
+            path = checkpoints_dir / f"{prefix}{stem}.ckpt"
+            trainer.save_checkpoint(path, weights_only=True)
+            self._saved_steps.add(step)
+
+        def on_train_batch_end(
+            self,
+            trainer: Any,
+            pl_module: Any,
+            outputs: Any,
+            batch: Any,
+            batch_idx: int,
+        ) -> None:
+            del pl_module, outputs, batch, batch_idx
+            step = int(trainer.global_step)
+            epoch = int(trainer.current_epoch) + 1
+            if step in self._pct_steps:
+                self._save(trainer, f"pct-{self._pct_steps[step]}-epoch-{epoch}-step-{step}")
+            elif step in self._target_steps:
+                self._save(trainer, f"step-{step}-epoch-{epoch}")
+
+        def on_train_epoch_end(self, trainer: Any, pl_module: Any) -> None:
+            del pl_module
+            epoch = int(trainer.current_epoch) + 1
+            step = int(trainer.global_step)
+            if epoch in self._pct_epochs:
+                self._save(trainer, f"pct-{self._pct_epochs[epoch]}-epoch-{epoch}-step-{step}")
+            elif epoch in self._target_epochs:
+                self._save(trainer, f"epoch-{epoch}-step-{step}")
+
+    return _MilestoneCheckpointCallback()
 
 
 def _build_snapflow_callback(spec: TrainingJobSpec) -> Any:

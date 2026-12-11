@@ -1,27 +1,75 @@
+import re
 import shutil
 from datetime import UTC, datetime
 from importlib.util import find_spec
 from pathlib import Path
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import yaml
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from db.schema import JobDB, ModelDB
-from exceptions import InvalidResourceError, ResourceInUseError, ResourceNotFoundError, ResourceType
+from exceptions import (
+    InsufficientDiskSpaceError,
+    InvalidResourceError,
+    ResourceInUseError,
+    ResourceNotFoundError,
+    ResourceType,
+)
 from repositories import ModelRepository, SnapshotRepository
 from schemas.job import ExportBackend, TrainJob
 from schemas.model import (
+    SNAPFLOW_PROPERTY,
     BackendExportDetail,
     BackendIOSpec,
     ExportVariantDetail,
     Model,
+    ModelCheckpointInfo,
     ModelExportAction,
     TrainingSummary,
 )
 from schemas.model_export import ExportPackage, VariantId
+from settings import get_settings
+from training.job import CHECKPOINT_NAME, CHECKPOINTS_DIRNAME, SNAPFLOW_CHECKPOINT_PREFIX
 from utils.filesystem import FileTree
+
+_CHECKPOINT_FILENAME_RE = re.compile(r"^[A-Za-z0-9._-]+\.ckpt$")
+_PCT_CHECKPOINT_RE = re.compile(
+    rf"^(?:{re.escape(SNAPFLOW_CHECKPOINT_PREFIX)})?pct-(\d+)-epoch-(\d+)-step-(\d+)\.ckpt$"
+)
+_EPOCH_CHECKPOINT_RE = re.compile(rf"^(?:{re.escape(SNAPFLOW_CHECKPOINT_PREFIX)})?epoch-(\d+)-step-(\d+)\.ckpt$")
+_STEP_CHECKPOINT_RE = re.compile(rf"^(?:{re.escape(SNAPFLOW_CHECKPOINT_PREFIX)})?step-(\d+)-epoch-(\d+)\.ckpt$")
+
+
+def _checkpoint_info(path: Path) -> ModelCheckpointInfo:
+    """Build display metadata for a milestone checkpoint file."""
+    filename = path.name
+    epoch: int | None = None
+    step: int | None = None
+    percentage: int | None = None
+    label = path.stem
+
+    if match := _PCT_CHECKPOINT_RE.match(filename):
+        percentage, epoch, step = int(match.group(1)), int(match.group(2)), int(match.group(3))
+        label = f"{percentage}% (epoch {epoch}, step {step})"
+    elif match := _EPOCH_CHECKPOINT_RE.match(filename):
+        epoch, step = int(match.group(1)), int(match.group(2))
+        label = f"Epoch {epoch} (step {step})"
+    elif match := _STEP_CHECKPOINT_RE.match(filename):
+        step, epoch = int(match.group(1)), int(match.group(2))
+        label = f"Step {step} (epoch {epoch})"
+
+    stat = path.stat()
+    return ModelCheckpointInfo(
+        filename=filename,
+        label=label,
+        epoch=epoch,
+        step=step,
+        percentage=percentage,
+        size_bytes=stat.st_size,
+        created_at=datetime.fromtimestamp(stat.st_mtime, tz=UTC),
+    )
 
 
 class ModelService:
@@ -189,6 +237,105 @@ class ModelService:
         return actions
 
     @staticmethod
+    def _resolve_checkpoint_file(model: Model, filename: str) -> tuple[Path, Path]:
+        """Validate and resolve a milestone checkpoint file inside ``model.path / checkpoints``."""
+        if not _CHECKPOINT_FILENAME_RE.match(filename):
+            raise InvalidResourceError("Model", f"Invalid checkpoint filename: {filename!r}")
+        try:
+            checkpoints_dir = FileTree(Path(model.path)).resolve(Path(CHECKPOINTS_DIRNAME))
+            checkpoint_path = FileTree(checkpoints_dir).resolve(Path(filename))
+        except ValueError as exc:
+            raise InvalidResourceError("Model", str(exc)) from exc
+        if not checkpoint_path.is_file():
+            raise ResourceNotFoundError(ResourceType.MODEL, f"{model.id}/checkpoints/{filename}")
+        return checkpoints_dir, checkpoint_path
+
+    @staticmethod
+    def get_checkpoints(model: Model) -> list[ModelCheckpointInfo]:
+        """List optional milestone checkpoints stored inside a model directory."""
+        try:
+            checkpoints_dir = FileTree(Path(model.path)).resolve(Path(CHECKPOINTS_DIRNAME))
+        except ValueError:
+            return []
+        if not checkpoints_dir.is_dir():
+            return []
+        items: list[ModelCheckpointInfo] = []
+        for path in checkpoints_dir.iterdir():
+            if path.is_symlink() or not path.is_file() or not _CHECKPOINT_FILENAME_RE.match(path.name):
+                continue
+            try:
+                items.append(_checkpoint_info(path))
+            except OSError:
+                continue
+        items.sort(key=lambda item: (item.step or 0, item.epoch or 0, item.filename))
+        return items
+
+    async def promote_checkpoint(self, model_id: UUID, filename: str) -> Model:
+        """Promote a saved milestone checkpoint into its own standalone Model entry.
+
+        Copies the milestone checkpoint as ``model.ckpt`` (plus training logs and
+        hparams when present) into a new model directory without modifying the
+        source model or sharing its snapshot/training-job ownership.
+        """
+        source = await self.get_model_by_id(model_id)
+        _, checkpoint_path = self._resolve_checkpoint_file(source, filename)
+        info = _checkpoint_info(checkpoint_path)
+
+        models_dir = get_settings().models_dir
+        models_dir.mkdir(parents=True, exist_ok=True)
+        required_bytes = info.size_bytes * 2
+        if shutil.disk_usage(models_dir).free < required_bytes:
+            raise InsufficientDiskSpaceError("Not enough disk space to create a model from this checkpoint")
+
+        new_id = uuid4()
+        target_dir = FileTree(models_dir).resolve(Path(str(new_id)))
+        target_dir.mkdir(parents=True, exist_ok=False)
+        try:
+            shutil.copy2(checkpoint_path, target_dir / CHECKPOINT_NAME)
+            source_logs = Path(source.path) / "version_0"
+            if source_logs.is_dir():
+                target_logs = target_dir / "version_0"
+                target_logs.mkdir(exist_ok=True)
+                for log_name in ("hparams.yaml", "metrics.csv"):
+                    candidate = source_logs / log_name
+                    if candidate.is_file() and not candidate.is_symlink():
+                        shutil.copy2(candidate, target_logs / log_name)
+
+            properties = dict(source.properties)
+            if SNAPFLOW_PROPERTY in properties:
+                properties[SNAPFLOW_PROPERTY] = filename.startswith(SNAPFLOW_CHECKPOINT_PREFIX)
+            properties["source_checkpoint"] = filename
+
+            suffix = f" ({info.label})"
+            max_base = max(1, 255 - len(suffix))
+            name = f"{source.name[:max_base]}{suffix}"[:255]
+
+            promoted = Model(
+                id=new_id,
+                name=name,
+                path=str(target_dir),
+                policy=source.policy,
+                properties=properties,
+                project_id=source.project_id,
+                dataset_id=source.dataset_id,
+                snapshot_id=None,
+                train_job_id=None,
+                parent_model_id=source.id,
+                version=source.version,
+            )
+            return await self.repo.save(promoted)
+        except Exception:
+            shutil.rmtree(target_dir, ignore_errors=True)
+            raise
+
+    async def delete_checkpoint(self, model_id: UUID, filename: str) -> None:
+        """Delete one optional milestone checkpoint from a model directory."""
+        source = await self.get_model_by_id(model_id)
+        checkpoints_dir, checkpoint_path = self._resolve_checkpoint_file(source, filename)
+        checkpoint_path.unlink()
+        FileTree(checkpoints_dir).prune_empty_directories()
+
+    @staticmethod
     def get_hparams(model: Model) -> dict | None:
         """Read training hyperparameters from the model directory.
 
@@ -233,4 +380,5 @@ class ModelService:
             lora_use_dora=payload.lora_use_dora if lora_enabled else None,
             snapflow_enabled=payload.snapflow_enabled,
             snapflow_distill_epochs=snapflow_distill_epochs,
+            extra_checkpoints=None if payload.extra_checkpoints.is_empty else payload.extra_checkpoints,
         )
