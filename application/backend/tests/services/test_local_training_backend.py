@@ -19,11 +19,12 @@ import pytest
 from pydantic import SecretStr
 
 from schemas.dataset import Snapshot
-from schemas.job import _DEFAULT_MAX_EPOCHS, LocalTrainJobPayload, TrainingDevice, TrainingPrecision, TrainJobPayload
+from schemas.job import LocalTrainJobPayload, TrainingDevice, TrainingPrecision, TrainJobPayload
 from schemas.model import Model
 from services.training_backends.base import TrainingContext
 from services.training_backends.local import LocalTrainingBackend, build_spec
 from training import TrainingJobSpec
+from training.budget import DEFAULT_MAX_EPOCHS
 from training.job import CHECKPOINT_NAME
 
 if TYPE_CHECKING:
@@ -39,7 +40,7 @@ def _payload(**overrides) -> TrainJobPayload:
             "dataset_id": uuid4(),
             "policy": "act",
             "model_name": "m",
-            "max_steps": 100,
+            "max_epochs": 5,
             "batch_size": 8,
             "num_workers": 0,
             "auto_scale_batch_size": False,
@@ -101,12 +102,27 @@ class TestBuildSpec:
 
         assert spec == TrainingJobSpec(
             policy="act",
-            max_epochs=_DEFAULT_MAX_EPOCHS,
+            max_epochs=DEFAULT_MAX_EPOCHS,
             batch_size=16,
             num_workers="auto",
             val_split=0.2,
             precision="bf16-mixed",
         )
+
+    @pytest.mark.parametrize("distill", [False, True])
+    def test_step_budget_is_forwarded(self, tmp_path: Path, distill: bool) -> None:
+        payload = _payload(
+            policy="pi05",
+            max_epochs=None,
+            max_steps=100,
+            snapflow_enabled=distill,
+            snapflow_distill_steps=25 if distill else None,
+        )
+        spec = build_spec(_context(tmp_path, payload, model_policy="pi05"))
+        assert spec.max_epochs is None
+        assert spec.max_steps == (125 if distill else 100)
+        assert spec.snapflow_start_step == (100 if distill else None)
+        assert spec.snapflow_start_epoch is None
 
     @pytest.mark.parametrize(
         ("precision", "expected"),

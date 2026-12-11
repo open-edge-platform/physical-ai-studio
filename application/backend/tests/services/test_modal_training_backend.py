@@ -291,6 +291,7 @@ async def test_submit_persist_and_download(context, resources, connection, local
     assert not (context.cache_dir.parent / "dataset.zip").exists()
     spec_json = uploader.put_file.call_args_list[1].args[0].getvalue()
     assert b"secret" not in spec_json and b"run_options" not in spec_json
+    assert b"max_steps" not in spec_json and b"snapflow_start_step" not in spec_json
     call.cancel.assert_not_called()
 
 

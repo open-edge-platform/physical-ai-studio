@@ -18,7 +18,8 @@ from pydantic import ValidationError
 
 from schemas.job import LocalTrainJobRequest as LocalTrainJobPayload
 from schemas.job import RemoteTrainJobRequest as RemoteTrainJobPayload
-from schemas.job import TrainingTarget, TrainJobPayloadAdapter
+from schemas.job import TrainingTarget, TrainJobPayloadAdapter, TrainJobRequestAdapter
+from training.budget import TrainingBudget
 
 
 def _base_kwargs() -> dict:
@@ -28,6 +29,36 @@ def _base_kwargs() -> dict:
         "policy": "act",
         "model_name": "model",
     }
+
+
+@pytest.mark.parametrize(
+    ("limits", "budget"),
+    [
+        ({}, TrainingBudget("epochs", 5)),
+        ({"max_epochs": 8}, TrainingBudget("epochs", 8)),
+        ({"max_steps": 100}, TrainingBudget("steps", 100)),
+        ({"max_epochs": 5, "max_steps": 100}, TrainingBudget("epochs", 5)),
+    ],
+)
+def test_training_limit_precedence(limits: dict, budget: TrainingBudget) -> None:
+    payload = TrainJobRequestAdapter.validate_python({**_base_kwargs(), **limits, "training_target": "local"})
+    assert payload.budget == budget
+    assert (payload.max_epochs is None) != (payload.max_steps is None)
+    assert TrainJobRequestAdapter.validate_json(payload.model_dump_json()) == payload
+
+
+def test_remote_step_request_uses_the_same_budget() -> None:
+    payload = RemoteTrainJobPayload(**_base_kwargs(), remote_trainer_id=uuid4(), max_steps=100)
+    assert payload.budget == TrainingBudget("steps", 100)
+
+
+@pytest.mark.parametrize("limits", [{"max_steps": 100}, {"max_epochs": 5, "max_steps": 100}, {"max_epochs": None}])
+def test_historical_jobs_keep_stored_fields_and_resolve_the_epoch_budget(limits: dict) -> None:
+    payload = TrainJobPayloadAdapter.validate_python(
+        {**_base_kwargs(), **limits, "policy": "pi05", "training_target": "local", "snapflow_enabled": True}
+    )
+    assert payload.model_dump(include=set(limits)) == limits
+    assert payload.budget == TrainingBudget("epochs", 5, 3)
 
 
 class TestLocalTarget:
@@ -126,18 +157,23 @@ class TestLoraFields:
 
 
 class TestSnapFlowDistillation:
-    """The payload expresses the distillation budget; the runner needs a boundary.
+    @pytest.mark.parametrize(
+        ("limits", "budget", "total"),
+        [
+            ({"max_steps": 100, "snapflow_distill_steps": 25}, TrainingBudget("steps", 100, 25), 125),
+            ({"max_epochs": 3, "snapflow_distill_epochs": 4}, TrainingBudget("epochs", 3, 4), 7),
+            ({"snapflow_distill_epochs": 2}, TrainingBudget("epochs", 5, 2), 7),
+        ],
+    )
+    def test_distillation_extends_the_teacher_budget(self, limits: dict, budget: TrainingBudget, total: int) -> None:
+        payload = LocalTrainJobPayload(**{**_base_kwargs(), "policy": "pi05"}, snapflow_enabled=True, **limits)
+        assert payload.budget == budget
+        assert budget.distill_start == budget.teacher_count
+        assert budget.total == total
 
-    Distillation epochs are additive on top of ``max_epochs`` (the teacher
-    phase always runs the full budget, then distillation extends the run),
-    so `snapflow_start_epoch` is always just `max_epochs`.
-    """
-
-    def test_training_is_flow_matching_by_default(self) -> None:
-        payload = LocalTrainJobPayload(**_base_kwargs())
-
-        assert payload.snapflow_enabled is False
-        assert payload.snapflow_start_epoch is None
+    def test_step_budget_requires_matching_distillation_unit(self) -> None:
+        with pytest.raises(ValidationError, match="snapflow_distill_steps"):
+            LocalTrainJobPayload(**{**_base_kwargs(), "policy": "pi05"}, max_steps=100, snapflow_enabled=True)
 
     @pytest.mark.parametrize("policy", ["pi05", "smolvla", "Pi05", "SmolVLA"])
     def test_flow_matching_policies_can_be_distilled(self, policy: str) -> None:
@@ -148,42 +184,18 @@ class TestSnapFlowDistillation:
             snapflow_distill_epochs=3,
         )
 
-        assert payload.snapflow_start_epoch == 8
-        assert payload.total_epochs == 11
+        assert payload.budget.distill_count == 3
 
     @pytest.mark.parametrize("policy", ["act"])
     def test_other_policies_are_rejected_rather_than_silently_trained_without_it(self, policy: str) -> None:
         with pytest.raises(ValidationError, match="not available for policy"):
             LocalTrainJobPayload(**{**_base_kwargs(), "policy": policy}, snapflow_enabled=True)
 
-    def test_the_distillation_budget_is_not_bounded_by_max_epochs(self) -> None:
-        """Distillation is additive, so it may exceed max_epochs without error."""
-        payload = LocalTrainJobPayload(
-            **{**_base_kwargs(), "policy": "pi05"},
-            max_epochs=3,
-            snapflow_enabled=True,
-            snapflow_distill_epochs=3,
-        )
-
-        assert payload.snapflow_start_epoch == 3
-        assert payload.total_epochs == 6
-
-    def test_the_boundary_is_measured_against_the_default_epoch_count_when_unset(self) -> None:
-        """`max_epochs` is filled in by `resolve_training_limit`, which runs first."""
-        payload = LocalTrainJobPayload(
-            **{**_base_kwargs(), "policy": "pi05"},
-            snapflow_enabled=True,
-            snapflow_distill_epochs=2,
-        )
-
-        assert payload.snapflow_start_epoch == payload.max_epochs
-        assert payload.total_epochs == payload.max_epochs + 2
-
     def test_a_distillation_budget_on_an_unsupported_policy_is_fine_while_disabled(self) -> None:
         """The field carries a default, so it must not gate an ordinary ACT run."""
         payload = LocalTrainJobPayload(**_base_kwargs(), snapflow_distill_epochs=99)
 
-        assert payload.snapflow_start_epoch is None
+        assert payload.budget.distill_start is None
 
     def test_every_target_can_distil(self) -> None:
         remote = RemoteTrainJobPayload(
@@ -192,7 +204,7 @@ class TestSnapFlowDistillation:
             snapflow_enabled=True,
         )
 
-        assert remote.snapflow_start_epoch == 5
+        assert remote.budget.distill_start == 5
 
 
 class TestTrainingOptions:
