@@ -11,7 +11,7 @@ from __future__ import annotations
 import copy
 import logging
 import math
-from typing import TYPE_CHECKING, Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, Self, cast
 
 import torch
 import torch.nn.functional as F  # noqa: N812
@@ -63,6 +63,21 @@ def _lazy_import_transformers() -> tuple:
 logger = logging.getLogger(__name__)
 
 
+def _compile_kwargs(device_type: str) -> dict[str, Any]:
+    """Keyword arguments for ``torch.compile`` of the inference/training entry points.
+
+    Args:
+        device_type: Type of the device the compiled graphs run on (``"xpu"``, ``"cpu"``, ...).
+
+    Returns:
+        ``options`` limiting Inductor kernel fusion on Intel XPU, otherwise the default mode.
+    """
+    # Inductor on XPU miscompiles fused kernels here (bf16 output ~40% off fp32); max_fusion_size=1 avoids it.
+    if device_type == "xpu":
+        return {"options": {"max_fusion_size": 1}}
+    return {"mode": "default"}
+
+
 def _resolve_precision_dtype(precision: Literal["bfloat16", "float32"]) -> torch.dtype:
     if precision == "bfloat16":
         return torch.bfloat16
@@ -75,6 +90,9 @@ def _resolve_precision_dtype(precision: Literal["bfloat16", "float32"]) -> torch
 
 class SmolVLAModel(RTCModelMixin, Model):
     """SmolVLA flow matching vision-language-action model."""
+
+    _compile_enabled: bool = False
+    _compile_device_type: str | None = None
 
     def __init__(  # noqa: PLR0913
         self,
@@ -184,9 +202,43 @@ class SmolVLAModel(RTCModelMixin, Model):
 
         if compile_model:
             torch.set_float32_matmul_precision("high")
-            compile_mode = "default"
-            self.predict_action_chunk = torch.compile(self.predict_action_chunk, mode=compile_mode)  # type: ignore[method-assign]
-            self.forward = torch.compile(self.forward, mode=compile_mode)  # type: ignore[method-assign]
+            self._compile_enabled = True
+            self._compile_entry_points()
+
+    def _execution_device_type(self) -> str:
+        """Type of the device the parameters are on (``"cpu"`` before the model is moved).
+
+        Returns:
+            The device type, e.g. ``"xpu"`` or ``"cpu"``.
+        """
+        param = next(self.parameters(), None)
+        return "cpu" if param is None else param.device.type
+
+    def _compile_entry_points(self) -> None:
+        """Compile the entry points with options for the device the model currently runs on.
+
+        Skipped when the device type is unchanged. The class-level methods are compiled, not the previous
+        wrappers, so a device change never nests compiles.
+        """
+        device_type = self._execution_device_type()
+        if device_type == self._compile_device_type:
+            return
+        self._compile_device_type = device_type
+        compile_kwargs = _compile_kwargs(device_type)
+        cls = type(self)
+        self.predict_action_chunk = torch.compile(cls.predict_action_chunk.__get__(self), **compile_kwargs)  # type: ignore[method-assign]
+        self.forward = torch.compile(cls.forward.__get__(self), **compile_kwargs)  # type: ignore[method-assign]
+
+    def _apply(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Self:  # noqa: ANN401
+        """Re-select the compile options when ``.to()`` and friends move the model to another device type.
+
+        Returns:
+            The module.
+        """
+        module = super()._apply(fn, *args, **kwargs)
+        if self._compile_enabled:
+            self._compile_entry_points()
+        return module
 
     def forward(
         self,
@@ -534,42 +586,40 @@ def _aloha_gripper_from_angular_inv(value: torch.Tensor) -> torch.Tensor:
     return _normalize(value, min_val=0.4, max_val=1.5)
 
 
-def _get_safe_dtype(dtype: torch.dtype, device: str | torch.device) -> torch.dtype:
-    """Get a safe dtype for the given device, handling compatibility issues.
+@torch.compiler.assume_constant_result
+def _supports_float64(device_type: str) -> bool:
+    """Whether ``device_type`` can run float64; evaluated once per trace so Dynamo sees a constant.
 
-    This function checks if the requested dtype is compatible with the given device
-    and returns a safe alternative if necessary.
-    Mps is currently not compatible with float64
+    Returns:
+        ``False`` on MPS and on Intel XPU devices without FP64, ``True`` otherwise.
+    """
+    if device_type == "mps":
+        return False
+    if device_type == "xpu":
+        # Some Intel XPU devices lack FP64; `has_fp64` comes from `torch.xpu.get_device_capability()`.
+        if not hasattr(torch.xpu, "get_device_capability"):
+            logger.warning("Device %s capability check failed. Assuming no support for float64.", device_type)
+            return False
+        if not torch.xpu.get_device_capability().get("has_fp64", False):
+            logger.warning("Device %s does not support float64, using float32 instead.", device_type)
+            return False
+    return True
+
+
+def _get_safe_dtype(dtype: torch.dtype, device: str | torch.device) -> torch.dtype:
+    """Return ``dtype``, or float32 when float64 is unsupported on ``device`` (MPS, FP64-less Intel XPU).
 
     Args:
         dtype: The requested torch dtype.
         device: The device (as string or torch.device) where the tensor will be used.
 
     Returns:
-        The original dtype if compatible with the device, or torch.float32 as a
-        fallback when float64 is not supported (e.g., on MPS devices or Intel XPU
-        devices without FP64 support).
+        The original dtype if compatible with the device, otherwise ``torch.float32``.
     """
     if isinstance(device, torch.device):
         device = device.type
-    if device == "mps" and dtype == torch.float64:
+    if dtype == torch.float64 and not _supports_float64(device):
         return torch.float32
-    if device == "xpu" and dtype == torch.float64:
-        if hasattr(torch.xpu, "get_device_capability"):
-            device_capability = torch.xpu.get_device_capability()
-            # NOTE: Some Intel XPU devices do not support double precision (FP64).
-            # The `has_fp64` flag is returned by `torch.xpu.get_device_capability()`
-            # when available; if False, we fall back to float32 for compatibility.
-            if not device_capability.get("has_fp64", False):
-                logger.warning("Device %s does not support float64, using float32 instead.", device)
-                return torch.float32
-        else:
-            logger.warning(
-                "Device %s capability check failed. Assuming no support for float64, using float32 instead.",
-                device,
-            )
-            return torch.float32
-        return dtype
     return dtype
 
 
@@ -618,6 +668,35 @@ def _create_sinusoidal_pos_embedding(
     scaling_factor = 1.0 / period * 2 * math.pi
     sin_input = scaling_factor[None, :] * time[:, None]
     return torch.cat([torch.sin(sin_input), torch.cos(sin_input)], dim=1)
+
+
+def _embed_patches_all_valid(embeddings: nn.Module, pixel_values: torch.Tensor) -> torch.Tensor:
+    """Idefics3 patch embeddings for images whose patches are all valid.
+
+    Equivalent to ``embeddings(pixel_values, patch_attention_mask=ones)`` but without the boolean-mask
+    indexed assignment, whose data-dependent shape breaks ``torch.compile(fullgraph=True)`` and graph capture.
+
+    Returns:
+        Patch embeddings plus position embeddings, shape ``(batch, num_patches, hidden)``.
+    """
+    # The argument is a lazily imported HF ``Idefics3VisionEmbeddings``; its non-tensor
+    # attributes (``patch_size``, ``num_patches_per_side``) would otherwise infer as ``Tensor``.
+    emb = cast("Any", embeddings)
+    batch_size, _, height, width = pixel_values.shape
+    side = emb.num_patches_per_side
+    device = pixel_values.device
+    boundaries = torch.arange(1 / side, 1.0, 1 / side, device=device)
+
+    def bucket(num_patches: int) -> torch.Tensor:
+        step = torch.ones((), device=device, dtype=torch.float32) / num_patches
+        coords = torch.clamp(torch.arange(num_patches, device=device, dtype=torch.float32) * step, max=1.0 - 1e-6)
+        return torch.bucketize(coords, boundaries, right=True)
+
+    bucket_h = bucket(height // emb.patch_size)
+    bucket_w = bucket(width // emb.patch_size)
+    pos_ids = (bucket_h[:, None] * side + bucket_w[None, :]).reshape(1, -1).expand(batch_size, -1)
+    patch_embeds = emb.patch_embedding(pixel_values).flatten(2).transpose(1, 2)
+    return patch_embeds + emb.position_embedding(pos_ids)
 
 
 def _make_att_2d_masks(pad_masks: torch.Tensor, att_masks: torch.Tensor) -> torch.Tensor:
@@ -1614,15 +1693,9 @@ class _SmolVLMWithExpertModel(nn.Module):
     def embed_image(self, image: torch.Tensor) -> torch.Tensor:
         vision_model = self.get_vlm_model().vision_model
         pixel_values = image.to(dtype=vision_model.dtype)
-        batch_size, _, height, width = pixel_values.shape
-        patch_attention_mask = torch.ones(
-            (batch_size, height // vision_model.patch_size, width // vision_model.patch_size),
-            dtype=torch.bool,
-            device=pixel_values.device,
-        )
         # The vision transformer forward is inlined because every patch is valid here, so its
         # bidirectional mask is a no-op, while building it from traced shapes breaks torch.jit.trace.
-        hidden_states = vision_model.embeddings(pixel_values=pixel_values, patch_attention_mask=patch_attention_mask)
+        hidden_states = _embed_patches_all_valid(vision_model.embeddings, pixel_values)
         hidden_states = vision_model.encoder(inputs_embeds=hidden_states, attention_mask=None).last_hidden_state
         image_hidden_states = vision_model.post_layernorm(hidden_states)
         # Modality projection & resampling

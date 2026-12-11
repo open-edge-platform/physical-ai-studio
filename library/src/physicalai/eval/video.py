@@ -275,11 +275,20 @@ class VideoRecorder:
     def _encode_video(self, frames: list[np.ndarray], path: Path) -> None:
         """Encode frames to video file.
 
+        Frames with an odd height or width are padded with one black pixel on
+        the bottom or right edge, because H.264 with yuv420p needs even sizes.
+
         Args:
             frames: List of RGB frames (H, W, C).
             path: Output video path.
         """
         import imageio.v3 as iio  # noqa: PLC0415
+        import numpy as np  # noqa: PLC0415
+
+        height, width = frames[0].shape[:2]
+        if height % 2 or width % 2:
+            pad = ((0, height % 2), (0, width % 2)) + ((0, 0),) * (frames[0].ndim - 2)
+            frames = [np.pad(frame, pad) for frame in frames]
 
         # Stack frames and write
         iio.imwrite(
