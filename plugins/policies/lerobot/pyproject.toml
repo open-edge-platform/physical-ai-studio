@@ -52,7 +52,7 @@ include = [
 ]
 
 [tool.uv.sources]
-physicalai = { path = "../../../../physicalai-franka-studio", editable = true }
+physicalai = { path = "../../../../physicalai", editable = true }
 # Keep the optional train extra on this checkout's Runtime source.
 physicalai-train = { path = "../../../library", editable = true }
 

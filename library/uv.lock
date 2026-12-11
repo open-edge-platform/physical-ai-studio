@@ -3550,7 +3550,7 @@ wheels = [
 
 [[package]]
 name = "physicalai"
-source = { editable = "../../physicalai-franka-studio" }
+source = { editable = "../../physicalai" }
 dependencies = [
     { name = "huggingface-hub" },
     { name = "jsonargparse", extra = ["shtab", "signatures"] },
@@ -3595,15 +3595,15 @@ requires-dist = [
     { name = "opencv-python-headless", marker = "extra == 'capture'" },
     { name = "openvino", specifier = ">=2026.5.0" },
     { name = "openvino-tokenizers", specifier = ">=2026.5.0.0" },
-    { name = "physicalai-mujoco-plugin", marker = "python_full_version >= '3.12' and extra == 'plugin-mujoco'", editable = "../../physicalai-franka-studio/plugins/robots/physicalai-mujoco-plugin" },
-    { name = "physicalai-rebot-b601-plugin", marker = "python_full_version >= '3.12' and extra == 'plugin-rebot-b601'", editable = "../../physicalai-franka-studio/plugins/robots/physicalai-rebot-b601-plugin" },
-    { name = "physicalai-so101-plugin", marker = "python_full_version >= '3.12' and python_full_version < '3.14' and extra == 'plugin-so101'", editable = "../../physicalai-franka-studio/plugins/robots/physicalai-so101-plugin" },
-    { name = "physicalai-so101-plugin", marker = "python_full_version >= '3.12' and python_full_version < '3.14' and extra == 'robots'", editable = "../../physicalai-franka-studio/plugins/robots/physicalai-so101-plugin" },
-    { name = "physicalai-so101-plugin", marker = "python_full_version >= '3.12' and python_full_version < '3.14' and extra == 'so101'", editable = "../../physicalai-franka-studio/plugins/robots/physicalai-so101-plugin" },
-    { name = "physicalai-stararm-plugin", marker = "python_full_version >= '3.12' and extra == 'plugin-stararm'", editable = "../../physicalai-franka-studio/plugins/robots/physicalai-stararm-plugin" },
-    { name = "physicalai-trossen-plugin", marker = "python_full_version >= '3.12' and python_full_version < '3.14' and ((sys_platform == 'darwin' and extra == 'plugin-trossen') or (sys_platform == 'linux' and extra == 'plugin-trossen'))", editable = "../../physicalai-franka-studio/plugins/robots/physicalai-trossen-plugin" },
-    { name = "physicalai-trossen-plugin", marker = "python_full_version >= '3.12' and python_full_version < '3.14' and ((sys_platform == 'darwin' and extra == 'robots') or (sys_platform == 'linux' and extra == 'robots'))", editable = "../../physicalai-franka-studio/plugins/robots/physicalai-trossen-plugin" },
-    { name = "physicalai-trossen-plugin", marker = "python_full_version >= '3.12' and python_full_version < '3.14' and ((sys_platform == 'darwin' and extra == 'trossen') or (sys_platform == 'linux' and extra == 'trossen'))", editable = "../../physicalai-franka-studio/plugins/robots/physicalai-trossen-plugin" },
+    { name = "physicalai-mujoco-plugin", marker = "python_full_version >= '3.12' and extra == 'plugin-mujoco'", editable = "../../physicalai/plugins/robots/physicalai-mujoco-plugin" },
+    { name = "physicalai-rebot-b601-plugin", marker = "python_full_version >= '3.12' and extra == 'plugin-rebot-b601'", editable = "../../physicalai/plugins/robots/physicalai-rebot-b601-plugin" },
+    { name = "physicalai-so101-plugin", marker = "python_full_version >= '3.12' and python_full_version < '3.14' and extra == 'plugin-so101'", editable = "../../physicalai/plugins/robots/physicalai-so101-plugin" },
+    { name = "physicalai-so101-plugin", marker = "python_full_version >= '3.12' and python_full_version < '3.14' and extra == 'robots'", editable = "../../physicalai/plugins/robots/physicalai-so101-plugin" },
+    { name = "physicalai-so101-plugin", marker = "python_full_version >= '3.12' and python_full_version < '3.14' and extra == 'so101'", editable = "../../physicalai/plugins/robots/physicalai-so101-plugin" },
+    { name = "physicalai-stararm-plugin", marker = "python_full_version >= '3.12' and extra == 'plugin-stararm'", editable = "../../physicalai/plugins/robots/physicalai-stararm-plugin" },
+    { name = "physicalai-trossen-plugin", marker = "python_full_version >= '3.12' and python_full_version < '3.14' and ((sys_platform == 'darwin' and extra == 'plugin-trossen') or (sys_platform == 'linux' and extra == 'plugin-trossen'))", editable = "../../physicalai/plugins/robots/physicalai-trossen-plugin" },
+    { name = "physicalai-trossen-plugin", marker = "python_full_version >= '3.12' and python_full_version < '3.14' and ((sys_platform == 'darwin' and extra == 'robots') or (sys_platform == 'linux' and extra == 'robots'))", editable = "../../physicalai/plugins/robots/physicalai-trossen-plugin" },
+    { name = "physicalai-trossen-plugin", marker = "python_full_version >= '3.12' and python_full_version < '3.14' and ((sys_platform == 'darwin' and extra == 'trossen') or (sys_platform == 'linux' and extra == 'trossen'))", editable = "../../physicalai/plugins/robots/physicalai-trossen-plugin" },
     { name = "psutil", marker = "extra == 'observer-rerun'", specifier = ">=5.9" },
     { name = "pydantic", specifier = ">=2.5" },
     { name = "pynokhwa", specifier = "==0.1.4" },
@@ -3626,7 +3626,7 @@ provides-extras = ["abb", "basler", "capture", "franka", "genicam", "notebooks",
 [package.metadata.requires-dev]
 dev = [
     { name = "mypy" },
-    { name = "physicalai-so101-plugin", editable = "../../physicalai-franka-studio/plugins/robots/physicalai-so101-plugin" },
+    { name = "physicalai-so101-plugin", editable = "../../physicalai/plugins/robots/physicalai-so101-plugin" },
     { name = "prek" },
     { name = "pyrefly" },
     { name = "pytest" },
@@ -3661,7 +3661,7 @@ requires-dist = [
     { name = "lerobot", extras = ["dataset"], marker = "extra == 'native'", specifier = ">=0.7,<0.8" },
     { name = "lerobot", extras = ["training"], marker = "extra == 'train'", specifier = ">=0.7,<0.8" },
     { name = "numpy", specifier = ">=1.26" },
-    { name = "physicalai", editable = "../../physicalai-franka-studio" },
+    { name = "physicalai", editable = "../../physicalai" },
     { name = "physicalai-train", marker = "extra == 'train'", editable = "." },
     { name = "pytest", marker = "extra == 'tests'", specifier = ">=9.0.3" },
     { name = "safetensors", specifier = ">=0.4.5" },
@@ -3858,7 +3858,7 @@ requires-dist = [
     { name = "peft", marker = "extra == 'cosmos3'", specifier = ">=0.13.0,<1.0.0" },
     { name = "peft", marker = "extra == 'molmoact2'", specifier = ">=0.13.0,<1.0.0" },
     { name = "peft", marker = "extra == 'rldx1'", specifier = ">=0.13.0,<1.0.0" },
-    { name = "physicalai", editable = "../../physicalai-franka-studio" },
+    { name = "physicalai", editable = "../../physicalai" },
     { name = "physicalai-lerobot-policy-plugin", extras = ["train"], marker = "extra == 'lerobot'", editable = "../plugins/policies/lerobot" },
     { name = "physicalai-train", extras = ["cosmos3"], marker = "extra == 'policies'" },
     { name = "physicalai-train", extras = ["diffusion"], marker = "extra == 'policies'" },

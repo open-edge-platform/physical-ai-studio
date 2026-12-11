@@ -253,7 +253,7 @@ explicit = false
 # PyTorch sources configuration
 [tool.uv.sources]
 # Match the Studio backend's local Runtime checkout.
-physicalai = { path = "../../physicalai-franka-studio", editable = true }
+physicalai = { path = "../../physicalai", editable = true }
 physicalai-lerobot-policy-plugin = { path = "../plugins/policies/lerobot", editable = true }
 torchcodec = [
     { index = "pytorch-cpu", extra = "cpu" },

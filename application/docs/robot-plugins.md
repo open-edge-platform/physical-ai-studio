@@ -91,9 +91,9 @@ survive container replacement.
 
 ## Local Franka / GELLO Development
 
-This branch uses sibling Git worktrees named `studio-franka` and
-`physicalai-franka-studio`. Keep both on their matching `albert/franka-studio`
-branches. From `studio-franka/application/backend`, run:
+This branch uses sibling repositories named `physical-ai-studio` and
+`physicalai`. Keep both on their matching `albert/franka-studio` branches.
+From `physical-ai-studio/application/backend`, run:
 
 ```bash
 uv sync --locked --extra cpu --extra franka --extra mujoco

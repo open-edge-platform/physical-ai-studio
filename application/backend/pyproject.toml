@@ -142,9 +142,9 @@ explicit = false
 
 [tool.uv.sources]
 # Keep the Runtime, SDK, and draft Franka plugin on the same local checkout.
-physicalai = { path = "../../../physicalai-franka-studio", editable = true }
-physicalai-studio-plugin = { path = "../../../physicalai-franka-studio/plugins/physicalai-studio-plugin", editable = true }
-physicalai-franka-plugin = { path = "../../../physicalai-franka-studio/plugins/robots/physicalai-franka-plugin", editable = true }
+physicalai = { path = "../../../physicalai", editable = true }
+physicalai-studio-plugin = { path = "../../../physicalai/plugins/physicalai-studio-plugin", editable = true }
+physicalai-franka-plugin = { path = "../../../physicalai/plugins/robots/physicalai-franka-plugin", editable = true }
 physicalai-train = { path = "../../library", editable = true }
 torchao = [
     { index = "pytorch-cpu", extra = "cpu" },
