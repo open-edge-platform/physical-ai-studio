@@ -127,7 +127,28 @@ async def get_model_by_id(
         training_summary=training_summary,
         hparams=hparams,
         available_actions=ModelService.get_export_actions(model),
+        checkpoints=model_service.get_checkpoints(model),
     )
+
+
+@router.post("/{model_id}/checkpoints/{filename}/promote", status_code=status.HTTP_201_CREATED)
+async def promote_model_checkpoint(
+    model_id: UUID,
+    filename: str,
+    model_service: Annotated[ModelService, Depends(get_model_service)],
+) -> Model:
+    """Create a standalone model from one of this model's saved milestone checkpoints."""
+    return await model_service.promote_checkpoint(model_id, filename)
+
+
+@router.delete("/{model_id}/checkpoints/{filename}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_model_checkpoint(
+    model_id: UUID,
+    filename: str,
+    model_service: Annotated[ModelService, Depends(get_model_service)],
+) -> None:
+    """Delete one saved milestone checkpoint without affecting the main model or its exports."""
+    await model_service.delete_checkpoint(model_id, filename)
 
 
 @router.post("/{model_id}/optimize", status_code=status.HTTP_202_ACCEPTED, response_model=JobResponse)

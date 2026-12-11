@@ -247,3 +247,98 @@ class TestSnapFlowFlag:
         model.properties = {"snapflow_enabled": True}
 
         assert model.model_dump()["snapflow_enabled"] is True
+
+
+class TestMilestoneCheckpoints:
+    def test_get_checkpoints_lists_and_parses_filenames_ignoring_symlinks(self, tmp_path) -> None:
+        model = _make_model()
+        model.path = str(tmp_path)
+        ckpts = tmp_path / "checkpoints"
+        ckpts.mkdir()
+        (ckpts / "pct-50-epoch-3-step-150.ckpt").write_bytes(b"a" * 10)
+        (ckpts / "epoch-2-step-100.ckpt").write_bytes(b"b" * 20)
+        (ckpts / "step-200-epoch-4.ckpt").write_bytes(b"c" * 30)
+        (ckpts / "notes.txt").write_text("ignored")
+        (ckpts / "link.ckpt").symlink_to(ckpts / "epoch-2-step-100.ckpt")
+
+        result = ModelService.get_checkpoints(model)
+
+        assert [(item.filename, item.label, item.step, item.epoch, item.percentage) for item in result] == [
+            ("epoch-2-step-100.ckpt", "Epoch 2 (step 100)", 100, 2, None),
+            ("pct-50-epoch-3-step-150.ckpt", "50% (epoch 3, step 150)", 150, 3, 50),
+            ("step-200-epoch-4.ckpt", "Step 200 (epoch 4)", 200, 4, None),
+        ]
+
+    @pytest.mark.anyio
+    async def test_promote_checkpoint_creates_standalone_model_without_sharing_snapshot_or_job(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        from exceptions import InvalidResourceError
+
+        source_dir = tmp_path / "models" / "source"
+        (source_dir / "checkpoints").mkdir(parents=True)
+        (source_dir / "checkpoints" / "pct-50-epoch-3-step-150.ckpt").write_bytes(b"weights")
+        (source_dir / "version_0").mkdir()
+        (source_dir / "version_0" / "hparams.yaml").write_text("lr: 0.001\n")
+
+        source = _make_model(snapshot_id=uuid4())
+        source.path = str(source_dir)
+        source.train_job_id = uuid4()
+        source.properties = {"lora_enabled": True, "snapflow_enabled": True}
+
+        service = ModelService(AsyncMock())
+        service.repo = MagicMock()
+        service.repo.get_by_id = AsyncMock(return_value=source)
+        service.repo.save = AsyncMock(side_effect=lambda m: m)
+
+        monkeypatch.setattr("services.model_service.get_settings", lambda: MagicMock(models_dir=tmp_path / "models"))
+
+        promoted = await service.promote_checkpoint(source.id, "pct-50-epoch-3-step-150.ckpt")
+
+        assert promoted.id != source.id
+        assert promoted.name == "test-model (50% (epoch 3, step 150))"
+        assert promoted.parent_model_id == source.id
+        assert promoted.snapshot_id is None
+        assert promoted.train_job_id is None
+        assert promoted.properties["lora_enabled"] is True
+        assert promoted.properties["snapflow_enabled"] is False
+        assert promoted.properties["source_checkpoint"] == "pct-50-epoch-3-step-150.ckpt"
+        assert (tmp_path / "models" / str(promoted.id) / "model.ckpt").read_bytes() == b"weights"
+        assert (tmp_path / "models" / str(promoted.id) / "version_0" / "hparams.yaml").is_file()
+
+        with pytest.raises(InvalidResourceError):
+            await service.promote_checkpoint(source.id, "../model.ckpt")
+
+    @pytest.mark.anyio
+    async def test_delete_checkpoint_removes_file_and_prunes_empty_directory(self, tmp_path) -> None:
+        from exceptions import ResourceNotFoundError
+
+        ckpts = tmp_path / "checkpoints"
+        ckpts.mkdir()
+        (ckpts / "epoch-2-step-100.ckpt").write_bytes(b"weights")
+
+        source = _make_model()
+        source.path = str(tmp_path)
+
+        service = ModelService(AsyncMock())
+        service.repo = MagicMock()
+        service.repo.get_by_id = AsyncMock(return_value=source)
+
+        await service.delete_checkpoint(source.id, "epoch-2-step-100.ckpt")
+
+        assert not ckpts.exists()
+        with pytest.raises(ResourceNotFoundError):
+            await service.delete_checkpoint(source.id, "epoch-2-step-100.ckpt")
+
+    def test_get_training_summary_includes_extra_checkpoints_only_when_non_empty(self) -> None:
+        empty_summary = ModelService.get_training_summary(_make_train_job())
+        assert empty_summary is not None
+        assert empty_summary.extra_checkpoints is None
+
+        configured_summary = ModelService.get_training_summary(
+            _make_train_job(extra_checkpoints={"percentages": [50, 75], "epochs": [2], "steps": []})
+        )
+        assert configured_summary is not None
+        assert configured_summary.extra_checkpoints is not None
+        assert configured_summary.extra_checkpoints.percentages == [50, 75]
+        assert configured_summary.extra_checkpoints.epochs == [2]

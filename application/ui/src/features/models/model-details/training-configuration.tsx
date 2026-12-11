@@ -4,6 +4,7 @@ import { Flex, Heading, Switch, View } from '@geti-ui/ui';
 
 import type { SchemaModelDetailResponse } from '../../../api/openapi-spec';
 import { Box } from '../shared/box';
+import { formatExtraCheckpointsSummary } from '../train-model-dialog/extra-checkpoints';
 import { DetailRow } from './detail-row';
 
 const SKIP_HPARAMS_KEYS = new Set(['dataset_stats']);
@@ -55,6 +56,12 @@ export const TrainingParameters = ({ summary }: { summary: SchemaModelDetailResp
                 )}
                 {summary.snapflow_distill_epochs !== null && summary.snapflow_distill_epochs !== undefined && (
                     <DetailRow name='Distillation epochs' value={summary.snapflow_distill_epochs} />
+                )}
+                {summary.extra_checkpoints && formatExtraCheckpointsSummary(summary.extra_checkpoints) && (
+                    <DetailRow
+                        name='Extra checkpoints'
+                        value={formatExtraCheckpointsSummary(summary.extra_checkpoints)}
+                    />
                 )}
             </Flex>
         </View>

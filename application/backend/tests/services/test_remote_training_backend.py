@@ -867,7 +867,9 @@ class TestHttpDatasetTransfer:
 
         body = await _submitted_body(settings, context)
 
-        expected = build_spec(context).model_dump(mode="json", exclude={"run_options", "snapflow_start_epoch"}) | {
+        expected = build_spec(context).model_dump(
+            mode="json", exclude={"run_options", "snapflow_start_epoch", "extra_checkpoints"}
+        ) | {
             "device_type": None,
             "device_index": None,
         }
@@ -918,6 +920,21 @@ class TestHttpDatasetTransfer:
 
         assert body["spec"]["snapflow_start_epoch"] == 8
         assert body["spec"]["max_epochs"] == 11
+
+    @pytest.mark.anyio
+    async def test_submit_omits_empty_extra_checkpoints(self, tmp_path):
+        """Trainers forbid unknown spec fields, so default runs stay compatible with older images."""
+        body = await _submitted_body(_settings(), _context(tmp_path))
+
+        assert "extra_checkpoints" not in body["spec"]
+
+    @pytest.mark.anyio
+    async def test_submit_sends_extra_checkpoints_when_requested(self, tmp_path):
+        context = _context(tmp_path, extra_checkpoints={"percentages": [50, 75], "epochs": [3], "steps": [200]})
+
+        body = await _submitted_body(_settings(), context)
+
+        assert body["spec"]["extra_checkpoints"] == {"percentages": [50, 75], "epochs": [3], "steps": [200]}
 
     @pytest.mark.anyio
     async def test_submit_body_omits_the_studios_device_selection(self, tmp_path):

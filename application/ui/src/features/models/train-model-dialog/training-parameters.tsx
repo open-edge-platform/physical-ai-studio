@@ -11,9 +11,11 @@ import {
     Slider,
     Switch,
     Text,
+    TextField,
 } from '@geti-ui/ui';
 
 import { SchemaPolicyTrainingConfiguration } from '../../../api/openapi-spec';
+import { CHECKPOINT_PERCENTAGE_PRESETS } from './extra-checkpoints';
 
 import classes from './train-model-dialog.module.css';
 
@@ -63,6 +65,16 @@ interface TrainingParametersProps {
     onCompileModelChange: (value: boolean) => void;
     augmentImages: boolean;
     onAugmentImagesChange: (value: boolean) => void;
+    extraCheckpointsEnabled: boolean;
+    onExtraCheckpointsEnabledChange: (value: boolean) => void;
+    checkpointPercentages: number[];
+    onCheckpointPercentagesChange: (value: number[]) => void;
+    checkpointEpochsInput: string;
+    onCheckpointEpochsInputChange: (value: string) => void;
+    checkpointEpochsError: string | null;
+    checkpointStepsInput: string;
+    onCheckpointStepsInputChange: (value: string) => void;
+    checkpointStepsError: string | null;
     isAutoScaleBatchDisabled: boolean;
     deviceType: string | undefined;
     recommendedPrecision?: string | null;
@@ -103,6 +115,16 @@ export const TrainingParameters = ({
     onCompileModelChange,
     augmentImages,
     onAugmentImagesChange,
+    extraCheckpointsEnabled,
+    onExtraCheckpointsEnabledChange,
+    checkpointPercentages,
+    onCheckpointPercentagesChange,
+    checkpointEpochsInput,
+    onCheckpointEpochsInputChange,
+    checkpointEpochsError,
+    checkpointStepsInput,
+    onCheckpointStepsInputChange,
+    checkpointStepsError,
     isAutoScaleBatchDisabled,
     deviceType,
     recommendedPrecision,
@@ -319,6 +341,72 @@ export const TrainingParameters = ({
                         </Text>
                     </Content>
                 </ContextualHelp>
+            </Flex>
+            <Flex direction='column' gap='size-150' width='100%'>
+                <Flex direction='row' gap='size-100' alignItems='center'>
+                    <Checkbox
+                        isEmphasized
+                        isSelected={extraCheckpointsEnabled}
+                        onChange={onExtraCheckpointsEnabledChange}
+                    >
+                        Save extra checkpoints
+                    </Checkbox>
+                    <ContextualHelp variant='info'>
+                        <Heading>Save extra checkpoints</Heading>
+                        <Content>
+                            <Text>
+                                Saves additional weight-only checkpoints during training alongside the final epoch. Each
+                                checkpoint uses extra disk space and remote transfer time, and can be promoted to a
+                                standalone model from Model Details.
+                            </Text>
+                        </Content>
+                    </ContextualHelp>
+                </Flex>
+                {extraCheckpointsEnabled && (
+                    <Flex direction='column' gap='size-150' width='100%'>
+                        <Flex direction='row' gap='size-200' alignItems='center' wrap>
+                            <Text>At training progress:</Text>
+                            {CHECKPOINT_PERCENTAGE_PRESETS.map((pct) => {
+                                const isSelected = checkpointPercentages.includes(pct);
+                                return (
+                                    <Checkbox
+                                        key={pct}
+                                        isEmphasized
+                                        isSelected={isSelected}
+                                        onChange={(checked) => {
+                                            const next = checked
+                                                ? [...checkpointPercentages, pct].sort((a, b) => a - b)
+                                                : checkpointPercentages.filter((value) => value !== pct);
+                                            onCheckpointPercentagesChange(next);
+                                        }}
+                                    >
+                                        {pct}%
+                                    </Checkbox>
+                                );
+                            })}
+                        </Flex>
+                        <div className={classes.optionFields}>
+                            <TextField
+                                label='Specific epochs (optional)'
+                                placeholder='e.g. 2, 4'
+                                value={checkpointEpochsInput}
+                                onChange={onCheckpointEpochsInputChange}
+                                validationState={checkpointEpochsError ? 'invalid' : undefined}
+                                errorMessage={checkpointEpochsError ?? undefined}
+                                width='100%'
+                            />
+                            <TextField
+                                label='Specific steps (optional)'
+                                placeholder='e.g. 500, 1000'
+                                value={checkpointStepsInput}
+                                onChange={onCheckpointStepsInputChange}
+                                validationState={checkpointStepsError ? 'invalid' : undefined}
+                                errorMessage={checkpointStepsError ?? undefined}
+                                width='100%'
+                            />
+                        </div>
+                    </Flex>
+                )}
             </Flex>
             {isLoraSupported && (
                 <Flex direction='column' gap='size-150' width='100%'>

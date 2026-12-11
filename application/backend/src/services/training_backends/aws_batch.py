@@ -161,10 +161,13 @@ class AwsBatchTrainingBackend:
             f"{prefix}/dataset.zip",
             Callback=lambda _: self._check_transfer_stop(context),
         )
+        excluded = {"run_options"}
+        if spec.extra_checkpoints.is_empty:
+            excluded.add("extra_checkpoints")
         s3.put_object(
             Bucket=self._connection.bucket,
             Key=f"{prefix}/spec.json",
-            Body=spec.model_dump_json(exclude={"run_options"}).encode(),
+            Body=spec.model_dump_json(exclude=excluded).encode(),
             ContentType="application/json",
         )
 

@@ -1751,6 +1751,73 @@ describe('TrainModelDialog', () => {
         });
     });
 
+    describe('extra checkpoints', () => {
+        it('submits empty extra_checkpoints unless enabled', async () => {
+            const user = userEvent.setup();
+            let body: Record<string, unknown> | undefined;
+
+            mockProjectWithRemoteTrainer();
+            server.use(
+                http.post('/api/jobs:train', async ({ request }) => {
+                    body = (await request.json()) as Record<string, unknown>;
+                    return HttpResponse.json({}, { status: 201 });
+                })
+            );
+
+            renderDialog();
+            await user.click(await screen.findByRole('button', { name: /select…/i }));
+            await user.click(await screen.findByRole('option', { name: 'Test dataset' }));
+            await goToLastStep(user);
+            await user.click(screen.getByRole('button', { name: 'Train' }));
+
+            await waitFor(() => expect(body).toBeDefined());
+            expect(body).toMatchObject({ extra_checkpoints: { percentages: [], epochs: [], steps: [] } });
+        });
+
+        it('submits selected percentages, epochs, and steps and blocks invalid lists', async () => {
+            const user = userEvent.setup();
+            let body: Record<string, unknown> | undefined;
+
+            mockProjectWithRemoteTrainer();
+            server.use(
+                http.post('/api/jobs:train', async ({ request }) => {
+                    body = (await request.json()) as Record<string, unknown>;
+                    return HttpResponse.json({}, { status: 201 });
+                })
+            );
+
+            renderDialog();
+            await user.click(await screen.findByRole('button', { name: /select…/i }));
+            await user.click(await screen.findByRole('option', { name: 'Test dataset' }));
+            await user.click(screen.getByRole('button', { name: 'Next' }));
+
+            await user.click(await screen.findByRole('checkbox', { name: /save extra checkpoints/i }));
+            await user.click(screen.getByRole('checkbox', { name: '25%' }));
+
+            const epochsField = screen.getByRole('textbox', { name: /specific epochs/i });
+            const stepsField = screen.getByRole('textbox', { name: /specific steps/i });
+
+            await user.type(epochsField, 'bad');
+            expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled();
+
+            await user.clear(epochsField);
+            await user.type(epochsField, '2, 4');
+            await user.type(stepsField, '500, 1000');
+
+            await goToLastStep(user);
+            await user.click(screen.getByRole('button', { name: 'Train' }));
+
+            await waitFor(() => expect(body).toBeDefined());
+            expect(body).toMatchObject({
+                extra_checkpoints: {
+                    percentages: [25, 50, 75],
+                    epochs: [2, 4],
+                    steps: [500, 1000],
+                },
+            });
+        });
+    });
+
     it('hides LoRA fine-tuning controls for a policy without PEFT support', async () => {
         const user = userEvent.setup();
         mockProjectWithRemoteTrainer();

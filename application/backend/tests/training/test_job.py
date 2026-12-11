@@ -31,11 +31,14 @@ from api.policies import _available_policy_classes
 from training import RunOptions, TrainingJobSpec
 from training.job import (
     CHECKPOINT_NAME,
+    CHECKPOINTS_DIRNAME,
     EXPORTS_DIRNAME,
     PEFT_POLICIES,
     PRETRAINED_BASE_CHECKPOINTS,
     SNAPFLOW_CHECKPOINT_NAME,
     SNAPFLOW_CHECKPOINT_PREFIX,
+    ExtraCheckpoints,
+    _build_milestone_callback,
     _load_policy_from_checkpoint,
     build_policy,
     resolve_checkpoint,
@@ -616,6 +619,59 @@ class TestRunTrainingJob:
         phase2 = torch.load(tmp_path / SNAPFLOW_CHECKPOINT_NAME, weights_only=False)
         assert phase1["epoch"] == 1
         assert phase2["epoch"] == 3
+
+    def test_milestone_callback_is_omitted_when_no_extra_checkpoints_are_requested(self, tmp_path: Path) -> None:
+        assert _build_milestone_callback(TrainingJobSpec(policy="act"), tmp_path) is None
+
+    def test_milestone_callback_saves_weight_only_checkpoints_at_percentages_epochs_and_steps(
+        self, tmp_path: Path
+    ) -> None:
+        import lightning
+        import torch
+
+        class _ToyModule(lightning.LightningModule):
+            def __init__(self) -> None:
+                super().__init__()
+                self.weight = torch.nn.Parameter(torch.zeros(1))
+
+            def training_step(self, batch: torch.Tensor, _batch_idx: int) -> torch.Tensor:
+                return (self.weight - batch).pow(2).mean()
+
+            def configure_optimizers(self) -> torch.optim.Optimizer:
+                return torch.optim.SGD(self.parameters(), lr=0.1)
+
+        # 4 epochs x 2 steps/epoch = 8 total steps -> 50% is step 4 (end of epoch 2), 75% is step 6 (end of epoch 3).
+        # Epoch 2 also lands on step 4 and must be deduplicated; step 1 and epoch 1 trigger separately.
+        spec = TrainingJobSpec(
+            policy="act",
+            max_epochs=4,
+            extra_checkpoints=ExtraCheckpoints(percentages=[50, 75], epochs=[1, 2], steps=[1]),
+        )
+        callback = _build_milestone_callback(spec, tmp_path)
+        assert callback is not None
+
+        dataloader = torch.utils.data.DataLoader(torch.ones(4, 1), batch_size=2)
+        trainer = lightning.Trainer(
+            max_epochs=4,
+            callbacks=[callback],
+            logger=False,
+            enable_checkpointing=False,
+            enable_progress_bar=False,
+            enable_model_summary=False,
+        )
+        trainer.fit(_ToyModule(), dataloader)
+
+        checkpoints_dir = tmp_path / CHECKPOINTS_DIRNAME
+        files = sorted(path.name for path in checkpoints_dir.iterdir())
+        assert files == [
+            "epoch-1-step-2.ckpt",
+            "pct-50-epoch-2-step-4.ckpt",
+            "pct-75-epoch-3-step-6.ckpt",
+            "step-1-epoch-1.ckpt",
+        ]
+        sample = torch.load(checkpoints_dir / "pct-50-epoch-2-step-4.ckpt", weights_only=False)
+        assert "state_dict" in sample
+        assert "optimizer_states" not in sample
 
     def test_missing_checkpoint_from_the_callback_falls_back_to_an_explicit_save(self, tmp_path: Path) -> None:
         """A run with nothing for the callback to monitor (e.g. no validation split) still gets a checkpoint."""
