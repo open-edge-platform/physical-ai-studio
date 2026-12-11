@@ -29,11 +29,23 @@ def test_no_policy_has_a_recipe_yet() -> None:
     assert POLICY_TRAINING_CONFIGURATIONS == {}
 
 
-@pytest.mark.parametrize("policy", ["act", "pi05", "unknown-policy"])
+@pytest.mark.parametrize("policy", ["act", "pi05", "smolvla", "unknown-policy"])
 def test_every_policy_uses_the_shared_defaults(policy: str) -> None:
     configuration = _default_configuration(policy)
     assert configuration.defaults == PolicyTrainingDefaults()
     assert configuration.help == {}
+
+
+def test_smolvla_camera_slots_are_ordered_and_documented() -> None:
+    slots = _default_configuration("smolvla").camera_slots
+    assert [(slot.id, slot.name, slot.is_required) for slot in slots] == [
+        ("camera1", "Overview", True),
+        ("camera2", "Gripper", False),
+        ("camera3", "Extra", False),
+    ]
+    assert all(slot.description for slot in slots)
+    assert not _default_configuration("act").camera_slots
+    assert not _default_configuration("unknown-policy").camera_slots
 
 
 def test_defaults_are_valid_persistable_payloads() -> None:
