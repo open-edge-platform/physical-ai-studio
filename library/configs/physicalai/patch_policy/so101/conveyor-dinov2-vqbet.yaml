@@ -1,5 +1,4 @@
 # DINOv2 VQ-BeT SO101 conveyor sorting recipe
-# Uses the Patch Policy PushT training hyperparameters.
 model:
   class_path: physicalai.policies.PatchPolicy
   init_args:

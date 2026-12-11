@@ -90,9 +90,9 @@ From `library/`, use the [SO101 conveyor DINOv2 VQ-BeT YAML](../../../../configs
 physicalai fit --config configs/physicalai/patch_policy/so101/conveyor-dinov2-vqbet.yaml
 ```
 
-The recipe trains on `physicalai-studio/conveyor-sort-sim-demos-100-episodes` with the PushT model and selected trainer
-hyperparameters: five history frames, a 512-wide action head, 60 epochs, batch size 8, and a 10% held-out episode
-split. It validates every epoch and does not use a simulated validation gym.
+The recipe trains on `physicalai-studio/conveyor-sort-sim-demos-100-episodes` for 60 epochs with five history frames,
+a 512-wide action head, batch size 8, and a 10% held-out episode split. It validates every epoch and does not use a
+simulated validation gym.
 
 These are starting recipes, not replicated SO101 performance results. Predictions use only images, not joint state.
 VQ-BeT uses raw action units with the default `vq_action_scale=500`; verify held-out action errors and supervised robot
