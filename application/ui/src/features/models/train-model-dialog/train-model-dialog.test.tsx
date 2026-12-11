@@ -8,7 +8,10 @@ import { createQueryClient } from '../../../query-client/query-client';
 import { getMockedDataset } from '../../../test-utils/mocks/mock-dataset';
 import { getMockedDeviceInfo } from '../../../test-utils/mocks/mock-device-info';
 import { getMockedEpisode } from '../../../test-utils/mocks/mock-episode';
-import { getMockedPolicyTrainingConfiguration } from '../../../test-utils/mocks/mock-policy-training-configuration';
+import {
+    getMockedPolicyCameraSlots,
+    getMockedPolicyTrainingConfiguration,
+} from '../../../test-utils/mocks/mock-policy-training-configuration';
 import { getMockedRemoteTrainer } from '../../../test-utils/mocks/mock-remote-trainer';
 import { getMockedRerunSettings } from '../../../test-utils/mocks/mock-settings';
 import { getMockedTrainJob } from '../../../test-utils/mocks/mock-train-job';
@@ -96,8 +99,10 @@ const mockProjectWithRemoteTrainer = (datasets = [testDataset, otherDataset]) =>
                 xr0: ['torch', 'openvino'],
             })
         ),
-        http.get('/api/policies/{policy}/default-training-config', () =>
-            HttpResponse.json(getMockedPolicyTrainingConfiguration())
+        http.get('/api/policies/{policy}/default-training-config', ({ params }) =>
+            HttpResponse.json(
+                getMockedPolicyTrainingConfiguration({ camera_slots: getMockedPolicyCameraSlots(params.policy) })
+            )
         ),
         http.get('/api/dataset/{dataset_id}/episodes', () =>
             HttpResponse.json([getMockedEpisode({ episode_index: 0, tasks: ['Test task'], length: 100 })])
@@ -1350,6 +1355,30 @@ describe('TrainModelDialog', () => {
         expect(screen.getByLabelText(/Gripper/i, { selector: 'button' })).toHaveTextContent('wrist');
         expect(screen.getByLabelText(/Extra/i, { selector: 'button' })).toHaveTextContent('Empty');
         expect(screen.getByRole('button', { name: 'Next' })).toBeEnabled();
+    });
+
+    it('keeps camera edits when refetching unchanged camera slots', async () => {
+        const user = userEvent.setup();
+        mockProjectWithRemoteTrainer();
+        const queryClient = createQueryClient();
+        render(<TrainModelDialog close={() => undefined} />, {
+            route: `/projects/${projectId}/models`,
+            path: '/projects/:project_id/models',
+            queryClient,
+        });
+        await user.click(await screen.findByRole('button', { name: /select…/i }));
+        await user.click(await screen.findByRole('option', { name: 'Test dataset' }));
+        await user.click(screen.getByLabelText('Select SmolVLA policy'));
+        await waitFor(() => expect(screen.getByRole('button', { name: 'Next' })).toBeEnabled());
+        await user.click(screen.getByRole('button', { name: 'Next' }));
+        await user.click(await screen.findByLabelText(/Gripper/i, { selector: 'button' }));
+        await user.click(await screen.findByRole('option', { name: 'Empty' }));
+
+        await act(async () => {
+            await queryClient.refetchQueries({ queryKey: ['get', '/api/policies/{policy}/default-training-config'] });
+        });
+
+        expect(screen.getByLabelText(/Gripper/i, { selector: 'button' })).toHaveTextContent('Empty');
     });
 
     it('blocks the mapping step while a dataset camera fills no slot', async () => {

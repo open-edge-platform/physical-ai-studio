@@ -1239,3 +1239,162 @@ class TestNoiseInput:
         names = {NOISE, PREV_CHUNK_LEFT_OVER, RTC_INFERENCE_DELAY, RTC_MAX_GUIDANCE_WEIGHT, RTC_EXECUTION_HORIZON}
 
         assert names <= set(args["openvino"].inputs)
+
+
+class TestFullgraphCompilable:
+    """The image/time-embedding paths of ``sample_actions`` must not graph-break."""
+
+    @staticmethod
+    def _embeddings() -> torch.nn.Module:
+        from transformers.models.idefics3.configuration_idefics3 import Idefics3VisionConfig
+        from transformers.models.idefics3.modeling_idefics3 import Idefics3VisionEmbeddings
+
+        torch.manual_seed(0)
+        cfg = Idefics3VisionConfig(hidden_size=32, image_size=64, patch_size=16, num_channels=3)
+        return Idefics3VisionEmbeddings(cfg).eval()
+
+    @pytest.mark.parametrize("shape", [(1, 3, 64, 64), (2, 3, 64, 64), (1, 3, 32, 48), (3, 3, 48, 32)])
+    def test_all_valid_patch_embedding_matches_transformers(self, shape: tuple[int, ...]) -> None:
+        from physicalai.policies.smolvla.model import _embed_patches_all_valid
+
+        emb = self._embeddings()
+        pixels = torch.randn(*shape)
+        mask = torch.ones(shape[0], shape[2] // 16, shape[3] // 16, dtype=torch.bool)
+        with torch.no_grad():
+            assert torch.equal(_embed_patches_all_valid(emb, pixels), emb(pixels, mask))
+
+    def test_all_valid_patch_embedding_compiles_fullgraph(self) -> None:
+        from physicalai.policies.smolvla.model import _embed_patches_all_valid
+
+        emb = self._embeddings()
+        pixels = torch.randn(1, 3, 64, 64)
+        compiled = torch.compile(_embed_patches_all_valid, backend="eager", fullgraph=True)
+        with torch.no_grad():
+            assert torch.equal(compiled(emb, pixels), _embed_patches_all_valid(emb, pixels))
+
+    @pytest.mark.parametrize(("device", "has_fp64", "expected"), [("xpu", False, torch.float32), ("xpu", True, torch.float64)])
+    def test_safe_dtype_follows_xpu_fp64_capability(
+        self, monkeypatch: pytest.MonkeyPatch, device: str, has_fp64: bool, expected: torch.dtype
+    ) -> None:
+        from physicalai.policies.smolvla.model import _get_safe_dtype
+
+        monkeypatch.setattr(torch.xpu, "get_device_capability", lambda *_: {"has_fp64": has_fp64}, raising=False)
+        assert _get_safe_dtype(torch.float64, device) == expected
+        assert _get_safe_dtype(torch.float32, device) == torch.float32
+
+    def test_safe_dtype_other_devices(self) -> None:
+        from physicalai.policies.smolvla.model import _get_safe_dtype
+
+        assert _get_safe_dtype(torch.float64, "cpu") == torch.float64
+        assert _get_safe_dtype(torch.float64, torch.device("mps")) == torch.float32
+
+    @pytest.mark.parametrize(("has_fp64", "expected"), [(False, torch.float32), (True, torch.float64)])
+    def test_safe_dtype_compiles_fullgraph_and_queries_capability_once(
+        self, monkeypatch: pytest.MonkeyPatch, has_fp64: bool, expected: torch.dtype
+    ) -> None:
+        """Without ``assume_constant_result`` the capability dict query graph-breaks, which fullgraph rejects."""
+        from physicalai.policies.smolvla.model import _get_safe_dtype
+
+        torch._dynamo.reset()  # noqa: SLF001  # Dynamo caches the constant result across traces.
+        queries: list[int] = []
+
+        def capability(*_: object) -> dict[str, bool]:
+            queries.append(1)
+            return {"has_fp64": has_fp64}
+
+        monkeypatch.setattr(torch.xpu, "get_device_capability", capability, raising=False)
+
+        def fn(x: torch.Tensor) -> torch.Tensor:
+            return x.to(_get_safe_dtype(torch.float64, "xpu")) + 1
+
+        compiled = torch.compile(fn, backend="eager", fullgraph=True)
+        x = torch.ones(2)
+        assert compiled(x).dtype == expected
+        traced = len(queries)
+        assert traced >= 1
+        compiled(x)
+        compiled(x)
+        assert len(queries) == traced
+
+
+class TestCompileOptions:
+    """``compile_model`` limits Inductor fusion where the model runs on Intel XPU, where default fusion miscompiles it."""
+
+    @staticmethod
+    def _build_with_recorded_compile(
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> tuple[Any, list[tuple[str, dict[str, Any]]]]:
+        from physicalai.policies.smolvla import model as smolvla_model
+
+        calls: list[tuple[str, dict[str, Any]]] = []
+
+        def record(fn: Any, **kwargs: Any) -> Any:  # noqa: ANN401
+            calls.append((fn.__name__, kwargs))
+            return fn
+
+        monkeypatch.setattr(smolvla_model, "VLAFlowMatching", lambda **_: torch.nn.Identity())
+        monkeypatch.setattr(torch, "compile", record)
+        monkeypatch.setattr(torch, "set_float32_matmul_precision", lambda *_: None)
+        return smolvla_model.SmolVLAModel({}, compile_model=True), calls
+
+    def test_options_limit_fusion_on_xpu(self) -> None:
+        from physicalai.policies.smolvla.model import _compile_kwargs
+
+        assert _compile_kwargs("xpu") == {"options": {"max_fusion_size": 1}}
+
+    @pytest.mark.parametrize("device_type", ["cpu", "cuda", "mps"])
+    def test_default_mode_on_other_devices(self, device_type: str) -> None:
+        from physicalai.policies.smolvla.model import _compile_kwargs
+
+        assert _compile_kwargs(device_type) == {"mode": "default"}
+
+    def test_option_name_exists_in_inductor_config(self) -> None:
+        inductor_config = pytest.importorskip("torch._inductor.config")
+        # No skip on a missing option: torch.compile raises on unknown options, so XPU users would hit it.
+        assert hasattr(inductor_config, "max_fusion_size")
+
+    def test_cpu_model_on_xpu_host_keeps_default_compilation(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(torch.xpu, "is_available", lambda: True)
+        _, calls = self._build_with_recorded_compile(monkeypatch)
+
+        assert [name for name, _ in calls] == ["predict_action_chunk", "forward"]
+        assert all(kwargs == {"mode": "default"} for _, kwargs in calls)
+        # torch.compile rejects `mode` together with `options`
+        assert all(not ({"mode", "options"} <= kwargs.keys()) for _, kwargs in calls)
+
+    def test_moving_between_device_types_reselects_options(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from physicalai.policies.smolvla.model import SmolVLAModel
+
+        model, calls = self._build_with_recorded_compile(monkeypatch)
+        calls.clear()
+
+        device_type = "xpu"
+        monkeypatch.setattr(SmolVLAModel, "_execution_device_type", lambda _self: device_type)
+        model._apply(lambda t: t)  # noqa: SLF001
+        assert calls == [
+            ("predict_action_chunk", {"options": {"max_fusion_size": 1}}),
+            ("forward", {"options": {"max_fusion_size": 1}}),
+        ]
+
+        calls.clear()
+        model._apply(lambda t: t)  # noqa: SLF001
+        assert calls == []  # same device type: nothing is re-wrapped
+
+        device_type = "cpu"
+        model._apply(lambda t: t)  # noqa: SLF001
+        assert [kwargs for _, kwargs in calls] == [{"mode": "default"}, {"mode": "default"}]
+
+    def test_moving_without_compile_model_does_not_compile(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from physicalai.policies.smolvla import model as smolvla_model
+
+        calls: list[str] = []
+
+        def record(fn: Any, **_kwargs: Any) -> Any:  # noqa: ANN401
+            calls.append(fn.__name__)
+            return fn
+
+        monkeypatch.setattr(smolvla_model, "VLAFlowMatching", lambda **_: torch.nn.Identity())
+        monkeypatch.setattr(torch, "compile", record)
+        model = smolvla_model.SmolVLAModel({})
+        model._apply(lambda t: t)  # noqa: SLF001
+        assert calls == []

@@ -101,6 +101,43 @@
     ]
   },
   {
+    "id": "physicalai-openarm-plugin",
+    "name": "OpenArm Robot Plugin",
+    "description": "OpenArm robot integrations, with the KER exoskeleton leader.",
+    "repo_url": "https://github.com/openvinotoolkit/physicalai",
+    "install_source": "physicalai-openarm-plugin>=0.2.0",
+    "robots": [
+      {
+        "type": "OpenArm_Follower",
+        "display_name": "OpenArm Follower",
+        "role": "follower"
+      },
+      {
+        "type": "OpenArm_Leader",
+        "display_name": "OpenArm Leader",
+        "role": "leader"
+      },
+      {
+        "type": "BimanualOpenArm_Follower",
+        "display_name": "Bimanual OpenArm Follower",
+        "role": "follower"
+      },
+      {
+        "type": "BimanualOpenArm_Leader",
+        "display_name": "Bimanual OpenArm Leader",
+        "role": "leader"
+      }
+    ]
+  },
+  {
+    "id": "physicalai-mujoco-plugin",
+    "name": "Mujoco Robot Plugin",
+    "description": "MuJoCo simulation integrations.",
+    "repo_url": "https://github.com/openvinotoolkit/physicalai",
+    "install_source": "physicalai-mujoco-plugin>=0.6.1",
+    "robots": []
+  },
+  {
     "id": "physicalai-lerobot-plugin",
     "name": "LeRobot Robot Plugin",
     "description": "Robot and teleoperator configurations discovered from LeRobot.",

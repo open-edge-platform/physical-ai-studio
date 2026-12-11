@@ -6,8 +6,8 @@
 ``run_training_job`` is the single training path used both in-process by the
 studio and by the standalone trainer service, so what is asserted here is the
 contract both depend on: how a spec becomes a policy and a ``Trainer``, where
-artifacts land, and what a canceled run leaves behind. Lightning's own fit loop
-is mocked out; it is not under test.
+artifacts land, and what a canceled run leaves behind. Most tests mock
+Lightning's fit loop; the validation cancellation test runs it on CPU.
 """
 
 from __future__ import annotations
@@ -378,19 +378,17 @@ class TestRunTrainingJob:
         ):
             trainer = trainer_class.return_value
             trainer.max_steps = 10
-            trainer.should_stop = False
 
             def fit(**_kwargs: object) -> None:
                 callback = trainer_class.call_args.kwargs["callbacks"][1]
                 trainer.global_step = 0
                 callback.on_fit_start(trainer, None)
-                assert not trainer.should_stop
                 trainer.global_step = 1
-                callback.on_train_batch_end(trainer, None, None, None, 0)
-                assert trainer.should_stop
                 metrics = cache_dir / "version_0" / "metrics.csv"
                 metrics.parent.mkdir()
                 metrics.write_text(csv)
+                callback.on_train_batch_end(trainer, None, None, None, 0)
+                pytest.fail("Stop and keep should interrupt fit after the training step")
 
             trainer.fit.side_effect = fit
             trainer.save_checkpoint.side_effect = lambda path: Path(path).write_text("weights")
@@ -587,6 +585,77 @@ class TestRunTrainingJob:
 
         trainer_class.return_value.save_checkpoint.assert_not_called()
         assert not (tmp_path / "model").exists()
+
+    @pytest.mark.parametrize(
+        ("cancel_on", "keep_weights", "expected_batches"),
+        [("train", False, []), ("start", False, []), ("batch", False, [0]), ("batch", True, [0])],
+    )
+    def test_stopping_fit_stops_validation(
+        self, tmp_path: Path, cancel_on: str, keep_weights: bool, expected_batches: list[int]
+    ) -> None:
+        import torch
+        from lightning import LightningDataModule, LightningModule
+        from torch.utils.data import DataLoader, TensorDataset
+
+        validation_batches: list[int] = []
+        canceled = False
+
+        class ToyDataModule(LightningDataModule):
+            train_dataset = TensorDataset(torch.ones(1, 1))
+
+            def train_dataloader(self) -> DataLoader:
+                return DataLoader(self.train_dataset)
+
+            def val_dataloader(self) -> DataLoader:
+                return DataLoader(TensorDataset(torch.ones(4, 1)))
+
+        class ToyPolicy(LightningModule):
+            def __init__(self) -> None:
+                super().__init__()
+                self.layer = torch.nn.Linear(1, 1)
+
+            def configure_optimizers(self) -> torch.optim.Optimizer:
+                return torch.optim.SGD(self.parameters(), lr=0.1)
+
+            def training_step(self, batch: list[torch.Tensor], _batch_idx: int) -> torch.Tensor:
+                return self.layer(batch[0]).square().mean()
+
+            def validation_step(self, batch: list[torch.Tensor], batch_idx: int) -> torch.Tensor:
+                validation_batches.append(batch_idx)
+                loss = self.layer(batch[0]).square().mean()
+                self.log("val/loss", loss)
+                return loss
+
+        def report(_progress: int, _message: str | None, extra: dict[str, object]) -> None:
+            nonlocal canceled
+            event = "train" if "train/loss_step" in extra else extra.get("val_event")
+            if event == cancel_on:
+                canceled = True
+
+        output_dir = tmp_path / "model"
+        cache_dir = tmp_path / "cache"
+        with (
+            patch("physicalai.data.LeRobotDataModule", return_value=ToyDataModule()),
+            patch(f"{JOB}.build_policy", return_value=ToyPolicy()),
+            patch(f"{JOB}._export_policy"),
+            patch(f"{JOB}._export") as export,
+        ):
+            run_training_job(
+                TrainingJobSpec(policy="act", device_type="cpu", precision="32-true", max_epochs=1),
+                dataset_root=tmp_path / "snapshot",
+                output_dir=output_dir,
+                cache_dir=cache_dir,
+                report=report,
+                should_stop=lambda: canceled and not keep_weights,
+                should_keep_checkpoints=lambda: canceled and keep_weights,
+            )
+
+        assert canceled
+        assert validation_batches == expected_batches
+        assert not (cache_dir / CHECKPOINT_NAME).exists()
+        assert output_dir.exists() is keep_weights
+        assert (output_dir / CHECKPOINT_NAME).is_file() is keep_weights
+        assert export.called is keep_weights
 
     def test_training_start_is_reported(self, tmp_path: Path) -> None:
         report = MagicMock()
