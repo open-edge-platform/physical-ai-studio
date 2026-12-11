@@ -334,6 +334,77 @@ class TestDispatch:
         assert chunk_size == hparams["chunk_size"]
         assert optimizer_lr == pytest.approx(7e-6)
 
+    @pytest.mark.parametrize("method", ["fit", "validate"])
+    def test_dispatch_restores_act_policy_config(self, tmp_path: Path, method: str) -> None:
+        """Rebuild ACT's saved non-default architecture so checkpoint restore accepts it."""
+        from dataclasses import replace
+
+        from physicalai.policies.act import ACT, ACTConfig
+        from physicalai.policies.act.policy import _model_contract  # noqa: PLC2701
+
+        saved = ACTConfig(
+            input_features=[
+                Feature(
+                    name="top",
+                    ftype=FeatureType.VISUAL,
+                    shape=(3, 64, 64),
+                    normalization_data=NormalizationParameters(mean=[0.5] * 3, std=[0.5] * 3),
+                ),
+                Feature(
+                    name="state",
+                    ftype=FeatureType.STATE,
+                    shape=(2,),
+                    normalization_data=NormalizationParameters(mean=[0.0] * 2, std=[1.0] * 2),
+                ),
+            ],
+            output_features=[
+                Feature(
+                    name="action",
+                    ftype=FeatureType.ACTION,
+                    shape=(2,),
+                    normalization_data=NormalizationParameters(mean=[0.0] * 2, std=[1.0] * 2),
+                ),
+            ],
+            chunk_size=4,
+            n_action_steps=2,
+            image_size=(64, 64),
+            dim_model=32,
+            n_heads=4,
+            dim_feedforward=64,
+            n_encoder_layers=1,
+            n_vae_encoder_layers=1,
+            pretrained_backbone_weights=None,
+            use_imagenet_stats=False,
+        )
+        policy = ACT.from_config(saved)
+        checkpoint_data: dict[str, object] = {"hyper_parameters": dict(policy.hparams)}
+        policy.on_save_checkpoint(checkpoint_data)
+        checkpoint = tmp_path / "act.ckpt"
+        torch.save(checkpoint_data, checkpoint)
+
+        spec = _SUBCOMMAND_MODULES[method].register()
+        cfg = spec.parser.parse_object(
+            {
+                "model": {"class_path": "physicalai.policies.ACT"},
+                "data": {
+                    "class_path": "physicalai.data.lerobot.LeRobotDataModule",
+                    "init_args": {"repo_id": "lerobot/pusht"},
+                },
+                "trainer": {"accelerator": "cpu", "logger": False},
+                method: {"ckpt_path": str(checkpoint)},
+            },
+        )
+        with (
+            patch.object(LeRobotDataModule, "__init__", return_value=None),
+            patch.object(Trainer, method) as trainer_method,
+        ):
+            assert spec.dispatch(spec.parser, cfg) == 0
+
+        model = trainer_method.call_args.kwargs["model"]
+        assert model.model is None
+        resolved = replace(model.config, input_features=saved.input_features, output_features=saved.output_features)
+        assert _model_contract(resolved) == _model_contract(saved)
+
     def test_fit_dispatch_weights_from_warm_starts_without_resuming(self) -> None:
         """``--weights_from`` must load weights only, replaying --model init_args as overrides."""
         parser = fit_module.register().parser

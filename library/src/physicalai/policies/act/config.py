@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 
 from physicalai.config import Config
 
-from physicalai.data import Feature  # noqa: TC001 - Needed at runtime for type hint resolution
+from physicalai.data import Feature, FeatureType
 
 
 @dataclass(frozen=True)
@@ -18,29 +18,16 @@ class ACTConfig(Config):
 
     Defaults are configured for training on bimanual Aloha tasks like "insertion" or "transfer".
 
-    The parameters you will most likely need to change are the ones which depend on the environment / sensors.
-    Those are: `input_shapes` and 'output_shapes`.
-
-    Notes on the inputs and outputs:
-        - Either:
-            - At least one key starting with "observation.image is required as an input.
-              AND/OR
-            - The key "observation.environment_state" is required as input.
-        - If there are multiple keys beginning with "observation.images." they are treated as multiple camera
-          views. Right now we only support all images having the same shape.
-        - May optionally work without an "observation.state" key for the proprioceptive robot state.
-        - "action" is required as an output key.
+        Features preserve observation and action ordering. ACT requires exactly one
+        state feature, at least one camera, and exactly one action feature. Empty
+        feature lists are allowed while a policy waits for dataset setup.
+        Normalization metadata travels with the features; normalization remains on
+        the model. Optimizer and compilation settings belong to the policy.
 
     Args:
-        input_features: A dictionary defining the shapes of the input data for the policy. The key represents
-            the input data name, and the value is a list indicating the dimensions of the corresponding data.
-            For example, "observation.image" refers to an input from a camera with dimensions [3, 96, 96],
-            indicating it has three color channels and 96x96 resolution. Importantly, `input_shapes` doesn't
-            include batch dimension or temporal dimension.
-        output_features: A dictionary defining the shapes of the output data for the policy. The key represents
-            the output data name, and the value is a list indicating the dimensions of the corresponding data.
-            For example, "action" refers to an output shape of [14], indicating 14-dimensional actions.
-            Importantly, `output_shapes` doesn't include batch dimension or temporal dimension.
+        input_features: Ordered state and camera features without batch or temporal dimensions.
+        output_features: Ordered action features without batch or temporal dimensions.
+        tasks: Ordered task prompts; zero tasks disables conditioning.
         n_obs_steps: Number of environment steps worth of observations to pass to the policy (takes the
             current step and additional steps going back).
         chunk_size: The size of the action prediction "chunks" in units of environment steps.
@@ -78,8 +65,9 @@ class ACTConfig(Config):
             is enabled. Loss is then calculated as: `reconstruction_loss + kl_weight * kld_loss`.
     """
 
-    input_features: dict[str, Feature] = field(default_factory=dict)
-    output_features: dict[str, Feature] = field(default_factory=dict)
+    input_features: list[Feature] = field(default_factory=list)
+    output_features: list[Feature] = field(default_factory=list)
+    tasks: list[str] = field(default_factory=list)
 
     # Input / output structure.
     n_obs_steps: int = 1
@@ -91,7 +79,7 @@ class ACTConfig(Config):
     vision_backbone: str = "resnet18"
     pretrained_backbone_weights: str | None = "ResNet18_Weights.IMAGENET1K_V1"
     replace_final_stride_with_dilation: bool = False
-    image_size: tuple[int, int] = (512, 512)
+    image_size: tuple[int, int] = (384, 384)
     use_imagenet_stats: bool = True
     # Transformer layers.
     pre_norm: bool = False
@@ -117,9 +105,67 @@ class ACTConfig(Config):
     dropout: float = 0.1
     kl_weight: float = 10.0
 
-    optimizer_lr: float = 1e-5
-    optimizer_lr_backbone: float = 1e-5
-    optimizer_weight_decay: float = 1e-4
-    optimizer_grad_clip_norm: float = 10.0
+    def __post_init__(self) -> None:
+        """Validate architecture, horizons, and supplied feature contracts.
 
-    compile_model: bool = False
+        Raises:
+            ValueError: If architecture dimensions, horizons, features, or tasks are invalid.
+            NotImplementedError: If temporal ensembling is combined with multiple executed steps.
+        """
+        if self.n_obs_steps != 1:
+            msg = "ACT supports exactly one observation step."
+            raise ValueError(msg)
+        if not 0 < self.n_action_steps <= self.chunk_size:
+            msg = "n_action_steps must be in [1, chunk_size]."
+            raise ValueError(msg)
+        if not self.vision_backbone.startswith("resnet"):
+            msg = "ACT requires a ResNet vision backbone."
+            raise ValueError(msg)
+        if self.temporal_ensemble_coeff is not None and self.n_action_steps != 1:
+            msg = "Temporal ensembling requires n_action_steps=1."
+            raise NotImplementedError(msg)
+        if self.dim_model <= 0 or self.n_heads <= 0 or self.dim_model % self.n_heads:
+            msg = "dim_model must be positive and divisible by n_heads."
+            raise ValueError(msg)
+        if len(self.image_size) != _IMAGE_DIMENSIONS or any(size <= 0 for size in self.image_size):
+            msg = "image_size must contain two positive dimensions."
+            raise ValueError(msg)
+        if (
+            len(self.tasks) == 1
+            or any(not task.strip() for task in self.tasks)
+            or len(set(self.tasks)) != len(self.tasks)
+        ):
+            msg = "tasks must contain zero or at least two unique, non-empty prompts."
+            raise ValueError(msg)
+        _validate_features(self.input_features)
+        _validate_features(self.output_features)
+        if self.input_features:
+            if sum(feature.ftype is FeatureType.STATE for feature in self.input_features) != 1:
+                msg = "ACT requires exactly one state feature."
+                raise ValueError(msg)
+            if not any(feature.ftype is FeatureType.VISUAL for feature in self.input_features):
+                msg = "ACT requires at least one visual feature."
+                raise ValueError(msg)
+        if self.output_features and (
+            len(self.output_features) != 1 or self.output_features[0].ftype is not FeatureType.ACTION
+        ):
+            msg = "ACT requires exactly one action feature."
+            raise ValueError(msg)
+
+
+_IMAGE_DIMENSIONS = 2
+
+
+def _validate_features(features: list[Feature]) -> None:
+    """Validate an ordered feature list before model construction.
+
+    Raises:
+        ValueError: If names or feature shapes are invalid.
+    """
+    names = [feature.name for feature in features]
+    if any(not name for name in names) or len(names) != len(set(names)):
+        msg = "Feature names must be non-empty and unique."
+        raise ValueError(msg)
+    if any(not feature.shape or any(size <= 0 for size in feature.shape) for feature in features):
+        msg = "Features require concrete, positive shapes."
+        raise ValueError(msg)

@@ -19,6 +19,7 @@ from lightning.pytorch import LightningModule
 from lightning.pytorch import __version__ as lightning_version
 from physicalai.inference import InferenceModel
 from physicalai.policies.act import ACT
+from physicalai.policies.base import Policy
 from physicalai.policies.molmoact2 import MolmoAct2
 from physicalai.policies.pi05 import Pi05, Pi05Config
 from physicalai.policies.smolvla import SmolVLA, SmolVLAConfig
@@ -78,11 +79,42 @@ def test_pretrained_base_is_default_but_skipped_on_checkpoint_load(policy_cls: A
 
 
 def test_checkpoint_loading_keeps_pretrained_path_without_opt_in() -> None:
-    """Leave the pretrained constructor argument alone for other policies."""
+    """Leave the pretrained constructor argument alone for policies that don't opt in."""
+
+    class _NonOptInPolicy(Policy):
+        skip_pretrained_on_checkpoint_load = False
+
     with patch.object(LightningModule, "load_from_checkpoint") as lightning_load:
-        ACT.load_from_checkpoint("policy.ckpt", pretrained_name_or_path="explicit/repo")
+        _NonOptInPolicy.load_from_checkpoint("policy.ckpt", pretrained_name_or_path="explicit/repo")
 
     assert lightning_load.call_args.kwargs["pretrained_name_or_path"] == "explicit/repo"
+
+
+def test_act_checkpoint_loading_skips_pretrained_path_and_features() -> None:
+    """ACT rebuilds from the checkpoint alone, ignoring pretrained and eager-feature overrides."""
+    with patch.object(LightningModule, "load_from_checkpoint") as lightning_load:
+        ACT.load_from_checkpoint(
+            "policy.ckpt",
+            pretrained_name_or_path="explicit/repo",
+            input_features=["stale"],
+            output_features=["stale"],
+        )
+
+    kwargs = lightning_load.call_args.kwargs
+    assert kwargs["pretrained_name_or_path"] is None
+    assert kwargs["input_features"] is None
+    assert kwargs["output_features"] is None
+
+
+def test_act_checkpoint_loading_accepts_positional_arguments() -> None:
+    """Keep the inherited positional loading options on ACT's override."""
+    with patch.object(LightningModule, "load_from_checkpoint") as lightning_load:
+        ACT.load_from_checkpoint("policy.ckpt", "cpu", None, False, True)  # noqa: FBT003
+
+    kwargs = lightning_load.call_args.kwargs
+    assert kwargs["map_location"] == "cpu"
+    assert kwargs["strict"] is False
+    assert kwargs["weights_only"] is True
 
 
 @pytest.mark.parametrize(("policy_cls", "config_cls"), [(Pi05, Pi05Config), (SmolVLA, SmolVLAConfig)])

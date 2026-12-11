@@ -4,16 +4,22 @@
 """Lightning module for ACT policy."""
 
 import copy
+import itertools
 import json
 import logging
+import re
+from collections import deque
+from collections.abc import Mapping
+from dataclasses import fields, replace
 from pathlib import Path
-from typing import Any, cast
+from typing import IO, Any
 
 import torch
 from huggingface_hub import hf_hub_download
 from physicalai.inference.data import InferenceFeature, InferenceFeatureDtype, InferenceFeatureType
 from physicalai.inference.manifest import ComponentSpec
 from safetensors.torch import load_file
+from torchvision.models import get_model_weights
 
 from physicalai.data import Dataset, Feature, FeatureType, NormalizationParameters, Observation
 from physicalai.data.observation import ACTION, IMAGES, STATE, TASK_INDEX
@@ -28,6 +34,7 @@ from physicalai.export.mixin_policy import ExportablePolicyMixin, ExportBackend
 from physicalai.gyms import Gym
 from physicalai.policies.act.config import ACTConfig
 from physicalai.policies.act.model import ACT as ACTModel  # noqa: N811
+from physicalai.policies.act.model_config import ACTModelConfig
 from physicalai.policies.act.preprocessor import ACTPreprocessor
 from physicalai.policies.base import Policy
 from physicalai.train.optimizers import build_adamw_auto_precision
@@ -44,8 +51,9 @@ class ACT(ExportablePolicyMixin, Policy):
     Policy contains model and other related modules and methods that are required
     to start training in a Lightning Trainer.
 
-    The model is lazily initialized during ``setup()`` from the datamodule, or eagerly
-    when ``dataset_stats`` is provided (e.g. when restoring from a checkpoint).
+    Ordered features and architecture live in ``ACTConfig``. All construction routes
+    materialize the existing model and its normalizers through ``configure_model()``.
+    Optimizer and compilation settings belong to the policy.
 
     Args:
         n_obs_steps: Number of observation steps to pass to the policy.
@@ -80,8 +88,8 @@ class ACT(ExportablePolicyMixin, Policy):
             more, the model learns a task embedding and inference takes one of these prompts as
             ``task``. ``None`` reads them from the training dataset, so a multi-task dataset trains a
             multi-task policy. An empty or single-task list keeps ACT unconditioned.
-        dataset_stats: Dataset normalization statistics for eager model initialization
-            (used when restoring from a checkpoint).
+        input_features: Ordered observation features for eager construction. Otherwise resolved from the dataset.
+        output_features: Ordered action features for eager construction. Otherwise resolved from the dataset.
 
     Examples:
         Create a policy with default parameters (model built lazily during training):
@@ -104,8 +112,12 @@ class ACT(ExportablePolicyMixin, Policy):
             >>> policy.export("./exports", backend="onnx")
     """
 
+    skip_pretrained_on_checkpoint_load = True
+
     def __init__(  # noqa: PLR0913
         self,
+        input_features: list[Feature] | None = None,
+        output_features: list[Feature] | None = None,
         pretrained_name_or_path: str | Path | None = None,
         n_obs_steps: int = 1,
         chunk_size: int = 100,
@@ -135,44 +147,42 @@ class ACT(ExportablePolicyMixin, Policy):
         compile_model: bool = False,
         use_imagenet_stats: bool = True,
         tasks: list[str] | None = None,
-        # Eager initialization (for checkpoint loading)
-        dataset_stats: dict[str, Any] | None = None,
+        pretrained_revision: str | None = None,
     ) -> None:
         """Initialize ACT policy.
 
-        Creates ACTConfig from explicit args and saves it as hyperparameters.
+        Store recipe settings and resolve the ordered model config before materialization.
 
-        Raises:
-            ValueError: If both ``pretrained_name_or_path`` and ``dataset_stats`` are provided.
         """
         super().__init__(n_action_steps=n_action_steps)
-
-        if pretrained_name_or_path is not None and dataset_stats is not None:
-            msg = "Pass either pretrained_name_or_path or dataset_stats, not both."
-            raise ValueError(msg)
+        self.optimizer_lr = optimizer_lr
+        self.optimizer_lr_backbone = optimizer_lr_backbone
+        self.optimizer_weight_decay = optimizer_weight_decay
+        self.optimizer_grad_clip_norm = optimizer_grad_clip_norm
+        self.compile_model = compile_model
+        self.tasks: list[str] = list(tasks) if tasks and len(tasks) > 1 else []
+        self._weights_file: Path | None = None
+        self._backbone_weights: dict[str, torch.Tensor] | None = None
+        self._materialized_config: ACTConfig | None = None
 
         weights_file = None
         if pretrained_name_or_path is not None:
-            self.config, dataset_stats, weights_file = self._from_hf(
+            self.config, weights_file = self._from_hf(
                 pretrained_name_or_path,
-                optimizer_lr=optimizer_lr,
-                optimizer_lr_backbone=optimizer_lr_backbone,
-                optimizer_weight_decay=optimizer_weight_decay,
-                optimizer_grad_clip_norm=optimizer_grad_clip_norm,
-                compile_model=compile_model,
+                revision=pretrained_revision,
             )
         else:
-            # Create config from explicit args (policy-level config)
             self.config = ACTConfig(
-                input_features={},
-                output_features={},
+                input_features=[],
+                output_features=[],
+                tasks=self.tasks,
                 n_obs_steps=n_obs_steps,
                 chunk_size=chunk_size,
                 n_action_steps=n_action_steps,
                 vision_backbone=vision_backbone,
                 pretrained_backbone_weights=pretrained_backbone_weights,
                 replace_final_stride_with_dilation=replace_final_stride_with_dilation,
-                image_size=image_size,
+                image_size=tuple(image_size),
                 pre_norm=pre_norm,
                 dim_model=dim_model,
                 n_heads=n_heads,
@@ -186,73 +196,209 @@ class ACT(ExportablePolicyMixin, Policy):
                 temporal_ensemble_coeff=temporal_ensemble_coeff,
                 dropout=dropout,
                 kl_weight=kl_weight,
-                optimizer_lr=optimizer_lr,
-                optimizer_lr_backbone=optimizer_lr_backbone,
-                optimizer_weight_decay=optimizer_weight_decay,
-                optimizer_grad_clip_norm=optimizer_grad_clip_norm,
-                compile_model=compile_model,
                 use_imagenet_stats=use_imagenet_stats,
             )
+        self.config = self._resolve_config(input_features, output_features)
 
         # Save config as hyperparameters for checkpoint restoration
-        self.save_hyperparameters(ignore=["config", "pretrained_name_or_path", "compile_model"])
-        # Also save config dict for compatibility
-        self.hparams["config"] = self.config.to_dict()
+        self.save_hyperparameters(
+            "optimizer_lr",
+            "optimizer_lr_backbone",
+            "optimizer_weight_decay",
+            "optimizer_grad_clip_norm",
+            "tasks",
+        )
 
-        # Model will be built in setup() or immediately if env_action_dim provided
         self.model: ACTModel | None = None
 
-        # A single task needs no conditioning.
-        self.tasks: list[str] = list(tasks) if tasks and len(tasks) > 1 else []
-        self._preprocessor = ACTPreprocessor(image_resolution=self.config.image_size, tasks=self.tasks)
+        self._preprocessor: ACTPreprocessor | None = None
         self._postprocessor = None
 
-        # Eager initialization if dataset_stats is provided
-        if dataset_stats is not None:
-            if self.config.use_imagenet_stats and weights_file is None:
-                dataset_stats = _with_imagenet_stats(dataset_stats)
-            self._initialize_model(dataset_stats, weights_file)
+        self._weights_file = weights_file
+        self._resolve_backbone_weights()
+        self.configure_model()
 
-        self._dataset_stats = dataset_stats
-
-    def _from_hf(  # noqa: PLR6301
+    def _resolve_config(
         self,
+        input_features: list[Feature] | None,
+        output_features: list[Feature] | None,
+    ) -> ACTConfig:
+        """Resolve explicit or artifact features against the current architecture config.
+
+        Returns:
+            A complete config when features are available, or a lazy config otherwise.
+
+        Raises:
+            ValueError: If supplied features conflict with the resolved artifact contract.
+        """
+        config = self.config
+        resolved_inputs = list(config.input_features)
+        resolved_outputs = list(config.output_features)
+
+        for requested, resolved, kind in (
+            (input_features, resolved_inputs, "input"),
+            (output_features, resolved_outputs, "output"),
+        ):
+            if requested is None:
+                continue
+            if resolved:
+                if _feature_contract(requested) != _feature_contract(resolved):
+                    msg = f"Explicit ACT {kind} features do not match the resolved config."
+                    raise ValueError(msg)
+                continue
+            features = list(requested)
+            if kind == "input" and config.use_imagenet_stats:
+                features = _with_feature_imagenet_stats(features)
+            if kind == "input":
+                resolved_inputs = features
+            else:
+                resolved_outputs = features
+
+        return replace(
+            config,
+            input_features=resolved_inputs,
+            output_features=resolved_outputs,
+            tasks=list(self.tasks),
+        )
+
+    def _resolve_backbone_weights(self) -> None:
+        """Resolve optional backbone assets only when fresh model features are available."""
+        if (
+            self.model is not None
+            or not self.config.input_features
+            or not self.config.output_features
+            or self.config.pretrained_backbone_weights is None
+            or self._weights_file is not None
+        ):
+            return
+        weights_enum = get_model_weights(self.config.vision_backbone)
+        weights = weights_enum[self.config.pretrained_backbone_weights.rsplit(".", 1)[-1]]
+        self._backbone_weights = weights.get_state_dict(progress=False, check_hash=True)
+
+    @classmethod
+    def from_config(
+        cls,
+        config: ACTConfig,
+        *,
+        optimizer_lr: float = 1e-5,
+        optimizer_lr_backbone: float = 1e-5,
+        optimizer_weight_decay: float = 1e-4,
+        optimizer_grad_clip_norm: float = 10.0,
+        compile_model: bool = False,
+    ) -> "ACT":
+        """Construct from an ordered feature and architecture contract.
+
+        Returns:
+            An initialized policy using the supplied config and recipe settings.
+
+        Raises:
+            ValueError: If either feature list is unresolved.
+        """
+        if not config.input_features or not config.output_features:
+            msg = "from_config requires resolved input and output features."
+            raise ValueError(msg)
+        policy = cls(
+            tasks=config.tasks,
+            n_obs_steps=config.n_obs_steps,
+            chunk_size=config.chunk_size,
+            n_action_steps=config.n_action_steps,
+            vision_backbone=config.vision_backbone,
+            pretrained_backbone_weights=config.pretrained_backbone_weights,
+            replace_final_stride_with_dilation=config.replace_final_stride_with_dilation,
+            image_size=config.image_size,
+            use_imagenet_stats=config.use_imagenet_stats,
+            pre_norm=config.pre_norm,
+            dim_model=config.dim_model,
+            n_heads=config.n_heads,
+            dim_feedforward=config.dim_feedforward,
+            feedforward_activation=config.feedforward_activation,
+            n_encoder_layers=config.n_encoder_layers,
+            n_decoder_layers=config.n_decoder_layers,
+            use_vae=config.use_vae,
+            latent_dim=config.latent_dim,
+            n_vae_encoder_layers=config.n_vae_encoder_layers,
+            temporal_ensemble_coeff=config.temporal_ensemble_coeff,
+            dropout=config.dropout,
+            kl_weight=config.kl_weight,
+            optimizer_lr=optimizer_lr,
+            optimizer_lr_backbone=optimizer_lr_backbone,
+            optimizer_weight_decay=optimizer_weight_decay,
+            optimizer_grad_clip_norm=optimizer_grad_clip_norm,
+            compile_model=compile_model,
+        )
+        # Features are already resolved; going through _resolve_config would re-apply ImageNet stats.
+        policy.config = copy.deepcopy(config)
+        policy._resolve_backbone_weights()
+        policy.configure_model()
+        return policy
+
+    @classmethod
+    def load_from_checkpoint(
+        cls,
+        checkpoint_path: str | Path | IO[bytes],
+        *args: Any,  # noqa: ANN401
+        **kwargs: Any,  # noqa: ANN401
+    ) -> "ACT":
+        """Restore config and tensors without eagerly constructing from legacy hparams.
+
+        Returns:
+            The policy reconstructed from the checkpoint's saved config and tensors.
+        """
+        kwargs.update(input_features=None, output_features=None)
+        return super().load_from_checkpoint(checkpoint_path, *args, **kwargs)
+
+    @staticmethod
+    def _from_hf(
         pretrained_name_or_path: str | Path,
         *,
-        optimizer_lr: float,
-        optimizer_lr_backbone: float,
-        optimizer_weight_decay: float,
-        optimizer_grad_clip_norm: float,
-        compile_model: bool,
-    ) -> tuple[ACTConfig, dict[str, dict[str, list[float] | str | tuple]], Path]:
-        """Resolve a LeRobot ``ACT`` checkpoint (local dir or HF Hub repo) into config/stats/weights.
+        revision: str | None = None,
+    ) -> tuple[ACTConfig, Path]:
+        """Resolve pretrained config and weights without constructing a model.
 
         Args:
             pretrained_name_or_path: HuggingFace repo ID or local directory containing
                 ``config.json`` and ``model.safetensors``.
-            optimizer_lr: Learning rate override for the resolved config.
-            optimizer_lr_backbone: Backbone learning rate override for the resolved config.
-            optimizer_weight_decay: Weight decay override for the resolved config.
-            optimizer_grad_clip_norm: Gradient clip norm override for the resolved config.
-            compile_model: Whether to apply ``torch.compile`` to the resolved model.
+            revision: Concrete Hugging Face commit SHA, required for remote artifacts.
 
         Returns:
-            Tuple of (config, dataset_stats, weights_file) suitable for ``_initialize_model``.
+            Complete ordered config and the local weights file.
+
+        Raises:
+            ValueError: If a remote revision or artifact feature metadata is invalid.
         """
         path = Path(pretrained_name_or_path)
         if path.is_dir():
             config_file = path / "config.json"
             weights_file = path / "model.safetensors"
         else:
-            config_file = Path(hf_hub_download(str(pretrained_name_or_path), "config.json"))  # nosec B615
-            weights_file = Path(hf_hub_download(str(pretrained_name_or_path), "model.safetensors"))  # nosec B615
+            if revision is None or re.fullmatch(r"[0-9a-fA-F]{40}", revision) is None:
+                msg = "Remote ACT artifacts require pretrained_revision to be a concrete commit SHA."
+                raise ValueError(msg)
+            config_file = Path(hf_hub_download(str(pretrained_name_or_path), "config.json", revision=revision))
+            weights_file = Path(hf_hub_download(str(pretrained_name_or_path), "model.safetensors", revision=revision))
 
         with config_file.open(encoding="utf-8") as f:
             hf_config = json.load(f)
 
+        if not isinstance(hf_config, dict) or any(
+            not isinstance(hf_config.get(key), dict) for key in ("input_features", "output_features")
+        ):
+            msg = "Pretrained ACT config requires input_features and output_features mappings."
+            raise ValueError(msg)
+
         image_size = None
         dataset_stats: dict[str, dict[str, list[float] | str | tuple]] = {}
         for name, feature in {**hf_config["input_features"], **hf_config["output_features"]}.items():
+            if not isinstance(name, str) or not name or not isinstance(feature, dict):
+                msg = "Pretrained ACT features require non-empty names and mapping metadata."
+                raise ValueError(msg)
+            if (
+                not isinstance(feature.get("shape"), (list, tuple))
+                or not feature["shape"]
+                or any(not isinstance(size, int) or isinstance(size, bool) or size <= 0 for size in feature["shape"])
+            ):
+                msg = f"Pretrained ACT feature {name!r} requires positive integer dimensions."
+                raise ValueError(msg)
             shape = tuple(feature["shape"])
             ftype = FeatureType(feature["type"])
             if ftype is FeatureType.VISUAL and image_size is None:
@@ -268,8 +414,14 @@ class ACT(ExportablePolicyMixin, Policy):
             }
 
         config = ACTConfig(
-            input_features={},
-            output_features={},
+            input_features=[
+                feature
+                for feature in _features_from_stats(dataset_stats)
+                if feature.ftype in {FeatureType.STATE, FeatureType.VISUAL}
+            ],
+            output_features=[
+                feature for feature in _features_from_stats(dataset_stats) if feature.ftype is FeatureType.ACTION
+            ],
             n_obs_steps=hf_config.get("n_obs_steps", 1),
             chunk_size=hf_config["chunk_size"],
             n_action_steps=hf_config["n_action_steps"],
@@ -290,60 +442,38 @@ class ACT(ExportablePolicyMixin, Policy):
             temporal_ensemble_coeff=hf_config["temporal_ensemble_coeff"],
             dropout=hf_config["dropout"],
             kl_weight=hf_config["kl_weight"],
-            optimizer_lr=optimizer_lr,
-            optimizer_lr_backbone=optimizer_lr_backbone,
-            optimizer_weight_decay=optimizer_weight_decay,
-            optimizer_grad_clip_norm=optimizer_grad_clip_norm,
-            compile_model=compile_model,
             use_imagenet_stats=hf_config.get("use_imagenet_stats", True),
         )
 
-        return config, dataset_stats, weights_file
+        return config, weights_file
 
-    def _initialize_model(
-        self,
-        dataset_stats: dict[str, dict[str, list[float] | str | tuple]],
-        weights_file: Path | None = None,
-    ) -> None:
-        """Initialize model and preprocessors.
-
-        Called by both lazy (setup) and eager (checkpoint) paths.
-
-        Args:
-            dataset_stats: Dataset normalization statistics.
-            weights_file: Optional path to a LeRobot ``model.safetensors`` checkpoint to load
-                pretrained weights from, after the model architecture is built.
+    def configure_model(self) -> None:
+        """Materialize the model and processors once from the resolved config.
 
         Raises:
-            RuntimeError: If unexpected keys are found when loading pretrained weights.
+            ValueError: If the config no longer matches an initialized model.
+            RuntimeError: If pretrained tensors contain unexpected keys.
         """
-        features: dict[str, Feature] = {}
-        for stat in dataset_stats.values():
-            ftype = cast("FeatureType", stat["type"])
-            features[str(stat["name"])] = Feature(
-                name=str(stat["name"]),
-                ftype=ftype,
-                shape=cast("tuple[int, ...]", stat["shape"]),
-                normalization_data=NormalizationParameters(
-                    mean=cast("list[float]", stat["mean"]),
-                    std=cast("list[float]", stat["std"]),
-                ),
-            )
+        if self.model is not None:
+            if self._materialized_config is None or self.config != self._materialized_config:
+                msg = "Resolved ACT config does not match the initialized model."
+                raise ValueError(msg)
+            return
+        if not self.config.input_features or not self.config.output_features:
+            return
+        weights_file = self._weights_file
+        self.tasks = list(self.config.tasks)
+        self._n_action_steps = self.config.n_action_steps
+        self._action_queue: deque[torch.Tensor] = deque(maxlen=self._n_action_steps)
 
         self.model = ACTModel(
-            input_features={
-                name: feature
-                for name, feature in features.items()
-                if feature.ftype in {FeatureType.STATE, FeatureType.VISUAL}
-            },
-            output_features={
-                name: feature for name, feature in features.items() if feature.ftype == FeatureType.ACTION
-            },
+            input_features={str(feature.name): feature for feature in self.config.input_features},
+            output_features={str(feature.name): feature for feature in self.config.output_features},
             n_obs_steps=self.config.n_obs_steps,
             chunk_size=self.config.chunk_size,
             n_action_steps=self.config.n_action_steps,
             vision_backbone=self.config.vision_backbone,
-            pretrained_backbone_weights=self.config.pretrained_backbone_weights,
+            pretrained_backbone_weights=None,
             replace_final_stride_with_dilation=self.config.replace_final_stride_with_dilation,
             pre_norm=self.config.pre_norm,
             dim_model=self.config.dim_model,
@@ -358,14 +488,20 @@ class ACT(ExportablePolicyMixin, Policy):
             temporal_ensemble_coeff=self.config.temporal_ensemble_coeff,
             dropout=self.config.dropout,
             kl_weight=self.config.kl_weight,
-            compile_model=self.config.compile_model,
+            compile_model=self.compile_model,
             n_tasks=len(self.tasks) if weights_file is None else 0,
         )
+
+        if self._backbone_weights is not None:
+            backbone_weights = {
+                key: value for key, value in self._backbone_weights.items() if not key.startswith("fc.")
+            }
+            self.model._model.backbone.load_state_dict(backbone_weights, strict=True)  # noqa: SLF001
 
         if weights_file is not None:
             original_sd = load_file(str(weights_file))
             image_feature_names = [
-                str(stat["name"]) for stat in dataset_stats.values() if FeatureType(stat["type"]) == FeatureType.VISUAL
+                str(feature.name) for feature in self.config.input_features if feature.ftype is FeatureType.VISUAL
             ]
             remapped_sd = _remap_lerobot_act_state_dict(original_sd, image_feature_names)
 
@@ -378,23 +514,69 @@ class ACT(ExportablePolicyMixin, Policy):
                 logger.warning(msg)
             if self.tasks:
                 self.model.enable_task_conditioning(len(self.tasks))
+            self.config = _config_with_model_normalization(self.config, self.model)
+        self._preprocessor = ACTPreprocessor(image_resolution=self.config.image_size, tasks=self.tasks)
+        self.model.train(self.training)
+        self._preprocessor.train(self.training)
+        self._materialized_config = copy.deepcopy(self.config)
+        self._backbone_weights = None
+        self._weights_file = None
+
+    def on_save_checkpoint(self, checkpoint: dict[str, Any]) -> None:
+        """Persist a complete config rather than deriving architecture from statistics.
+
+        Raises:
+            RuntimeError: If the policy is not initialized.
+        """
+        if self.model is None:
+            msg = "Cannot save ACT before its feature contract is resolved."
+            raise RuntimeError(msg)
+        self.configure_model()
+        checkpoint["policy_config_version"] = 1
+        checkpoint["policy_config"] = self.config.to_dict()
+        super().on_save_checkpoint(checkpoint)
 
     def on_load_checkpoint(self, checkpoint: dict[str, Any]) -> None:
         """Keep a restored checkpoint's task mapping, including legacy unconditioned checkpoints.
 
         Raises:
             ValueError: If the checkpoint was trained on different tasks than the policy resolved.
+            TypeError: If reconstruction metadata is missing or invalid.
         """
-        super().on_load_checkpoint(checkpoint)
-        saved = list(checkpoint.get("hyper_parameters", {}).get("tasks") or [])
-        tasks = saved if len(saved) > 1 else []
-        if sorted(tasks) != sorted(self.tasks):
-            msg = f"Checkpoint was trained on tasks {tasks}, but this policy uses {self.tasks}."
+        if "policy_config" in checkpoint:
+            if checkpoint.get("policy_config_version") != 1:
+                msg = "Unsupported ACT policy_config_version."
+                raise ValueError(msg)
+            if not isinstance(checkpoint["policy_config"], Mapping):
+                msg = "ACT checkpoint policy_config must be a mapping."
+                raise TypeError(msg)
+            config = ACTConfig.from_dict(checkpoint["policy_config"])
+        else:
+            config = _legacy_checkpoint_config(checkpoint)
+        if not config.input_features or not config.output_features:
+            msg = "ACT checkpoint must contain resolved input and output features."
             raise ValueError(msg)
-        # Task embeddings follow the checkpoint's order, e.g. when resuming on a dataset that lists tasks differently.
-        self.tasks = tasks
-        self.hparams["tasks"] = saved
-        self._preprocessor = ACTPreprocessor(image_resolution=self.config.image_size, tasks=self.tasks)
+        if self.model is not None:
+            if sorted(self.tasks) != sorted(config.tasks):
+                msg = f"Checkpoint was trained on tasks {config.tasks}, but this policy uses {self.tasks}."
+                raise ValueError(msg)
+            if _model_contract(self.config) != _model_contract(config):
+                msg = "Checkpoint config does not match the initialized ACT policy."
+                raise ValueError(msg)
+        self.config = config
+        self.tasks = list(config.tasks)
+        self.hparams["tasks"] = list(config.tasks)
+        self._weights_file = None
+        self._backbone_weights = None
+        if self.model is not None:
+            self._materialized_config = copy.deepcopy(config)
+        self.configure_model()
+        if self.model is not None and isinstance(state_dict := checkpoint.get("state_dict"), Mapping):
+            config = _config_with_checkpoint_normalization(config, self.model, state_dict)
+            self.config = config
+        self._preprocessor = ACTPreprocessor(image_resolution=config.image_size, tasks=self.tasks)
+        self._materialized_config = copy.deepcopy(config)
+        super().on_load_checkpoint(checkpoint)
 
     def setup(self, stage: str) -> None:
         """Set up the policy from datamodule if not already initialized.
@@ -408,8 +590,10 @@ class ACT(ExportablePolicyMixin, Policy):
 
         Raises:
             TypeError: If the train_dataset is not a physicalai.data.Dataset.
+            ValueError: If the ordered dataset feature contract differs from the config.
         """
-        del stage  # Unused argument
+        if stage not in {"fit", "validate"}:
+            return
 
         datamodule = self.trainer.datamodule  # type: ignore[union-attr]
         train_dataset = datamodule.train_dataset
@@ -419,29 +603,37 @@ class ACT(ExportablePolicyMixin, Policy):
             msg = f"Expected train_dataset to be physicalai.data.Dataset, got {type(train_dataset)}."
             raise TypeError(msg)
 
+        input_features = list(train_dataset.observation_features.values())
+        output_features = list(train_dataset.action_features.values())
+        for configured, observed in (
+            (self.config.input_features, input_features),
+            (self.config.output_features, output_features),
+        ):
+            if configured and _feature_contract(configured) != _feature_contract(observed):
+                msg = "Configured ACT features do not match the training dataset features."
+                raise ValueError(msg)
         if self.hparams.get("tasks") is None:
             tasks = list(train_dataset.tasks)
             self.tasks = tasks if len(tasks) > 1 else []
             self.hparams["tasks"] = list(self.tasks)
+        if self.model is None:
+            self.config = self._resolve_config(input_features, output_features)
+        elif self.tasks != self.config.tasks:
+            self.model.enable_task_conditioning(len(self.tasks))
+            self.config = replace(self.config, tasks=self.tasks)
+            self._materialized_config = copy.deepcopy(self.config)
             self._preprocessor = ACTPreprocessor(image_resolution=self.config.image_size, tasks=self.tasks)
-            if self.model is not None and self.tasks:
-                self.model.enable_task_conditioning(len(self.tasks))
-
-        if self.model is not None:
-            reformat_dataset_to_match_policy(self, datamodule)
-            return
-
-        stats_dict = (
-            _with_imagenet_stats(train_dataset.stats)
-            if self.config.use_imagenet_stats
-            else copy.deepcopy(train_dataset.stats)
-        )
-
-        self.hparams["dataset_stats"] = stats_dict
-
-        self._initialize_model(stats_dict)
-
+        self._resolve_backbone_weights()
         reformat_dataset_to_match_policy(self, datamodule)
+
+    @property
+    def action_delta_indices(self) -> list[int]:
+        """Action target offsets, available before lazy model materialization.
+
+        Returns:
+            The full prediction horizon rather than the execution horizon.
+        """
+        return list(range(self.config.chunk_size))
 
     def predict_action_chunk(self, batch: Observation) -> torch.Tensor:
         """Predict a chunk of actions from observation.
@@ -460,7 +652,7 @@ class ACT(ExportablePolicyMixin, Policy):
         """
         # Move batch to device (observations from gym are on CPU)
         inference_batch = batch.to(self.device).to_dict()
-        if self.model is None:
+        if self.model is None or self._preprocessor is None:
             msg = "ACT model is not initialized."
             raise RuntimeError(msg)
         return self.model.predict_action_chunk(self._preprocessor(inference_batch))
@@ -486,7 +678,7 @@ class ACT(ExportablePolicyMixin, Policy):
         """
         if self.training:
             # During training, return loss information for backpropagation
-            if self.model is None:
+            if self.model is None or self._preprocessor is None:
                 msg = "ACT model is not initialized."
                 raise RuntimeError(msg)
             processed_batch = self._preprocessor(batch.to_dict())
@@ -510,7 +702,7 @@ class ACT(ExportablePolicyMixin, Policy):
         Raises:
             RuntimeError: If the model is not initialized.
         """
-        if self.model is None:
+        if self.model is None or self._preprocessor is None:
             msg = "ACT model is not initialized."
             raise RuntimeError(msg)
         processed_batch = self._preprocessor(batch.to_dict())
@@ -554,16 +746,16 @@ class ACT(ExportablePolicyMixin, Policy):
                 other_params.append(param)
 
         param_groups: list[dict[str, Any]] = [
-            {"params": other_params, "lr": self.config.optimizer_lr},
+            {"params": other_params, "lr": self.optimizer_lr},
         ]
         if backbone_params:
             param_groups.append(
-                {"params": backbone_params, "lr": self.config.optimizer_lr_backbone},
+                {"params": backbone_params, "lr": self.optimizer_lr_backbone},
             )
 
         optimizer = build_adamw_auto_precision(
             param_groups,
-            weight_decay=self.config.optimizer_weight_decay,
+            weight_decay=self.optimizer_weight_decay,
         )
 
         return {
@@ -587,7 +779,7 @@ class ACT(ExportablePolicyMixin, Policy):
             gradient_clip_algorithm: Ignored (always uses 'norm').
         """
         # Use Trainer's value if set, otherwise fall back to policy config
-        clip_val = gradient_clip_val if gradient_clip_val is not None else self.config.optimizer_grad_clip_norm
+        clip_val = gradient_clip_val if gradient_clip_val is not None else self.optimizer_grad_clip_norm
 
         if clip_val and clip_val > 0:
             self.clip_gradients(
@@ -798,6 +990,212 @@ class ACT(ExportablePolicyMixin, Policy):
         return extra_args
 
 
+def _features_from_stats(stats: Mapping[str, Any]) -> list[Feature]:
+    """Translate legacy feature metadata without changing its iteration order.
+
+    Returns:
+        Ordered features including their normalization metadata.
+    """
+    return [
+        Feature(
+            name=stat["name"],
+            ftype=FeatureType(stat["type"]),
+            shape=tuple(stat["shape"]),
+            normalization_data=NormalizationParameters(mean=stat.get("mean"), std=stat.get("std")),
+        )
+        for stat in stats.values()
+    ]
+
+
+def _feature_contract(features: list[Feature]) -> list[tuple[str | None, FeatureType | None, tuple[int, ...] | None]]:
+    """Return ordered feature identity, excluding normalization values.
+
+    Returns:
+        Ordered canonical feature names, types, and shapes.
+    """
+    return [(_canonical_feature_name(feature), feature.ftype, feature.shape) for feature in features]
+
+
+def _canonical_feature_name(feature: Feature) -> str | None:
+    """Strip LeRobot column prefixes the same way the LeRobot dataset adapter does.
+
+    Returns:
+        The feature name without ``observation.`` and, for cameras, ``images.``/``image.`` prefixes.
+    """
+    if feature.name is None:
+        return None
+    name = str(feature.name).removeprefix("observation.")
+    if feature.ftype is FeatureType.VISUAL:
+        name = name.removeprefix("images.").removeprefix("image.")
+    return name
+
+
+def _config_with_model_normalization(config: ACTConfig, model: ACTModel) -> ACTConfig:
+    """Store the loaded model's actual mean/std buffers in its feature config.
+
+    Returns:
+        Config with normalization metadata copied from the model.
+    """
+    visual_features = [feature for feature in config.input_features if feature.ftype is FeatureType.VISUAL]
+    input_features = []
+    for feature in config.input_features:
+        if feature.ftype is FeatureType.STATE:
+            key = STATE
+        elif feature.ftype is FeatureType.VISUAL:
+            key = IMAGES if len(visual_features) == 1 else str(feature.name)
+        else:
+            input_features.append(feature)
+            continue
+        input_features.append(_feature_from_normalizer(feature, key, model._input_normalizer))  # noqa: SLF001
+
+    action_feature = config.output_features[0]
+    output_feature = _feature_from_normalizer(action_feature, ACTION, model._output_denormalizer)  # noqa: SLF001
+    return replace(config, input_features=input_features, output_features=[output_feature])
+
+
+def _config_with_checkpoint_normalization(
+    config: ACTConfig,
+    model: ACTModel,
+    state_dict: Mapping[str, torch.Tensor],
+) -> ACTConfig:
+    """Replace saved feature statistics that disagree with the checkpoint's normalizer tensors.
+
+    Legacy checkpoints saved pre-ImageNet or placeholder statistics next to the tensors actually used.
+
+    Returns:
+        Config whose normalization matches the checkpoint tensors.
+    """
+    prefixes = ("model._input_normalizer.", "model._output_denormalizer.")
+    normalizer_state = {
+        key.removeprefix("model."): value for key, value in state_dict.items() if key.startswith(prefixes)
+    }
+    if not normalizer_state:
+        return config
+    model.load_state_dict(normalizer_state, strict=False)
+    loaded = _config_with_model_normalization(config, model)
+    return replace(
+        config,
+        input_features=list(
+            itertools.starmap(_closest_feature, zip(config.input_features, loaded.input_features, strict=True)),
+        ),
+        output_features=list(
+            itertools.starmap(_closest_feature, zip(config.output_features, loaded.output_features, strict=True)),
+        ),
+    )
+
+
+def _closest_feature(saved: Feature, actual: Feature) -> Feature:
+    """Keep saved statistics unless they differ from the tensors beyond float32 rounding.
+
+    Returns:
+        ``saved`` when its mean/std match ``actual``, otherwise ``actual``.
+    """
+    saved_norm, actual_norm = saved.normalization_data, actual.normalization_data
+    if saved_norm is None or actual_norm is None:
+        return actual
+    for saved_values, actual_values in ((saved_norm.mean, actual_norm.mean), (saved_norm.std, actual_norm.std)):
+        if saved_values is None or actual_values is None:
+            return actual
+        saved_tensor = torch.as_tensor(saved_values, dtype=torch.float32).reshape(-1)
+        actual_tensor = torch.as_tensor(actual_values, dtype=torch.float32).reshape(-1)
+        if saved_tensor.shape != actual_tensor.shape or not torch.allclose(saved_tensor, actual_tensor):
+            return actual
+    return saved
+
+
+def _feature_from_normalizer(feature: Feature, key: str, normalizer: Any) -> Feature:  # noqa: ANN401
+    """Copy the normalizer's concrete buffers into the feature metadata.
+
+    Returns:
+        The feature with normalization values read from the model.
+
+    Raises:
+        RuntimeError: If the normalizer lacks mean or standard deviation buffers.
+    """
+    buffers = normalizer.buffers_lookup.get(key)
+    if buffers is None or "mean" not in buffers or "std" not in buffers:
+        msg = f"ACT normalizer is missing mean/std buffers for feature {feature.name!r}."
+        raise RuntimeError(msg)
+    mask = buffers["mask"].detach().cpu().reshape(-1).tolist() if "mask" in buffers else None
+    normalization = NormalizationParameters(
+        mean=buffers["mean"].detach().cpu().reshape(-1).tolist(),
+        std=buffers["std"].detach().cpu().reshape(-1).tolist(),
+        mask=mask,
+    )
+    return replace(feature, normalization_data=normalization)
+
+
+def _model_contract(config: ACTConfig) -> ACTConfig:
+    """Separate reconstruction identity from statistics and task ordering.
+
+    Returns:
+        A config suitable for comparing initialized architecture contracts.
+    """
+    return replace(
+        config,
+        input_features=[replace(feature, normalization_data=None) for feature in config.input_features],
+        output_features=[replace(feature, normalization_data=None) for feature in config.output_features],
+        tasks=sorted(config.tasks),
+    )
+
+
+def _with_feature_imagenet_stats(features: list[Feature]) -> list[Feature]:
+    """Apply the existing ACT ImageNet normalization choice to explicit features.
+
+    Returns:
+        Features with ImageNet statistics attached to RGB cameras.
+    """
+    return [
+        replace(
+            feature,
+            normalization_data=NormalizationParameters(mean=list(_IMAGENET_MEAN), std=list(_IMAGENET_STD)),
+        )
+        if feature.ftype is FeatureType.VISUAL and feature.shape is not None and feature.shape[0] == _RGB_CHANNELS
+        else feature
+        for feature in features
+    ]
+
+
+def _legacy_checkpoint_config(checkpoint: Mapping[str, Any]) -> ACTConfig:
+    """Convert historical config and stats to the versioned policy contract.
+
+    Returns:
+        The complete config reconstructed from legacy metadata.
+
+    Raises:
+        TypeError: If feature reconstruction metadata is missing.
+    """
+    hparams = checkpoint.get("hyper_parameters")
+    if not isinstance(hparams, Mapping):
+        msg = "Legacy ACT checkpoint is missing hyper_parameters."
+        raise TypeError(msg)
+    config_data = hparams.get("config")
+    if not isinstance(config_data, Mapping):
+        config_data = {
+            field.name: hparams[field.name]
+            for field in fields(ACTModelConfig)
+            if field.name in hparams and field.name not in {"input_features", "output_features"}
+        }
+    legacy = ACTModelConfig.from_dict(config_data)
+    stats = hparams.get("dataset_stats")
+    if not isinstance(stats, Mapping) or not stats:
+        msg = "Legacy ACT checkpoint is missing dataset_stats required to reconstruct its features."
+        raise TypeError(msg)
+    features = _features_from_stats(stats)
+    values = {
+        field.name: getattr(legacy, field.name)
+        for field in fields(ACTConfig)
+        if field.name not in {"input_features", "output_features", "tasks"}
+    }
+    tasks = list(hparams.get("tasks") or [])
+    return ACTConfig(
+        **values,
+        input_features=[feature for feature in features if feature.ftype in {FeatureType.STATE, FeatureType.VISUAL}],
+        output_features=[feature for feature in features if feature.ftype is FeatureType.ACTION],
+        tasks=tasks if len(tasks) > 1 else [],
+    )
+
+
 _RGB_CHANNELS = 3
 _IMAGENET_MEAN: list[float] = [0.485, 0.456, 0.406]
 _IMAGENET_STD: list[float] = [0.229, 0.224, 0.225]
@@ -845,24 +1243,3 @@ def _remap_lerobot_act_state_dict(
                 new_key = f"_input_normalizer.{image_key}.{suffix}"
         remapped[new_key] = value
     return remapped
-
-
-def _with_imagenet_stats(dataset_stats: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
-    """Return a copy of ``dataset_stats`` with ImageNet mean/std applied to RGB visual features.
-
-    Args:
-        dataset_stats: Per-feature normalization statistics.
-
-    Returns:
-        A deep copy of ``dataset_stats`` with RGB visual feature stats replaced.
-    """
-    stats = copy.deepcopy(dataset_stats)
-    for stat in stats.values():
-        shape = stat["shape"]
-        if (
-            FeatureType(stat["type"]) == FeatureType.VISUAL
-            and len(shape) >= _RGB_CHANNELS
-            and shape[0] == _RGB_CHANNELS
-        ):
-            stat["mean"], stat["std"] = list(_IMAGENET_MEAN), list(_IMAGENET_STD)
-    return stats
