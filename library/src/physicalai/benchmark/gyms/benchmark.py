@@ -155,6 +155,8 @@ class Benchmark:
         Raises:
             RuntimeError: If all tasks fail during evaluation.
         """
+        if isinstance(policy, InferenceModel):
+            _validate_inference_model_gyms(self.gyms)
         policy = _wrap_policy(policy)
         metadata = self._build_metadata(policy)
         results = BenchmarkResults(metadata=metadata)
@@ -404,6 +406,25 @@ def _get_policy_name(policy: Policy, _index: int = 0) -> str:
     return type(policy).__name__
 
 
+def _validate_inference_model_gyms(gyms: Sequence[Gym]) -> None:
+    """Reject vectorized gyms up front when evaluating an InferenceModel.
+
+    Raises:
+        ValueError: If any gym is vectorized (``num_envs > 1`` or ``is_vectorized`` is True).
+    """
+    for gym in gyms:
+        num_envs = getattr(gym, "num_envs", 1)
+        is_vectorized = getattr(gym, "is_vectorized", False)
+        has_multi_envs = isinstance(num_envs, int) and not isinstance(num_envs, bool) and num_envs > 1
+        if has_multi_envs or is_vectorized is True:
+            batch_desc = num_envs if has_multi_envs else ">1"
+            msg = (
+                "InferenceModel evaluation currently supports single-environment gyms (num_envs=1); "
+                f"got batch_size={batch_desc}. Set num_envs=1 on the benchmark."
+            )
+            raise ValueError(msg)
+
+
 def _wrap_policy(policy: Policy | InferenceModel) -> Policy:
     """Wrap an InferenceModel in a Policy interface if needed.
 
@@ -432,7 +453,17 @@ def _wrap_policy(policy: Policy | InferenceModel) -> Policy:
             return self.select_action(batch)
 
         def select_action(self, observation: Observation) -> torch.Tensor:
-            np_inputs = observation.to_numpy().to_dict(flatten=False)
+            try:
+                batch_size = observation.batch_size
+            except ValueError:
+                batch_size = None
+            if isinstance(batch_size, int) and not isinstance(batch_size, bool) and batch_size > 1:
+                msg = (
+                    "InferenceModel evaluation currently supports single-environment gyms (num_envs=1); "
+                    f"got batch_size={batch_size}. Set num_envs=1 on the benchmark."
+                )
+                raise ValueError(msg)
+            np_inputs = {k: v for k, v in observation.to_numpy().to_dict(flatten=False).items() if v is not None}
             action = self._inf_model.select_action(np_inputs)
             return torch.from_numpy(action)
 

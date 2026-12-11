@@ -309,3 +309,68 @@ class TestEpisodeIndexForwarding:
 
         episode_indices = [call["episode_index"] for call in env.reset_calls]
         assert episode_indices == [0]
+
+
+class _ActionRecordingGym(_SpyGym):
+    """Minimal Gym that records the exact tensor passed into ``step``."""
+
+    def __init__(self, batch_size: int = 1, action_dim: int = 1) -> None:
+        super().__init__(batch_size=batch_size, action_dim=action_dim)
+        self.step_actions: list[torch.Tensor] = []
+
+    def step(self, action):
+        self.step_actions.append(action)
+        return super().step(action)
+
+
+class TestActionShapeGuard:
+    """Tests for run_rollout_loop action batch-dimension squeeze guard."""
+
+    @pytest.mark.parametrize(
+        ("batch_size", "policy_device", "raw_action", "expected_step_shape", "expected_result_shape"),
+        [
+            (1, None, torch.tensor([0.5]), (1,), (1, 1)),
+            (1, torch.device("cpu"), torch.tensor([[0.5]]), (1,), (1, 1, 1)),
+            (1, None, torch.tensor([0.1, 0.2, 0.3]), (3,), (1, 3)),
+            (3, torch.device("cpu"), torch.zeros(3, 1), (3, 1), (1, 3, 1)),
+        ],
+        ids=["1d-single-dim", "2d-single-batch", "1d-multi-dim", "batched"],
+    )
+    def test_step_action_shape_guard(
+        self,
+        batch_size: int,
+        policy_device: torch.device | None,
+        raw_action: torch.Tensor,
+        expected_step_shape: tuple[int, ...],
+        expected_result_shape: tuple[int, ...],
+    ) -> None:
+        """run_rollout_loop squeezes (1, D) -> (D,) without collapsing 1-D (1,) to scalar."""
+        policy = MagicMock()
+        policy.device = policy_device
+        policy.select_action.return_value = raw_action
+
+        env = _ActionRecordingGym(batch_size=batch_size, action_dim=raw_action.shape[-1])
+        result = rollout(env=env, policy=policy, seed=0, max_steps=1)
+
+        assert env.step_actions[0].shape == expected_step_shape
+        assert env.step_actions[0].ndim == len(expected_step_shape)
+        assert result["action"].shape == expected_result_shape
+
+    def test_wrapped_inference_model_1d_action_flows_through_rollout(self) -> None:
+        """Wrapped InferenceModel returning shape (1,) preserves (1,) in env.step()."""
+        import numpy as np
+
+        from physicalai.benchmark.gyms.benchmark import _wrap_policy
+        from physicalai.inference.model import InferenceModel
+
+        mock_model = MagicMock(spec=InferenceModel)
+        mock_model.policy_name = "one_dim_policy"
+        mock_model.select_action.return_value = np.array([0.25], dtype=np.float32)
+
+        env = _ActionRecordingGym(batch_size=1, action_dim=1)
+        result = rollout(env=env, policy=_wrap_policy(mock_model), seed=0, max_steps=1)
+
+        assert env.step_actions[0].ndim == 1
+        assert env.step_actions[0].shape == (1,)
+        assert torch.allclose(env.step_actions[0], torch.tensor([0.25], dtype=torch.float32))
+        assert result["action"].shape == (1, 1)
