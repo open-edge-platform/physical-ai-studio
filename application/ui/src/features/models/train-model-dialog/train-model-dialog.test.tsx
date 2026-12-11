@@ -1,12 +1,16 @@
-import { screen, waitFor, within } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { HttpResponse } from 'msw';
 
-import { SchemaModel } from '../../../api/openapi-spec';
 import { http } from '../../../api/utils';
 import { server } from '../../../msw-node-setup';
+import { createQueryClient } from '../../../query-client/query-client';
 import { getMockedDataset } from '../../../test-utils/mocks/mock-dataset';
+import { getMockedDeviceInfo } from '../../../test-utils/mocks/mock-device-info';
+import { getMockedEpisode } from '../../../test-utils/mocks/mock-episode';
+import { getMockedPolicyTrainingConfiguration } from '../../../test-utils/mocks/mock-policy-training-configuration';
 import { getMockedRemoteTrainer } from '../../../test-utils/mocks/mock-remote-trainer';
+import { getMockedRerunSettings } from '../../../test-utils/mocks/mock-settings';
 import { getMockedTrainJob } from '../../../test-utils/mocks/mock-train-job';
 import { getMockedTrainJobPayload } from '../../../test-utils/mocks/mock-train-job-payload';
 import { render } from '../../../test-utils/render';
@@ -33,13 +37,6 @@ const healthyRemoteTrainer = {
     devices: [],
     reason_code: null,
 };
-
-const baseModel = {
-    id: '9340adfd-9632-4c54-8acd-8304f9dfda91',
-    name: 'Test model',
-    dataset_id: datasetId,
-    policy: 'act',
-} as SchemaModel;
 
 const testDataset = getMockedDataset({ id: datasetId, name: 'Test dataset', project_id: projectId });
 const otherDataset = getMockedDataset({ id: 'other-dataset', name: 'Other dataset', project_id: projectId });
@@ -78,6 +75,7 @@ const mockProjectWithRemoteTrainer = (datasets = [testDataset, otherDataset]) =>
                     trainer_shm_size_gb: 32,
                 },
                 hotkeys: { bindings: {} },
+                rerun: getMockedRerunSettings(),
             })
         ),
         http.get('/api/policies/available', () =>
@@ -98,8 +96,11 @@ const mockProjectWithRemoteTrainer = (datasets = [testDataset, otherDataset]) =>
                 xr0: ['torch', 'openvino'],
             })
         ),
+        http.get('/api/policies/{policy}/default-training-config', () =>
+            HttpResponse.json(getMockedPolicyTrainingConfiguration())
+        ),
         http.get('/api/dataset/{dataset_id}/episodes', () =>
-            HttpResponse.json([{ episode_index: 0, tasks: ['Test task'], length: 100, fps: 30 }])
+            HttpResponse.json([getMockedEpisode({ episode_index: 0, tasks: ['Test task'], length: 100 })])
         ),
         http.get('/api/dataset/{dataset_id}/episodes/{episode_index}', () =>
             HttpResponse.json({
@@ -115,7 +116,8 @@ const mockProjectWithRemoteTrainer = (datasets = [testDataset, otherDataset]) =>
                 },
             })
         ),
-        http.get('/api/policies/{policy}/huggingface-access', ({ params }) => {
+        http.get('/api/remote-trainers/providers/modal/schema', () => HttpResponse.json({ gpu_choices: [] })),
+        http.get('/api/policies/{policy}/training-backend/{backend}/huggingface-access', ({ params }) => {
             const policy = params.policy;
             return HttpResponse.json({
                 requirements:
@@ -134,8 +136,8 @@ const mockProjectWithRemoteTrainer = (datasets = [testDataset, otherDataset]) =>
     );
 };
 
-const renderDialog = (props: { baseModel?: SchemaModel } = {}) =>
-    render(<TrainModelDialog {...props} close={() => undefined} />, {
+const renderDialog = () =>
+    render(<TrainModelDialog close={() => undefined} />, {
         route: `/projects/${projectId}/models`,
         path: '/projects/:project_id/models',
     });
@@ -180,15 +182,6 @@ describe('TrainModelDialog', () => {
             expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled();
         }
     );
-
-    it('keeps the base model dataset selected when retraining', async () => {
-        mockProjectWithRemoteTrainer();
-
-        renderDialog({ baseModel: { ...baseModel, dataset_id: otherDataset.id } });
-
-        expect(await screen.findByRole('button', { name: /Dataset/ })).toHaveTextContent(otherDataset.name);
-        await waitFor(() => expect(screen.getByRole('button', { name: 'Next' })).toBeEnabled());
-    });
 
     it('defaults the name to the selected policy until the user edits it', async () => {
         const user = userEvent.setup();
@@ -252,9 +245,9 @@ describe('TrainModelDialog', () => {
 
     it.each(['', '   '])('blocks progress when the name is blank (%j)', async (value) => {
         const user = userEvent.setup();
-        mockProjectWithRemoteTrainer();
+        mockProjectWithRemoteTrainer([testDataset]);
 
-        renderDialog({ baseModel });
+        renderDialog();
         await waitFor(() => expect(screen.getByRole('button', { name: 'Next' })).toBeEnabled());
         await user.click(screen.getByRole('button', { name: 'Next' }));
 
@@ -274,11 +267,9 @@ describe('TrainModelDialog', () => {
     });
 
     it.each([
-        { model: undefined, customName: undefined, expectedName: 'ACT' },
-        { model: undefined, customName: 'My new model', expectedName: 'My new model' },
-        { model: baseModel, customName: undefined, expectedName: baseModel.name },
-        { model: baseModel, customName: 'My retrained model', expectedName: 'My retrained model' },
-    ])('submits the model name $expectedName', async ({ model, customName, expectedName }) => {
+        { customName: undefined, expectedName: 'ACT' },
+        { customName: 'My new model', expectedName: 'My new model' },
+    ])('submits the model name $expectedName', async ({ customName, expectedName }) => {
         const user = userEvent.setup();
         let submitted: Record<string, unknown> | undefined;
         mockProjectWithRemoteTrainer();
@@ -289,15 +280,13 @@ describe('TrainModelDialog', () => {
             })
         );
 
-        renderDialog({ baseModel: model });
-        if (model === undefined) {
-            await user.click(await screen.findByRole('button', { name: /select…/i }));
-            await user.click(await screen.findByRole('option', { name: 'Test dataset' }));
-        }
+        renderDialog();
+        await user.click(await screen.findByRole('button', { name: /select…/i }));
+        await user.click(await screen.findByRole('option', { name: 'Test dataset' }));
         await waitFor(() => expect(screen.getByRole('button', { name: 'Next' })).toBeEnabled());
         await user.click(screen.getByRole('button', { name: 'Next' }));
         const name = await screen.findByRole('textbox', { name: /Name/ });
-        await waitFor(() => expect(name).toHaveValue(model?.name ?? 'ACT'));
+        await waitFor(() => expect(name).toHaveValue('ACT'));
         if (customName !== undefined) {
             await user.clear(name);
             await user.type(name, customName);
@@ -348,8 +337,8 @@ describe('TrainModelDialog', () => {
         server.use(
             http.get('/api/dataset/{dataset_id}/episodes', () =>
                 HttpResponse.json([
-                    { episode_index: 0, tasks: ['Test task'], length: 100, fps: 30 },
-                    { episode_index: 1, tasks: ['Test task'], length: 100, fps: 30 },
+                    getMockedEpisode({ episode_index: 0, tasks: ['Test task'], length: 100 }),
+                    getMockedEpisode({ episode_index: 1, tasks: ['Test task'], length: 100 }),
                 ])
             )
         );
@@ -363,6 +352,222 @@ describe('TrainModelDialog', () => {
         expect(await screen.findByText('Estimated training steps: 60')).toBeInTheDocument();
     });
 
+    it('applies policy defaults and submits their validation split', async () => {
+        const user = userEvent.setup();
+        mockProjectWithRemoteTrainer();
+        const configuration = getMockedPolicyTrainingConfiguration();
+        configuration.defaults = {
+            ...configuration.defaults,
+            batch_size: 16,
+            max_epochs: 12,
+            num_workers: 4,
+            precision: '32-true',
+            compile_model: true,
+            augment_images: true,
+            validation: { split: 0.25 },
+        };
+        let submitted: Record<string, unknown> | undefined;
+        server.use(
+            http.get('/api/policies/{policy}/default-training-config', () => HttpResponse.json(configuration)),
+            http.post('/api/jobs:train', async ({ request }) => {
+                submitted = (await request.json()) as Record<string, unknown>;
+                return HttpResponse.json({}, { status: 201 });
+            })
+        );
+
+        renderDialog();
+        await user.click(await screen.findByRole('button', { name: /select…/i }));
+        await user.click(await screen.findByRole('option', { name: 'Test dataset' }));
+        await user.click(screen.getByRole('button', { name: 'Next' }));
+
+        expect(await screen.findByLabelText('Max Epochs', { selector: 'input' })).toHaveValue('12');
+        expect(screen.getByRole('checkbox', { name: 'Compile model' })).toBeChecked();
+        expect(screen.getByRole('checkbox', { name: 'Augment images' })).toBeChecked();
+
+        await goToLastStep(user);
+        await user.click(screen.getByRole('button', { name: 'Train' }));
+        await waitFor(() => expect(submitted).toBeDefined());
+        expect(submitted).toMatchObject({
+            batch_size: 16,
+            max_epochs: 12,
+            num_workers: 4,
+            precision: '32-true',
+            compile_model: true,
+            augment_images: true,
+            val_split: 0.25,
+            lora_enabled: false,
+            snapflow_enabled: false,
+        });
+    });
+
+    it('keeps edits across navigation, default refetches, and device changes', async () => {
+        const user = userEvent.setup();
+        mockProjectWithRemoteTrainer();
+        const queryClient = createQueryClient();
+        server.use(
+            http.get('/api/remote-trainers/{remote_trainer_id}/health', () =>
+                HttpResponse.json({
+                    ...healthyRemoteTrainer,
+                    devices: [{ type: 'cuda', index: 0, name: 'CUDA GPU', memory: 24_000_000_000 }],
+                })
+            )
+        );
+        render(<TrainModelDialog close={() => undefined} />, {
+            route: `/projects/${projectId}/models`,
+            path: '/projects/:project_id/models',
+            queryClient,
+        });
+        await user.click(await screen.findByRole('button', { name: /select…/i }));
+        await user.click(await screen.findByRole('option', { name: 'Test dataset' }));
+        await waitFor(() => expect(screen.getByRole('button', { name: 'Next' })).toBeEnabled());
+        await user.click(screen.getByRole('button', { name: 'Next' }));
+        await user.clear(await screen.findByLabelText('Max Epochs', { selector: 'input' }));
+        await user.type(screen.getByLabelText('Max Epochs', { selector: 'input' }), '17');
+        await user.click(screen.getByLabelText('Precision', { selector: 'button[aria-haspopup="listbox"]' }));
+        await user.click(screen.getByRole('option', { name: 'BF16 True' }));
+        const changed = getMockedPolicyTrainingConfiguration();
+        changed.defaults.max_epochs = 99;
+        server.use(
+            http.get('/api/policies/{policy}/default-training-config', () => HttpResponse.json(changed)),
+            http.get('/api/system/devices/training', () =>
+                HttpResponse.json({
+                    mode: 'local',
+                    remote_available: true,
+                    devices: [{ type: 'cuda', index: 0, name: 'CUDA GPU', memory: 24_000_000_000 }],
+                })
+            )
+        );
+        await act(async () => {
+            await queryClient.refetchQueries();
+        });
+        await user.click(screen.getByRole('button', { name: 'Back' }));
+        await user.click(screen.getByRole('button', { name: 'Next' }));
+        expect(await screen.findByLabelText('Max Epochs', { selector: 'input' })).toHaveValue('17');
+        expect(screen.getByLabelText('Precision', { selector: 'button[aria-haspopup="listbox"]' })).toHaveTextContent(
+            'BF16 True'
+        );
+    });
+
+    it('resets defaults when switching policies, including a previously cached policy', async () => {
+        const user = userEvent.setup();
+        mockProjectWithRemoteTrainer();
+        server.use(
+            http.get('/api/policies/{policy}/default-training-config', ({ params }) => {
+                const configuration = getMockedPolicyTrainingConfiguration();
+                configuration.defaults.max_epochs = params.policy === 'xr0' ? 30 : 10;
+                return HttpResponse.json(configuration);
+            })
+        );
+        renderDialog();
+        await user.click(await screen.findByRole('button', { name: /select…/i }));
+        await user.click(await screen.findByRole('option', { name: 'Test dataset' }));
+        await user.click(screen.getByRole('button', { name: 'Next' }));
+        await user.clear(await screen.findByLabelText('Max Epochs', { selector: 'input' }));
+        await user.type(screen.getByLabelText('Max Epochs', { selector: 'input' }), '17');
+        await user.click(screen.getByRole('button', { name: 'Back' }));
+        await user.click(screen.getByLabelText('Select XR0 policy'));
+        await waitFor(() => expect(screen.getByRole('button', { name: 'Next' })).toBeEnabled());
+        await user.click(screen.getByRole('button', { name: 'Next' }));
+        expect(await screen.findByLabelText('Max Epochs', { selector: 'input' })).toHaveValue('30');
+        await user.click(screen.getByRole('button', { name: 'Back' }));
+        await user.click(screen.getByLabelText('Select ACT policy'));
+        await waitFor(() => expect(screen.getByRole('button', { name: 'Next' })).toBeEnabled());
+        await user.click(screen.getByRole('button', { name: 'Next' }));
+        expect(await screen.findByLabelText('Max Epochs', { selector: 'input' })).toHaveValue('10');
+    });
+
+    it('blocks progression while defaults load and lets the user retry a failed request', async () => {
+        const user = userEvent.setup();
+        mockProjectWithRemoteTrainer();
+        let finish!: () => void;
+        const pending = new Promise<void>((resolve) => {
+            finish = resolve;
+        });
+        server.use(
+            http.get('/api/policies/{policy}/default-training-config', async () => {
+                await pending;
+                return HttpResponse.json({ detail: [] }, { status: 503 });
+            })
+        );
+        renderDialog();
+        await user.click(await screen.findByRole('button', { name: /select…/i }));
+        await user.click(await screen.findByRole('option', { name: 'Test dataset' }));
+        expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled();
+        expect(screen.queryByText('Loading policy training defaults…')).not.toBeInTheDocument();
+        finish();
+        const retry = await screen.findByRole('button', { name: 'Retry' });
+        expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled();
+        server.use(
+            http.get('/api/policies/{policy}/default-training-config', () =>
+                HttpResponse.json(getMockedPolicyTrainingConfiguration())
+            )
+        );
+        await user.click(retry);
+        await waitFor(() => expect(screen.getByRole('button', { name: 'Next' })).toBeEnabled());
+    });
+
+    it('ignores a late configuration response for a policy no longer selected', async () => {
+        const user = userEvent.setup();
+        mockProjectWithRemoteTrainer();
+        let finish!: () => void;
+        let requested = false;
+        const pending = new Promise<void>((resolve) => {
+            finish = resolve;
+        });
+        server.use(
+            http.get('/api/policies/{policy}/default-training-config', async ({ params }) => {
+                const configuration = getMockedPolicyTrainingConfiguration();
+                if (params.policy === 'xr0') {
+                    requested = true;
+                    await pending;
+                    configuration.defaults.max_epochs = 99;
+                }
+                return HttpResponse.json(configuration);
+            })
+        );
+        renderDialog();
+        await user.click(await screen.findByRole('button', { name: /select…/i }));
+        await user.click(await screen.findByRole('option', { name: 'Test dataset' }));
+        await user.click(screen.getByLabelText('Select XR0 policy'));
+        await waitFor(() => expect(requested).toBe(true));
+        await user.click(screen.getByLabelText('Select ACT policy'));
+        await act(async () => {
+            finish();
+            await pending;
+        });
+        await waitFor(() => expect(screen.getByRole('button', { name: 'Next' })).toBeEnabled());
+        await user.click(screen.getByRole('button', { name: 'Next' }));
+        expect(await screen.findByLabelText('Max Epochs', { selector: 'input' })).toHaveValue('5');
+    });
+
+    it.each([undefined, 'Use batch size 32 for this reference task.'])(
+        'uses policy help when supplied and generic help otherwise (%s)',
+        async (advice) => {
+            const user = userEvent.setup();
+            mockProjectWithRemoteTrainer();
+            server.use(
+                http.get('/api/policies/{policy}/default-training-config', () =>
+                    HttpResponse.json(
+                        getMockedPolicyTrainingConfiguration({
+                            help: advice === undefined ? {} : { batch_size: advice },
+                        })
+                    )
+                )
+            );
+            renderDialog();
+            await user.click(await screen.findByRole('button', { name: /select…/i }));
+            await user.click(await screen.findByRole('option', { name: 'Test dataset' }));
+            await user.click(screen.getByRole('button', { name: 'Next' }));
+            await user.click(await screen.findByRole('button', { name: 'Batch size help' }));
+            expect(
+                await screen.findByText(
+                    advice ??
+                        'Number of samples processed in each training step. Larger batches use the device more efficiently and give smoother gradient updates, but need more memory and a much larger batch may need a higher learning rate to train as well.'
+                )
+            ).toBeInTheDocument();
+        }
+    );
+
     it('offers remote trainers when training a new model', async () => {
         const user = userEvent.setup();
         mockProjectWithRemoteTrainer();
@@ -372,20 +577,6 @@ describe('TrainModelDialog', () => {
         await user.click(await screen.findByRole('button', { name: /this machine \(local\)/i }));
 
         expect(await screen.findByRole('option', { name: remoteTrainer.name })).toBeInTheDocument();
-    });
-
-    it('offers local training only when continuing an existing model', async () => {
-        // The trainer protocol can receive a dataset but not a base checkpoint, so
-        // the backend rejects a remote resume; don't offer what can't be submitted.
-        const user = userEvent.setup();
-        mockProjectWithRemoteTrainer();
-
-        renderDialog({ baseModel });
-
-        await user.click(await screen.findByRole('button', { name: /this machine \(local\)/i }));
-
-        expect(await screen.findByRole('option', { name: /this machine \(local\)/i })).toBeInTheDocument();
-        expect(screen.queryByRole('option', { name: remoteTrainer.name })).not.toBeInTheDocument();
     });
 
     it('warns when SmolVLA is selected without a Hugging Face token', async () => {
@@ -456,7 +647,14 @@ describe('TrainModelDialog', () => {
         await user.click(await screen.findByRole('option', { name: 'Test dataset' }));
         await user.click(screen.getByLabelText('Select SmolVLA policy'));
         await goToSmolVlaTrainingParameters(user);
-        await user.click(await screen.findByRole('checkbox', { name: /snapflow distillation/i }));
+        expect(screen.getByRole('region', { name: 'Additional options' })).toBeInTheDocument();
+        expect(screen.queryByRole('textbox', { name: 'Distillation epochs' })).not.toBeInTheDocument();
+        const snapflowCheckbox = await screen.findByRole('checkbox', { name: /snapflow distillation/i });
+        await user.click(snapflowCheckbox);
+        expect(screen.getByRole('textbox', { name: 'Distillation epochs' })).toBeEnabled();
+        await user.click(snapflowCheckbox);
+        expect(screen.queryByRole('textbox', { name: 'Distillation epochs' })).not.toBeInTheDocument();
+        await user.click(snapflowCheckbox);
         await goToLastStep(user);
         await user.click(screen.getByRole('button', { name: 'Train' }));
 
@@ -533,7 +731,7 @@ describe('TrainModelDialog', () => {
         const user = userEvent.setup();
         mockProjectWithRemoteTrainer();
         server.use(
-            http.get('/api/policies/{policy}/huggingface-access', () =>
+            http.get('/api/policies/{policy}/training-backend/{backend}/huggingface-access', () =>
                 HttpResponse.json({
                     requirements: [
                         {
@@ -563,7 +761,7 @@ describe('TrainModelDialog', () => {
         const user = userEvent.setup();
         mockProjectWithRemoteTrainer();
         server.use(
-            http.get('/api/policies/{policy}/huggingface-access', () =>
+            http.get('/api/policies/{policy}/training-backend/{backend}/huggingface-access', () =>
                 HttpResponse.json(
                     { detail: [{ loc: ['path', 'policy'], msg: 'boom', type: 'value_error' }] },
                     { status: 500 }
@@ -578,6 +776,64 @@ describe('TrainModelDialog', () => {
 
         expect(await screen.findByText(/couldn.t verify Hugging Face access/i)).toBeInTheDocument();
         expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled();
+    });
+
+    it.each(['unverified', 'denied'] as const)('checks Pi0.5 Hugging Face access on Modal (%s)', async (status) => {
+        const user = userEvent.setup();
+        mockProjectWithRemoteTrainer([testDataset]);
+        const modalTrainer = getMockedRemoteTrainer({
+            id: remoteTrainerId,
+            name: 'Modal trainer',
+            connection_mode: 'modal',
+            connection: {
+                connection_mode: 'modal',
+                app_name: 'physicalai-trainer',
+                function_name: 'train',
+                volume_name: 'physicalai-training',
+                environment_name: 'main',
+            },
+        });
+        let pi05AccessChecks = 0;
+        server.use(
+            http.get('/api/remote-trainers', () => HttpResponse.json([modalTrainer])),
+            http.get('/api/remote-trainers/{remote_trainer_id}/health', () => HttpResponse.json(healthyRemoteTrainer)),
+            http.get('/api/policies/{policy}/training-backend/{backend}/huggingface-access', ({ params }) => {
+                if (params.policy === 'pi05' && params.backend === 'modal') pi05AccessChecks++;
+                return HttpResponse.json({
+                    requirements:
+                        params.policy === 'pi05'
+                            ? [
+                                  {
+                                      repository: 'google/paligemma-3b-pt-224',
+                                      status: params.backend === 'modal' ? status : 'missing_token',
+                                      required: true,
+                                      access_url: 'https://huggingface.co/google/paligemma-3b-pt-224',
+                                  },
+                              ]
+                            : [],
+                });
+            })
+        );
+        renderDialog();
+        await user.click(await screen.findByRole('button', { name: /this machine \(local\)/i }));
+        await user.click(await screen.findByRole('option', { name: modalTrainer.name }));
+        await user.click(await screen.findByLabelText('Select Pi0.5 policy'));
+        if (status === 'denied') {
+            expect(await screen.findByText(/does not have access to this policy/i)).toBeInTheDocument();
+            expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled();
+            return;
+        }
+        expect(await screen.findByText(/uses the deployed function's HF_TOKEN secret/i)).toBeInTheDocument();
+        await waitFor(() => expect(screen.getByRole('button', { name: 'Next' })).toBeEnabled());
+        await user.click(screen.getByRole('button', { name: 'Next' }));
+        expect(screen.queryByText(/uses the deployed function's HF_TOKEN secret/i)).not.toBeInTheDocument();
+        expect(pi05AccessChecks).toBeGreaterThan(0);
+        await user.click(screen.getByRole('button', { name: 'Back' }));
+        await user.click(screen.getByRole('button', { name: /Modal trainer/ }));
+        await user.click(await screen.findByRole('option', { name: /this machine \(local\)/i }));
+        expect(await screen.findByText(/no token is configured/i)).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled();
+        expect(pi05AccessChecks).toBeGreaterThan(0);
     });
 
     it('shows a status indicator for each run target so its health is clear at a glance', async () => {
@@ -599,6 +855,157 @@ describe('TrainModelDialog', () => {
         await waitFor(() => expect(within(trainerOption).getByText('Healthy')).toBeInTheDocument());
     });
 
+    it.each(['cuda', 'xpu'] as const)('selects a local %s GPU for training', async (type) => {
+        const user = userEvent.setup();
+        let submitted: Record<string, unknown> | undefined;
+        mockProjectWithRemoteTrainer([testDataset]);
+        server.use(
+            http.get('/api/system/devices/training', () =>
+                HttpResponse.json({
+                    mode: 'local',
+                    remote_available: true,
+                    devices: [
+                        getMockedDeviceInfo({ type: 'cpu', index: null, name: 'CPU', memory: null }),
+                        getMockedDeviceInfo({ type, index: 3, name: 'Small GPU' }),
+                        getMockedDeviceInfo({ type, index: 5, name: 'Large GPU', memory: 24 * 1024 ** 3 }),
+                    ],
+                })
+            ),
+            http.post('/api/jobs:train', async ({ request }) => {
+                submitted = (await request.json()) as Record<string, unknown>;
+                return HttpResponse.json({}, { status: 201 });
+            })
+        );
+
+        renderDialog();
+        await user.click(await screen.findByRole('button', { name: /(?:CUDA|XPU) 5 — Large GPU/i }));
+        expect(screen.queryByRole('option', { name: /CPU/i })).not.toBeInTheDocument();
+        await user.click(screen.getByRole('option', { name: /Small GPU/i }));
+        const gpuLabel = `${type.toUpperCase()} 3 — Small GPU`;
+        expect(screen.getByText(`${gpuLabel}, 8 GB VRAM`)).toBeInTheDocument();
+        await waitFor(() => expect(screen.getByRole('button', { name: 'Next' })).toBeEnabled());
+        await user.click(screen.getByRole('button', { name: 'Next' }));
+        const summaryLabel = `This machine (local) — ${gpuLabel}, 8 GB`;
+        expect(screen.getByText(summaryLabel)).toBeInTheDocument();
+        await goToLastStep(user);
+        expect(screen.getByText(`${gpuLabel}, 8 GB VRAM`)).toBeInTheDocument();
+        expect(screen.getByText(summaryLabel)).toBeInTheDocument();
+        await user.click(screen.getByRole('button', { name: 'Train' }));
+        await waitFor(() =>
+            expect(submitted).toMatchObject({
+                training_target: 'local',
+                device: { type, index: 3 },
+                precision: type === 'cuda' ? 'bf16-mixed' : '32-true',
+            })
+        );
+    });
+
+    it.each([
+        { gpuCount: 0, expectedDevice: undefined },
+        { gpuCount: 1, expectedDevice: { type: 'cuda', index: 0 } },
+        { gpuCount: 2, expectedDevice: { type: 'cuda', index: 1 } },
+    ])('submits the default local device with $gpuCount GPUs', async ({ gpuCount, expectedDevice }) => {
+        const user = userEvent.setup();
+        let submitted: Record<string, unknown> | undefined;
+        mockProjectWithRemoteTrainer([testDataset]);
+        server.use(
+            http.get('/api/system/devices/training', () =>
+                HttpResponse.json({
+                    mode: 'local',
+                    remote_available: true,
+                    devices: [
+                        getMockedDeviceInfo({ type: 'cpu', index: null, name: 'CPU', memory: null }),
+                        ...Array.from({ length: gpuCount }, (_, index) =>
+                            getMockedDeviceInfo({ index, memory: (index + 1) * 8 * 1024 ** 3 })
+                        ),
+                    ],
+                })
+            ),
+            http.post('/api/jobs:train', async ({ request }) => {
+                submitted = (await request.json()) as Record<string, unknown>;
+                return HttpResponse.json({}, { status: 201 });
+            })
+        );
+
+        renderDialog();
+        await waitFor(() => expect(screen.getByRole('button', { name: 'Next' })).toBeEnabled());
+        if (gpuCount < 2) {
+            expect(screen.queryByRole('button', { name: /^GPU/ })).not.toBeInTheDocument();
+        }
+        await goToLastStep(user);
+        await user.click(screen.getByRole('button', { name: 'Train' }));
+        await waitFor(() => expect(submitted).toMatchObject({ training_target: 'local' }));
+        expect(submitted?.device).toEqual(expectedDevice);
+    });
+
+    it('resets the GPU choice when switching between local and remote targets', async () => {
+        const user = userEvent.setup();
+        mockProjectWithRemoteTrainer([testDataset]);
+        server.use(
+            http.get('/api/system/devices/training', () =>
+                HttpResponse.json({
+                    mode: 'local',
+                    remote_available: true,
+                    devices: [
+                        getMockedDeviceInfo({ index: 3, name: 'Local small GPU' }),
+                        getMockedDeviceInfo({ index: 5, name: 'Local large GPU', memory: 24 * 1024 ** 3 }),
+                    ],
+                })
+            ),
+            http.get('/api/remote-trainers/{remote_trainer_id}/health', () =>
+                HttpResponse.json({
+                    ...healthyRemoteTrainer,
+                    devices: [
+                        getMockedDeviceInfo({ name: 'Remote GPU zero' }),
+                        getMockedDeviceInfo({ index: 1, name: 'Remote GPU one' }),
+                    ],
+                })
+            )
+        );
+
+        renderDialog();
+        await user.click(await screen.findByRole('button', { name: /CUDA 5 — Local large GPU/i }));
+        await user.click(screen.getByRole('option', { name: /Local small GPU/i }));
+        await user.click(screen.getByRole('button', { name: /this machine \(local\)/i }));
+        await user.click(await screen.findByRole('option', { name: remoteTrainer.name }));
+        await user.click(await screen.findByRole('button', { name: /CUDA 0 — Remote GPU zero/i }));
+        await user.click(screen.getByRole('option', { name: /Remote GPU one/i }));
+        await user.click(screen.getByRole('button', { name: new RegExp(remoteTrainer.name) }));
+        await user.click(screen.getByRole('option', { name: /this machine \(local\)/i }));
+        expect(await screen.findByRole('button', { name: /CUDA 5 — Local large GPU/i })).toBeInTheDocument();
+        expect(screen.queryByText(/selected GPU is no longer available/i)).not.toBeInTheDocument();
+    });
+
+    it('blocks training if the explicitly selected local GPU disappears', async () => {
+        const user = userEvent.setup();
+        const queryClient = createQueryClient();
+        mockProjectWithRemoteTrainer([testDataset]);
+        const devices = [getMockedDeviceInfo(), getMockedDeviceInfo({ index: 1, name: 'Second GPU' })];
+        server.use(
+            http.get('/api/system/devices/training', () =>
+                HttpResponse.json({ mode: 'local', remote_available: true, devices })
+            )
+        );
+        render(<TrainModelDialog close={() => undefined} />, {
+            route: `/projects/${projectId}/models`,
+            path: '/projects/:project_id/models',
+            queryClient,
+        });
+
+        await user.click(await screen.findByRole('button', { name: /CUDA 0 — Test GPU/i }));
+        await user.click(screen.getByRole('option', { name: /Second GPU/i }));
+        await waitFor(() => expect(screen.getByRole('button', { name: 'Next' })).toBeEnabled());
+        await goToLastStep(user);
+        act(() => {
+            queryClient.setQueryData(['get', '/api/system/devices/training', {}], {
+                mode: 'local',
+                remote_available: true,
+                devices: devices.slice(0, 1),
+            });
+        });
+        await waitFor(() => expect(screen.getByRole('button', { name: 'Train' })).toBeDisabled());
+    });
+
     it('lets users pick a remote GPU and sends its index with the job', async () => {
         const user = userEvent.setup();
         let submittedDevice: unknown;
@@ -608,8 +1015,8 @@ describe('TrainModelDialog', () => {
                 HttpResponse.json({
                     ...healthyRemoteTrainer,
                     devices: [
-                        { type: 'cuda', index: 0, name: 'Small GPU', memory: 8_000_000_000 },
-                        { type: 'cuda', index: 1, name: 'Large GPU', memory: 24_000_000_000 },
+                        { type: 'cuda', index: 0, name: 'Identical GPU', memory: 8 * 1024 ** 3 },
+                        { type: 'cuda', index: 1, name: 'Identical GPU', memory: 8 * 1024 ** 3 },
                     ],
                 })
             ),
@@ -624,10 +1031,14 @@ describe('TrainModelDialog', () => {
         await user.click(await screen.findByRole('option', { name: 'Test dataset' }));
         await user.click(screen.getByRole('button', { name: /this machine \(local\)/i }));
         await user.click(await screen.findByRole('option', { name: remoteTrainer.name }));
-        await user.click(await screen.findByRole('button', { name: /CUDA 0 — Small GPU/i }));
+        expect(await screen.findByText('CUDA 0 — Identical GPU, 8 GB VRAM')).toBeInTheDocument();
+        await user.click(screen.getByRole('button', { name: /CUDA 0 — Identical GPU/i }));
         expect(screen.queryByRole('option', { name: /Automatic/i })).not.toBeInTheDocument();
-        await user.click(await screen.findByRole('option', { name: /CUDA 1 — Large GPU/i }));
+        await user.click(await screen.findByRole('option', { name: /CUDA 1 — Identical GPU/i }));
+        expect(screen.getByText('CUDA 1 — Identical GPU, 8 GB VRAM')).toBeInTheDocument();
         await goToLastStep(user);
+        expect(screen.getByText('CUDA 1 — Identical GPU, 8 GB VRAM')).toBeInTheDocument();
+        expect(screen.getByText(`${remoteTrainer.name} — CUDA 1 — Identical GPU, 8 GB`)).toBeInTheDocument();
         await user.click(screen.getByRole('button', { name: 'Train' }));
         await waitFor(() => expect(submittedDevice).toEqual({ type: 'cuda', index: 1 }));
     });
@@ -1062,7 +1473,8 @@ describe('TrainModelDialog', () => {
             // Keyed by camera name: the policy reads its images as `images.<name>`,
             // so the dataset's `observation.images.` prefix must not ride along.
             image_key_reorder_map: { top: 0, wrist: 1 },
-            num_cameras: 3,
+            // Unfilled slots are skipped rather than trained on masked empty images.
+            num_cameras: 0,
             export_backends: ['openvino'],
         });
     });
@@ -1090,33 +1502,6 @@ describe('TrainModelDialog', () => {
         expect(submitted).toHaveProperty('export_backends', ['torch', 'openvino', 'onnx', 'executorch']);
     });
 
-    it('skips the camera mapping when retraining, since the checkpoint keeps its own', async () => {
-        const user = userEvent.setup();
-        let submitted: Record<string, unknown> | null = null;
-
-        mockProjectWithRemoteTrainer();
-        server.use(
-            http.post('/api/jobs:train', async ({ request }) => {
-                submitted = (await request.json()) as Record<string, unknown>;
-                return HttpResponse.json({}, { status: 201 });
-            })
-        );
-
-        renderDialog({ baseModel: { ...baseModel, policy: 'smolvla' } });
-        // The dataset is preselected from the base model, but Next stays disabled
-        // until the project has loaded it.
-        await waitFor(() => expect(screen.getByRole('button', { name: 'Next' })).toBeEnabled());
-        await user.click(screen.getByRole('button', { name: 'Next' }));
-
-        expect(await screen.findByRole('slider', { name: /batch size/i })).toBeInTheDocument();
-
-        await goToLastStep(user);
-        await user.click(screen.getByRole('button', { name: 'Train' }));
-
-        await waitFor(() => expect(submitted).not.toBeNull());
-        expect(submitted).toMatchObject({ image_key_reorder_map: {}, num_cameras: 0 });
-    });
-
     it('offers only policies available in the backend and blocks an unavailable default', async () => {
         const user = userEvent.setup();
         mockProjectWithRemoteTrainer();
@@ -1136,7 +1521,7 @@ describe('TrainModelDialog', () => {
         expect(screen.queryByLabelText('Select ACT policy')).not.toBeInTheDocument();
         expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled();
         await user.click(screen.getByLabelText('Select SmolVLA policy'));
-        expect(screen.getByRole('button', { name: 'Next' })).toBeEnabled();
+        await waitFor(() => expect(screen.getByRole('button', { name: 'Next' })).toBeEnabled());
     });
 
     it('shows policies installed on the selected remote trainer even if absent locally', async () => {
@@ -1171,62 +1556,135 @@ describe('TrainModelDialog', () => {
         expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled();
     });
 
-    it('submits AWS Batch training without an instance or GPU selection', async () => {
-        const user = userEvent.setup();
-        mockProjectWithRemoteTrainer();
-        const batchTrainer = getMockedRemoteTrainer({
-            id: remoteTrainerId,
-            name: 'AWS Provider',
-            connection_mode: 'aws_batch',
-            url: null,
-            connection: {
-                connection_mode: 'aws_batch',
-                schema_version: 1,
-                profile_name: 'studio',
-                region: 'us-east-1',
-                studio_role_arn: 'arn:aws:iam::123:role/studio',
-                bucket: 'jobs-bucket',
-                targets: {
-                    'g4dn.2xlarge': { queue: 'small', job_definition: 'small' },
-                    'g6e.2xlarge': { queue: 'medium', job_definition: 'medium' },
-                },
-            },
-        });
-        let submitted: Record<string, unknown> | null = null;
-        server.use(
-            http.get('/api/remote-trainers', () => HttpResponse.json([batchTrainer])),
-            http.get('/api/remote-trainers/{remote_trainer_id}/health', () =>
-                HttpResponse.json({
-                    ...healthyRemoteTrainer,
-                    devices: [
-                        { type: 'cuda', name: 'g4dn.2xlarge', index: 0 },
-                        { type: 'cuda', name: 'g6e.2xlarge', index: 1 },
-                    ],
+    it.each([
+        ['aws_batch', 'cpu', null],
+        ['modal', 'cpu', null],
+        ['modal', 'xpu', 'H100'],
+        ['modal', 'cpu', 'A100-80GB'],
+        ['modal', 'cpu', 'A10G'],
+        ['modal', 'cpu', 'L4'],
+        ['modal', 'cpu', 'A100-40GB'],
+        ['modal', 'cpu', 'L40S'],
+        ['modal', 'cpu', 'H200'],
+    ] as const)(
+        'submits %s training from a %s host with %s GPU override and no physical device selection',
+        async (mode, localDeviceType, gpu) => {
+            const user = userEvent.setup();
+            mockProjectWithRemoteTrainer();
+            const batchTrainer =
+                mode === 'modal'
+                    ? getMockedRemoteTrainer({
+                          id: remoteTrainerId,
+                          name: 'Modal Provider',
+                          connection_mode: 'modal',
+                          url: null,
+                          connection: {
+                              connection_mode: 'modal',
+                              app_name: 'physicalai-trainer',
+                              function_name: 'train',
+                              volume_name: 'physicalai-training',
+                              environment_name: 'main',
+                          },
+                      })
+                    : getMockedRemoteTrainer({
+                          id: remoteTrainerId,
+                          name: 'AWS Provider',
+                          connection_mode: 'aws_batch',
+                          url: null,
+                          connection: {
+                              connection_mode: 'aws_batch',
+                              schema_version: 1,
+                              profile_name: 'studio',
+                              region: 'us-east-1',
+                              studio_role_arn: 'arn:aws:iam::123:role/studio',
+                              bucket: 'jobs-bucket',
+                              targets: {
+                                  'g4dn.2xlarge': { queue: 'small', job_definition: 'small' },
+                                  'g6e.2xlarge': { queue: 'medium', job_definition: 'medium' },
+                              },
+                          },
+                      });
+            let submitted: Record<string, unknown> | null = null;
+            server.use(
+                http.get('/api/system/devices/training', () =>
+                    HttpResponse.json({
+                        mode: 'local',
+                        remote_available: true,
+                        devices: [{ type: localDeviceType, index: 0, name: 'Local device' }],
+                    })
+                ),
+                http.get('/api/remote-trainers', () => HttpResponse.json([batchTrainer])),
+                http.get('/api/remote-trainers/providers/modal/schema', () =>
+                    gpu === null
+                        ? HttpResponse.error()
+                        : HttpResponse.json({ gpu_choices: [{ value: gpu, label: `${gpu} from Studio` }] })
+                ),
+                http.get('/api/remote-trainers/{remote_trainer_id}/health', () =>
+                    HttpResponse.json({
+                        ...healthyRemoteTrainer,
+                        devices: [
+                            { type: 'cuda', name: 'g4dn.2xlarge', index: 0 },
+                            { type: 'cuda', name: 'g6e.2xlarge', index: 1 },
+                        ],
+                    })
+                ),
+                http.post('/api/jobs:train', async ({ request }) => {
+                    submitted = (await request.json()) as Record<string, unknown>;
+                    return HttpResponse.json({}, { status: 201 });
                 })
-            ),
-            http.post('/api/jobs:train', async ({ request }) => {
-                submitted = (await request.json()) as Record<string, unknown>;
-                return HttpResponse.json({}, { status: 201 });
-            })
-        );
-        renderDialog();
-        await user.click(await screen.findByRole('button', { name: /select…/i }));
-        await user.click(await screen.findByRole('option', { name: 'Test dataset' }));
-        await user.click(screen.getByRole('button', { name: /this machine \(local\)/i }));
-        await user.click(await screen.findByRole('option', { name: 'AWS Provider' }));
-        expect(screen.queryByRole('button', { name: /^GPU/ })).not.toBeInTheDocument();
-        await goToLastStep(user);
-        await user.click(screen.getByRole('button', { name: 'Train' }));
-        await waitFor(() => expect(submitted).not.toBeNull());
-        expect(submitted).toMatchObject({
-            training_target: 'remote',
-            remote_trainer_id: remoteTrainerId,
-            policy: 'act',
-            precision: '32-true',
-        });
-        expect(submitted).not.toHaveProperty('device');
-        expect(submitted).not.toHaveProperty('instance_type');
-    });
+            );
+            renderDialog();
+            await user.click(await screen.findByRole('button', { name: /select…/i }));
+            await user.click(await screen.findByRole('option', { name: 'Test dataset' }));
+            await user.click(screen.getByRole('button', { name: /this machine \(local\)/i }));
+            await user.click(await screen.findByRole('option', { name: batchTrainer.name }));
+            expect(screen.queryByText(/Applies to this training job only/)).not.toBeInTheDocument();
+            if (mode === 'modal') {
+                const gpuPicker = screen.getByRole('button', { name: /GPU$/ });
+                expect(gpuPicker).toHaveTextContent('Deployment default');
+                if (gpu !== null) {
+                    await waitFor(() => expect(gpuPicker).toBeEnabled());
+                    await user.click(gpuPicker);
+                    expect(
+                        screen.getByRole('option', { name: 'Deployment default', selected: true })
+                    ).toBeInTheDocument();
+                    await user.click(await screen.findByRole('option', { name: `${gpu} from Studio` }));
+                } else {
+                    expect(await screen.findByText(/could not load Modal GPU overrides/i)).toBeInTheDocument();
+                }
+            } else {
+                expect(screen.queryByRole('button', { name: /GPU$/ })).not.toBeInTheDocument();
+            }
+            await user.click(screen.getByRole('button', { name: 'Next' }));
+            const autoScaleBatchSize = screen.getByRole('switch', { name: 'Auto' });
+            if (mode === 'modal') {
+                expect(autoScaleBatchSize).toBeEnabled();
+                expect(screen.getByText('BF16 Mixed recommended for CUDA')).toBeInTheDocument();
+            } else {
+                expect(autoScaleBatchSize).toBeDisabled();
+            }
+            await goToLastStep(user);
+            await user.click(screen.getByRole('button', { name: 'Train' }));
+            await waitFor(() => expect(submitted).not.toBeNull());
+            expect(submitted).toMatchObject({
+                training_target: 'remote',
+                remote_trainer_id: remoteTrainerId,
+                policy: 'act',
+                precision: mode === 'modal' ? 'bf16-mixed' : '32-true',
+            });
+            expect(submitted).not.toHaveProperty('device');
+            expect(submitted).not.toHaveProperty('instance_type');
+            if (mode === 'modal') {
+                if (gpu === null) {
+                    expect(submitted).not.toHaveProperty('backend_options');
+                } else {
+                    expect(submitted).toHaveProperty('backend_options', { type: 'modal', gpu });
+                }
+            } else {
+                expect(submitted).not.toHaveProperty('backend_options');
+            }
+        }
+    );
 
     it('walks through the wizard steps and back', async () => {
         const user = userEvent.setup();
@@ -1314,7 +1772,9 @@ describe('TrainModelDialog', () => {
         // Pi0.5 is gated behind a Hugging Face token by default, which blocks Next;
         // this test is about the LoRA controls, not the gate.
         server.use(
-            http.get('/api/policies/{policy}/huggingface-access', () => HttpResponse.json({ requirements: [] }))
+            http.get('/api/policies/{policy}/training-backend/{backend}/huggingface-access', () =>
+                HttpResponse.json({ requirements: [] })
+            )
         );
 
         renderDialog();

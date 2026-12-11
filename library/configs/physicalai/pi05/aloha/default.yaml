@@ -30,7 +30,8 @@ model:
     freeze_vision_encoder: false
     train_expert_only: false
 
-    # LoRA (Low-Rank Adaptation) fine-tuning. Requires a pretrained_name_or_path.
+    # LoRA (Low-Rank Adaptation) fine-tuning. Needs pretrained weights (the default
+    # pretrained_name_or_path, lerobot/pi05_base).
     # `peft` is a core dependency (see pyproject.toml); the `pi05` extra is only
     # needed for Pi0.5's transformers/tokenizer stack, not for `peft` itself.
     # Set lora_enabled: true to enable; lora_rank/lora_alpha already have sensible defaults
@@ -56,12 +57,8 @@ model:
     scheduler_warmup_steps: 1000
     scheduler_decay_lr: 2.5e-6
 
-    # SnapFlow self-distillation (arxiv.org/abs/2604.05656)
-    # Uncomment to enable 1-step inference via progressive self-distillation:
-    # snapflow_enabled: true
-    # snapflow_alpha: 0.5
-    # snapflow_lambda: 1.0
-    # snapflow_num_inference_steps: 1
+    # Optional: distill a checkpoint from this run to 1-step inference (SnapFlow)
+    # with configs/physicalai/pi05/aloha/snapflow_distillation.yaml.
 
 data:
   class_path: physicalai.data.lerobot.LeRobotDataModule

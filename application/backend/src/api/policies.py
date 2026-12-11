@@ -9,14 +9,23 @@ from loguru import logger
 from pydantic import BaseModel
 
 from api.dependencies import get_remote_trainer_service
+from schemas.remote_trainer import RemoteTrainerConnectionMode
 from services.remote_trainer_service import RemoteTrainerService
 from services.training_backends.local import resolve_hf_token
-from training.policy_catalog import AvailablePolicy, available_policy_classes, policy_catalog
+from training.policy_catalog import (
+    DEFAULT_POLICY_TRAINING_CONFIGURATION,
+    POLICY_TRAINING_CONFIGURATIONS,
+    AvailablePolicy,
+    available_policy_classes,
+    policy_catalog,
+)
 from training.policy_catalog import missing_policy_dependencies as _missing_policy_dependencies
+from training.policy_training_configuration import PolicyTrainingConfiguration
 
 router = APIRouter(prefix="/api/policies", tags=["Policies"])
 
-_AccessStatus = Literal["granted", "missing_token", "denied", "unavailable", "not_required"]
+_AccessStatus = Literal["granted", "missing_token", "denied", "unavailable", "not_required", "unverified"]
+type TrainingBackend = Literal["local"] | RemoteTrainerConnectionMode
 
 
 _HUGGINGFACE_REQUIREMENTS = {
@@ -81,9 +90,15 @@ async def get_supported_backends_per_policy(
     return policy_catalog(_available_policy_classes()).backends
 
 
-@router.get("/{policy}/huggingface-access")
-async def check_huggingface_access(policy: str) -> HuggingFaceAccessResponse:
-    """Check whether the configured token can read a policy's required Hub model."""
+@router.get("/{policy}/default-training-config")
+async def get_default_training_configuration(policy: str) -> PolicyTrainingConfiguration:
+    """Return editable Studio defaults without loading policy dependencies."""
+    return POLICY_TRAINING_CONFIGURATIONS.get(policy, DEFAULT_POLICY_TRAINING_CONFIGURATION)
+
+
+@router.get("/{policy}/training-backend/{backend}/huggingface-access")
+async def check_training_backend_huggingface_access(policy: str, backend: TrainingBackend) -> HuggingFaceAccessResponse:
+    """Check Hub access with Studio credentials, accounting for the backend's fallback."""
     from physicalai.policies import list_physicalai_policies
 
     if policy not in list_physicalai_policies():
@@ -99,7 +114,7 @@ async def check_huggingface_access(policy: str) -> HuggingFaceAccessResponse:
             requirements=[
                 HuggingFaceRequirementAccess(
                     repository=repository,
-                    status="missing_token",
+                    status="unverified" if backend == RemoteTrainerConnectionMode.MODAL else "missing_token",
                     access_url=f"https://huggingface.co/{repository}",
                     required=required,
                 )

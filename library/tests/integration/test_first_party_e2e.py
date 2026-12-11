@@ -1,14 +1,14 @@
 # Copyright (C) 2025 Intel Corporation
 # SPDX-License-Identifier: Apache-2.0
 
-"""End-to-end integration tests for first-party policies.
+"""End-to-end integration tests for first-party policies on a downloaded dataset.
 
 Tests validate the complete pipeline:
 1. Train a policy
 2. Validate/test the trained policy
-3. Export to multiple backends
-4. Load exported model for inference
-5. Verify numerical consistency
+3. Export to each backend, load it with Runtime, and compare its actions with the policy's
+
+``tests/regression/test_first_party.py`` checks ACT export parity and goldens on CPU without downloads.
 """
 
 from pathlib import Path
@@ -52,10 +52,11 @@ class CoreE2ETests:
             return get_policy(
                 policy_name,
                 source="physicalai",
+                pretrained_name_or_path=None,
                 freeze_vision_encoder=True,
                 train_expert_only=True,
             )
-        return get_policy(policy_name, source="physicalai")
+        return get_policy(policy_name, source="physicalai", pretrained_name_or_path=None)
 
     @pytest.fixture(scope="class")
     def trained_policy(self, policy: Policy, datamodule: LeRobotDataModule, trainer: Trainer) -> Policy:
@@ -66,7 +67,12 @@ class CoreE2ETests:
     @pytest.fixture(scope="class")
     def initialized_policy(self, policy_name: str, datamodule: LeRobotDataModule) -> Policy:
         """Create first-party policy instance for export/inference."""
-        return get_policy(policy_name, source="physicalai", dataset_stats=datamodule.train_dataset.stats).eval()
+        return get_policy(
+            policy_name,
+            source="physicalai",
+            pretrained_name_or_path=None,
+            dataset_stats=datamodule.train_dataset.stats,
+        ).eval()
 
     def test_train_policy(self, trained_policy: Policy, trainer: Trainer) -> None:
         """Test that policy was trained successfully."""
@@ -86,58 +92,6 @@ class CoreE2ETests:
 @pytest.mark.slow
 class ExportE2ETests:
     """Base class with export E2E tests (export/inference/consistency)."""
-
-    @pytest.mark.parametrize("backend", DEPLOYMENT_EXPORT_BACKENDS)
-    def test_export_to_backend(self, initialized_policy: Policy, backend: str, tmp_path: Path) -> None:
-        """Test that trained policy can be exported to different backends."""
-        export_dir = tmp_path / f"{initialized_policy.__class__.__name__.lower()}_{backend}"
-
-        if backend not in initialized_policy.get_supported_export_backends():
-            pytest.skip(f"{initialized_policy.__class__.__name__} does not support export to {backend}")
-
-        initialized_policy.export(export_dir, backend)
-
-        assert export_dir.exists()
-        assert (export_dir / "manifest.json").exists()
-
-        if backend == "openvino":
-            assert any(export_dir.glob("*.xml"))
-            assert any(export_dir.glob("*.bin"))
-        elif backend == "onnx":
-            assert any(export_dir.glob("*.onnx"))
-        elif backend == "torch":
-            assert any(export_dir.glob("*.pt"))
-        elif backend == "executorch":
-            assert any(export_dir.glob("*.pte"))
-
-    @pytest.mark.parametrize("backend", DEPLOYMENT_EXPORT_BACKENDS)
-    def test_inference_with_exported_model(
-        self,
-        initialized_policy: Policy,
-        backend: str,
-        datamodule: LeRobotDataModule,
-        tmp_path: Path,
-    ) -> None:
-        """Test that exported model can be loaded and used for inference."""
-        if backend not in initialized_policy.get_supported_export_backends():
-            pytest.skip(f"{initialized_policy.__class__.__name__} does not support export to {backend}")
-
-        export_dir = tmp_path / f"{initialized_policy.__class__.__name__.lower()}_{backend}"
-        initialized_policy.export(export_dir, backend)
-
-        inference_model = InferenceModel(export_dir)
-        assert inference_model.backend == backend
-
-        sample_batch = next(iter(datamodule.train_dataloader()))
-
-        from physicalai.data.lerobot import FormatConverter
-
-        batch_observation = FormatConverter.to_observation(sample_batch)
-        inference_input = batch_observation[0:1].to_numpy().to_dict(flatten=False)
-        inference_output = inference_model.select_action(inference_input)
-
-        assert inference_output.shape[-1] == 2
-        assert len(inference_output.shape) in {1, 2, 3}, f"Expected 1-3D tensor, got {inference_output.shape}"
 
     @pytest.mark.parametrize("backend", DEPLOYMENT_EXPORT_BACKENDS)
     def test_numerical_consistency_training_vs_inference(

@@ -21,11 +21,11 @@ action = model.select_action(observation)
 
 ## Backends
 
-| Backend             | Best For                     | Install                |
-| ------------------- | ---------------------------- | ---------------------- |
-| **OpenVINO**        | Intel hardware (CPU/GPU/NPU) | `pip install openvino` |
-| **ONNX**            | Cross-platform               | `pip install onnx`     |
-| **Torch Export IR** | Edge/mobile devices          | Built-in               |
+| Backend        | Best For                     | Install                                      |
+| -------------- | ---------------------------- | -------------------------------------------- |
+| **OpenVINO**   | Intel hardware (CPU/GPU/NPU) | `pip install openvino`                       |
+| **ONNX**       | Cross-platform               | `pip install onnx`                           |
+| **ExecuTorch** | Edge/mobile devices          | `pip install "physicalai-train[executorch]"` |
 
 ## Export
 
@@ -54,6 +54,39 @@ exports/
 ├── metadata.yaml
 └── metadata.json
 ```
+
+### Observation History
+
+```python test="skip" reason="policy-specific export parameters"
+from physicalai.export.backends import OpenVINOExportParameters
+from physicalai.inference.manifest import ComponentSpec, ObservationHistorySpec
+
+parameters = OpenVINOExportParameters(
+    observation_history=ObservationHistorySpec(n_obs_steps=3, stride=2),
+    preprocessors_specs=[
+        ComponentSpec(type="stack_observation_history"),
+        # Policy preprocessing follows.
+    ],
+)
+```
+
+Return these parameters under `"openvino"` in `extra_export_args`; export writes `model.observation_history` and the explicitly declared preprocessors.
+`PolicySource` reads the history settings from `InferenceModel`; direct inference requires complete windows.
+
+### ExecuTorch
+
+Install the optional ExecuTorch dependencies to export a policy as a `.pte` model.
+
+```python test="skip" reason="requires an exported ACT program and executorch"
+from physicalai.policies import ACT
+
+policy = ACT.load_from_checkpoint("checkpoints/best.ckpt")
+policy.export("./exports", backend="executorch")
+```
+
+ExecuTorch 1.6 or newer is required. Load the exported policy with
+`InferenceModel("./exports")`; see [Inference](#inference) for the common
+inference interface.
 
 ## Post-Export Hooks
 
@@ -97,6 +130,27 @@ policy.export(
 
 The exported `model.xml` / `model.bin` are replaced with their INT8-compressed
 counterparts and load transparently through `InferenceModel("./exports")`.
+
+### ExecuTorch with OpenVINO Delegate INT8 Weight Compression
+
+A `.pte` cannot be rewritten after lowering, so ExecuTorch compression runs
+_before_ lowering instead of a post-export hook. Enable it through
+`delegate_config` when exporting with the `openvino` delegate:
+
+```python test="skip" reason="requires checkpoint, executorch and nncf"
+from physicalai.policies import Pi05
+
+policy = Pi05.load_from_checkpoint("checkpoints/best.ckpt")
+policy.export(
+    "./exports",
+    backend="executorch",
+    delegate="openvino",
+    delegate_config={"device": "CPU", "compress_weights": True},
+)
+```
+
+Such export compresses the traced program's weights to INT8 symmetric with NNCF and re-exports it with the same `torch.export.export` arguments.
+It requires `physicalai-train[nncf]` and is ignored for other delegates.
 
 ## Inference
 

@@ -6,20 +6,27 @@ from fastapi import APIRouter, Depends, Header, status
 from fastapi.responses import JSONResponse
 
 from api.aws_auth import router as aws_auth_router
-from api.dependencies import get_remote_trainer_service
+from api.dependencies import get_remote_trainer_service, get_scheduler
+from core.scheduler import Scheduler
 from schemas.operational_issue import OperationalIssue
 from schemas.remote_trainer import (
     AwsBatchConnection,
     AwsBatchProviderConfiguration,
     CloudProviderField,
     CloudProviderSchema,
+    ModalDeploymentRequest,
+    ModalGpuChoice,
+    ModalTrainingSchema,
+    ProviderDeployment,
     RemoteTrainer,
     RemoteTrainerCreate,
     RemoteTrainerHealth,
     RemoteTrainerUpdate,
 )
-from services.aws_auth_service import operational_aws_error
+from services.aws_auth_service import get_credential_provider
 from services.aws_batch import resolve_aws_batch_configuration
+from services.modal.deployment import new_modal_connection, start_modal_deployment
+from services.modal.training import require_modal_loopback
 from services.remote_trainer_service import RemoteTrainerService
 
 router = APIRouter(prefix="/api/remote-trainers", tags=["Remote trainers"])
@@ -36,7 +43,7 @@ async def list_cloud_provider_schemas() -> list[CloudProviderSchema]:
             fields=[
                 CloudProviderField.model_validate({"name": name, **field})
                 for name, field in properties.items()
-                if name == "configuration_uri"
+                if name == "stack_id"
             ]
         )
     ]
@@ -59,13 +66,56 @@ async def resolve_cloud_provider_configuration(
             content=OperationalIssue(
                 id="provider-configuration-invalid",
                 title="Invalid AWS configuration",
-                detail="The S3 configuration document is invalid or exceeds 64 KiB.",
+                detail="One or more AWS Batch resources for the specified stack ID were not found.",
             ).model_dump(),
         )
     except (BotoCoreError, ClientError, TimeoutError) as error:
         return JSONResponse(
-            status_code=400, content=operational_aws_error(error, configuration.profile_name).model_dump()
+            status_code=400,
+            content=get_credential_provider(configuration).to_operational_error(error).model_dump(),
         )
+
+
+@router.get("/providers/modal/schema")
+async def get_modal_training_schema() -> ModalTrainingSchema:
+    """List the supported per-job Modal GPU overrides without contacting Modal."""
+    return ModalTrainingSchema(
+        gpu_choices=[
+            ModalGpuChoice(value="A10G", label="A10G · 24 GB"),
+            ModalGpuChoice(value="L4", label="L4 · 24 GB"),
+            ModalGpuChoice(value="A100-40GB", label="A100 · 40 GB"),
+            ModalGpuChoice(value="L40S", label="L40S · 48 GB"),
+            ModalGpuChoice(value="A100-80GB", label="A100 · 80 GB"),
+            ModalGpuChoice(value="H100", label="H100 · 80 GB"),
+            ModalGpuChoice(value="H200", label="H200 · 141 GB"),
+        ]
+    )
+
+
+@router.post("/providers/deploy", status_code=status.HTTP_202_ACCEPTED)
+async def deploy_provider(
+    deployment: ProviderDeployment,
+    remote_trainer_service: Annotated[RemoteTrainerService, Depends(get_remote_trainer_service)],
+) -> RemoteTrainer:
+    """Provision and connect a training target using the selected provider."""
+    return await _PROVIDER_DEPLOYERS[deployment.type](deployment, remote_trainer_service)
+
+
+async def _deploy_modal_trainer(
+    deployment: ModalDeploymentRequest,
+    remote_trainer_service: RemoteTrainerService,
+) -> RemoteTrainer:
+    """Create a unique trainer and deploy in the background; poll its health for progress."""
+    require_modal_loopback()
+    connection = new_modal_connection(deployment.environment_name, deployment.name)
+    trainer = await remote_trainer_service.create_remote_trainer(
+        RemoteTrainerCreate(name=deployment.name, connection=connection)
+    )
+    start_modal_deployment(trainer.id, connection, deployment)
+    return trainer
+
+
+_PROVIDER_DEPLOYERS = {"modal": _deploy_modal_trainer}
 
 
 @router.get("")
@@ -131,10 +181,14 @@ async def update_remote_trainer(
 async def delete_remote_trainer(
     remote_trainer_id: UUID,
     remote_trainer_service: Annotated[RemoteTrainerService, Depends(get_remote_trainer_service)],
+    scheduler: Annotated[Scheduler, Depends(get_scheduler)],
     forget_locally: bool = False,
 ) -> None:
-    """Delete a trainer with no queued or running managed SSH jobs.
+    """Remove a target, attempting to cancel Modal jobs and delete its cloud resources.
 
-    Forget locally skips remote container and volume cleanup when the SSH host is gone.
+    Modal cleanup is best-effort; failures never prevent local deletion.
+    Forget locally skips cleanup only for SSH targets.
     """
-    await remote_trainer_service.delete_remote_trainer(remote_trainer_id, forget_locally=forget_locally)
+    await remote_trainer_service.delete_remote_trainer(
+        remote_trainer_id, forget_locally=forget_locally, signal_cancel=scheduler.cancel_job
+    )

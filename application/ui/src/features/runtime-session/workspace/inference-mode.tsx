@@ -2,45 +2,32 @@ import { useEffect, useState } from 'react';
 
 import { Button, Flex, Item, Picker, Slider, TextArea, toast } from '@geti-ui/ui';
 
-import { $api } from '../../../api/client';
 import { SchemaExecutionConfig, SchemaModelControlConfig } from '../../../api/openapi-spec';
 import { ERROR_TOAST, failureOf, useRuntimeSession } from '../runtime-session-provider';
+import { HZ_RANGE, THRESHOLD_RANGE, useInferenceSettings } from './inference-settings';
 
 const EXECUTION_MODES: { key: SchemaExecutionConfig['mode']; label: string }[] = [
     { key: 'sync', label: 'Synchronous' },
     { key: 'async', label: 'Asynchronous' },
 ];
 
-/** The default task of the dataset the loaded model was trained on, or none. */
-const useDefaultTask = (model_id: string | undefined) => {
-    const { data: model } = $api.useQuery(
-        'get',
-        '/api/models/{model_id}',
-        { params: { path: { model_id: model_id ?? '' } } },
-        { enabled: model_id !== undefined }
-    );
-    const dataset_id = model?.model.dataset_id ?? undefined;
-    const { data: dataset } = $api.useQuery(
-        'get',
-        '/api/dataset/{dataset_id}',
-        { params: { path: { dataset_id: dataset_id ?? '' } } },
-        { enabled: dataset_id !== undefined }
-    );
-    return dataset?.default_task ?? '';
-};
-
 /** Inference mode's side bar: the task, the action rate and how chunks are requested, then play / stop. */
 export const InferenceMode = () => {
     const { state, statuses, send } = useRuntimeSession();
-    const defaultTask = useDefaultTask(state?.model?.model_id);
-    const [task, setTask] = useState(defaultTask);
-    const [mode, setMode] = useState<SchemaExecutionConfig['mode']>('sync');
-    const [threshold, setThreshold] = useState(0.5);
-    // shortcut: set by hand, upgrade to the model's training fps once exports record it.
-    const [hz, setHz] = useState(30);
+    // Held above this panel, which unmounts on every mode switch.
+    const { task, setTask, offerTask, mode, setMode, threshold, setThreshold, hz, setHz } = useInferenceSettings();
     const [isPending, setIsPending] = useState(false);
 
-    useEffect(() => setTask(defaultTask), [defaultTask]);
+    // A model trained on a fixed set of tasks only takes one of them.
+    const tasks = state?.model?.tasks ?? [];
+    const selectedTask = tasks.length > 0 && !tasks.includes(task) ? tasks[0] : task;
+    // Keep the one shown as the task, so a free-text model loaded next starts from what ran,
+    // unless the operator set a task.
+    useEffect(() => {
+        if (selectedTask !== task) {
+            offerTask(selectedTask);
+        }
+    }, [selectedTask, task, offerTask]);
 
     const isRunning = state?.control?.type === 'model';
     const canRun =
@@ -64,7 +51,7 @@ export const InferenceMode = () => {
     const play = () =>
         void setControl({
             type: 'model',
-            task,
+            task: selectedTask,
             hz,
             execution: { mode, request_threshold: threshold },
             // The follower eases onto the model's actions, which may start far from where it is.
@@ -73,7 +60,20 @@ export const InferenceMode = () => {
 
     return (
         <Flex direction='column' gap='size-200'>
-            <TextArea label='Task' width='100%' value={task} onChange={setTask} isReadOnly={isRunning} />
+            {tasks.length > 0 ? (
+                <Picker
+                    label='Task'
+                    width='100%'
+                    items={tasks.map((value) => ({ id: value }))}
+                    selectedKey={selectedTask}
+                    onSelectionChange={(key) => key !== null && setTask(String(key))}
+                    isDisabled={isRunning}
+                >
+                    {(item) => <Item key={item.id}>{item.id}</Item>}
+                </Picker>
+            ) : (
+                <TextArea label='Task' width='100%' value={task} onChange={setTask} isReadOnly={isRunning} />
+            )}
             <Picker
                 label='Execution'
                 width='100%'
@@ -87,9 +87,9 @@ export const InferenceMode = () => {
             <Slider
                 label='Action rate'
                 width='100%'
-                minValue={5}
-                maxValue={100}
-                step={5}
+                minValue={HZ_RANGE.min}
+                maxValue={HZ_RANGE.max}
+                step={HZ_RANGE.step}
                 value={hz}
                 onChange={setHz}
                 getValueLabel={(value) => `${value} Hz`}
@@ -98,9 +98,9 @@ export const InferenceMode = () => {
             <Slider
                 label='Request the next chunk at'
                 width='100%'
-                minValue={0}
-                maxValue={1}
-                step={0.05}
+                minValue={THRESHOLD_RANGE.min}
+                maxValue={THRESHOLD_RANGE.max}
+                step={THRESHOLD_RANGE.step}
                 value={threshold}
                 onChange={setThreshold}
                 formatOptions={{ style: 'percent' }}

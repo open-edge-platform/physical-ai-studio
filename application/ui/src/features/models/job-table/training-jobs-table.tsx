@@ -35,9 +35,11 @@ export const TrainingJobsTable = ({ jobs, onViewLogs, emptyMessage }: TrainingJo
     const interruptMutation = $api.useMutation('post', '/api/jobs/{job_id}:interrupt', {
         meta: { invalidates: [['get', '/api/jobs']] },
     });
-    const onInterrupt = (job: SchemaTrainJob) => {
+    const onInterrupt = (job: SchemaTrainJob, keepCheckpoints: boolean) => {
         if (job.id !== undefined) {
-            interruptMutation.mutate({ params: { path: { job_id: job.id } } });
+            interruptMutation.mutate({
+                params: { path: { job_id: job.id }, query: { keep_checkpoints: keepCheckpoints } },
+            });
         }
     };
 
@@ -51,7 +53,7 @@ export const TrainingJobsTable = ({ jobs, onViewLogs, emptyMessage }: TrainingJo
                 <TrainingRow
                     key={job.id}
                     trainJob={job}
-                    onInterrupt={() => onInterrupt(job)}
+                    onInterrupt={(keepCheckpoints) => onInterrupt(job, keepCheckpoints)}
                     onViewLogs={() => onViewLogs(job)}
                 />
             ))}

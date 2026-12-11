@@ -64,7 +64,9 @@ class _FakeResponse:
         chunks: list[bytes] | None = None,
         lines: list[str] | None = None,
         headers: dict | None = None,
+        status_code: int = 200,
     ) -> None:
+        self.status_code = status_code
         self._json = json_data
         self._chunks = chunks or []
         self._lines = lines or []
@@ -116,6 +118,7 @@ class _Controller:
         self.posted_bodies: list[dict | None] = []
         self.put_urls: list[str] = []
         self.cancelled = False
+        self.health_response: dict = {}
         self.deleted_urls: list[str] = []
         self.event_stream_opens = 0
         # Payload served by GET /devices; tests override as needed.
@@ -151,7 +154,7 @@ class _FakeClient:
         self._c.posted_urls.append(url)
         self._c.posted_bodies.append(json)
         if url.endswith("/cancel"):
-            self._c.cancelled = True
+            self._c.cancelled = not (self._c.health_response.get("supports_keep_checkpoints") and json)
             return _FakeResponse(json_data={})
         return _FakeResponse(json_data={"remote_job_id": str(self._c.remote_job_id)})
 
@@ -180,6 +183,8 @@ class _FakeClient:
     async def get(self, url: str) -> _FakeResponse:
         # /health is the proxy probe; /devices reports trainer hardware; job state
         # arrives via SSE, with GET /jobs/{id} as the reconnect poll fallback.
+        if url.endswith("/health"):
+            return _FakeResponse(json_data=self._c.health_response)
         if url.endswith("/devices"):
             return _FakeResponse(json_data=self._c.devices_response)
         if url.endswith(f"/jobs/{self._c.remote_job_id}"):
@@ -284,7 +289,7 @@ async def _submitted_body(settings: MagicMock, context: TrainingContext) -> dict
     with (
         patch(f"{REMOTE}.get_settings", return_value=settings),
         patch(f"{REMOTE}.httpx.AsyncClient", lambda **kw: _FakeClient(controller, **kw)),
-        patch(f"{REMOTE}.SafeZipArchive", return_value=MagicMock()),
+        patch("services.training_backends.artifacts.SafeZipArchive", return_value=MagicMock()),
         patch(f"{REMOTE}._EVENT_WAIT_TIMEOUT_S", 0.01),
     ):
         await _backend(settings).train(context)
@@ -317,7 +322,7 @@ class TestRemoteTrainingBackend:
         with (
             patch(f"{REMOTE}.get_settings", return_value=settings),
             patch(f"{REMOTE}.httpx.AsyncClient", lambda **kw: _FakeClient(controller, **kw)),
-            patch(f"{REMOTE}.SafeZipArchive", return_value=safe_zip),
+            patch("services.training_backends.artifacts.SafeZipArchive", return_value=safe_zip),
             patch(f"{REMOTE}._EVENT_WAIT_TIMEOUT_S", 0.01),
         ):
             backend = _backend(settings)
@@ -334,6 +339,32 @@ class TestRemoteTrainingBackend:
         assert SNAPSHOT_UPLOAD_PROGRESS + round(50 * span / 100) in reported
         # Progress reached 100% before the worker marks completion.
         assert max(reported) == 100
+
+    @pytest.mark.anyio
+    @pytest.mark.parametrize("health_response", [{"supports_keep_checkpoints": True}, {}])
+    async def test_stop_and_keep_never_discards_remote_artifacts(self, tmp_path, health_response):
+        settings = _settings()
+        context = _context(tmp_path)
+        context.should_keep_checkpoints = lambda: True
+        controller = _Controller(states=[{"status": "completed", "progress": 100}])
+        controller.health_response = health_response
+        safe_zip = MagicMock()
+
+        with (
+            patch(f"{REMOTE}.get_settings", return_value=settings),
+            patch(f"{REMOTE}.httpx.AsyncClient", lambda **kw: _FakeClient(controller, **kw)),
+            patch("services.training_backends.artifacts.SafeZipArchive", return_value=safe_zip),
+        ):
+            await _backend(settings).train(context)
+
+        cancel_bodies = [
+            body
+            for url, body in zip(controller.posted_urls, controller.posted_bodies, strict=True)
+            if url.endswith("/cancel")
+        ]
+        assert cancel_bodies == ([{"keep_checkpoints": True}] if health_response else [])
+        assert not controller.cancelled
+        safe_zip.extract_to.assert_called_once()
 
     @pytest.mark.anyio
     async def test_submit_excludes_local_run_options_from_trainer_payload(self, tmp_path):
@@ -372,7 +403,7 @@ class TestRemoteTrainingBackend:
         with (
             patch(f"{REMOTE}.get_settings", return_value=settings),
             patch(f"{REMOTE}.httpx.AsyncClient", lambda **kw: _FakeClient(controller, **kw)),
-            patch(f"{REMOTE}.SafeZipArchive", return_value=MagicMock()),
+            patch("services.training_backends.artifacts.SafeZipArchive", return_value=MagicMock()),
             patch(f"{REMOTE}._EVENT_WAIT_TIMEOUT_S", 0.01),
         ):
             backend = _backend(settings)
@@ -461,7 +492,7 @@ class TestRemoteTrainingBackend:
         with (
             patch(f"{REMOTE}.get_settings", return_value=settings),
             patch(f"{REMOTE}.httpx.AsyncClient", lambda **kw: _FakeClient(controller, **kw)),
-            patch(f"{REMOTE}.SafeZipArchive", return_value=safe_zip),
+            patch("services.training_backends.artifacts.SafeZipArchive", return_value=safe_zip),
             patch(f"{REMOTE}._RECONNECT_BACKOFF_S", 0),
         ):
             await asyncio.wait_for(_backend(settings).train(context), timeout=2)
@@ -484,7 +515,7 @@ class TestRemoteTrainingBackend:
         with (
             patch(f"{REMOTE}.get_settings", return_value=settings),
             patch(f"{REMOTE}.httpx.AsyncClient", lambda **kw: _FakeClient(controller, **kw)),
-            patch(f"{REMOTE}.SafeZipArchive", return_value=MagicMock()),
+            patch("services.training_backends.artifacts.SafeZipArchive", return_value=MagicMock()),
             patch(f"{REMOTE}._EVENT_WAIT_TIMEOUT_S", 0.01),
         ):
             backend = _backend(settings)
@@ -509,7 +540,7 @@ class TestRemoteTrainingBackend:
         with (
             patch(f"{REMOTE}.get_settings", return_value=settings),
             patch(f"{REMOTE}.httpx.AsyncClient", lambda **kw: _FakeClient(controller, **kw)),
-            patch(f"{REMOTE}.SafeZipArchive", return_value=safe_zip),
+            patch("services.training_backends.artifacts.SafeZipArchive", return_value=safe_zip),
             patch(f"{REMOTE}._EVENT_WAIT_TIMEOUT_S", 0.01),
             patch(f"{REMOTE}._RECONNECT_BACKOFF_S", 0),
         ):
@@ -540,7 +571,7 @@ class TestRemoteTrainingBackend:
         with (
             patch(f"{REMOTE}.get_settings", return_value=settings),
             patch(f"{REMOTE}.httpx.AsyncClient", lambda **kw: _FakeClient(controller, **kw)),
-            patch(f"{REMOTE}.SafeZipArchive", return_value=safe_zip),
+            patch("services.training_backends.artifacts.SafeZipArchive", return_value=safe_zip),
             patch(f"{REMOTE}._EVENT_WAIT_TIMEOUT_S", 0.01),
             patch(f"{REMOTE}._RECONNECT_BACKOFF_S", 0),
         ):
@@ -641,7 +672,7 @@ class TestRemoteTrainingBackend:
         with (
             patch(f"{REMOTE}.get_settings", return_value=settings),
             patch(f"{REMOTE}.httpx.AsyncClient", lambda **kw: RecoveringClient(controller, **kw)),
-            patch(f"{REMOTE}.SafeZipArchive", return_value=safe_zip),
+            patch("services.training_backends.artifacts.SafeZipArchive", return_value=safe_zip),
             patch(f"{REMOTE}._EVENT_WAIT_TIMEOUT_S", 0.01),
             patch(f"{REMOTE}._RECONNECT_BACKOFF_S", 0),
         ):
@@ -693,7 +724,7 @@ class TestRemoteTrainingBackend:
         with (
             patch(f"{REMOTE}.get_settings", return_value=settings),
             patch(f"{REMOTE}.httpx.AsyncClient", lambda **kw: _FakeClient(controller, **kw)),
-            patch(f"{REMOTE}.SafeZipArchive", return_value=safe_zip),
+            patch("services.training_backends.artifacts.SafeZipArchive", return_value=safe_zip),
             patch(f"{REMOTE}._EVENT_WAIT_TIMEOUT_S", 0.01),
         ):
             backend = _backend(settings)
@@ -801,7 +832,7 @@ class TestHttpDatasetTransfer:
         with (
             patch(f"{REMOTE}.get_settings", return_value=settings),
             patch(f"{REMOTE}.httpx.AsyncClient", lambda **kw: _FakeClient(controller, **kw)),
-            patch(f"{REMOTE}.SafeZipArchive", return_value=safe_zip),
+            patch("services.training_backends.artifacts.SafeZipArchive", return_value=safe_zip),
             patch(f"{REMOTE}._EVENT_WAIT_TIMEOUT_S", 0.01),
         ):
             backend = _backend(settings)
@@ -944,7 +975,7 @@ class TestHttpDatasetTransfer:
         with (
             patch(f"{REMOTE}.get_settings", return_value=settings),
             patch(f"{REMOTE}.httpx.AsyncClient", lambda **kw: _FakeClient(controller, **kw)),
-            patch(f"{REMOTE}.SafeZipArchive", return_value=MagicMock()),
+            patch("services.training_backends.artifacts.SafeZipArchive", return_value=MagicMock()),
             patch(f"{REMOTE}._EVENT_WAIT_TIMEOUT_S", 0.01),
         ):
             backend = _backend(settings)
@@ -1192,7 +1223,7 @@ class TestModelDownloadCancellation:
             with (
                 patch(f"{REMOTE}.get_settings", return_value=settings),
                 patch(f"{REMOTE}.httpx.AsyncClient", lambda **kw: _FakeClient(controller, **kw)),
-                patch(f"{REMOTE}.SafeZipArchive", return_value=MagicMock()),
+                patch("services.training_backends.artifacts.SafeZipArchive", return_value=MagicMock()),
                 patch(f"{REMOTE}._EVENT_WAIT_TIMEOUT_S", 0.01),
                 # A negative interval forces a heartbeat on the first streamed chunk.
                 patch(f"{TRANSFER}._TRANSFER_LOG_INTERVAL_S", -1.0),
@@ -1222,7 +1253,7 @@ class TestModelDownloadProgress:
         with (
             patch(f"{REMOTE}.get_settings", return_value=settings),
             patch(f"{REMOTE}.httpx.AsyncClient", lambda **kw: _FakeClient(controller, **kw)),
-            patch(f"{REMOTE}.SafeZipArchive", return_value=safe_zip),
+            patch("services.training_backends.artifacts.SafeZipArchive", return_value=safe_zip),
             patch(f"{REMOTE}._EVENT_WAIT_TIMEOUT_S", 0.01),
         ):
             backend = _backend(settings)
@@ -1248,7 +1279,7 @@ class TestModelDownloadProgress:
         with (
             patch(f"{REMOTE}.get_settings", return_value=settings),
             patch(f"{REMOTE}.httpx.AsyncClient", lambda **kw: _FakeClient(controller, **kw)),
-            patch(f"{REMOTE}.SafeZipArchive", return_value=safe_zip),
+            patch("services.training_backends.artifacts.SafeZipArchive", return_value=safe_zip),
             patch(f"{REMOTE}._EVENT_WAIT_TIMEOUT_S", 0.01),
         ):
             backend = _backend(settings)
@@ -1274,7 +1305,7 @@ class TestModelDownloadProgress:
             with (
                 patch(f"{REMOTE}.get_settings", return_value=settings),
                 patch(f"{REMOTE}.httpx.AsyncClient", lambda **kw: _FakeClient(controller, **kw)),
-                patch(f"{REMOTE}.SafeZipArchive", return_value=MagicMock()),
+                patch("services.training_backends.artifacts.SafeZipArchive", return_value=MagicMock()),
                 patch(f"{REMOTE}._EVENT_WAIT_TIMEOUT_S", 0.01),
                 # A negative interval makes every update cross the throttle threshold.
                 patch(f"{TRANSFER}._TRANSFER_LOG_INTERVAL_S", -1.0),
@@ -1301,7 +1332,7 @@ class TestModelDownloadProgress:
         with (
             patch(f"{REMOTE}.get_settings", return_value=settings),
             patch(f"{REMOTE}.httpx.AsyncClient", lambda **kw: _FakeClient(controller, **kw)),
-            patch(f"{REMOTE}.SafeZipArchive", return_value=MagicMock()),
+            patch("services.training_backends.artifacts.SafeZipArchive", return_value=MagicMock()),
             patch(f"{REMOTE}._EVENT_WAIT_TIMEOUT_S", 0.01),
         ):
             backend = _backend(settings)

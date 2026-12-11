@@ -3,7 +3,10 @@ import { ReactNode } from 'react';
 import { Flex, Grid, Heading, minmax, Text, View } from '@geti-ui/ui';
 
 import { SchemaProjectCamera } from '../../api/types';
+import { CameraAlignmentButton } from '../camera-alignment/camera-alignment-view';
+import { formatCameraMode, isSimulationCamera } from './camera-format';
 import { formatFingerprint } from './fingerprint';
+import { SimulationCameraStream } from './simulation-camera-stream';
 import { WebsocketCamera } from './websocket-camera';
 
 const CameraWell = ({
@@ -31,8 +34,9 @@ const CameraWell = ({
     );
 };
 
-const CameraHeading = ({ camera }: { camera: SchemaProjectCamera }) => {
-    return (
+/** The camera's name and details, with `actions` (e.g. Align) on the right of the same row, above the feed. */
+const CameraHeading = ({ camera, actions }: { camera: SchemaProjectCamera; actions?: ReactNode }) => {
+    const details = (
         <Flex gap='size-100' direction='column'>
             <Heading level={3}>{camera.name}</Heading>
             <Flex gap='size-100'>
@@ -58,26 +62,51 @@ const CameraHeading = ({ camera }: { camera: SchemaProjectCamera }) => {
                         >
                             {formatFingerprint(camera.fingerprint)}
                         </span>
-                        <span
-                            style={{
-                                backgroundColor: 'var(--spectrum-global-color-gray-300)',
-                                padding: '4px',
-                                borderRadius: '2px',
-                            }}
-                        >
-                            {camera.payload.width} x {camera.payload.height} @ {camera.payload.fps}
-                        </span>
+                        {formatCameraMode(camera) !== null && (
+                            <span
+                                style={{
+                                    backgroundColor: 'var(--spectrum-global-color-gray-300)',
+                                    padding: '4px',
+                                    borderRadius: '2px',
+                                }}
+                            >
+                                {formatCameraMode(camera)}
+                            </span>
+                        )}
                     </Flex>
                 </span>
             </Flex>
         </Flex>
     );
+    if (actions === undefined) {
+        return details;
+    }
+    return (
+        <Flex gap='size-200' justifyContent='space-between' alignItems='start'>
+            {details}
+            <Flex flexShrink={0}>{actions}</Flex>
+        </Flex>
+    );
 };
 
-export const CameraFeed = ({ camera, empty = false }: { camera: SchemaProjectCamera; empty?: boolean }) => {
+export const CameraFeed = ({
+    camera,
+    empty = false,
+    alignProjectId,
+}: {
+    camera: SchemaProjectCamera;
+    empty?: boolean;
+    /** Offer the camera alignment overlay, with this project's datasets as references. */
+    alignProjectId?: string;
+}) => {
+    // Only live cameras of this page have an alignment overlay (their feed is a `WebsocketCamera`).
+    const align =
+        alignProjectId !== undefined && !isSimulationCamera(camera) && camera.fingerprint ? (
+            <CameraAlignmentButton projectId={alignProjectId} camera={camera.name} />
+        ) : undefined;
     return (
         <Flex direction='column' gap='size-200' height='100%' minHeight={0}>
-            {empty === false && camera && <CameraHeading camera={camera} />}
+            {empty === false && camera && <CameraHeading camera={camera} actions={align} />}
 
             <Grid
                 columns={[minmax(0, '1fr')]}
@@ -87,9 +116,14 @@ export const CameraFeed = ({ camera, empty = false }: { camera: SchemaProjectCam
                 flex={1}
                 minHeight={0}
             >
-                <CameraWell width={camera.payload.width} height={camera.payload.height}>
-                    {camera.fingerprint ? (
-                        <WebsocketCamera camera={camera} />
+                <CameraWell
+                    width={isSimulationCamera(camera) ? undefined : camera.payload.width}
+                    height={isSimulationCamera(camera) ? undefined : camera.payload.height}
+                >
+                    {isSimulationCamera(camera) ? (
+                        <SimulationCameraStream key={camera.id} camera={camera} />
+                    ) : camera.fingerprint ? (
+                        <WebsocketCamera camera={camera} alignProjectId={alignProjectId} />
                     ) : (
                         <Flex width='100%' height='100%' justifyContent='center' alignItems='center'>
                             <Text>Reselect this camera to preview it.</Text>

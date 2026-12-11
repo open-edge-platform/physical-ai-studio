@@ -19,11 +19,12 @@ from physicalai.inference.data import InferenceFeature, InferenceFeatureDtype, I
 from physicalai.inference.manifest import ComponentSpec
 from safetensors.torch import load_file
 
-from physicalai.data.constants import RTC_EXECUTION_HORIZON, RTC_INFERENCE_DELAY, RTC_MAX_GUIDANCE_WEIGHT
+from physicalai.data.constants import NOISE, RTC_EXECUTION_HORIZON, RTC_INFERENCE_DELAY, RTC_MAX_GUIDANCE_WEIGHT
 from physicalai.data.dataset import Dataset
 from physicalai.data.observation import ACTION, IMAGES, PREV_CHUNK_LEFT_OVER, STATE, TASK, FeatureType
 from physicalai.export import ExportablePolicyMixin, ExportBackend
 from physicalai.export.backends import (
+    ExecuTorchExportParameters,
     ExportParameters,
     ONNXExportParameters,
     OpenVINOExportParameters,
@@ -32,6 +33,7 @@ from physicalai.export.backends import (
 from physicalai.policies.base import Policy
 from physicalai.policies.mixins import RTCPolicyMixin, SnapFlowPolicyMixin
 from physicalai.policies.mixins.peft import PeftPolicyMixin
+from physicalai.train.optimizers import build_adamw_auto_precision
 from physicalai.train.schedulers import cosine_decay_with_warmup_scheduler
 from physicalai.train.utils import reformat_dataset_to_match_policy
 
@@ -56,11 +58,12 @@ class Pi05(PeftPolicyMixin, SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolic
     Lightning wrapper for training and inference with Pi05 model.
 
     Uses dual-path initialization:
-    - **Lazy path**: `Pi05()` + `trainer.fit()` - model built in setup()
+    - **Lazy path**: `Pi05(pretrained_name_or_path=None)` + `trainer.fit()` - model built in setup()
     - **Eager path**: `Pi05.load_from_checkpoint()` - model built immediately
 
     Args:
         pretrained_name_or_path: HuggingFace repo ID or local path for pretrained weights and config.
+            Default: "lerobot/pi05_base". Pass ``None`` to train from random initialization.
         paligemma_variant: Gemma variant for VLM backbone. Default: "gemma_2b".
         action_expert_variant: Gemma variant for action expert. Default: "gemma_300m".
         dtype: Model precision. Default: "bfloat16".
@@ -113,10 +116,12 @@ class Pi05(PeftPolicyMixin, SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolic
         >>> action = policy.select_action(obs)
     """
 
+    skip_pretrained_on_checkpoint_load = True
+
     def __init__(  # noqa: PLR0913
         self,
         # Pretrained model id
-        pretrained_name_or_path: str | Path | None = None,
+        pretrained_name_or_path: str | Path | None = "lerobot/pi05_base",
         # Model architecture
         paligemma_variant: Literal["gemma_300m", "gemma_2b"] = "gemma_2b",
         action_expert_variant: Literal["gemma_300m", "gemma_2b"] = "gemma_300m",
@@ -182,7 +187,7 @@ class Pi05(PeftPolicyMixin, SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolic
 
         weight_file = None
         if pretrained_name_or_path is not None:
-            self.config, dataset_stats, weight_file = self._from_hf(
+            self.config, pretrained_stats, weight_file = self._from_hf(
                 pretrained_name_or_path,
                 dtype=dtype,
                 n_action_steps=n_action_steps,
@@ -215,6 +220,8 @@ class Pi05(PeftPolicyMixin, SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolic
                 snapflow_lambda=snapflow_lambda,
                 snapflow_num_inference_steps=snapflow_num_inference_steps,
             )
+            if dataset_stats is None:
+                dataset_stats = pretrained_stats
         else:
             self.config = Pi05Config(
                 paligemma_variant=paligemma_variant,
@@ -664,17 +671,18 @@ class Pi05(PeftPolicyMixin, SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolic
             batch: Observation batch (must contain ground-truth actions).
 
         Returns:
-            Tuple of (MSE loss tensor, loss dict).
+            Tuple of (MSE loss tensor, loss dict), with the denormalized prediction under ``"action_pred"``.
 
         Raises:
             ValueError: If the model is not initialized.
         """
-        if self.model is None or self._preprocessor is None:
+        if self.model is None or self._preprocessor is None or self._postprocessor is None:
             msg = "Model is not initialized"
             raise ValueError(msg)
 
-        processed_batch = self._preprocessor(batch.to_dict())
-        return self.model.compute_val_loss(processed_batch)
+        loss, loss_dict = self.model.compute_val_loss(self._preprocessor(batch.to_dict()))
+        loss_dict["action_pred"] = self._postprocessor({ACTION: loss_dict["action_pred"]})[ACTION]
+        return loss, loss_dict
 
     @torch.no_grad()
     def predict_action_chunk(self, batch: Observation) -> torch.Tensor:
@@ -767,7 +775,7 @@ class Pi05(PeftPolicyMixin, SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolic
                 lr_multiplier,
             )
 
-        optimizer = torch.optim.AdamW(
+        optimizer = build_adamw_auto_precision(
             params,
             lr=peak_lr,
             weight_decay=self.config.optimizer_weight_decay,
@@ -834,7 +842,7 @@ class Pi05(PeftPolicyMixin, SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolic
         Returns:
             list[str | ExportBackend]: A list of supported export backends.
         """
-        return [ExportBackend.TORCH, ExportBackend.OPENVINO]
+        return [ExportBackend.TORCH, ExportBackend.OPENVINO, ExportBackend.EXECUTORCH]
 
     # export() is provided by PeftPolicyMixin (merges LoRA adapters into a disposable
     # copy of self.model before delegating to ExportablePolicyMixin.export() via
@@ -895,6 +903,17 @@ class Pi05(PeftPolicyMixin, SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolic
                 dtype=InferenceFeatureDtype.STRING,
             ),
         )
+        # The start noise is a graph input: OpenVINO's GPU plugin repeats in-graph random values.
+        # Without random noise the graph keeps its zero start, like eager inference.
+        if self.config.use_random_input_noise:
+            schema.append(
+                InferenceFeature(
+                    ftype=InferenceFeatureType.COMMON,
+                    shape=(self.config.chunk_size, self.config.max_action_dim),
+                    name=NOISE,
+                    dtype=InferenceFeatureDtype.FLOAT32,
+                ),
+            )
 
         if self.rtc_enabled:
             action_shape = cast("tuple", self._dataset_stats[ACTION]["shape"])
@@ -974,6 +993,11 @@ class Pi05(PeftPolicyMixin, SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolic
         if self.rtc_enabled:
             normalize_stats[PREV_CHUNK_LEFT_OVER] = self._dataset_stats[ACTION]
 
+        noise_specs = (
+            [ComponentSpec(type="noise", shape=[self.config.chunk_size, self.config.max_action_dim])]
+            if self.config.use_random_input_noise
+            else []
+        )
         base_preproc_specs = [
             ComponentSpec(
                 type="normalize",
@@ -985,6 +1009,7 @@ class Pi05(PeftPolicyMixin, SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolic
                 image_resolution=self.config.image_resolution,
                 empty_cameras=self.config.empty_cameras,
             ),
+            *noise_specs,
         ]
         postproc_specs = [
             ComponentSpec(
@@ -1023,7 +1048,7 @@ class Pi05(PeftPolicyMixin, SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolic
         extra_args["openvino"] = OpenVINOExportParameters(
             outputs=output_names,
             compress_to_fp16=True,
-            via_onnx=True,
+            via_onnx=False,
             export_tokenizer=True,
             exporter_kwargs={},
             preprocessors_specs=[
@@ -1036,8 +1061,22 @@ class Pi05(PeftPolicyMixin, SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolic
             postprocessors_specs=postproc_specs,
         )
         extra_args["torch"] = TorchExportParameters(
+            # Eager torch samples the noise itself; Observation has no noise field.
             preprocessors_specs=[ComponentSpec(type="to_float_tensor")],
             postprocessors_specs=torch_postproc_specs,
+        )
+        extra_args["executorch"] = ExecuTorchExportParameters(
+            preprocessors_specs=[
+                *base_preproc_specs,
+                ComponentSpec(
+                    type="hf_tokenizer",
+                    tokenizer_name="google/paligemma-3b-pt-224",
+                    revision="35e4f46485b4d07967e7e9935bc3786aad50687c",
+                    max_token_len=self.config.tokenizer_max_length,
+                ),
+            ],
+            postprocessors_specs=postproc_specs,
+            delegate="portable",
         )
 
         return extra_args

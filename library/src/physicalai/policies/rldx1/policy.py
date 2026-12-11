@@ -67,6 +67,7 @@ from physicalai.policies.rldx1.utils.stats import (
     infer_num_views_from_stats,
     merge_explicit_features,
 )
+from physicalai.train.optimizers import build_adamw_auto_precision
 from physicalai.train.schedulers import cosine_decay_with_warmup_scheduler
 from physicalai.train.utils import reformat_dataset_to_match_policy
 
@@ -134,9 +135,9 @@ class Rldx1(Rldx1ExportMixin, Policy):
         use_bf16: Whether to use bfloat16 precision.
         gradient_checkpointing: Whether to enable activation checkpointing in
             MSAT during training.
-        compile_model: Reserved for API compatibility with other first-party
-            policies. ``Rldx1`` does not support ``torch.compile`` yet; when
-            set, the value is ignored and a warning is logged.
+        compile_model: Compile the action head's inference path with ``torch.compile``;
+            the VLM backbone and training stay eager. On Intel XPU, Inductor kernel fusion
+            is limited to avoid a miscompile seen on the Intel Core Ultra Series 3 iGPU.
         video_length: Number of VTC temporal frames per observation step (default 4).
         video_stride: Action-step stride between VTC video frames (default 2).
             With ``video_length=4, video_stride=2`` the offsets are ``[-6,-4,-2,0]``
@@ -215,8 +216,7 @@ class Rldx1(Rldx1ExportMixin, Policy):
     ) -> None:
         """Initialize the RLDX-1 policy and save hyperparameters."""
         super().__init__(n_action_steps=n_action_steps)
-        if compile_model:
-            logger.warning("compile_model is not yet supported for Rldx1; ignoring request")
+        self.compile_model = compile_model
         self._camera_names: list[str] = []
 
         shard_files = None
@@ -508,6 +508,9 @@ class Rldx1(Rldx1ExportMixin, Policy):
                     if p.requires_grad:
                         p.data = p.data.to(torch.float32)
 
+        if self.compile_model:
+            self.model.enable_compile()
+
         self._preprocessor, self._postprocessor = make_rldx1_transforms(
             stats=dataset_stats,  # type: ignore[arg-type]
             max_state_dim=config.max_state_dim,
@@ -634,16 +637,17 @@ class Rldx1(Rldx1ExportMixin, Policy):
             batch: Input observation batch.
 
         Returns:
-            Tuple of ``(loss, loss_dict)``.
+            Tuple of ``(loss, loss_dict)``, with the denormalized prediction under ``"action_pred"``.
 
         Raises:
             RuntimeError: If model or preprocessor has not been initialized.
         """
-        if self.model is None or self._preprocessor is None:
+        if self.model is None or self._preprocessor is None or self._postprocessor is None:
             msg = "Model not initialized. Call trainer.fit() or pass env_action_dim."
             raise RuntimeError(msg)
-        preprocessed = self._preprocessor(batch)
-        return self.model.compute_val_loss(preprocessed)
+        loss, loss_dict = self.model.compute_val_loss(self._preprocessor(batch))
+        loss_dict["action_pred"] = self._postprocessor(loss_dict["action_pred"])
+        return loss, loss_dict
 
     def configure_optimizers(self) -> OptimizerLRScheduler:  # type: ignore[override]
         """Create the configured optimizer and a cosine-decay-with-warmup scheduler.
@@ -705,7 +709,7 @@ class Rldx1(Rldx1ExportMixin, Policy):
         """
         optim = self.config.optim
         if optim in {"adamw_torch", "adamw_torch_fused"}:
-            return torch.optim.AdamW(
+            return build_adamw_auto_precision(
                 params,
                 lr=self.config.learning_rate,
                 weight_decay=self.config.weight_decay,

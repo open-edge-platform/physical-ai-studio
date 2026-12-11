@@ -3,13 +3,14 @@ import { useMemo, useRef, useState } from 'react';
 import useWebSocket from 'react-use-websocket';
 
 import { fetchClient } from '../../api/client';
-import { SchemaProjectCamera } from '../../api/types';
+import { CameraAlignmentView } from '../camera-alignment/camera-alignment-view';
+import { StreamedCamera } from './camera-format';
 import { CameraView, FrameSource } from './camera-view';
 
 const CAMERA_WS_URL = fetchClient.PATH('/api/cameras/ws');
 
 /** A standalone camera socket, for the camera form. Pages with a runtime session use the session's frames. */
-export const useCameraSocket = (camera: SchemaProjectCamera) => {
+export const useCameraSocket = (camera: StreamedCamera) => {
     const listeners = useRef(new Set<(jpeg: Blob) => void>()).current;
     const [error, setError] = useState<string | null>(null);
 
@@ -54,16 +55,20 @@ export const useCameraSocket = (camera: SchemaProjectCamera) => {
     return { source, error };
 };
 
-export const WebsocketCamera = ({ camera }: { camera: SchemaProjectCamera }) => {
+/** `alignProjectId`: offer the camera alignment overlay, with that project's datasets as references. */
+export const WebsocketCamera = ({ camera, alignProjectId }: { camera: StreamedCamera; alignProjectId?: string }) => {
     const { source, error } = useCameraSocket(camera);
+    const view = {
+        source,
+        label: `Camera: ${camera.name}`,
+        width: camera.payload?.width,
+        height: camera.payload?.height,
+        error,
+    };
 
-    return (
-        <CameraView
-            source={source}
-            label={`Camera: ${camera.name}`}
-            width={camera.payload?.width}
-            height={camera.payload?.height}
-            error={error}
-        />
+    return alignProjectId === undefined ? (
+        <CameraView {...view} />
+    ) : (
+        <CameraAlignmentView projectId={alignProjectId} camera={camera.name} {...view} />
     );
 };

@@ -1,7 +1,10 @@
+import { useState } from 'react';
+
 import {
     ActionButton,
     AlertDialog,
     Button,
+    Checkbox,
     DialogTrigger,
     Flex,
     Item,
@@ -10,12 +13,17 @@ import {
     MenuTrigger,
     ProgressBar,
     Text,
+    Tooltip,
+    TooltipTrigger,
     View,
 } from '@geti-ui/ui';
-import { MoreMenu } from '@geti-ui/ui/icons';
+import { InfoOutline, MoreMenu } from '@geti-ui/ui/icons';
 import { useQueryClient } from '@tanstack/react-query';
 
 import { $api } from '../../../api/client';
+import { SchemaRemoteTrainer } from '../../../api/openapi-spec';
+import { ReactComponent as AwsIcon } from '../../../assets/icons/aws-icon.svg';
+import { ReactComponent as ModalIcon } from '../../../assets/icons/modal-icon.svg';
 import { ElapsedDuration } from '../../../components/elapsed-duration.component';
 import { showIssueError } from '../../../components/notification/issue-toasts';
 import { notify } from '../../../components/notification/notification.component';
@@ -32,6 +40,13 @@ import { JobRowContent } from './job-row-content';
 
 import classes from './job-table.module.css';
 
+const getTrainerProvider = (payload: SchemaTrainJob['payload'], remoteTrainer?: SchemaRemoteTrainer) => {
+    if (payload.training_target !== 'remote') return undefined;
+    if (payload.remote_trainer_url?.startsWith('aws-batch://')) return 'aws_batch';
+    if (payload.remote_trainer_url?.startsWith('modal://')) return 'modal';
+    return remoteTrainer?.connection_mode;
+};
+
 const TrainerCell = ({ job }: { job: SchemaTrainJob }) => {
     const { payload } = job;
     const batch = job.extra_info?.aws_batch;
@@ -47,15 +62,17 @@ const TrainerCell = ({ job }: { job: SchemaTrainJob }) => {
         {},
         { enabled: remoteId !== null }
     );
+    const remoteTrainer = remoteTrainers.find((trainer) => trainer.id === remoteId);
     const trainer =
         payload.training_target === 'remote'
-            ? (payload.remote_trainer_name ??
-              remoteTrainers.find((remoteTrainer) => remoteTrainer.id === remoteId)?.name ??
-              payload.remote_trainer_url ??
-              'Remote')
+            ? (payload.remote_trainer_name ?? remoteTrainer?.name ?? payload.remote_trainer_url ?? 'Remote')
             : getTrainerLabel(payload);
+    const provider = getTrainerProvider(payload, remoteTrainer);
+    const ProviderIcon = provider === 'aws_batch' ? AwsIcon : provider === 'modal' ? ModalIcon : undefined;
     const devices = health?.devices ?? [];
     const selected = payload.device;
+    const options = payload.training_target === 'remote' ? payload.backend_options : undefined;
+    const modalGpu = options?.type === 'modal' ? options.gpu : undefined;
     const gpu = devices.find(
         (device) => device.index === (selected?.index ?? 0) && (!selected || device.type === selected.type)
     );
@@ -64,8 +81,24 @@ const TrainerCell = ({ job }: { job: SchemaTrainJob }) => {
 
     return (
         <Flex direction='column' data-testid='trainer-cell'>
-            <Text>{remoteId && trainer !== 'Remote' ? `Remote · ${trainer}` : trainer || '-'}</Text>
-            {showDevice && <Text>{`${device.type.toUpperCase()} ${device.index}${gpu ? ` · ${gpu.name}` : ''}`}</Text>}
+            <Flex alignItems='center' gap='size-75'>
+                {ProviderIcon && (
+                    <ProviderIcon
+                        width={24}
+                        height={16}
+                        role='img'
+                        aria-label={provider === 'aws_batch' ? 'AWS' : 'Modal'}
+                    />
+                )}
+                <Text>{trainer || '-'}</Text>
+            </Flex>
+            {modalGpu ? (
+                <Text>GPU · {modalGpu}</Text>
+            ) : (
+                showDevice && (
+                    <Text>{`${device.type.toUpperCase()} ${device.index}${gpu ? ` · ${gpu.name}` : ''}`}</Text>
+                )
+            )}
             {image && <Text UNSAFE_className={classes.rowInfo}>Trainer image: {image}</Text>}
         </Flex>
     );
@@ -196,9 +229,10 @@ export const TrainingRow = ({
     onViewLogs,
 }: {
     trainJob: SchemaTrainJob;
-    onInterrupt: () => void;
+    onInterrupt: (keepCheckpoints: boolean) => void;
     onViewLogs: () => void;
 }) => {
+    const [keepWeights, setKeepWeights] = useState(true);
     const loss = trainJob.extra_info && (trainJob.extra_info['train/loss_step'] as number | undefined);
 
     const { data: dataset } = useDatasetQuery(trainJob.payload.dataset_id);
@@ -247,10 +281,10 @@ export const TrainingRow = ({
             <TrainerCell job={trainJob} />
             <div onClick={(e) => e.stopPropagation()}>
                 {(trainJob.status === 'running' || trainJob.status === 'pending') && (
-                    <DialogTrigger>
+                    <DialogTrigger onOpenChange={(isOpen) => isOpen && setKeepWeights(true)}>
                         <Button variant='secondary'>Stop</Button>
                         <AlertDialog
-                            onPrimaryAction={onInterrupt}
+                            onPrimaryAction={() => onInterrupt(trainJob.status === 'running' && keepWeights)}
                             title='Stop training?'
                             variant='destructive'
                             primaryActionLabel='Stop'
@@ -259,12 +293,31 @@ export const TrainingRow = ({
                             Stop training for {trainJob.payload.model_name}?
                             <br />
                             <br />
-                            {trainJob.status === 'pending' &&
-                            (trainJob.payload.training_target !== 'remote' || !trainJob.payload.remote_job_id)
-                                ? 'This job will not start.'
-                                : trainJob.payload.training_target === 'remote'
-                                  ? 'Studio will request cancellation; unreachable remote work may continue.'
-                                  : 'Your checkpoint will be saved at the current step. You cannot resume.'}
+                            {trainJob.status === 'running' ? (
+                                <Flex direction='column' gap='size-100'>
+                                    <Flex alignItems='center' gap='size-50'>
+                                        <Checkbox isSelected={keepWeights} onChange={setKeepWeights}>
+                                            Keep model weights
+                                        </Checkbox>
+                                        <TooltipTrigger delay={300}>
+                                            <ActionButton isQuiet aria-label='About keeping model weights'>
+                                                <InfoOutline />
+                                            </ActionButton>
+                                            <Tooltip>
+                                                Keep the model and its training metrics, or uncheck to discard the
+                                                results.
+                                            </Tooltip>
+                                        </TooltipTrigger>
+                                    </Flex>
+                                    {trainJob.payload.training_target === 'remote' && (
+                                        <Text>Unreachable remote work may continue until Studio can reconnect.</Text>
+                                    )}
+                                </Flex>
+                            ) : trainJob.payload.training_target === 'remote' && trainJob.payload.remote_job_id ? (
+                                'Studio will request cancellation; unreachable remote work may continue.'
+                            ) : (
+                                'This job will not start.'
+                            )}
                         </AlertDialog>
                     </DialogTrigger>
                 )}

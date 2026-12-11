@@ -18,7 +18,7 @@ const DeviceStatuses = ({
     environment: SchemaSessionEnvironment;
 }) => {
     const label = (device: string) =>
-        ({ follower: 'Follower', leader: 'Leader' })[device] ??
+        ({ follower: 'Follower', leader: environment.autopilot ? 'Autopilot' : 'Leader' })[device] ??
         environment.cameras.find((camera) => camera.key === device)?.name ??
         device;
 
@@ -207,7 +207,7 @@ export const PartsPanel = () => {
             <PartRow
                 label='Model'
                 name={model?.name}
-                detail={model ? `${model.backend} · ${model.device}` : undefined}
+                detail={model ? `${model.backend} · ${model.variant ?? 'original'} · ${model.device}` : undefined}
                 error={failureOf(statuses, 'model')}
                 isLoaded={model != null}
                 actions={partActions(model != null)}

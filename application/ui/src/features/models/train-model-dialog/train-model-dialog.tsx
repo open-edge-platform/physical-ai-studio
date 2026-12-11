@@ -4,7 +4,7 @@ import { Button, ButtonGroup, Content, Dialog, Divider, Flex, Heading, Key, Text
 
 import { $api } from '../../../api/client';
 import { getApiErrorMessage } from '../../../api/errors';
-import { SchemaDeviceInfo, SchemaTrainJob as SchemaJob, SchemaModel } from '../../../api/openapi-spec';
+import { SchemaDeviceInfo, SchemaTrainJob as SchemaJob, SchemaModalTrainingOptions } from '../../../api/openapi-spec';
 import { isOperationalIssue, issueToasts, showIssueError } from '../../../components/notification/issue-toasts';
 import { useProject } from '../../projects/use-project';
 import { InlineAlert } from '../../robots/setup-wizard/shared/inline-alert';
@@ -16,14 +16,14 @@ import { supportsSnapflow } from '../shared/snapflow';
 import { ExportStep } from './export-step';
 import { FeatureMappingStep } from './feature-mapping-step';
 import { formatBytes } from './policies';
-import { SetupStep } from './setup-step';
+import { DEFAULT_MODAL_GPU, SetupStep } from './setup-step';
 import { TrainingDeviceInfo } from './training-device-info';
 import { MIN_EPOCHS_FOR_SNAPFLOW, TrainingParameters } from './training-parameters';
-import { getEstimatedTrainingSteps, TRAINING_VAL_SPLIT } from './training-steps';
+import { getEstimatedTrainingSteps } from './training-steps';
 import { TrainingSummaryNote } from './training-summary-note';
 import { useExportBackends } from './use-export-backends';
 import { useFeatureMapping } from './use-feature-mapping';
-import { useBestTrainingDevice } from './use-training-devices';
+import { pickBestDevice, useTrainingDevices } from './use-training-devices';
 import { getWizardSteps, WizardStep } from './wizard-steps';
 
 export type SchemaTrainJob = Omit<SchemaJob, 'payload'> & {
@@ -31,7 +31,6 @@ export type SchemaTrainJob = Omit<SchemaJob, 'payload'> & {
 };
 
 interface TrainModelDialogProps {
-    baseModel?: SchemaModel;
     close: (job: SchemaJob | undefined) => void;
     defaultMaxEpochs?: number;
 }
@@ -57,8 +56,17 @@ const DEFAULT_SNAPFLOW_DISTILL_EPOCHS = 3;
 /** Strip the `trainer:` prefix off a training-target option id. */
 const targetRawId = (id: string): string => id.split(':', 2)[1] ?? id;
 
-export const TrainModelDialog = ({ baseModel, close, defaultMaxEpochs = 5 }: TrainModelDialogProps) => {
-    const bestDevice = useBestTrainingDevice();
+const formatSummaryDevice = (target: string, device: SchemaDeviceInfo | null, modalGpu?: Key): string => {
+    if (modalGpu === DEFAULT_MODAL_GPU) return `${target} — Deployment default GPU`;
+    if (modalGpu !== undefined) return `${target} — NVIDIA ${modalGpu}`;
+    if (!device) return target;
+    const memory = device.memory ? `, ${formatBytes(device.memory)}` : '';
+    return `${target} — ${device.type.toUpperCase()} ${device.index} — ${device.name}${memory}`;
+};
+
+export const TrainModelDialog = ({ close, defaultMaxEpochs }: TrainModelDialogProps) => {
+    const { devices: localDevices } = useTrainingDevices();
+    const bestDevice = pickBestDevice(localDevices);
     const { data: remoteTrainers = [] } = $api.useQuery('get', '/api/remote-trainers');
     const { data: jobs = [] } = $api.useQuery('get', '/api/jobs');
     const gpuKey = (device: SchemaDeviceInfo) => `${device.type}:${device.index}`;
@@ -75,11 +83,7 @@ export const TrainModelDialog = ({ baseModel, close, defaultMaxEpochs = 5 }: Tra
                     : []
             ),
         ]);
-    // Continuing an existing model needs its checkpoint, which only this machine
-    // has: the trainer protocol can receive a dataset but not a base checkpoint.
-    // So a resumed run offers local training only.
-    const canTrainRemotely = baseModel === undefined;
-    const remoteTrainerHealthById = useRemoteTrainersHealth(canTrainRemotely ? remoteTrainers.map((t) => t.id) : []);
+    const remoteTrainerHealthById = useRemoteTrainersHealth(remoteTrainers.map((t) => t.id));
     // One control lists every target type (local, direct-URL trainer - which
     // also covers an SSH-tunneled trainer) rather than a local/remote mode
     // toggle, so the derived `training_target` is always unambiguous. Each
@@ -93,45 +97,42 @@ export const TrainModelDialog = ({ baseModel, close, defaultMaxEpochs = 5 }: Tra
             statusVariant: 'positive',
             statusLabel: bestDevice ? bestDevice.type.toUpperCase() : 'CPU only',
         },
-        ...(canTrainRemotely
-            ? remoteTrainers.map((remoteTrainer) => {
-                  const entry = remoteTrainerHealthById.get(remoteTrainer.id);
-                  const displayHealth = getDisplayHealth(remoteTrainer.id, entry?.health, entry?.hasError ?? false);
-                  const isChecking = entry?.isChecking ?? false;
-                  const devices = remoteTrainer.connection_mode === 'aws_batch' ? [] : (displayHealth?.devices ?? []);
-                  const busyKeys = busyGpuKeysFor(remoteTrainer.id, devices);
-                  const isTraining = busyKeys.size > 0;
-                  const freeCount = devices.filter((device) => !busyKeys.has(gpuKey(device))).length;
-                  const healthy = displayHealth?.status === 'healthy';
-                  return {
-                      id: `trainer:${remoteTrainer.id}`,
-                      label: remoteTrainer.name,
-                      kind: 'trainer' as const,
-                      statusVariant:
-                          healthy && isTraining && freeCount === 0
-                              ? 'yellow'
-                              : healthVariant(displayHealth, isChecking),
-                      statusLabel:
-                          healthy && devices.length > 1
-                              ? `${freeCount}/${devices.length} GPUs free`
-                              : isTraining && healthy
-                                ? 'Training in progress'
-                                : healthLabel(displayHealth, isChecking),
-                  };
-              })
-            : []),
+        ...remoteTrainers.map((remoteTrainer) => {
+            const entry = remoteTrainerHealthById.get(remoteTrainer.id);
+            const displayHealth = getDisplayHealth(remoteTrainer.id, entry?.health, entry?.hasError ?? false);
+            const isChecking = entry?.isChecking ?? false;
+            const devices = ['aws_batch', 'modal'].includes(remoteTrainer.connection_mode)
+                ? []
+                : (displayHealth?.devices ?? []);
+            const busyKeys = busyGpuKeysFor(remoteTrainer.id, devices);
+            const isTraining = busyKeys.size > 0;
+            const freeCount = devices.filter((device) => !busyKeys.has(gpuKey(device))).length;
+            const healthy = displayHealth?.status === 'healthy';
+            return {
+                id: `trainer:${remoteTrainer.id}`,
+                label: remoteTrainer.name,
+                kind: 'trainer' as const,
+                statusVariant:
+                    healthy && isTraining && freeCount === 0 ? 'yellow' : healthVariant(displayHealth, isChecking),
+                statusLabel:
+                    healthy && devices.length > 1
+                        ? `${freeCount}/${devices.length} GPUs free`
+                        : isTraining && healthy
+                          ? 'Training in progress'
+                          : healthLabel(displayHealth, isChecking),
+            };
+        }),
     ];
 
-    const extraPayload = baseModel ? { base_model_id: baseModel.id! } : undefined;
-
     const [currentStep, setCurrentStep] = useState<WizardStep>('setup');
-    const [selectedPolicy, setSelectedPolicy] = useState<string>(baseModel?.policy ?? 'act');
-    const [customName, setCustomName] = useState<string | undefined>(baseModel?.name);
+    const [selectedPolicy, setSelectedPolicy] = useState('act');
+    const [customName, setCustomName] = useState<string>();
     const [targetId, setTargetId] = useState<Key | null>(LOCAL_TARGET_ID);
     const remoteTrainerId =
         targetId === null || targetId === LOCAL_TARGET_ID ? undefined : targetRawId(String(targetId));
-    const isBatchTarget =
-        remoteTrainers.find((trainer) => trainer.id === remoteTrainerId)?.connection_mode === 'aws_batch';
+    const targetConnectionMode = remoteTrainers.find((trainer) => trainer.id === remoteTrainerId)?.connection_mode;
+    const isModalTarget = targetConnectionMode === 'modal';
+    const isOnDemandTarget = isModalTarget || targetConnectionMode === 'aws_batch';
     const {
         data: availablePolicies = [],
         isLoading: isLoadingPolicies,
@@ -144,7 +145,7 @@ export const TrainModelDialog = ({ baseModel, close, defaultMaxEpochs = 5 }: Tra
     );
     const { datasets, id: projectId } = useProject();
 
-    const defaultDatasetId = baseModel?.dataset_id ?? (datasets.length === 1 ? datasets[0].id : null) ?? null;
+    const defaultDatasetId = datasets.length === 1 ? (datasets[0].id ?? null) : null;
     const [selectedDataset, setSelectedDataset] = useState<Key | null>(defaultDatasetId);
     const { data: selectedDatasetEpisodes } = $api.useQuery(
         'get',
@@ -152,12 +153,15 @@ export const TrainModelDialog = ({ baseModel, close, defaultMaxEpochs = 5 }: Tra
         { params: { path: { dataset_id: selectedDataset?.toString() ?? '' } } },
         { enabled: selectedDataset !== null }
     );
-    const [maxEpochs, setMaxEpochs] = useState<number>(defaultMaxEpochs);
+    const [maxEpochs, setMaxEpochs] = useState<number>(defaultMaxEpochs ?? 5);
     const [batchSize, setBatchSize] = useState<number>(8);
     const [numWorkers, setNumWorkers] = useState<Key | null>('auto');
     const [autoScaleBatchSize, setAutoScaleBatchSize] = useState<boolean>(false);
     const [precision, setPrecision] = useState<Key | null>(bestDevice?.type === 'cuda' ? 'bf16-mixed' : '32-true');
+    // Once the user picks a precision, changing the training device must not reset it.
+    const [precisionTouched, setPrecisionTouched] = useState(false);
     const [compileModel, setCompileModel] = useState<boolean>(false);
+    const [valSplit, setValSplit] = useState(0.1);
     const [loraEnabled, setLoraEnabled] = useState<boolean>(false);
     const [loraRank, setLoraRank] = useState<number>(32);
     const [loraAlpha, setLoraAlpha] = useState<number | null>(null);
@@ -166,7 +170,11 @@ export const TrainModelDialog = ({ baseModel, close, defaultMaxEpochs = 5 }: Tra
     const [snapflowEnabled, setSnapflowEnabled] = useState<boolean>(false);
     const [snapflowDistillEpochs, setSnapflowDistillEpochs] = useState<number>(DEFAULT_SNAPFLOW_DISTILL_EPOCHS);
     const [augmentImages, setAugmentImages] = useState<boolean>(false);
+    const [appliedPolicy, setAppliedPolicy] = useState<string | null>(null);
     const [selectedGpuKey, setSelectedGpuKey] = useState<Key | null>(null);
+    // A Modal health check does not allocate or report GPUs; select one for the job.
+    const [selectedModalGpu, setSelectedModalGpu] = useState<Key | null>(null);
+    const modalGpu = selectedModalGpu ?? DEFAULT_MODAL_GPU;
     const selectedTarget = trainingTargetOptions.find((option) => option.id === targetId) ?? null;
     const isRemoteTarget = selectedTarget?.kind === 'trainer';
     const isLoraSupported = supportsLora(selectedPolicy);
@@ -183,9 +191,10 @@ export const TrainModelDialog = ({ baseModel, close, defaultMaxEpochs = 5 }: Tra
                 : getEstimatedTrainingSteps(
                       selectedDatasetEpisodes.map(({ length }) => length),
                       batchSize,
-                      maxEpochs + (isSnapflowRequested ? snapflowDistillEpochs : 0)
+                      maxEpochs + (isSnapflowRequested ? snapflowDistillEpochs : 0),
+                      valSplit
                   ),
-        [selectedDatasetEpisodes, batchSize, maxEpochs, isSnapflowRequested, snapflowDistillEpochs]
+        [selectedDatasetEpisodes, batchSize, maxEpochs, isSnapflowRequested, snapflowDistillEpochs, valSplit]
     );
     const {
         health: remoteTrainerHealth,
@@ -194,7 +203,7 @@ export const TrainModelDialog = ({ baseModel, close, defaultMaxEpochs = 5 }: Tra
     } = useRemoteTrainerHealth(isRemoteTarget ? targetRawId(selectedTarget.id) : null);
     const remoteUnavailable =
         isRemoteTarget &&
-        ((isBatchTarget && remoteTrainerHealth !== undefined && remoteTrainerHealth?.status !== 'healthy') ||
+        ((isOnDemandTarget && remoteTrainerHealth !== undefined && remoteTrainerHealth?.status !== 'healthy') ||
             remoteTrainerHealth?.status === 'unreachable' ||
             remoteTrainerHealth?.status === 'starting' ||
             remoteTrainerHealth?.reason_code === 'docker_unavailable' ||
@@ -204,43 +213,77 @@ export const TrainModelDialog = ({ baseModel, close, defaultMaxEpochs = 5 }: Tra
         data: policyAccess,
         isLoading: isCheckingPolicyAccess,
         isError: policyAccessCheckFailed,
-    } = $api.useQuery('get', '/api/policies/{policy}/huggingface-access', {
-        params: { path: { policy: selectedPolicy } },
+    } = $api.useQuery('get', '/api/policies/{policy}/training-backend/{backend}/huggingface-access', {
+        params: { path: { policy: selectedPolicy, backend: targetConnectionMode ?? 'local' } },
     });
-    // Fail closed: a policy with a *required* Hub dependency (see
-    // `_HUGGINGFACE_REQUIREMENTS`) that we could not verify access for -
-    // because the check is still loading, or because the request itself
-    // failed outright (as opposed to the backend reporting a definite
-    // `unavailable` status for one repository) - must not silently let
-    // training through only to fail deep into a remote run instead.
+    // A denied Studio token also blocks Modal: it takes precedence over the deployed secret.
+    // Don't require a Studio token for Modal, since the deployed function can supply its own.
     const hasRequiredHuggingFaceDependency =
         policyAccess?.requirements.some((requirement) => requirement.required) ?? true;
     const policyAccessBlocksTraining =
         isCheckingPolicyAccess ||
-        (policyAccessCheckFailed && hasRequiredHuggingFaceDependency) ||
+        (!isModalTarget && policyAccessCheckFailed && hasRequiredHuggingFaceDependency) ||
         policyAccess?.requirements.some(
-            (requirement) =>
-                requirement.required && (requirement.status === 'missing_token' || requirement.status === 'denied')
+            ({ required, status }) => required && (status === 'denied' || status === 'missing_token')
         ) === true;
-    const remoteDevices = isBatchTarget ? [] : (remoteTrainerHealth?.devices ?? []);
+    const remoteDevices = isOnDemandTarget ? [] : (remoteTrainerHealth?.devices ?? []);
     const busyGpuKeys = busyGpuKeysFor(targetRawId(selectedTarget?.id ?? ''), remoteDevices);
-    const selectedRemoteDevice =
+    const trainingDevices = isRemoteTarget
+        ? remoteDevices
+        : localDevices.filter((device) => device.type === 'cuda' || device.type === 'xpu');
+    // Remote jobs default to the first free GPU; local jobs keep the highest-VRAM default.
+    const defaultDevice = isRemoteTarget
+        ? (remoteDevices.find((device) => !busyGpuKeys.has(gpuKey(device))) ?? remoteDevices[0] ?? null)
+        : (bestDevice ?? trainingDevices[0] ?? null);
+    const activeDevice =
         selectedGpuKey === null
-            ? (remoteDevices.find((device) => !busyGpuKeys.has(gpuKey(device))) ?? remoteDevices[0] ?? null)
-            : (remoteDevices.find((device) => gpuKey(device) === selectedGpuKey) ?? null);
-    const selectedGpuUnavailable =
-        isRemoteTarget && !isBatchTarget && selectedGpuKey !== null && selectedRemoteDevice === null;
-    const selectedGpuBusy = selectedRemoteDevice !== null && busyGpuKeys.has(gpuKey(selectedRemoteDevice));
-    // Default to the first free GPU, or the first GPU when all are occupied.
-    const activeDevice = isRemoteTarget ? selectedRemoteDevice : bestDevice;
+            ? defaultDevice
+            : (trainingDevices.find((device) => gpuKey(device) === selectedGpuKey) ?? null);
+    const selectedGpuUnavailable = selectedGpuKey !== null && activeDevice === null;
+    const selectedGpuBusy = isRemoteTarget && activeDevice !== null && busyGpuKeys.has(gpuKey(activeDevice));
+
+    const deviceType = isModalTarget ? 'cuda' : activeDevice?.type;
+
+    const {
+        data: policyConfiguration,
+        isError: configurationFailed,
+        refetch: refetchConfiguration,
+    } = $api.useQuery('get', '/api/policies/{policy}/default-training-config', {
+        params: { path: { policy: selectedPolicy } },
+    });
+    const configurationReady = policyConfiguration !== undefined && appliedPolicy === selectedPolicy;
 
     useEffect(() => {
-        if (activeDevice?.type === 'cuda') {
-            setPrecision('bf16-mixed');
-        } else {
-            setPrecision('32-true');
+        // A cached refetch must not reset edits. Each policy selection starts a new draft.
+        if (policyConfiguration === undefined || appliedPolicy === selectedPolicy) {
+            return;
         }
-    }, [activeDevice]);
+        const defaults = policyConfiguration.defaults;
+        setMaxEpochs(defaultMaxEpochs ?? defaults.max_epochs);
+        setBatchSize(defaults.batch_size);
+        setNumWorkers(String(defaults.num_workers));
+        setAutoScaleBatchSize(defaults.auto_scale_batch_size);
+        setPrecision(defaults.precision ?? (deviceType === 'cuda' ? 'bf16-mixed' : '32-true'));
+        setPrecisionTouched(defaults.precision !== null);
+        setCompileModel(defaults.compile_model);
+        setAugmentImages(defaults.augment_images);
+        setValSplit(defaults.validation.split);
+        setLoraEnabled(defaults.lora !== null);
+        setLoraRank(defaults.lora?.rank ?? 32);
+        setLoraAlpha(defaults.lora?.alpha ?? null);
+        setLoraDropout(defaults.lora?.dropout ?? 0.05);
+        setLoraUseDora(defaults.lora?.use_dora ?? false);
+        setSnapflowEnabled(defaults.snapflow !== null);
+        setSnapflowDistillEpochs(defaults.snapflow?.distill_epochs ?? DEFAULT_SNAPFLOW_DISTILL_EPOCHS);
+        setAppliedPolicy(selectedPolicy);
+    }, [policyConfiguration, appliedPolicy, selectedPolicy, defaultMaxEpochs, deviceType]);
+
+    useEffect(() => {
+        if (precisionTouched) {
+            return;
+        }
+        setPrecision(deviceType === 'cuda' ? 'bf16-mixed' : '32-true');
+    }, [deviceType, precisionTouched]);
 
     // Cameras are mapped onto the policy's fixed camera slots; the mapping lives
     // here so the step can be left and re-entered without losing it.
@@ -272,6 +315,7 @@ export const TrainModelDialog = ({ baseModel, close, defaultMaxEpochs = 5 }: Tra
     const isSetupIncomplete =
         !selectedDataset ||
         !selectedPolicy ||
+        !configurationReady ||
         policiesUnavailable ||
         isLoadingPolicies ||
         !availablePolicies.some((policy) => policy.id === selectedPolicy) ||
@@ -280,11 +324,7 @@ export const TrainModelDialog = ({ baseModel, close, defaultMaxEpochs = 5 }: Tra
         selectedGpuUnavailable ||
         policyAccessBlocksTraining;
 
-    // A policy without a fixed camera order has no feature-mapping step at all,
-    // and neither does retraining, so the steps -- and their numbering -- follow
-    // the selected policy.
-    const isRetraining = baseModel !== undefined;
-    const steps = useMemo(() => getWizardSteps(selectedPolicy, isRetraining), [selectedPolicy, isRetraining]);
+    const steps = useMemo(() => getWizardSteps(selectedPolicy), [selectedPolicy]);
     const hasFeatureMapping = steps.includes('feature-mapping');
     // Switching to a policy that skips a step can leave `currentStep` behind, and
     // the setup step is the only one every policy has.
@@ -302,13 +342,8 @@ export const TrainModelDialog = ({ baseModel, close, defaultMaxEpochs = 5 }: Tra
 
     // What the later steps recap: the trainer that runs the job and the device it
     // trains on, plus the dataset and policy the run is about.
-    const trainingTargetLabel = selectedTarget?.label ?? 'This machine (local)';
-    const summaryDevice =
-        activeDevice === null || activeDevice === undefined
-            ? trainingTargetLabel
-            : `${trainingTargetLabel} — ${activeDevice.name}${
-                  activeDevice.memory ? `, ${formatBytes(activeDevice.memory)}` : ''
-              }`;
+    const targetLabel = selectedTarget?.label ?? 'This machine (local)';
+    const summaryDevice = formatSummaryDevice(targetLabel, activeDevice, isModalTarget ? modalGpu : undefined);
     const selectedDatasetName =
         datasets.find((dataset) => dataset.id === selectedDataset?.toString())?.name ?? 'No dataset';
 
@@ -327,7 +362,7 @@ export const TrainModelDialog = ({ baseModel, close, defaultMaxEpochs = 5 }: Tra
 
         const dataset_id = selectedDataset?.toString();
 
-        if (!name.trim() || !dataset_id || !selectedPolicy || selectedTarget === null) {
+        if (!name.trim() || !dataset_id || !selectedPolicy || selectedTarget === null || !configurationReady) {
             return;
         }
 
@@ -342,7 +377,11 @@ export const TrainModelDialog = ({ baseModel, close, defaultMaxEpochs = 5 }: Tra
                 setSubmitError('Export formats are still loading. Try again in a moment.');
                 return;
             }
-            let submissionDevice = selectedRemoteDevice;
+            if (selectedGpuUnavailable) {
+                setSubmitError('The selected GPU is no longer available. Choose another GPU.');
+                return;
+            }
+            let submissionDevice = activeDevice;
             if (isRemoteTarget) {
                 // Final guard: the remote trainer may have gone offline since the last
                 // poll, so re-check availability right before submitting the job.
@@ -354,12 +393,12 @@ export const TrainModelDialog = ({ baseModel, close, defaultMaxEpochs = 5 }: Tra
                 if (
                     latestHealth === null ||
                     latestHealth.status === 'unreachable' ||
-                    (isBatchTarget && latestHealth.status !== 'healthy')
+                    (isOnDemandTarget && latestHealth.status !== 'healthy')
                 ) {
                     setSubmitError("Can't reach the remote trainer right now. Make sure it's running, then try again.");
                     return;
                 }
-                const latestDevices = isBatchTarget ? [] : (latestHealth.devices ?? []);
+                const latestDevices = isOnDemandTarget ? [] : (latestHealth.devices ?? []);
                 const latestBusyGpuKeys = busyGpuKeysFor(targetRawId(selectedTarget.id), latestDevices);
                 submissionDevice =
                     selectedGpuKey === null
@@ -384,10 +423,12 @@ export const TrainModelDialog = ({ baseModel, close, defaultMaxEpochs = 5 }: Tra
                 auto_scale_batch_size: autoScaleBatchSize,
                 precision: (precision?.toString() ?? 'bf16-mixed') as SchemaJob['payload']['precision'],
                 compile_model: compileModel,
-                // Empty without a mapping step (no fixed camera order, or retraining),
+                // Empty for policies without a fixed camera order,
                 // which the training side reads as "keep the order it already has".
                 image_key_reorder_map: hasFeatureMapping ? featureMapping.imageKeyReorderMap : {},
-                num_cameras: hasFeatureMapping ? featureMapping.numCameras : 0,
+                // Not a camera count: it pads the slots with masked blank images, which only
+                // cost memory and compute. 0 means no padding; the map above sets the order.
+                num_cameras: 0,
                 // With no formats on offer, there was nothing to choose from,
                 // so fall back to exporting every supported
                 // format rather than sending [] and exporting none.
@@ -400,8 +441,8 @@ export const TrainModelDialog = ({ baseModel, close, defaultMaxEpochs = 5 }: Tra
                 snapflow_enabled: isSnapflowRequested,
                 snapflow_distill_epochs: snapflowDistillEpochs,
                 augment_images: augmentImages,
-                val_split: TRAINING_VAL_SPLIT,
-                ...extraPayload,
+                val_split: valSplit,
+                ...(submissionDevice ? { device: { type: submissionDevice.type, index: submissionDevice.index } } : {}),
             } as const;
 
             // Built as an explicit per-branch literal (rather than a single object with
@@ -413,8 +454,13 @@ export const TrainModelDialog = ({ baseModel, close, defaultMaxEpochs = 5 }: Tra
                       ...commonPayload,
                       training_target: 'remote',
                       remote_trainer_id: targetRawId(selectedTarget.id),
-                      ...(submissionDevice
-                          ? { device: { type: submissionDevice.type, index: submissionDevice.index } }
+                      ...(isModalTarget && modalGpu !== DEFAULT_MODAL_GPU
+                          ? {
+                                backend_options: {
+                                    type: 'modal' as const,
+                                    gpu: modalGpu as SchemaModalTrainingOptions['gpu'],
+                                },
+                            }
                           : {}),
                   }
                 : { ...commonPayload, training_target: 'local' };
@@ -441,8 +487,8 @@ export const TrainModelDialog = ({ baseModel, close, defaultMaxEpochs = 5 }: Tra
                     <TrainingDeviceInfo
                         targetKind={selectedTarget?.kind ?? 'local'}
                         remoteHealth={remoteTrainerHealth ?? null}
-                        localDevice={bestDevice}
-                        remoteDevice={selectedRemoteDevice}
+                        localDevice={activeDevice}
+                        remoteDevice={activeDevice}
                         isRemoteDeviceBusy={selectedGpuBusy}
                         isCheckingRemote={isCheckingRemoteTrainer}
                     />
@@ -465,8 +511,15 @@ export const TrainModelDialog = ({ baseModel, close, defaultMaxEpochs = 5 }: Tra
                     )}
 
                     {submitError !== null && <InlineAlert variant='error'>{submitError}</InlineAlert>}
-
                     <View minHeight='size-3600'>
+                        {activeStep === 'setup' && !configurationReady && configurationFailed && (
+                            <InlineAlert variant='error'>
+                                Could not load this policy&apos;s training defaults.{' '}
+                                <Button variant='secondary' onPress={() => void refetchConfiguration()}>
+                                    Retry
+                                </Button>
+                            </InlineAlert>
+                        )}
                         {activeStep === 'setup' && (
                             <SetupStep
                                 datasets={datasets}
@@ -477,9 +530,10 @@ export const TrainModelDialog = ({ baseModel, close, defaultMaxEpochs = 5 }: Tra
                                 onTargetIdChange={(value) => {
                                     setTargetId(value);
                                     setSelectedGpuKey(null);
+                                    setSelectedModalGpu(null);
                                 }}
-                                remoteDevices={isRemoteTarget ? remoteDevices : []}
-                                busyGpuKeys={busyGpuKeys}
+                                trainingDevices={trainingDevices}
+                                busyGpuKeys={isRemoteTarget ? busyGpuKeys : undefined}
                                 selectedGpuKey={selectedGpuKey}
                                 onSelectedGpuKeyChange={setSelectedGpuKey}
                                 selectedGpuUnavailable={selectedGpuUnavailable}
@@ -488,8 +542,16 @@ export const TrainModelDialog = ({ baseModel, close, defaultMaxEpochs = 5 }: Tra
                                 availablePolicies={availablePolicies}
                                 policiesUnavailable={policiesUnavailable}
                                 isLoadingPolicies={isLoadingPolicies}
-                                onSelectedPolicyChange={setSelectedPolicy}
-                                isPolicyDisabled={baseModel !== undefined}
+                                onSelectedPolicyChange={(policy) => {
+                                    if (policy !== selectedPolicy) {
+                                        setAppliedPolicy(null);
+                                        setSelectedPolicy(policy);
+                                    }
+                                }}
+                                isModalTarget={isModalTarget}
+                                policyAccessBackend={targetConnectionMode ?? 'local'}
+                                modalGpu={modalGpu}
+                                onModalGpuChange={setSelectedModalGpu}
                                 activeDevice={activeDevice}
                             />
                         )}
@@ -500,6 +562,7 @@ export const TrainModelDialog = ({ baseModel, close, defaultMaxEpochs = 5 }: Tra
 
                         {activeStep === 'training-parameters' && (
                             <TrainingParameters
+                                help={policyConfiguration?.help}
                                 maxEpochs={maxEpochs}
                                 onMaxEpochsChange={setMaxEpochs}
                                 batchSize={batchSize}
@@ -510,13 +573,17 @@ export const TrainModelDialog = ({ baseModel, close, defaultMaxEpochs = 5 }: Tra
                                 autoScaleBatchSize={autoScaleBatchSize}
                                 onAutoScaleBatchSizeChange={setAutoScaleBatchSize}
                                 precision={precision}
-                                onPrecisionChange={setPrecision}
+                                onPrecisionChange={(value) => {
+                                    setPrecisionTouched(true);
+                                    setPrecision(value);
+                                }}
                                 compileModel={compileModel}
                                 onCompileModelChange={setCompileModel}
                                 augmentImages={augmentImages}
                                 onAugmentImagesChange={setAugmentImages}
-                                isAutoScaleBatchDisabled={activeDevice?.type !== 'cuda'}
-                                deviceType={activeDevice?.type}
+                                isAutoScaleBatchDisabled={deviceType !== 'cuda'}
+                                deviceType={deviceType}
+                                recommendedPrecision={policyConfiguration?.defaults.precision}
                                 isLoraSupported={isLoraSupported}
                                 loraEnabled={loraEnabled}
                                 onLoraEnabledChange={setLoraEnabled}

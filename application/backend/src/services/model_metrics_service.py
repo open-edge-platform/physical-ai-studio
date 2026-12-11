@@ -2,7 +2,8 @@ import asyncio
 import csv
 import json
 import time
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Iterable, Iterator
+from itertools import islice
 from pathlib import Path
 
 import anyio
@@ -79,10 +80,11 @@ class ModelMetricsService:
         """Stream successive metric snapshots published by a Batch trainer to S3."""
         from botocore.exceptions import BotoCoreError, ClientError
 
-        from services.aws_auth_service import authentication_issue, operational_authentication_issue
+        from services.aws_auth_service import get_credential_provider, operational_authentication_issue
         from services.aws_batch import _make_session, aws_batch_connection_from_url
 
         connection = aws_batch_connection_from_url(trainer_url)
+        provider = get_credential_provider(connection)
         client, session_created, rows_sent, needs_issue_snapshot = None, 0.0, 0, True
         try:
             while True:
@@ -100,7 +102,7 @@ class ModelMetricsService:
                     finally:
                         body.close()
                 except (BotoCoreError, ClientError) as error:
-                    if issue := authentication_issue(error, connection.profile_name):
+                    if issue := provider.diagnose_error(error):
                         client = None
                         needs_issue_snapshot = True
                         yield ServerSentEvent(
@@ -114,19 +116,12 @@ class ModelMetricsService:
                     }:
                         raise
                     contents = ""
-                lines = contents.splitlines(keepends=True)
-                if lines and not lines[-1].endswith("\n"):
-                    lines.pop()
-                rows = list(csv.DictReader(lines))
                 if needs_issue_snapshot:
                     yield ServerSentEvent(event="issues", data="[]")
                     needs_issue_snapshot = False
-                for row in rows[rows_sent:]:
-                    data = {
-                        key.replace("/", "_"): ModelMetricsService._parse_value(value) for key, value in row.items()
-                    }
-                    yield ServerSentEvent(data=json.dumps(data))
-                rows_sent = max(rows_sent, len(rows))
+                events, rows_sent = ModelMetricsService._metric_snapshot_events(contents, rows_sent)
+                for event in events:
+                    yield event
                 await asyncio.sleep(5)
         except (BotoCoreError, ClientError) as error:
             logger.warning("Batch metrics stream failed for {}: {}", job_id, error)
@@ -134,6 +129,66 @@ class ModelMetricsService:
             logger.debug("Batch metrics stream cancelled for {}", job_id)
         except GeneratorExit:
             logger.debug("Batch metrics stream closed for {}", job_id)
+
+    @staticmethod
+    async def tail_modal_csv_file(trainer_url: str, job_id: str) -> AsyncGenerator[ServerSentEvent]:
+        """Stream complete rows from successive Modal Volume snapshots."""
+        import modal
+
+        from services.modal.training import modal_connection_from_url, modal_resources
+
+        _, volume = modal_resources(modal_connection_from_url(trainer_url))
+        rows_sent = 0
+        yield ServerSentEvent(event="issues", data="[]")
+        try:
+            while True:
+                try:
+                    chunks = volume.read_file(f"jobs/{job_id}/metrics.csv")
+                    rows = csv.DictReader(ModelMetricsService._complete_metric_lines(chunks))
+                    unread = islice(rows, rows_sent, None)
+                    while (row := await asyncio.to_thread(next, unread, None)) is not None:
+                        rows_sent += 1
+                        yield ModelMetricsService._metric_event(row)
+                except (FileNotFoundError, modal.exception.NotFoundError):
+                    pass
+                await asyncio.sleep(5)
+        except (modal.exception.Error, ValueError, csv.Error):
+            logger.opt(exception=True).warning("Modal metrics stream failed for {}", job_id)
+        except asyncio.CancelledError:
+            logger.debug("Modal metrics stream cancelled for {}", job_id)
+
+    @staticmethod
+    def _complete_metric_lines(chunks: Iterable[bytes]) -> Iterator[str]:
+        """Buffer only the current CSV line; retry an incomplete final line on the next poll."""
+        pending = bytearray()
+        for chunk in chunks:
+            start = 0
+            while start < len(chunk):
+                newline = chunk.find(b"\n", start)
+                end = len(chunk) if newline == -1 else newline + 1
+                if len(pending) + end - start > 1024 * 1024:
+                    raise ValueError("Modal metrics CSV line exceeds 1 MiB")
+                pending.extend(chunk[start:end])
+                if newline != -1:
+                    yield pending.decode("utf-8")
+                    pending.clear()
+                start = end
+
+    @classmethod
+    def _metric_event(cls, row: dict[str, str]) -> ServerSentEvent:
+        return ServerSentEvent(
+            data=json.dumps({key.replace("/", "_"): cls._parse_value(value) for key, value in row.items()})
+        )
+
+    @classmethod
+    def _metric_snapshot_events(cls, contents: str, rows_sent: int) -> tuple[list[ServerSentEvent], int]:
+        """Convert new, complete snapshot rows to events without replaying older rows."""
+        lines = contents.splitlines(keepends=True)
+        if lines and not lines[-1].endswith("\n"):
+            lines.pop()
+        rows = list(csv.DictReader(lines))
+        events = [cls._metric_event(row) for row in rows[rows_sent:]]
+        return events, max(rows_sent, len(rows))
 
     @staticmethod
     async def empty_metrics_stream() -> AsyncGenerator[ServerSentEvent]:

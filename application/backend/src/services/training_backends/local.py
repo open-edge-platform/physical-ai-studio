@@ -55,6 +55,7 @@ class LocalTrainingBackend:
             cache_dir=context.cache_dir,
             report=self._reporter(context),
             should_stop=context.should_stop,
+            should_keep_checkpoints=context.should_keep_checkpoints,
         )
 
     @staticmethod
@@ -82,7 +83,7 @@ def resolve_hf_token() -> SecretStr | None:
     Shared by the local backend (set directly into `RunOptions`), the
     remote/SSH backends (sent to the trainer at job submission time; see
     `services.training_backends.remote.RemoteTrainingBackend.submit_job`), and
-    `api.policies.check_huggingface_access`, so every caller resolves the same
+    `api.policies.check_training_backend_huggingface_access`, so every caller resolves the same
     token the same way.
     """
     hf_token = get_settings().huggingface.hf_token
@@ -129,7 +130,10 @@ def build_spec(context: TrainingContext) -> TrainingJobSpec:
         snapflow_start_epoch=payload.snapflow_start_epoch,
         device_type=str(device.type) if device else None,
         device_index=device.index if device else None,
-        image_key_reorder_map=payload.image_key_reorder_map,
+        # Historical payloads keep their original keys; normalize only the execution spec.
+        image_key_reorder_map={
+            key.removeprefix("observation."): slot for key, slot in payload.image_key_reorder_map.items()
+        },
         num_cameras=payload.num_cameras,
         export_backends=(
             [str(backend) for backend in payload.export_backends] if payload.export_backends is not None else None

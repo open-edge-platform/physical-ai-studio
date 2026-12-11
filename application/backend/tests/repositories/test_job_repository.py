@@ -10,8 +10,8 @@ from db.schema import Base, ProjectDB
 from repositories.job_repo import JobRepository
 from repositories.mappers.job_mapper import JobMapper
 from schemas.aws_auth import AwsAuthenticationIssue
-from schemas.base_job import JobStatus
-from schemas.job import RemoteTrainJobPayload, TrainJob
+from schemas.base_job import JobStatus, JobType
+from schemas.job import HttpJobReference, RemoteTrainJobPayload, TrainJob
 from services.job_service import JobService
 
 
@@ -46,7 +46,7 @@ def test_duplicate_remote_job_payload_with_uuids_is_json_serializable() -> None:
             repository = JobRepository(session)
             assert await repository.is_job_duplicate(project_id, payload)
 
-            remote_job_id = uuid4()
+            remote_job_id = HttpJobReference(id=uuid4())
             updated_payload = payload.model_copy(update={"remote_job_id": remote_job_id})
             updated_job = await repository.update(job, {"payload": updated_payload.model_dump(mode="json")})
             assert updated_job.payload.remote_job_id == remote_job_id
@@ -69,7 +69,7 @@ def test_authentication_updates_preserve_persisted_cancellation_and_remote_ident
             policy="act",
             model_name="test",
             remote_trainer_id=uuid4(),
-            remote_job_id=remote_id,
+            remote_job_id=HttpJobReference(id=remote_id),
             snapshot_id=snapshot_id,
         )
         async with factory() as session:
@@ -98,7 +98,7 @@ def test_authentication_updates_preserve_persisted_cancellation_and_remote_ident
             restored = await service.update_remote_job_state(job.id, authentication_issue=None)
             assert restored.payload.authentication_issue is None
             assert restored.payload.cancel_requested is True
-            assert restored.payload.remote_job_id == remote_id
+            assert restored.payload.remote_job_id == HttpJobReference(id=remote_id)
             assert restored.payload.snapshot_id == new_snapshot_id
         await engine.dispose()
 
@@ -110,5 +110,7 @@ async def test_pending_training_transition_rejects_other_states() -> None:
     """Only claiming and cancellation are valid queued training transitions."""
     session = AsyncMock()
     with pytest.raises(ValueError, match="only be claimed or canceled"):
-        await JobRepository(session).transition_pending_train_job(uuid4(), JobStatus.COMPLETED)
+        await JobRepository(session).transition_pending_job(
+            uuid4(), JobStatus.COMPLETED, JobType.TRAINING, message="Invalid transition"
+        )
     session.execute.assert_not_awaited()

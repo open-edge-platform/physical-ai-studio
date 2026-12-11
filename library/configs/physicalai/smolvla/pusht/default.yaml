@@ -6,6 +6,8 @@
 model:
   class_path: physicalai.policies.SmolVLA
   init_args:
+    # Fine-tune the pretrained SmolVLA (this is also the default). Set to null to train from scratch.
+    pretrained_name_or_path: lerobot/smolvla_base
     # Optional camera remapping for pretrained SmolVLA checkpoints.
     # Example: map dataset camera keys to pretrained camera slot indices.
     # image_key_reorder_map:
@@ -15,12 +17,8 @@ model:
     # Total number of camera slots; unfilled slots become masked dummy cameras.
     # Values <= 0 keep only the cameras present in the batch.
     num_cameras: 0
-  # SnapFlow self-distillation (arxiv.org/abs/2604.05656)
-  # Uncomment to enable 1-step inference via progressive self-distillation:
-  # snapflow_enabled: true
-  # snapflow_alpha: 0.5
-  # snapflow_lambda: 1.0
-  # snapflow_num_inference_steps: 1
+    # Optional: distill a checkpoint from this run to 1-step inference (SnapFlow)
+    # with configs/physicalai/smolvla/pusht/snapflow_distillation.yaml.
 
 data:
   class_path: physicalai.data.lerobot.LeRobotDataModule
@@ -44,7 +42,7 @@ data:
                 - 1.2
 
 trainer:
-  max_epochs: 100
+  max_epochs: 50 # ~20k steps at batch 64 (400 steps/epoch), the usual SmolVLA fine-tuning budget
   accelerator: gpu
   devices: 1
   precision: 32

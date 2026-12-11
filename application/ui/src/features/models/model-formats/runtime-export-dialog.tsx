@@ -6,14 +6,16 @@ import { $api } from '../../../api/client';
 import { SchemaModel } from '../../../api/openapi-spec';
 import { getDefaultInferenceDevice, getSupportedInferenceDevices } from '../backend-selection/backend-selection';
 import { runtimeExportUrl } from '../runtime-export';
+import { ModelFormatId } from './model-format-selection';
 
 interface RuntimeExportDialogProps {
     close: () => void;
     model: SchemaModel;
     backend: string;
+    variant?: ModelFormatId;
 }
 
-export const RuntimeExportDialog = ({ close, model, backend }: RuntimeExportDialogProps) => {
+export const RuntimeExportDialog = ({ close, model, backend, variant = 'original' }: RuntimeExportDialogProps) => {
     const { data: environments = [] } = $api.useQuery('get', '/api/projects/{project_id}/environments', {
         params: { path: { project_id: model.project_id } },
     });
@@ -35,8 +37,8 @@ export const RuntimeExportDialog = ({ close, model, backend }: RuntimeExportDial
     const [environmentId, setEnvironmentId] = useState<string | undefined>(defaultEnvironmentId);
     const selectedEnvironmentId = environmentId ?? defaultEnvironmentId;
 
-    const devices = getSupportedInferenceDevices(inferenceDevices, backend);
-    const defaultDevice = getDefaultInferenceDevice(inferenceDevices, backend);
+    const devices = getSupportedInferenceDevices(inferenceDevices, backend, model.policy);
+    const defaultDevice = getDefaultInferenceDevice(inferenceDevices, backend, model.policy);
     const [device, setDevice] = useState<string | undefined>(defaultDevice?.device);
     const selectedDevice = device ?? defaultDevice?.device;
 
@@ -51,6 +53,7 @@ export const RuntimeExportDialog = ({ close, model, backend }: RuntimeExportDial
                   backend,
                   device: selectedDevice,
                   task: selectedTask,
+                  variant,
               })
             : undefined;
 

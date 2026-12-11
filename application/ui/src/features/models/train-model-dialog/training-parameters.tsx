@@ -13,6 +13,10 @@ import {
     Text,
 } from '@geti-ui/ui';
 
+import { SchemaPolicyTrainingConfiguration } from '../../../api/openapi-spec';
+
+import classes from './train-model-dialog.module.css';
+
 export const MIN_BATCH_SIZE_EXPONENT = 0;
 export const MAX_BATCH_SIZE_EXPONENT = 8;
 
@@ -43,6 +47,7 @@ export const PRECISION_LABELS: Record<string, string> = {
 };
 
 interface TrainingParametersProps {
+    help?: SchemaPolicyTrainingConfiguration['help'];
     maxEpochs: number;
     onMaxEpochsChange: (value: number) => void;
     batchSize: number;
@@ -60,6 +65,7 @@ interface TrainingParametersProps {
     onAugmentImagesChange: (value: boolean) => void;
     isAutoScaleBatchDisabled: boolean;
     deviceType: string | undefined;
+    recommendedPrecision?: string | null;
     /** False for policies without a LoRA/DoRA mixin; hides the LoRA controls entirely. */
     isLoraSupported: boolean;
     loraEnabled: boolean;
@@ -81,6 +87,7 @@ interface TrainingParametersProps {
 }
 
 export const TrainingParameters = ({
+    help = {},
     maxEpochs,
     onMaxEpochsChange,
     batchSize,
@@ -98,6 +105,7 @@ export const TrainingParameters = ({
     onAugmentImagesChange,
     isAutoScaleBatchDisabled,
     deviceType,
+    recommendedPrecision,
     isLoraSupported,
     loraEnabled,
     onLoraEnabledChange,
@@ -115,55 +123,62 @@ export const TrainingParameters = ({
     snapflowDistillEpochs,
     onSnapflowDistillEpochsChange,
 }: TrainingParametersProps) => (
-    <Flex direction='column' gap='size-150' width='100%'>
-        <Flex direction='row' gap='size-150' width='100%'>
-            <Flex direction='row' gap='size-300' width='100%'>
-                <Slider
-                    label='Batch Size'
-                    value={batchSizeToExponent(batchSize)}
-                    onChange={(exponent) => onBatchSizeChange(exponentToBatchSize(exponent))}
-                    getValueLabel={(exponent) => `${exponentToBatchSize(exponent)}`}
-                    minValue={MIN_BATCH_SIZE_EXPONENT}
-                    maxValue={MAX_BATCH_SIZE_EXPONENT}
-                    step={1}
-                    flex
-                    isFilled
-                    isDisabled={autoScaleBatchSize}
-                    contextualHelp={
-                        <ContextualHelp variant='info'>
-                            <Heading>Batch size</Heading>
-                            <Content>
-                                <Text>
-                                    Number of samples processed in each training step. Larger batches use the device
-                                    more efficiently and give smoother gradient updates, but need more memory and a much
-                                    larger batch may need a higher learning rate to train as well.
-                                </Text>
-                            </Content>
-                        </ContextualHelp>
-                    }
-                />
-                <Flex direction='row' gap='size-100' alignItems='center'>
-                    <Switch
-                        isEmphasized
-                        isSelected={autoScaleBatchSize}
-                        onChange={onAutoScaleBatchSizeChange}
-                        isDisabled={isAutoScaleBatchDisabled}
-                    >
-                        Auto
-                    </Switch>
-                    <ContextualHelp variant='info'>
-                        <Heading>Auto scale batch size</Heading>
+    <Flex direction='column' gap='size-250' width='100%'>
+        <h3 className={classes.sectionHeading}>Training settings</h3>
+        <div className={classes.batchSizeRow}>
+            <Slider
+                label='Batch Size'
+                value={batchSizeToExponent(batchSize)}
+                onChange={(exponent) => onBatchSizeChange(exponentToBatchSize(exponent))}
+                getValueLabel={(exponent) => `${exponentToBatchSize(exponent)}`}
+                minValue={MIN_BATCH_SIZE_EXPONENT}
+                maxValue={MAX_BATCH_SIZE_EXPONENT}
+                step={1}
+                flex
+                isFilled
+                isDisabled={autoScaleBatchSize}
+                contextualHelp={
+                    <ContextualHelp variant='info' aria-label='Batch size help'>
+                        <Heading>Batch size</Heading>
                         <Content>
                             <Text>
-                                Automatically finds the largest batch size that fits in GPU memory before training
-                                starts, so the batch size slider is ignored. On XPU auto batch size is disabled.
+                                {help['batch_size'] ?? (
+                                    <>
+                                        Number of samples processed in each training step. Larger batches use the device
+                                        more efficiently and give smoother gradient updates, but need more memory and a
+                                        much larger batch may need a higher learning rate to train as well.
+                                    </>
+                                )}
                             </Text>
                         </Content>
                     </ContextualHelp>
-                </Flex>
+                }
+            />
+            <Flex direction='row' gap='size-100' alignItems='center'>
+                <Switch
+                    isEmphasized
+                    isSelected={autoScaleBatchSize}
+                    onChange={onAutoScaleBatchSizeChange}
+                    isDisabled={isAutoScaleBatchDisabled}
+                >
+                    Auto
+                </Switch>
+                <ContextualHelp variant='info'>
+                    <Heading>Auto scale batch size</Heading>
+                    <Content>
+                        <Text>
+                            {help['auto_scale_batch_size'] ?? (
+                                <>
+                                    Automatically finds the largest batch size that fits in GPU memory before training
+                                    starts, so the batch size slider is ignored. On XPU auto batch size is disabled.
+                                </>
+                            )}
+                        </Text>
+                    </Content>
+                </ContextualHelp>
             </Flex>
-        </Flex>
-        <Flex direction='row' gap='size-150' width='100%'>
+        </div>
+        <div className={classes.parameterGrid}>
             <NumberField
                 label='Max Epochs'
                 description={
@@ -184,8 +199,12 @@ export const TrainingParameters = ({
                         <Heading>Max epochs</Heading>
                         <Content>
                             <Text>
-                                Total number of training epochs. Training will stop after this many full passes through
-                                the dataset. We recommend training for 5 to 10 epochs.
+                                {help['max_epochs'] ?? (
+                                    <>
+                                        Total number of training epochs. Training will stop after this many full passes
+                                        through the dataset. We recommend training for 5 to 10 epochs.
+                                    </>
+                                )}
                             </Text>
                         </Content>
                     </ContextualHelp>
@@ -201,8 +220,13 @@ export const TrainingParameters = ({
                         <Heading>Data workers</Heading>
                         <Content>
                             <Text>
-                                Number of parallel processes for loading training data. Auto selects a value based on
-                                available CPU cores. More workers can speed up training but use more memory.
+                                {help['num_workers'] ?? (
+                                    <>
+                                        Number of parallel processes for loading training data. Auto selects a value
+                                        based on available CPU cores. More workers can speed up training but use more
+                                        memory.
+                                    </>
+                                )}
                             </Text>
                         </Content>
                     </ContextualHelp>
@@ -216,16 +240,18 @@ export const TrainingParameters = ({
                 <Item key='8'>8</Item>
                 <Item key='16'>16</Item>
             </Picker>
-        </Flex>
-        <Flex direction='row' gap='size-200' width='100%'>
             <Picker
+                width='100%'
                 label='Precision'
                 description={
-                    deviceType
-                        ? `${
-                              PRECISION_LABELS[RECOMMENDED_PRECISION[deviceType] ?? '32-true']
-                          } recommended for ${deviceType.toUpperCase()}`
-                        : undefined
+                    recommendedPrecision
+                        ? `${PRECISION_LABELS[recommendedPrecision] ?? recommendedPrecision} recommended by ` +
+                          `this policy's defaults`
+                        : deviceType
+                          ? `${
+                                PRECISION_LABELS[RECOMMENDED_PRECISION[deviceType] ?? '32-true']
+                            } recommended for ${deviceType.toUpperCase()}`
+                          : undefined
                 }
                 selectedKey={precision}
                 onSelectionChange={onPrecisionChange}
@@ -234,9 +260,14 @@ export const TrainingParameters = ({
                         <Heading>Training precision</Heading>
                         <Content>
                             <Text>
-                                Controls numerical precision during training. BF16 Mixed uses half-precision where safe
-                                for faster training and lower memory usage. BF16 True runs entirely in BF16 for maximum
-                                speed. 32-bit uses full precision for maximum numerical stability.
+                                {help['precision'] ?? (
+                                    <>
+                                        Controls numerical precision during training. BF16 Mixed uses half-precision
+                                        where safe for faster training and lower memory usage. BF16 True runs entirely
+                                        in BF16 for maximum speed. 32-bit uses full precision for maximum numerical
+                                        stability.
+                                    </>
+                                )}
                             </Text>
                         </Content>
                     </ContextualHelp>
@@ -246,23 +277,28 @@ export const TrainingParameters = ({
                 <Item key='bf16-true'>BF16 True</Item>
                 <Item key='32-true'>32-bit</Item>
             </Picker>
-        </Flex>
-        <Flex direction='row' gap='size-200' width='100%'>
-            <Checkbox isEmphasized isSelected={compileModel} onChange={onCompileModelChange}>
-                Compile model
-            </Checkbox>
-            <ContextualHelp variant='info'>
-                <Heading>Compile model</Heading>
-                <Content>
-                    <Text>
-                        Enables torch.compile for all policies. Can significantly speed up training after an initial
-                        compilation warmup, but increases startup time.
-                    </Text>
-                </Content>
-            </ContextualHelp>
-        </Flex>
-        <Flex direction='row' gap='size-200' width='100%'>
-            <Flex direction='row' alignItems='center'>
+        </div>
+        <section className={classes.trainingOptions} aria-label='Additional options'>
+            <h3 className={classes.sectionHeading}>Additional options</h3>
+            <Flex direction='row' gap='size-100' alignItems='center'>
+                <Checkbox isEmphasized isSelected={compileModel} onChange={onCompileModelChange}>
+                    Compile model
+                </Checkbox>
+                <ContextualHelp variant='info'>
+                    <Heading>Compile model</Heading>
+                    <Content>
+                        <Text>
+                            {help['compile_model'] ?? (
+                                <>
+                                    Enables torch.compile for all policies. Can significantly speed up training after an
+                                    initial compilation warmup, but increases startup time.
+                                </>
+                            )}
+                        </Text>
+                    </Content>
+                </ContextualHelp>
+            </Flex>
+            <Flex direction='row' gap='size-100' alignItems='center'>
                 <Checkbox isEmphasized isSelected={augmentImages} onChange={onAugmentImagesChange}>
                     Augment images
                 </Checkbox>
@@ -270,92 +306,113 @@ export const TrainingParameters = ({
                     <Heading>Augment images</Heading>
                     <Content>
                         <Text>
-                            Randomly varies brightness, contrast, saturation, hue, sharpness and small rotations on
-                            training images, so the policy is less tied to the exact lighting and camera placement it
-                            was recorded under. This could help when your dataset is small or was recorded in one fixed
-                            setup but the robot will run somewhere more varied. It does not always improve results and
-                            makes each epoch slightly slower. Validation images are left untouched.
+                            {help['augment_images'] ?? (
+                                <>
+                                    Randomly varies brightness, contrast, saturation, hue, sharpness and small rotations
+                                    on training images, so the policy is less tied to the exact lighting and camera
+                                    placement it was recorded under. This could help when your dataset is small or was
+                                    recorded in one fixed setup but the robot will run somewhere more varied. It does
+                                    not always improve results and makes each epoch slightly slower. Validation images
+                                    are left untouched.
+                                </>
+                            )}
                         </Text>
                     </Content>
                 </ContextualHelp>
             </Flex>
-        </Flex>
-        {isLoraSupported && (
-            <Flex direction='column' gap='size-150' width='100%'>
-                <Flex direction='row' gap='size-100' alignItems='center'>
-                    <Checkbox isEmphasized isSelected={loraEnabled} onChange={onLoraEnabledChange}>
-                        LoRA fine-tuning
-                    </Checkbox>
-                    <ContextualHelp variant='info'>
-                        <Heading>LoRA fine-tuning</Heading>
-                        <Content>
-                            <Text>
-                                Freezes the base model and trains small low-rank adapters instead of every parameter.
-                                Uses far less memory and trains faster, at the cost of some capacity versus full
-                                fine-tuning. The learning rate is automatically scaled up to suit adapter training.
-                            </Text>
-                        </Content>
-                    </ContextualHelp>
-                </Flex>
-                {loraEnabled && (
-                    <Flex direction='row' gap='size-150' width='100%'>
-                        <NumberField
-                            label='LoRA rank'
-                            value={loraRank}
-                            onChange={onLoraRankChange}
-                            minValue={8}
-                            maxValue={256}
-                            step={8}
-                            width='100%'
-                            contextualHelp={
-                                <ContextualHelp variant='info'>
-                                    <Heading>LoRA rank</Heading>
-                                    <Content>
-                                        <Text>
-                                            Dimension of the low-rank decomposition. Higher rank means more trainable
-                                            parameters and closer to full fine-tuning. 16 is lighter, 32 is a reasonable
-                                            default, 64 gives more capacity for larger datasets.
-                                        </Text>
-                                    </Content>
-                                </ContextualHelp>
-                            }
-                        />
-                        <NumberField
-                            label='LoRA alpha'
-                            value={loraAlpha ?? undefined}
-                            onChange={onLoraAlphaChange}
-                            minValue={1}
-                            width='100%'
-                            contextualHelp={
-                                <ContextualHelp variant='info'>
-                                    <Heading>LoRA alpha</Heading>
-                                    <Content>
-                                        <Text>
-                                            Scaling numerator (scaling = alpha / rank). Leave empty to default to the
-                                            rank (scaling = 1.0). Increase for a stronger adaptation signal.
-                                        </Text>
-                                    </Content>
-                                </ContextualHelp>
-                            }
-                        />
-                        <NumberField
-                            label='LoRA dropout'
-                            value={loraDropout}
-                            onChange={onLoraDropoutChange}
-                            minValue={0}
-                            maxValue={0.99}
-                            step={0.01}
-                            width='100%'
-                            contextualHelp={
-                                <ContextualHelp variant='info'>
-                                    <Heading>LoRA dropout</Heading>
-                                    <Content>
-                                        <Text>Dropout probability applied to LoRA adapter inputs.</Text>
-                                    </Content>
-                                </ContextualHelp>
-                            }
-                        />
-                        <Flex direction='column' gap='size-150' width='100%' justifyContent='center'>
+            {isLoraSupported && (
+                <Flex direction='column' gap='size-150' width='100%'>
+                    <Flex direction='row' gap='size-100' alignItems='center'>
+                        <Checkbox isEmphasized isSelected={loraEnabled} onChange={onLoraEnabledChange}>
+                            LoRA fine-tuning
+                        </Checkbox>
+                        <ContextualHelp variant='info'>
+                            <Heading>LoRA fine-tuning</Heading>
+                            <Content>
+                                <Text>
+                                    {help['lora'] ?? (
+                                        <>
+                                            Freezes the base model and trains small low-rank adapters instead of every
+                                            parameter. Uses far less memory and trains faster, at the cost of some
+                                            capacity versus full fine-tuning. The learning rate is automatically scaled
+                                            up to suit adapter training.
+                                        </>
+                                    )}
+                                </Text>
+                            </Content>
+                        </ContextualHelp>
+                    </Flex>
+                    {loraEnabled && (
+                        <div className={classes.optionFields}>
+                            <NumberField
+                                label='LoRA rank'
+                                value={loraRank}
+                                onChange={onLoraRankChange}
+                                minValue={8}
+                                maxValue={256}
+                                step={8}
+                                width='100%'
+                                contextualHelp={
+                                    <ContextualHelp variant='info'>
+                                        <Heading>LoRA rank</Heading>
+                                        <Content>
+                                            <Text>
+                                                {help['lora.rank'] ?? (
+                                                    <>
+                                                        Dimension of the low-rank decomposition. Higher rank means more
+                                                        trainable parameters and closer to full fine-tuning. 16 is
+                                                        lighter, 32 is a reasonable default, 64 gives more capacity for
+                                                        larger datasets.
+                                                    </>
+                                                )}
+                                            </Text>
+                                        </Content>
+                                    </ContextualHelp>
+                                }
+                            />
+                            <NumberField
+                                label='LoRA alpha'
+                                value={loraAlpha ?? undefined}
+                                onChange={onLoraAlphaChange}
+                                minValue={1}
+                                width='100%'
+                                contextualHelp={
+                                    <ContextualHelp variant='info'>
+                                        <Heading>LoRA alpha</Heading>
+                                        <Content>
+                                            <Text>
+                                                {help['lora.alpha'] ?? (
+                                                    <>
+                                                        Scaling numerator (scaling = alpha / rank). Leave empty to
+                                                        default to the rank (scaling = 1.0). Increase for a stronger
+                                                        adaptation signal.
+                                                    </>
+                                                )}
+                                            </Text>
+                                        </Content>
+                                    </ContextualHelp>
+                                }
+                            />
+                            <NumberField
+                                label='LoRA dropout'
+                                value={loraDropout}
+                                onChange={onLoraDropoutChange}
+                                minValue={0}
+                                maxValue={0.99}
+                                step={0.01}
+                                width='100%'
+                                contextualHelp={
+                                    <ContextualHelp variant='info'>
+                                        <Heading>LoRA dropout</Heading>
+                                        <Content>
+                                            <Text>
+                                                {help['lora.dropout'] ??
+                                                    'Dropout probability applied to LoRA adapter inputs.'}
+                                            </Text>
+                                        </Content>
+                                    </ContextualHelp>
+                                }
+                            />
                             <Flex direction='row' gap='size-100' alignItems='center'>
                                 <Checkbox isEmphasized isSelected={loraUseDora} onChange={onLoraUseDoraChange}>
                                     Use DoRA
@@ -364,21 +421,23 @@ export const TrainingParameters = ({
                                     <Heading>Use DoRA</Heading>
                                     <Content>
                                         <Text>
-                                            Weight-Decomposed Low-Rank Adaptation: learns a per-column magnitude vector
-                                            on top of the LoRA update. Typically improves quality at low ranks at the
-                                            cost of slightly more compute/memory.
+                                            {help['lora.use_dora'] ?? (
+                                                <>
+                                                    Weight-Decomposed Low-Rank Adaptation: learns a per-column magnitude
+                                                    vector on top of the LoRA update. Typically improves quality at low
+                                                    ranks at the cost of slightly more compute/memory.
+                                                </>
+                                            )}
                                         </Text>
                                     </Content>
                                 </ContextualHelp>
                             </Flex>
-                        </Flex>
-                    </Flex>
-                )}
-            </Flex>
-        )}
-        {isSnapflowSupported && (
-            <Flex direction='row' gap='size-150' width='100%' alignItems='end'>
-                <Flex direction='column' gap='size-150' width='100%' justifyContent='center'>
+                        </div>
+                    )}
+                </Flex>
+            )}
+            {isSnapflowSupported && (
+                <Flex direction='column' gap='size-150' width='100%'>
                     <Flex direction='row' gap='size-100' alignItems='center'>
                         {/* A single-epoch run has no epoch left over to train the policy that gets distilled. */}
                         <Checkbox
@@ -393,37 +452,47 @@ export const TrainingParameters = ({
                             <Heading>SnapFlow distillation</Heading>
                             <Content>
                                 <Text>
-                                    Trains normally for the full max epochs, then spends additional epochs distilling
-                                    the policy so it generates an action chunk in a single denoising step instead of
-                                    ten. The exported model is the distilled one, which runs several times faster on the
-                                    robot at comparable task success.
+                                    {help['snapflow'] ?? (
+                                        <>
+                                            Trains normally for the full max epochs, then spends additional epochs
+                                            distilling the policy so it generates an action chunk in a single denoising
+                                            step instead of ten. The exported model is the distilled one, which runs
+                                            several times faster on the robot at comparable task success.
+                                        </>
+                                    )}
                                 </Text>
                             </Content>
                         </ContextualHelp>
                     </Flex>
+                    {snapflowEnabled && (
+                        <div className={classes.optionFields}>
+                            <NumberField
+                                label='Distillation epochs'
+                                maxWidth='size-2400'
+                                value={snapflowDistillEpochs}
+                                onChange={onSnapflowDistillEpochsChange}
+                                minValue={1}
+                                maxValue={10_000}
+                                step={1}
+                                width='100%'
+                                isDisabled={!snapflowEnabled || maxEpochs < MIN_EPOCHS_FOR_SNAPFLOW}
+                                contextualHelp={
+                                    <ContextualHelp variant='info'>
+                                        <Heading>Distillation epochs</Heading>
+                                        <Content>
+                                            <Text>
+                                                {help['snapflow.distill_epochs'] ??
+                                                    'How many additional epochs to perform distilling after normal ' +
+                                                        'finetuning. We recommend 2-5 epochs.'}
+                                            </Text>
+                                        </Content>
+                                    </ContextualHelp>
+                                }
+                            />
+                        </div>
+                    )}
                 </Flex>
-                <NumberField
-                    label='Distillation epochs'
-                    value={snapflowDistillEpochs}
-                    onChange={onSnapflowDistillEpochsChange}
-                    minValue={1}
-                    maxValue={10_000}
-                    step={1}
-                    width='100%'
-                    isDisabled={!snapflowEnabled || maxEpochs < MIN_EPOCHS_FOR_SNAPFLOW}
-                    contextualHelp={
-                        <ContextualHelp variant='info'>
-                            <Heading>Distillation epochs</Heading>
-                            <Content>
-                                <Text>
-                                    How many additional epochs to perform distilling after normal finetuning. We
-                                    recommend 2-5 epochs.
-                                </Text>
-                            </Content>
-                        </ContextualHelp>
-                    }
-                />
-            </Flex>
-        )}
+            )}
+        </section>
     </Flex>
 );

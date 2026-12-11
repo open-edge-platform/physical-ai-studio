@@ -25,6 +25,19 @@ from physicalai.policies.rldx1.components.backbone.adapter import VTCQwen3VLBack
 from .constants import ACTION_PRED, BACKBONE_FEATURES
 
 
+def _compile_kwargs() -> dict[str, Any]:
+    """Keyword arguments for ``torch.compile`` of the action head.
+
+    Returns:
+        ``options`` limiting Inductor kernel fusion when an Intel XPU is present, otherwise no arguments.
+    """
+    # Inductor miscompiles fused MSAT kernels on the Intel Core Ultra Series 3 iGPU: fp32 output ~18% off
+    # eager. max_fusion_size=1 avoids it.
+    if torch.xpu.is_available():
+        return {"options": {"max_fusion_size": 1}}
+    return {}
+
+
 def compute_video_window_offsets(video_length: int, video_stride: int) -> list[int]:
     """Return the VTC video-window frame offsets relative to the current timestep.
 
@@ -1004,6 +1017,12 @@ class Rldx1Model(Model):
 
         return backbone_inputs, action_inputs
 
+    def enable_compile(self) -> None:
+        """Compile the action head's inference path; the backbone and training stay eager."""
+        if hasattr(vars(self.action_model).get("get_action"), "_torchdynamo_orig_callable"):
+            return
+        self.action_model.get_action = torch.compile(self.action_model.get_action, **_compile_kwargs())  # type: ignore[method-assign]
+
     def get_action(self, inputs: dict | None = None, **_kwargs: object) -> torch.Tensor:
         """Run inference to predict an action chunk.
 
@@ -1078,7 +1097,8 @@ class Rldx1Model(Model):
                 validation).
 
         Returns:
-            ``(loss, loss_dict)`` where ``loss`` is action-space MSE.
+            ``(loss, loss_dict)`` where ``loss`` is action-space MSE and
+            ``loss_dict["action_pred"]`` is the normalized predicted chunk.
 
         Raises:
             ValueError: If the batch does not contain ground-truth ``action``.
@@ -1103,7 +1123,7 @@ class Rldx1Model(Model):
         else:
             loss = F.mse_loss(pred_trimmed, target_trimmed)
 
-        return loss, {"loss": float(loss.detach()), "action_mse": float(loss.detach())}
+        return loss, {"loss": float(loss.detach()), "action_mse": float(loss.detach()), "action_pred": predicted}
 
     @property
     def reward_delta_indices(self) -> None:

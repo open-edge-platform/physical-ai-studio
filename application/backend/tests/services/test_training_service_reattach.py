@@ -92,7 +92,8 @@ class TestReattachOrphans:
         job = MagicMock()
         remote_job_id = uuid4()
         job.payload = {"training_target": "remote", "remote_job_id": str(remote_job_id)}
-        assert TrainingService._reattachable_remote_job_id(job) == remote_job_id
+        reference = TrainingService._reattachable_remote_job_id(job)
+        assert reference is not None and reference.type == "http" and reference.id == remote_job_id
 
         job.payload = {"training_target": "remote", "remote_job_id": "not-a-uuid"}
         assert TrainingService._reattachable_remote_job_id(job) is None

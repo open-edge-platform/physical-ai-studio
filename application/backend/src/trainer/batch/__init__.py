@@ -71,6 +71,19 @@ def run(storage: JobStorage, settings: BatchSettings, *, stop: threading.Event |
         metrics_paths=(cache_dir / "version_0" / "metrics.csv", model_dir / "version_0" / "metrics.csv"),
     )
 
+    keep_checkpoints = threading.Event()
+    done = threading.Event()
+
+    def watch_stop_request() -> None:
+        while not done.is_set():
+            try:
+                if storage.keep_checkpoints_requested():
+                    keep_checkpoints.set()
+                    return
+            except Exception:
+                logger.opt(exception=True).warning("Could not check for an early stop; will retry")
+            done.wait(5)
+
     try:
         reporter.finish(TrainerJobStatus.RUNNING, progress=0, message="Fetching dataset")
         spec = storage.fetch_spec()
@@ -85,6 +98,8 @@ def run(storage: JobStorage, settings: BatchSettings, *, stop: threading.Event |
 
         from training import run_training_job
 
+        # A storage outage must not block a Lightning training step.
+        threading.Thread(target=watch_stop_request, daemon=True).start()
         run_training_job(
             spec,
             dataset_root=dataset_dir,
@@ -92,7 +107,9 @@ def run(storage: JobStorage, settings: BatchSettings, *, stop: threading.Event |
             cache_dir=cache_dir,
             report=reporter.report,
             should_stop=stop.is_set,
+            should_keep_checkpoints=keep_checkpoints.is_set,
         )
+        done.set()
         if stop.is_set():
             reporter.finish(TrainerJobStatus.CANCELED, progress=0, message="Training canceled")
             return EXIT_CANCELED
@@ -106,4 +123,5 @@ def run(storage: JobStorage, settings: BatchSettings, *, stop: threading.Event |
         reporter.finish(TrainerJobStatus.FAILED, progress=0, message=str(exc))
         return EXIT_FAILED
     finally:
+        done.set()
         shutil.rmtree(work_dir, ignore_errors=True)

@@ -26,11 +26,11 @@ jobs:
     steps:
       - &harden-runner
         name: Harden the runner
-        uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
         with:
           disable-sudo: false
           disable-telemetry: true
-          egress-policy: block
+          egress-policy: audit
           allowed-endpoints: >
             api.github.com:443
             azure.archive.ubuntu.com:80
@@ -51,6 +51,7 @@ jobs:
             registry.npmjs.org:443
             release-assets.githubusercontent.com:443
             releases.astral.sh:443
+            security.ubuntu.com:80
             static.crates.io:443
 
       - &checkout
@@ -90,14 +91,14 @@ jobs:
           persist-credentials: false
 
       - name: Set up Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version-file: "./application/backend/.python-version"
 
       - name: Install uv
-        uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
-          version: "0.10.4"
+          version: "0.12.17"
 
       - name: Install OpenCV dependencies
         run: |
@@ -108,7 +109,8 @@ jobs:
         working-directory: application/backend
         run: |
           uv lock --check
-          uv sync --frozen --extra cpu
+          # The spec carries every installed plugin's robot types, MuJoCo's included.
+          uv sync --frozen --extra cpu --extra mujoco
 
       - name: Get OpenAPI spec
         working-directory: application/backend
@@ -133,17 +135,14 @@ jobs:
       - *checkout
 
       - &setup-node
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         id: setup-node
         with:
           node-version-file: application/ui/.nvmrc
 
-      # `min-release-age` in application/ui/.npmrc requires npm >= 11.5.1.
-      # Ensure a compatible npm is available regardless of the default npm
-      # bundled with the pinned Node version.
-      - &setup-compatible-npm
-        name: Ensure npm supports min-release-age
-        run: npm i -g npm@11.14.0 # zizmor: ignore[adhoc-packages]
+      - &setup-npm
+        name: Install npm 12
+        run: npm i -g npm@12.2.3 # zizmor: ignore[adhoc-packages]
 
       - &install-dependencies
         name: Install dependencies
@@ -189,7 +188,7 @@ jobs:
 
       - *setup-node
 
-      - *setup-compatible-npm
+      - *setup-npm
 
       - *install-dependencies
 
@@ -227,7 +226,7 @@ jobs:
 
       - *setup-node
 
-      - *setup-compatible-npm
+      - *setup-npm
 
       - *install-dependencies
 
@@ -257,7 +256,7 @@ jobs:
 
       - *setup-node
 
-      - *setup-compatible-npm
+      - *setup-npm
 
       - *install-dependencies
 

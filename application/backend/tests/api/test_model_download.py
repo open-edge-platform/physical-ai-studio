@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import io
+import json
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -50,6 +51,15 @@ def _make_model(path: Path) -> Model:
 def _override_model_service(model: Model) -> None:
     app.dependency_overrides[get_model_service] = lambda: _StubModelService(model)
     app.dependency_overrides[get_model_download_service] = get_model_download_service
+
+
+def _make_openvino_export(model_dir: Path) -> Path:
+    export_dir = model_dir / "exports" / "openvino"
+    export_dir.mkdir(parents=True)
+    (export_dir / "model.xml").write_text("<net/>")
+    (export_dir / "model.bin").write_bytes(b"weights")
+    (export_dir / "manifest.json").write_text(json.dumps({"model": {"artifacts": {"openvino": "model.xml"}}}))
+    return export_dir
 
 
 def _override_export_download(model: Model, *, environment_service: object | None = None) -> None:
@@ -161,9 +171,7 @@ def test_model_download_returns_404_when_model_path_missing(tmp_path: Path) -> N
 
 def test_openvino_export_download_is_weights_only_without_recipe(tmp_path: Path) -> None:
     model_dir = tmp_path / "model"
-    export_dir = model_dir / "exports" / "openvino"
-    export_dir.mkdir(parents=True)
-    (export_dir / "model.xml").write_text("<net/>")
+    _make_openvino_export(model_dir)
     model = _make_model(model_dir)
     # Weights-only must not require a robot manager / client factory.
     _override_model_service(model)
@@ -178,15 +186,35 @@ def test_openvino_export_download_is_weights_only_without_recipe(tmp_path: Path)
     assert response.status_code == 200
     with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
         names = set(archive.namelist())
-        assert names == {"model.xml"}
+        assert names == {"model.xml", "model.bin", "manifest.json"}
         assert "runtime.yaml" not in names
+
+
+def test_export_download_selects_int8_without_sibling_files(tmp_path: Path) -> None:
+    model = _make_model(tmp_path)
+    for variant, directory in (
+        ("original", tmp_path / "exports/openvino"),
+        ("int8", tmp_path / "exports/openvino/variants/int8"),
+    ):
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / "model.xml").write_text(variant)
+        (directory / "model.bin").write_bytes(b"weights")
+        (directory / "manifest.json").write_text('{"model":{"artifacts":{"openvino":"model.xml"}}}')
+    _override_model_service(model)
+    app.dependency_overrides[get_environment_service] = lambda: MagicMock()
+    try:
+        response = TestClient(app).get(f"/api/models/{model.id}/exports/openvino/download?variant=int8")
+    finally:
+        app.dependency_overrides.clear()
+    assert response.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+        assert archive.read("model.xml") == b"int8"
+        assert set(archive.namelist()) == {"manifest.json", "model.xml", "model.bin"}
 
 
 def test_openvino_export_download_with_recipe_includes_yaml_and_exports(tmp_path, mocker) -> None:
     model_dir = tmp_path / "model"
-    export_dir = model_dir / "exports" / "openvino"
-    export_dir.mkdir(parents=True)
-    (export_dir / "model.xml").write_text("<net/>")
+    _make_openvino_export(model_dir)
     model = _make_model(model_dir)
     environment = _environment()
     document = Config(
@@ -206,7 +234,9 @@ def test_openvino_export_download_with_recipe_includes_yaml_and_exports(tmp_path
         },
     ).to_dict()
 
-    environment_service = SimpleNamespace(get_environment_by_id=mocker.AsyncMock(return_value=environment))
+    environment_service = SimpleNamespace(
+        get_environment_by_id=mocker.AsyncMock(return_value=environment), session=None
+    )
     mocker.patch("api.models.build_runtime_config", return_value=document)
     _override_export_download(model, environment_service=environment_service)
     try:
@@ -243,8 +273,7 @@ def test_openvino_export_download_with_recipe_includes_yaml_and_exports(tmp_path
 
 def test_openvino_export_download_recipe_400_when_device_missing(tmp_path) -> None:
     model_dir = tmp_path / "model"
-    (model_dir / "exports" / "openvino").mkdir(parents=True)
-    (model_dir / "exports" / "openvino" / "model.xml").write_text("<net/>")
+    _make_openvino_export(model_dir)
     model = _make_model(model_dir)
     _override_export_download(model)
     try:
@@ -257,3 +286,16 @@ def test_openvino_export_download_recipe_400_when_device_missing(tmp_path) -> No
         app.dependency_overrides.clear()
 
     assert response.status_code == 400
+
+
+def test_incomplete_export_download_returns_404(tmp_path: Path) -> None:
+    model_dir = tmp_path / "model"
+    export_dir = _make_openvino_export(model_dir)
+    (export_dir / "model.bin").unlink()
+    model = _make_model(model_dir)
+    _override_export_download(model)
+    try:
+        response = TestClient(app).get(f"/api/models/{model.id}/exports/openvino/download")
+    finally:
+        app.dependency_overrides.clear()
+    assert response.status_code == 404

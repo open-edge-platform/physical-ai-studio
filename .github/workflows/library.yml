@@ -11,6 +11,8 @@ permissions: {} # No permissions by default on workflow level
 
 env:
   UV_EXCLUDE_NEWER: "7 days"
+  # egl-probe (libero extra) only ships a 2021 sdist whose CMakeLists.txt CMake 4 refuses to build.
+  CMAKE_POLICY_VERSION_MINIMUM: "3.5"
 
 concurrency:
   group: library-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
@@ -27,11 +29,11 @@ jobs:
     steps:
       - &harden-runner
         name: Harden the runner
-        uses: step-security/harden-runner@ccd8616d44fd3846e67624a50d5aad6d37bf2d25 # v2.22.1
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
         with:
           disable-sudo: false
           disable-telemetry: true
-          egress-policy: block
+          egress-policy: audit
           allowed-endpoints: >
             azure.archive.ubuntu.com:80
             cas-server.xethub.hf.co:443
@@ -48,6 +50,7 @@ jobs:
             raw.githubusercontent.com:443
             release-assets.githubusercontent.com:443
             releases.astral.sh:443
+            security.ubuntu.com:80
             static.crates.io:443
             transfer.xethub.hf.co:443
             us.aws.cdn.hf.co:443
@@ -72,6 +75,7 @@ jobs:
           files_yaml: |
             test:
               - library/**
+              - plugins/**
               - .github/workflows/library.yml
               - '!**/*.md'
               - '!**/docs/**'
@@ -89,15 +93,15 @@ jobs:
 
       - &set-up-python
         name: Set up Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version-file: "./library/.python-version"
 
       - &set-up-uv
         name: Install uv
-        uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
-          version: "0.10.4"
+          version: "0.12.17"
 
       # pyrefly-check hook uses `--no-sync`, so the dev group must already be synced.
       - name: Install dev tools
@@ -105,7 +109,7 @@ jobs:
         run: uv sync --group dev
 
       - name: Run prek
-        uses: j178/prek-action@1382ad72dea72f9d53832f2bcb65b3e87a947204 # v3.0.1
+        uses: j178/prek-action@7b101f8338a08d2bd6fdb3625e4e7692428763a3 # v3.1.1
         with:
           extra-args: --all-files
           working-directory: library
@@ -137,7 +141,7 @@ jobs:
       - name: Install dependencies
         working-directory: library
         run: |
-          uv sync --frozen --extra tests --extra libero --extra policies --extra cpu --extra loggers
+          uv sync --frozen --extra tests --extra libero --extra policies --extra cpu --extra loggers --extra lerobot
 
       - name: Run python unit tests
         working-directory: library
@@ -146,7 +150,13 @@ jobs:
           MUJOCO_GL: egl
           PYOPENGL_PLATFORM: egl
         run: |
-          uv run --no-sync pytest tests/unit
+          uv run --no-sync pytest -c pyproject.toml tests/unit ../plugins/policies/lerobot/tests
+
+      - name: Run python regression tests
+        working-directory: library
+        # First-party policies on the fixed dataset and the stand-in framework; CPU, offline, seeded.
+        run: |
+          uv run --no-sync pytest tests/regression -m "regression and not integration"
 
   integration-tests:
     runs-on: [self-hosted, Linux, X64, gpu]
@@ -164,22 +174,7 @@ jobs:
       - name: Install system dependencies for headless rendering
         run: |
           sudo apt-get update
-          # OSMesa = pure-CPU software GL. Works without a functioning NVIDIA
-          # driver/EGL stack, so it sidesteps the runner's broken EGL/NVML.
-          # libosmesa6 ships libOSMesa.so.8, which mujoco's osmesa backend loads
-          # via PyOpenGL. This is the ONLY hard dependency; we avoid libgl1-mesa-glx
-          # (removed on Ubuntu 24.04) so the install can't break across runner OSes.
-          sudo apt-get install -y libosmesa6 libosmesa6-dev
-
-      - name: GPU / EGL preflight diagnostics
-        continue-on-error: true
-        run: |
-          echo "== nvidia-smi (EGL path is broken on this runner; OSMesa bypasses it) =="
-          nvidia-smi || echo "nvidia-smi unavailable"
-          echo "== libOSMesa present? (required) =="
-          ldconfig -p | grep -i osmesa || echo "WARNING: libOSMesa NOT found"
-          echo "== EGL vendor ICDs (for reference) =="
-          ls -l /usr/share/glvnd/egl_vendor.d/ 2>/dev/null || true
+          sudo apt-get install -y libegl1-mesa-dev libgl1-mesa-dev libgles2-mesa-dev cmake ffmpeg xvfb gcc
 
       - *set-up-uv
 
@@ -190,47 +185,44 @@ jobs:
       - name: Install dependencies
         working-directory: library
         run: |
-          uv sync --frozen --extra tests --extra libero --extra policies --extra cu128
-
-      - name: OSMesa render self-test
-        continue-on-error: true
-        working-directory: library
-        env:
-          MUJOCO_GL: osmesa
-          PYOPENGL_PLATFORM: osmesa
-        run: |
-          uv run --no-sync python - <<'PY'
-          import mujoco
-          print("mujoco", mujoco.__version__)
-          m = mujoco.MjModel.from_xml_string(
-              "<mujoco><worldbody><light pos='0 0 2'/>"
-              "<geom type='box' size='.1 .1 .1' rgba='1 0 0 1'/></worldbody></mujoco>")
-          d = mujoco.MjData(m)
-          r = mujoco.Renderer(m, 64, 64)
-          mujoco.mj_forward(m, d)
-          r.update_scene(d)
-          img = r.render()
-          print("OSMesa RENDER OK", img.shape, "nonzero=", int((img > 0).sum()))
-          PY
+          uv sync --frozen --extra tests --extra libero --extra policies --extra cu132 --extra lerobot
 
       - name: Run python integration tests
         working-directory: library
         env:
-          # Headless rendering for MuJoCo/OpenGL (must be set before any imports).
-          # Use OSMesa (CPU software rendering) instead of EGL: the GPU runner's
-          # NVIDIA EGL/NVML stack is broken (EGL_BAD_DISPLAY / "Can't initialize
-          # NVML"), and the driver can't be repaired from CI. OSMesa needs no GPU.
-          MUJOCO_GL: osmesa
-          PYOPENGL_PLATFORM: osmesa
-          # This self-hosted runner reuses /tmp across jobs. A dataset video left
-          # partially downloaded by a cancelled/killed job would otherwise poison
-          # every later run. runner.temp is emptied at the start/end of each job,
-          # so scope the cache to it.
-          # Trade-off: datasets are re-downloaded every run instead of reused from
-          # a warm /tmp cache, adding to job runtime in exchange for reliability.
+          # Headless rendering for MuJoCo/OpenGL (must be set before any imports)
+          MUJOCO_GL: egl
+          PYOPENGL_PLATFORM: egl
+          # Force GLVND to dispatch EGL to the NVIDIA vendor driver. Mesa's EGL does
+          # not support EGL_EXT_platform_device, which MuJoCo's EGL backend needs for
+          # headless device rendering on the GPU runner.
+          __EGL_VENDOR_LIBRARY_FILENAMES: /usr/share/glvnd/egl_vendor.d/10_nvidia.json
+          # Avoid reusing potentially partial dataset downloads across self-hosted jobs.
           HF_LEROBOT_HOME: ${{ runner.temp }}/lerobot_test
         run: |
           uv run --no-sync pytest tests/integration -m "not slow"
+
+      - name: Compute plugin worker environment key
+        id: worker-env
+        working-directory: library
+        run: |
+          key=$(uv run --no-sync python -c "from physicalai_lerobot_policy_plugin.engine import LeRobotEngine; print(LeRobotEngine.environment_for_policy('act').key('cpu'))")
+          echo "lerobot=${key}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore plugin worker environments
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/isolate-cache
+          key: physicalai-isolate-${{ runner.os }}-lerobot-cpu-${{ steps.worker-env.outputs.lerobot }}
+
+      - name: Run plugin regression tests
+        working-directory: library
+        env:
+          PHYSICALAI_ISOLATE_CACHE: ${{ runner.temp }}/isolate-cache
+        # Worker locks are resolved without an exclude-newer cutoff; uv rejects them when one is set.
+        run: |
+          unset UV_EXCLUDE_NEWER
+          uv run --no-sync pytest tests/regression -m "regression and integration"
 
   integration-tests-robocasa:
     runs-on: [self-hosted, Linux, X64, gpu]
@@ -248,22 +240,7 @@ jobs:
       - name: Install system dependencies for headless rendering
         run: |
           sudo apt-get update
-          # OSMesa = pure-CPU software GL. Works without a functioning NVIDIA
-          # driver/EGL stack, so it sidesteps the runner's broken EGL/NVML.
-          # libosmesa6 ships libOSMesa.so.8, which mujoco's osmesa backend loads
-          # via PyOpenGL. This is the ONLY hard dependency; we avoid libgl1-mesa-glx
-          # (removed on Ubuntu 24.04) so the install can't break across runner OSes.
-          sudo apt-get install -y libosmesa6 libosmesa6-dev
-
-      - name: GPU / EGL preflight diagnostics
-        continue-on-error: true
-        run: |
-          echo "== nvidia-smi (EGL path is broken on this runner; OSMesa bypasses it) =="
-          nvidia-smi || echo "nvidia-smi unavailable"
-          echo "== libOSMesa present? (required) =="
-          ldconfig -p | grep -i osmesa || echo "WARNING: libOSMesa NOT found"
-          echo "== EGL vendor ICDs (for reference) =="
-          ls -l /usr/share/glvnd/egl_vendor.d/ 2>/dev/null || true
+          sudo apt-get install -y libegl1-mesa-dev libgl1-mesa-dev libgles2-mesa-dev cmake ffmpeg xvfb gcc
 
       - *set-up-uv
 
@@ -276,35 +253,13 @@ jobs:
         run: |
           uv venv .venv-robocasa
           source .venv-robocasa/bin/activate
-          uv sync --active --frozen --extra tests --extra pi05 --extra smolvla --extra cu128
+          uv sync --active --frozen --extra tests --extra pi05 --extra smolvla --extra cu132
 
       - name: Install RoboCasa and robosuite
         working-directory: library
         run: |
           source .venv-robocasa/bin/activate
           bash scripts/benchmark/install_robocasa.sh
-
-      - name: OSMesa render self-test
-        continue-on-error: true
-        working-directory: library
-        env:
-          MUJOCO_GL: osmesa
-          PYOPENGL_PLATFORM: osmesa
-        run: |
-          source .venv-robocasa/bin/activate
-          python - <<'PY'
-          import mujoco
-          print("mujoco", mujoco.__version__)
-          m = mujoco.MjModel.from_xml_string(
-              "<mujoco><worldbody><light pos='0 0 2'/>"
-              "<geom type='box' size='.1 .1 .1' rgba='1 0 0 1'/></worldbody></mujoco>")
-          d = mujoco.MjData(m)
-          r = mujoco.Renderer(m, 64, 64)
-          mujoco.mj_forward(m, d)
-          r.update_scene(d)
-          img = r.render()
-          print("OSMesa RENDER OK", img.shape, "nonzero=", int((img > 0).sum()))
-          PY
 
       - name: Run RoboCasa unit gym tests
         working-directory: library
@@ -322,11 +277,13 @@ jobs:
       - name: Run RoboCasa integration test
         working-directory: library
         env:
-          # OSMesa (CPU software rendering) instead of EGL: the GPU runner's NVIDIA
-          # EGL/NVML stack is broken (EGL_BAD_DISPLAY / "Can't initialize NVML") and
-          # cannot be repaired from CI. OSMesa needs no GPU driver.
-          MUJOCO_GL: osmesa
-          PYOPENGL_PLATFORM: osmesa
+          # Use EGL rendering (the primary GPU renderer)
+          MUJOCO_GL: egl
+          PYOPENGL_PLATFORM: egl
+          # Force GLVND to dispatch EGL to the NVIDIA vendor driver
+          __EGL_VENDOR_LIBRARY_FILENAMES: /usr/share/glvnd/egl_vendor.d/10_nvidia.json
+          # Avoid reusing potentially partial dataset downloads across self-hosted jobs
+          HF_LEROBOT_HOME: ${{ runner.temp }}/lerobot_test_robocasa
         run: |
           source .venv-robocasa/bin/activate
           python -m pytest tests/integration/gyms/test_robocasa_e2e.py

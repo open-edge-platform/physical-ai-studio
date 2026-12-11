@@ -19,10 +19,11 @@ from physicalai.inference.data import InferenceFeature, InferenceFeatureDtype, I
 from physicalai.inference.manifest import ComponentSpec
 from safetensors.torch import load_file
 
-from physicalai.data.constants import RTC_EXECUTION_HORIZON, RTC_INFERENCE_DELAY, RTC_MAX_GUIDANCE_WEIGHT
+from physicalai.data.constants import NOISE, RTC_EXECUTION_HORIZON, RTC_INFERENCE_DELAY, RTC_MAX_GUIDANCE_WEIGHT
 from physicalai.data.observation import ACTION, IMAGES, PREV_CHUNK_LEFT_OVER, STATE, TASK, FeatureType
 from physicalai.export import ExportablePolicyMixin, ExportBackend
 from physicalai.export.backends import (
+    ExecuTorchExportParameters,
     ExportParameters,
     ONNXExportParameters,
     OpenVINOExportParameters,
@@ -30,6 +31,7 @@ from physicalai.export.backends import (
 )
 from physicalai.policies.base import Policy
 from physicalai.policies.mixins import RTCPolicyMixin, SnapFlowPolicyMixin
+from physicalai.train.optimizers import build_adamw_auto_precision
 from physicalai.train.schedulers import cosine_decay_with_warmup_scheduler
 from physicalai.train.utils import reformat_dataset_to_match_policy
 
@@ -51,11 +53,12 @@ class SmolVLA(SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolicyMixin, Policy
     Lightning wrapper for training and inference with SmolVLA model.
 
     Uses dual-path initialization:
-    - **Lazy path**: `SmolVLA()` + `trainer.fit()` - model built in setup()
+    - **Lazy path**: `SmolVLA(pretrained_name_or_path=None)` + `trainer.fit()` - model built in setup()
     - **Eager path**: `SmolVLA.load_from_checkpoint()` - model built immediately
 
     Args:
         pretrained_name_or_path: HuggingFace repo ID or local path for pretrained weights and config.
+            Default: "lerobot/smolvla_base". Pass ``None`` to train from random initialization.
         dtype : Precision used for model weights. Can be either "bfloat16" or "float32". Default: "bfloat16".
         n_obs_steps: Number of observation steps to use. Default: 1.
         chunk_size: Size of action chunks for prediction. Default: 50.
@@ -77,7 +80,8 @@ class SmolVLA(SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolicyMixin, Policy
         min_period: Minimum period for sine-cosine positional encoding. Default: 4e-3.
         max_period: Maximum period for sine-cosine positional encoding. Default: 4.0.
         use_random_input_noise: Whether to use random noise as the initial input for the denoising
-            process during inference. If False, zeros are used instead. Default: True.
+            process during inference. If False, zeros are used instead, also for the training noise,
+            which breaks training. Default: True.
         num_steps: Number of decoding steps. Default: 10.
         use_cache: Whether to use attention cache. Default: True.
         freeze_vision_encoder: Whether to freeze vision encoder during training. Default: True.
@@ -107,13 +111,15 @@ class SmolVLA(SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolicyMixin, Policy
         >>> action = policy.select_action(obs)
     """
 
+    skip_pretrained_on_checkpoint_load = True
+
     model: Any
     _preprocessor: Any
 
     def __init__(  # noqa: PLR0913
         self,
         # Pretrained model id
-        pretrained_name_or_path: str | Path | None = None,
+        pretrained_name_or_path: str | Path | None = "lerobot/smolvla_base",
         dtype: Literal["bfloat16", "float32"] = "bfloat16",
         # Input / output structure.
         n_obs_steps: int = 1,
@@ -143,7 +149,7 @@ class SmolVLA(SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolicyMixin, Policy
         expert_width_multiplier: float = 0.75,  # The action expert hidden size (wrt to the VLM)
         min_period: float = 4e-3,  # sensitivity range for the timestep used in sine-cosine positional encoding
         max_period: float = 4.0,
-        use_random_input_noise: bool = False,
+        use_random_input_noise: bool = True,
         # Compilation
         compile_model: bool = False,
         snapflow_enabled: bool = False,
@@ -178,7 +184,7 @@ class SmolVLA(SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolicyMixin, Policy
 
         weights_file = None
         if pretrained_name_or_path is not None:
-            self.config, dataset_stats, weights_file = self._from_hf(
+            self.config, pretrained_stats, weights_file = self._from_hf(
                 pretrained_name_or_path,
                 dtype=dtype,
                 tokenizer_max_length=tokenizer_max_length,
@@ -205,6 +211,8 @@ class SmolVLA(SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolicyMixin, Policy
                 scheduler_decay_steps=scheduler_decay_steps,
                 scheduler_decay_lr=scheduler_decay_lr,
             )
+            if dataset_stats is None:
+                dataset_stats = pretrained_stats
         else:
             # Create config from explicit args (policy-level config)
             self.config = SmolVLAConfig(
@@ -363,7 +371,7 @@ class SmolVLA(SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolicyMixin, Policy
         dtype: Literal["bfloat16", "float32"] = "bfloat16",
         tokenizer_max_length: int = 48,
         pad_language_to: str = "max_length",
-        use_random_input_noise: bool = False,
+        use_random_input_noise: bool = True,
         image_key_reorder_map: dict[str, int] | None = None,
         num_cameras: int = 0,
         compile_model: bool = False,
@@ -651,16 +659,17 @@ class SmolVLA(SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolicyMixin, Policy
             batch: Observation batch (must contain ground-truth actions).
 
         Returns:
-            Tuple of (loss tensor, loss dict).
+            Tuple of (loss tensor, loss dict), with the denormalized prediction under ``"action_pred"``.
 
         Raises:
             ValueError: If the model is not initialized.
         """
-        if self.model is None or self._preprocessor is None:
+        if self.model is None or self._preprocessor is None or self._postprocessor is None:
             msg = "Model is not initialized"
             raise ValueError(msg)
-        processed_batch = self._preprocessor(batch.to_dict())
-        return self.model.compute_val_loss(processed_batch)
+        loss, loss_dict = self.model.compute_val_loss(self._preprocessor(batch.to_dict()))
+        loss_dict["action_pred"] = self._postprocessor({ACTION: loss_dict["action_pred"]})[ACTION]
+        return loss, loss_dict
 
     def configure_optimizers(self) -> dict[str, Any]:
         """Configure optimizer and scheduler.
@@ -677,7 +686,7 @@ class SmolVLA(SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolicyMixin, Policy
         params = [p for p in self.parameters() if p.requires_grad]
 
         # Create optimizer (use config values)
-        optimizer = torch.optim.AdamW(
+        optimizer = build_adamw_auto_precision(
             params,
             lr=self.config.optimizer_lr,
             weight_decay=self.config.optimizer_weight_decay,
@@ -760,7 +769,7 @@ class SmolVLA(SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolicyMixin, Policy
         Returns:
             list[str | ExportBackend]: A list of supported export backends.
         """
-        return [ExportBackend.TORCH, ExportBackend.OPENVINO]
+        return [ExportBackend.TORCH, ExportBackend.OPENVINO, ExportBackend.EXECUTORCH]
 
     @property
     def inputs_schema(self) -> list[InferenceFeature] | None:
@@ -810,6 +819,17 @@ class SmolVLA(SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolicyMixin, Policy
                 dtype=InferenceFeatureDtype.STRING,
             ),
         )
+        # The start noise is a graph input: OpenVINO's GPU plugin repeats in-graph random values.
+        # Without random noise the graph keeps its zero start, like eager inference.
+        if self.config.use_random_input_noise:
+            schema.append(
+                InferenceFeature(
+                    ftype=InferenceFeatureType.COMMON,
+                    shape=(self.config.chunk_size, self.config.max_action_dim),
+                    name=NOISE,
+                    dtype=InferenceFeatureDtype.FLOAT32,
+                ),
+            )
 
         if self.rtc_enabled:
             action_shape = cast("tuple", self._dataset_stats[ACTION]["shape"])
@@ -887,6 +907,11 @@ class SmolVLA(SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolicyMixin, Policy
             raise ValueError(msg)
 
         normalize_stats: dict[str, Any] = {STATE: self._dataset_stats[f"observation.{STATE}"]}
+        noise_specs = (
+            [ComponentSpec(type="noise", shape=[self.config.chunk_size, self.config.max_action_dim])]
+            if self.config.use_random_input_noise
+            else []
+        )
         if self.rtc_enabled:
             normalize_stats[PREV_CHUNK_LEFT_OVER] = self._dataset_stats[ACTION]
 
@@ -903,6 +928,7 @@ class SmolVLA(SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolicyMixin, Policy
                 stats=normalize_stats,
                 mode="mean_std",
             ),
+            *noise_specs,
         ]
         postproc_specs = [
             ComponentSpec(
@@ -938,6 +964,8 @@ class SmolVLA(SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolicyMixin, Policy
             export_tokenizer=False,
         )
         extra_args["openvino"] = OpenVINOExportParameters(
+            # Tracing leaves aliases on these inputs; the runtime routes them by name.
+            inputs=[NOISE, PREV_CHUNK_LEFT_OVER, RTC_INFERENCE_DELAY, RTC_MAX_GUIDANCE_WEIGHT, RTC_EXECUTION_HORIZON],
             outputs=output_names,
             compress_to_fp16=False,
             export_tokenizer=True,
@@ -952,8 +980,22 @@ class SmolVLA(SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolicyMixin, Policy
             postprocessors_specs=postproc_specs,
         )
         extra_args["torch"] = TorchExportParameters(
+            # Eager torch samples the noise itself; Observation has no noise field.
             preprocessors_specs=[ComponentSpec(type="to_float_tensor")],
             postprocessors_specs=torch_postproc_specs,
+        )
+        extra_args["executorch"] = ExecuTorchExportParameters(
+            preprocessors_specs=[
+                *base_preproc_specs,
+                ComponentSpec(
+                    type="hf_tokenizer",
+                    tokenizer_name=self.config.vlm_model_name,
+                    revision="7b375e1b73b11138ff12fe22c8f2822d8fe03467",
+                    max_token_len=self.config.tokenizer_max_length,
+                ),
+            ],
+            postprocessors_specs=postproc_specs,
+            delegate="portable",
         )
 
         return extra_args

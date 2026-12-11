@@ -19,6 +19,7 @@ from physicalai.data.observation import ACTION, IMAGES, STATE, TASK, Feature, Fe
 from physicalai.export import ExportablePolicyMixin, ExportBackend
 from physicalai.export.backends import ExportParameters, OpenVINOExportParameters, TorchExportParameters
 from physicalai.policies.base import Policy
+from physicalai.train.optimizers import build_adamw_auto_precision
 from physicalai.train.schedulers import cosine_decay_with_warmup_scheduler
 from physicalai.train.utils import reformat_dataset_to_match_policy
 
@@ -66,16 +67,15 @@ def _build_optimizer(config: XR0Config, param_groups: list[dict[str, Any]]) -> t
         warning when a low-bit optimizer is requested but torchao is missing.
     """
     if config.optimizer_type != "adamw":
-        # torchao ships only with the `cu128` (Linux x86-64) / `xpu` extras, so
-        # import it lazily to keep other installs working.
+        # Import torchao lazily to keep installs without a hardware extra working.
         try:
             from torchao.optim import AdamW4bit, AdamW8bit  # noqa: PLC0415  # pyrefly: ignore[missing-import]
         except ImportError:
             logger.warning(
                 "optimizer_type=%r requires the 'torchao' package, which is not installed; "
                 "falling back to torch.optim.AdamW (fp32 moments: more optimizer memory, "
-                "no bf16 stochastic rounding). Install torchao (`uv sync --extra cu128` on "
-                "Linux x86-64, or `uv sync --extra xpu`) or set optimizer_type='adamw'.",
+                "no bf16 stochastic rounding). Install torchao with the appropriate hardware extra "
+                "(`cpu`, `cu132`, or `xpu`) or set optimizer_type='adamw'.",
                 config.optimizer_type,
             )
         else:
@@ -89,7 +89,7 @@ def _build_optimizer(config: XR0Config, param_groups: list[dict[str, Any]]) -> t
                 bf16_stochastic_round=config.dtype == "bfloat16",
             )
 
-    return torch.optim.AdamW(
+    return build_adamw_auto_precision(
         param_groups,
         lr=config.optimizer_lr,
         betas=config.optimizer_betas,
@@ -224,10 +224,10 @@ class XR0(XR0ExportablePolicyMixin, Policy):
     Lightning wrapper for training and inference with :class:`XR0Model`.
 
     Args:
-        pretrained_name_or_path: Optional local path or HuggingFace repo id of a
-            pretrained XR0 checkpoint (e.g.
-            ``"XiaomiRobotics/Xiaomi-Robotics-0-LIBERO"``). When given, the
-            weights are loaded into the model once it is built.
+        pretrained_name_or_path: Local path or HuggingFace repo id of a
+            pretrained XR0 checkpoint, loaded into the model once it is built.
+            Defaults to ``"XiaomiRobotics/Xiaomi-Robotics-0-Pretrain"``; pass
+            ``None`` to train from random initialization.
         input_features: Optional explicit observation feature schema
             (``list[Feature]``). When omitted, it is traced back from the
             training dataset in :meth:`setup`. Must be given together with
@@ -308,9 +308,11 @@ class XR0(XR0ExportablePolicyMixin, Policy):
         >>> trainer.fit(policy, datamodule)
     """
 
+    skip_pretrained_on_checkpoint_load = True
+
     def __init__(  # noqa: PLR0913
         self,
-        pretrained_name_or_path: str | Path | None = None,
+        pretrained_name_or_path: str | Path | None = "XiaomiRobotics/Xiaomi-Robotics-0-Pretrain",
         vlm_model_id: str = "Qwen/Qwen3-VL-4B-Instruct",
         vlm_attn_implementation: Literal["eager", "sdpa", "flash_attention_2"] = "sdpa",
         dtype: Literal["bfloat16", "float16", "float32"] = "float32",
@@ -339,7 +341,7 @@ class XR0(XR0ExportablePolicyMixin, Policy):
         image_key_view_map: dict[str, str] | None = None,
         gradient_checkpointing: bool = True,
         compile_model: bool = False,
-        compile_mode: str = "max-autotune",
+        compile_mode: str = "default",
         freeze_vision_encoder: bool = False,
         freeze_input_embeddings: bool = True,
         normalize_state: bool = False,
@@ -499,6 +501,8 @@ class XR0(XR0ExportablePolicyMixin, Policy):
             freeze_vision_encoder=cfg.freeze_vision_encoder,
             freeze_input_embeddings=cfg.freeze_input_embeddings,
             dtype=_DTYPES[cfg.dtype],
+            compile_model=cfg.compile_model,
+            compile_mode=cfg.compile_mode,
         )
 
         if self._pretrained_path is not None:

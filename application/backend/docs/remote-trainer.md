@@ -86,7 +86,7 @@ directory.
 | `HF_TOKEN`                   | no       | Fallback used only when the studio sends no token for a job (see the [!IMPORTANT] note above); has no effect for SSH-provisioned trainers. |
 | `TRAINER_STORAGE_DIR`        | no       | Working directory for jobs and artifacts.    |
 | `TRAINER_MAX_CONCURRENT_JOBS`| no       | Maximum parallel jobs on distinct GPUs (default 8). Same-GPU jobs queue. |
-| `TRAINER_GPU_BUSY_MEMORY_MB` | no | GPU memory usage that marks a device busy (default 512 MiB). Tune for driver/desktop overhead. |
+| `TRAINER_GPU_BUSY_MEMORY_MB` | no | GPU memory usage that marks a device busy (default 1024 MiB). Tune for driver/desktop overhead. |
 | `TRAINER_MAX_UNCOMPRESSED_BYTES` | no   | Cap on an uploaded dataset's uncompressed size. |
 | `TRAINER_MIN_FREE_BYTES`     | no       | Disk headroom kept free after extraction.    |
 | `TRAINER_PORT`               | no       | Listen port (default 8001).                  |
@@ -170,10 +170,17 @@ The image is built from
 separately from the Studio application images in
 `application/docker/Dockerfile`.
 
-CI publishes a `<version>-dev-<short-sha>` tag and the moving `main` tag
-together, then attaches an SBOM and provenance attestations to the immutable
-tag and signs it with keyless Sigstore. `protocol-<N>` only advances after
-that signing succeeds, so a failed attestation or signing step leaves it
+CI builds each device image once. On `main`, it pushes a run-specific
+`build-<run-id>-<run-attempt>` tag with SBOM and provenance attestations, then
+pulls that exact digest for smoke testing. After both device tests pass, CI
+promotes the tested digests to `<version>-dev-<short-sha>` and the moving
+`main` tag without rebuilding, verifies the attestations, and signs the
+immutable tags with keyless Sigstore. Pull requests build and test locally
+without pushing images or writing the build cache. Separate caller jobs grant
+`packages: read` to PR and non-main builds and `packages: write` to main-branch
+builds (including manual runs on `main`), sharing the same local composite
+build/smoke-test action. `protocol-<N>` only advances
+after signing succeeds, so a failed attestation or signing step leaves it
 pointing at the previous good build instead of an unsigned one. Use the
 `<version>-dev-<short-sha>` tag or a resolved digest for reproducible
 deployments; `main` and `protocol-<N>` are moving compatibility fallbacks
@@ -266,13 +273,13 @@ will fail on restart, and queued jobs can then proceed.
 
 #### CUDA
 
-The Docker host needs an NVIDIA driver and NVIDIA Container Toolkit. Verify the
-host can grant GPU access with a disposable CUDA container before starting the
-trainer.
+The Docker host needs NVIDIA driver branch 595 or newer and NVIDIA Container
+Toolkit. Verify the driver version and GPU access before starting the trainer.
 
 ```bash
+nvidia-smi --query-gpu=driver_version --format=csv,noheader
 docker run --rm --gpus all \
-  nvidia/cuda:12.8.0-base-ubuntu24.04 \
+  nvidia/cuda:13.2.0-base-ubuntu24.04 \
   nvidia-smi
 ```
 
@@ -370,7 +377,7 @@ docker volume rm physicalai-trainer-data
 | GET    | `/jobs/{id}/events`   | SSE stream of state changes.          |
 | GET    | `/jobs/{id}/metrics`  | SSE stream of training metrics.       |
 | GET    | `/jobs/{id}/artifact` | Download the model archive.           |
-| POST   | `/jobs/{id}/cancel`   | Cancel a queued or running job.       |
+| POST   | `/jobs/{id}/cancel`   | Cancel a queued or running job. To stop early and publish checkpoints, send `{"keep_checkpoints": true}` only if `/health` reports `supports_keep_checkpoints: true`. |
 | DELETE | `/jobs/{id}`          | Remove a terminal job and artifacts.  |
 | GET    | `/devices`            | Trainer compute devices.              |
 | GET    | `/health`             | Liveness and image/protocol metadata. |

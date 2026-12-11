@@ -81,7 +81,7 @@ export const healthDescription = (health?: SchemaRemoteTrainerHealth) => {
         case 'sudo_required':
             return 'Host installation requires non-interactive sudo for the SSH user.';
         case 'nvidia_driver_install_failed':
-            return 'NVIDIA driver branch 580 could not be installed. Check Ubuntu apt sources.';
+            return 'NVIDIA driver branch 595 could not be installed. Check Ubuntu apt sources.';
         case 'nvidia_toolkit_install_failed':
             return 'NVIDIA Container Toolkit installation failed. Check the pinned package repository.';
         case 'nvidia_toolkit_repo_failed':
@@ -125,7 +125,10 @@ export const healthDescription = (health?: SchemaRemoteTrainerHealth) => {
         case 'ssh_install_host_key_failed':
             return 'The SSH host key could not be verified. Check known_hosts before retrying.';
         case 'nvidia_driver_unavailable':
-            return 'NVIDIA driver is installed but not working; reboot or diagnose the host.';
+            return (
+                'CUDA 13.2 requires NVIDIA driver branch 595 or newer. Upgrade the host driver and reboot; ' +
+                'if it is already 595+, diagnose the driver installation.'
+            );
         case 'nvidia_runtime_config_failed':
             return 'Could not configure the NVIDIA Docker runtime.';
         case 'docker_restart_failed':
@@ -140,8 +143,10 @@ export const healthDescription = (health?: SchemaRemoteTrainerHealth) => {
             return 'The SSH user cannot access the Intel GPU render device.';
         case 'intel_kernel_unavailable':
             return 'No Intel GPU render device is present. Check the Ubuntu HWE kernel and GPU firmware.';
-        default:
+        case 'invalid_devices_response':
             return 'The trainer returned an invalid device report.';
+        default:
+            return health.issues?.[0]?.detail ?? 'Studio could not determine the training target status.';
     }
 };
 

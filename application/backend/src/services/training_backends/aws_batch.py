@@ -11,18 +11,19 @@ from uuid import UUID
 
 from botocore.exceptions import BotoCoreError, ClientError
 from loguru import logger
-from physicalai.data.archive_safety import SafeZipArchive
 
 from schemas.aws_auth import AwsAuthenticationIssue
 from schemas.remote_trainer import AwsBatchConnection
-from services.aws_auth_service import authentication_issue
+from services.aws_auth_service import get_credential_provider
 from services.aws_batch import POLICY_INSTANCE_TYPES, _make_session
 from services.dataset_download_service import DatasetDownloadService
 from services.staged_archive import cleanup_staged_archive
+from services.training_backends.artifacts import extract_training_artifact
 from services.training_backends.base import TrainingCanceledError, TrainingSuspendedError
 from services.training_backends.local import build_spec, resolve_hf_token
 from settings import get_settings
 from trainer.batch.status import BatchJobStatus
+from trainer.batch.storage import STOP_AND_KEEP_KEY
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -41,6 +42,7 @@ class AwsBatchTrainingBackend:
 
     def __init__(self, connection: AwsBatchConnection) -> None:
         self._connection = connection
+        self._auth_provider = get_credential_provider(connection)
         self._session: Any = None
         self._session_created = 0.0
         self._log_token: str | None = None
@@ -58,7 +60,7 @@ class AwsBatchTrainingBackend:
             try:
                 result = await asyncio.to_thread(operation)
             except Exception as error:
-                issue = authentication_issue(error, self._connection.profile_name)
+                issue = self._auth_provider.diagnose_error(error)
                 if issue is None:
                     raise
                 self._session = None
@@ -139,7 +141,14 @@ class AwsBatchTrainingBackend:
                 await self._check_stop(context, job_id)
                 raise
             await self._check_stop(context, job_id)
-            await asyncio.to_thread(self._extract, archive, context.output_dir)
+            settings = get_settings()
+            await asyncio.to_thread(
+                extract_training_artifact,
+                archive,
+                context.output_dir,
+                settings.data_import_max_uncompressed_bytes,
+                settings.data_import_min_free_bytes,
+            )
         await self._check_stop(context, job_id)
         context.progress(99, message="Model downloaded")
 
@@ -209,6 +218,7 @@ class AwsBatchTrainingBackend:
         last_phase: tuple[str, str] | None = None
         extra_info: dict[str, Any] = {}
         progress = max(10, context.job.progress or 0)
+        keep_requested = False
         while True:
             await self._check_stop(context, job_id)
             try:
@@ -255,7 +265,18 @@ class AwsBatchTrainingBackend:
                 if status and status.status in {"failed", "canceled"}:
                     raise RuntimeError(status.message or "AWS Batch training failed")
                 return
+            if not keep_requested and context.should_keep_checkpoints():
+                try:
+                    await self._with_authentication(
+                        context, lambda: self._request_stop_and_keep(prefix), phase="requesting early stop"
+                    )
+                    keep_requested = True
+                except (BotoCoreError, ClientError) as error:
+                    logger.warning("Could not request an early stop; will retry: {}", error)
             await asyncio.sleep(5)
+
+    def _request_stop_and_keep(self, prefix: str) -> None:
+        self._client("s3").put_object(Bucket=self._connection.bucket, Key=f"{prefix}/{STOP_AND_KEEP_KEY}", Body=b"1")
 
     def _starting_task(self, job: dict[str, Any]) -> dict[str, Any]:
         task_arn = job.get("container", {}).get("taskArn")
@@ -267,7 +288,7 @@ class AwsBatchTrainingBackend:
         try:
             response = self._client("ecs").describe_tasks(cluster=resource.rsplit("/", 1)[0], tasks=[task_arn])
         except (BotoCoreError, ClientError) as error:
-            if authentication_issue(error, self._connection.profile_name):
+            if self._auth_provider.diagnose_error(error):
                 raise
             if not self._task_warning_shown:
                 logger.warning("Cannot read AWS Batch startup diagnostics: {}", error)
@@ -332,7 +353,7 @@ class AwsBatchTrainingBackend:
                 **({"nextToken": self._log_token} if self._log_token else {}),
             )
         except (BotoCoreError, ClientError) as error:
-            if authentication_issue(error, self._connection.profile_name):
+            if self._auth_provider.diagnose_error(error):
                 raise
             if isinstance(error, ClientError) and error.response["Error"]["Code"] == "ResourceNotFoundException":
                 return
@@ -355,11 +376,3 @@ class AwsBatchTrainingBackend:
             )
             logger.info("Terminated AWS Batch job {}", job_id)
         raise TrainingCanceledError("Training canceled")
-
-    @staticmethod
-    def _extract(archive: Path, output_dir: Path) -> None:
-        settings = get_settings()
-        safe = SafeZipArchive(archive, max_uncompressed_bytes=settings.data_import_max_uncompressed_bytes)
-        safe.validate()
-        output_dir.mkdir(parents=True, exist_ok=True)
-        safe.extract_to(output_dir, min_free_bytes=settings.data_import_min_free_bytes)

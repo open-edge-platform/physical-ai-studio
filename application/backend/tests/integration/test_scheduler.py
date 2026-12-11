@@ -30,10 +30,8 @@ from services.job_service import JobService
 
 @pytest.mark.integration
 @pytest.mark.anyio
-@pytest.mark.parametrize("stale_remote_id", [None, uuid4()])
-async def test_cancel_during_snapshot_preparation_never_starts_training(
-    migrated_db, monkeypatch, tmp_path, stale_remote_id
-):
+@pytest.mark.parametrize(("stale_remote_id", "keep_checkpoints"), [(None, False), (uuid4(), False), (None, True)])
+async def test_stop_during_snapshot_preparation(migrated_db, monkeypatch, tmp_path, stale_remote_id, keep_checkpoints):
     from workers import training_worker as module
 
     project_id = uuid4()
@@ -54,16 +52,25 @@ async def test_cancel_during_snapshot_preparation_never_starts_training(
         await JobService(session).create_job(job)
 
     copying, resume = asyncio.Event(), asyncio.Event()
+    snapshot = Snapshot(id=uuid4(), dataset_id=job.payload.dataset_id, path=str(tmp_path))
 
     async def paused_snapshot(*args, **kwargs):
         copying.set()
         await resume.wait()
-        return Snapshot(id=uuid4(), dataset_id=job.payload.dataset_id, path=str(tmp_path))
+        return snapshot
+
+    async def train(context):
+        async with asyncio.timeout(3):
+            while not context.should_keep_checkpoints():  # noqa: ASYNC110 — use the same polling interface as the backend.
+                await asyncio.sleep(0.01)
+        assert not context.should_stop()
 
     monkeypatch.setattr(module.DatasetService, "get_dataset_by_id", AsyncMock())
     monkeypatch.setattr(module.SnapshotService, "create_snapshot_for_dataset", AsyncMock(side_effect=paused_snapshot))
     backend = AsyncMock()
-    monkeypatch.setattr(module, "get_training_backend", backend)
+    backend.train = AsyncMock(side_effect=train)
+    monkeypatch.setattr(module, "get_training_backend", AsyncMock(return_value=backend))
+    monkeypatch.setattr(module.ModelService, "create_model", AsyncMock(side_effect=lambda model: model))
     scheduler = Scheduler()
     cancel_event = mp.Event()
     scheduler._cancel_events[job.id] = cancel_event
@@ -75,15 +82,24 @@ async def test_cancel_during_snapshot_preparation_never_starts_training(
         await asyncio.wait_for(copying.wait(), timeout=5)
         async with get_async_db_session_ctx() as session:
             service = JobService(session)
-            await interrupt_job(job.id, service, scheduler)
-            assert (await service.get_job_by_id(job.id)).status == JobStatus.RUNNING
+            await interrupt_job(job.id, service, scheduler, keep_checkpoints=keep_checkpoints)
+            running = await service.get_job_by_id(job.id)
+            assert running.status == JobStatus.RUNNING
+            assert running.start_time is not None
             with pytest.raises(ResourceInUseError):
                 await service.delete_job(job.id)
         resume.set()
         await asyncio.wait_for(task, timeout=5)
-        backend.assert_not_awaited()
         async with get_async_db_session_ctx() as session:
-            assert (await JobService(session).get_job_by_id(job.id)).status == JobStatus.CANCELED
+            finished = await JobService(session).get_job_by_id(job.id)
+        assert finished.start_time == running.start_time
+        if keep_checkpoints:
+            backend.train.assert_awaited_once()
+            assert finished.status == JobStatus.COMPLETED
+            assert finished.payload.snapshot_id == snapshot.id
+        else:
+            backend.train.assert_not_awaited()
+            assert finished.status == JobStatus.CANCELED
     finally:
         resume.set()
         await asyncio.gather(task, return_exceptions=True)
@@ -135,14 +151,14 @@ async def test_cancellation_with_stale_pending_read_signals_claimed_worker(migra
         await session.commit()
         service = JobService(session)
         await service.create_job(job)
-        original_cancel = service.cancel_pending_train_job
+        original_cancel = service.cancel_pending_job
 
-        async def claim_before_cancellation(job_id):
+        async def claim_before_cancellation(job_id, job_type):
             async with get_async_db_session_ctx() as worker_session:
                 assert await JobService(worker_session).claim_pending_train_job(job_id) is not None
-            return await original_cancel(job_id)
+            return await original_cancel(job_id, job_type)
 
-        monkeypatch.setattr(service, "cancel_pending_train_job", claim_before_cancellation)
+        monkeypatch.setattr(service, "cancel_pending_job", claim_before_cancellation)
         scheduler = Scheduler()
         cancel_event = mp.Event()
         scheduler._cancel_events[job.id] = cancel_event
@@ -320,18 +336,18 @@ async def test_killed_remote_worker_reattaches_without_resubmitting(migrated_db,
         await asyncio.to_thread(process.join, 10)
         async with get_async_db_session_ctx() as session:
             service = JobService(session)
-            original_cancel = service.cancel_pending_train_job
+            original_cancel = service.cancel_pending_job
 
-            async def recover_before_cancellation(job_id):
+            async def recover_before_cancellation(job_id, job_type):
                 # Reproduce a RUNNING API read followed by crash recovery to PENDING.
                 await scheduler._reap_processes()
-                return await original_cancel(job_id)
+                return await original_cancel(job_id, job_type)
 
-            monkeypatch.setattr(service, "cancel_pending_train_job", recover_before_cancellation)
+            monkeypatch.setattr(service, "cancel_pending_job", recover_before_cancellation)
             await interrupt_job(job.id, service, scheduler)
             recovered = await service.get_job_by_id(job.id)
             assert recovered.status == JobStatus.PENDING
-            assert recovered.payload.remote_job_id == remote_job_id
+            assert recovered.payload.remote_job_id.id == remote_job_id
         recovered_update = await asyncio.wait_for(updates.get(), timeout=5)
         assert recovered_update.id == job.id
         assert recovered_update.status == JobStatus.PENDING
@@ -348,7 +364,7 @@ async def test_killed_remote_worker_reattaches_without_resubmitting(migrated_db,
             final = await JobService(session).get_job_by_id(job.id)
             assert final.status == JobStatus.CANCELED
             assert final.start_time == started
-            assert final.payload.remote_job_id == remote_job_id
+            assert final.payload.remote_job_id.id == remote_job_id
         assert [(method, path) for method, path in requests if method != "GET"] == [
             ("POST", f"/jobs/{remote_job_id}/cancel")
         ]
