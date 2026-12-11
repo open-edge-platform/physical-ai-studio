@@ -2,7 +2,7 @@
 
 ## Quick start
 
-- Node `>=24.2.0`, npm `>=11.14.0` (enforced by `engines` in `package.json`).
+- Node `>=26.3.0`, npm `>=12.2.3` (declared in `package.json`). Use `nvm install` from `application/ui/` and `npm i -g npm@12.2.3` to match CI.
 - Work from `application/ui/`.
 - Install or refresh dependencies with `npm install`.
 - Start the dev server with `npm run start` (proxies `/api` to `http://localhost:7860`).
@@ -375,7 +375,7 @@ describe('SubmitNewEnvironmentButton', () => {
 
 ### Do not override `global.fetch` or `global.Request` with `node-fetch`
 
-Node.js 24 + jsdom 29 provide native `fetch` and `Request` with proper `AbortSignal` support. `node-fetch`'s `Request` sets `signal = null`, which crashes MSW v2's internal `request.signal.addEventListener(...)` call. The native globals work correctly with MSW — no polyfills are needed.
+Node.js and jsdom provide `fetch` and `Request` globals with proper `AbortSignal` support. `node-fetch`'s `Request` sets `signal = null`, which crashes MSW's internal `request.signal.addEventListener(...)` call. The native globals work correctly with MSW — no polyfills are needed.
 
 ### Use `http` from `src/api/utils`, not `msw`'s `http` directly
 

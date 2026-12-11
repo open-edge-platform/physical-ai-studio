@@ -12,6 +12,8 @@ FROM node:26-alpine3.22@sha256:c7932b9e5e337b0e733d6e16abc1b0e104759e8b05e59ed56
 
 WORKDIR /home/app/web_ui/
 
+RUN npm i -g npm@12.2.3
+
 COPY --link application/ui/package.json ./
 COPY --link application/ui/package-lock.json ./
 RUN npm ci --audit=false --ignore-scripts
@@ -408,7 +410,6 @@ ENV PATH="/app/application/backend/.venv/bin:$PATH" \
     HOST="0.0.0.0" \
     STATIC_FILES_DIR="/app/application/ui/dist/" \
     STORAGE_DIR="/app/storage" \
-    AUTO_MIGRATE_STORAGE_DIR="true" \
     PYTHONPATH="/app/application/backend/src:/app/application/backend"
 
 # Custom LGPL FFmpeg + oneVPL shared libraries and the LGPL FFmpeg CLI binary.

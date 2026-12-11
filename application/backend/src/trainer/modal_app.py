@@ -9,16 +9,23 @@ from uuid import UUID
 
 import modal
 
-app = modal.App(os.environ.get("PHYSICALAI_MODAL_APP", "physicalai-trainer"))
-volume = modal.Volume.from_name(
-    os.environ.get("PHYSICALAI_MODAL_VOLUME", "physicalai-training"), create_if_missing=True
-)
+# Deploy-time settings. They are baked into the image environment below so this module
+# evaluates identically inside the container; otherwise e.g. the optional secret is
+# present at deploy time but absent remotely, and Modal rejects the dependency mismatch.
+_deploy_env = {
+    "PHYSICALAI_MODAL_APP": os.environ.get("PHYSICALAI_MODAL_APP", "physicalai-trainer"),
+    "PHYSICALAI_MODAL_VOLUME": os.environ.get("PHYSICALAI_MODAL_VOLUME", "physicalai-training"),
+    "PHYSICALAI_MODAL_SECRET": os.environ.get("PHYSICALAI_MODAL_SECRET", ""),
+}
+
+app = modal.App(_deploy_env["PHYSICALAI_MODAL_APP"])
+volume = modal.Volume.from_name(_deploy_env["PHYSICALAI_MODAL_VOLUME"], create_if_missing=True)
 image = modal.Image.from_registry(
     os.environ.get("PHYSICALAI_MODAL_IMAGE", "ghcr.io/open-edge-platform/physicalai-trainer-cuda:main"),
     # The trainer image strips pip; Modal needs it to install its container runtime.
     setup_dockerfile_commands=["RUN python -m ensurepip --default-pip"],
-)
-secret_name = os.environ.get("PHYSICALAI_MODAL_SECRET")
+).env(_deploy_env)
+secret_name = _deploy_env["PHYSICALAI_MODAL_SECRET"]
 
 
 @app.function(

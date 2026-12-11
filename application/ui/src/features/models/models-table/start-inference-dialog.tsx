@@ -36,10 +36,10 @@ export const StartInferenceDialog = ({ close, model }: StartInferenceDialogProps
     const backend = selectedInferenceDevice?.backend ?? initialBackend;
     const selection = useModelFormatSelection(model.id, backend);
 
-    const selectedDevice = getSupportedInferenceDevices(inferenceDevices, backend).find(
+    const selectedDevice = getSupportedInferenceDevices(inferenceDevices, backend, model.policy).find(
         (inferenceDevice) => inferenceDevice.device === selectedInferenceDevice?.device
     );
-    const inferenceDevice = selectedDevice ?? getDefaultInferenceDevice(inferenceDevices, backend);
+    const inferenceDevice = selectedDevice ?? getDefaultInferenceDevice(inferenceDevices, backend, model.policy);
 
     const navigate = useNavigate();
     const onStart = () => {
