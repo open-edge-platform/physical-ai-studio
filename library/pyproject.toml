@@ -130,6 +130,13 @@ cosmos3 = [
     "safetensors>=0.4.3,<1.0.0",
     "Pillow>=13.0.0,<13.1.0",
 ]
+# Dexmal DM0.5 foundation model (inference and export only)
+# Requires the Gemma3-4B backbone + Gemma3 action expert.
+dm05 = [
+    "transformers>=5.22.0,<5.23.0",
+    "safetensors>=0.4.3,<1.0.0",
+]
+
 # Neural Network Compression Framework (optional, for post-export quantization hooks)
 nncf = ["nncf>=3.0.0"]
 
@@ -157,6 +164,7 @@ policies = [
     "physicalai-train[rldx1]",
     "physicalai-train[xr0]",
     "physicalai-train[cosmos3]",
+    "physicalai-train[dm05]",
 ]
 
 # All optional dependencies except hardware (torch) variant.

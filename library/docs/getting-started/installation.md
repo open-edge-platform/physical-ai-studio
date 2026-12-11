@@ -62,6 +62,9 @@ pip install physicalai-train[pi05]
 # With SmolVLA policy support
 pip install physicalai-train[smolvla]
 
+# With DM0.5 policy support (inference and OpenVINO export)
+pip install physicalai-train[dm05]
+
 # With all optional dependencies
 pip install physicalai-train[all]
 ```
