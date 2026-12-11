@@ -64,6 +64,119 @@
     background-color: var(--spectrum-global-color-gray-75);
 }
 
+.augmentationCard {
+    border: 1px solid var(--spectrum-global-color-gray-300);
+    border-radius: var(--spectrum-alias-border-radius-regular, 4px);
+    background-color: var(--spectrum-global-color-gray-50);
+    overflow: hidden;
+}
+
+.augmentationHeader {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--spectrum-global-dimension-size-150);
+    flex-wrap: wrap;
+    min-height: 40px;
+    box-sizing: border-box;
+    padding: var(--spectrum-global-dimension-size-50) var(--spectrum-global-dimension-size-150);
+    cursor: pointer;
+    transition: background-color 130ms ease-out;
+}
+
+.augmentationHeader:hover {
+    background-color: var(--spectrum-alias-highlight-hover);
+}
+
+.augmentationChevronButton {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    border: 0;
+    border-radius: 3px;
+    background: transparent;
+    color: var(--spectrum-global-color-gray-800);
+    cursor: pointer;
+}
+
+.augmentationChevronButton:focus-visible {
+    outline: 2px solid var(--energy-blue);
+    outline-offset: 1px;
+}
+
+.augmentationChevron {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 14px;
+    height: 14px;
+    transition: transform 130ms ease-out;
+}
+
+.augmentationChevron[data-expanded] {
+    transform: rotate(90deg);
+}
+
+.augmentationTitle {
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.augmentationSummary {
+    font-size: 12px;
+    font-weight: 400;
+    color: var(--spectrum-global-color-gray-700);
+}
+
+.augmentationPanel {
+    display: flex;
+    flex-direction: column;
+    gap: var(--spectrum-global-dimension-size-125);
+    padding: var(--spectrum-global-dimension-size-150);
+    border-top: 1px solid var(--spectrum-global-color-gray-200);
+}
+
+.augmentationDescription {
+    margin: 0;
+    font-size: 12px;
+    color: var(--spectrum-global-color-gray-700);
+}
+
+.augmentationGrid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
+    gap: var(--spectrum-global-dimension-size-100);
+    margin: 0;
+    padding: 0;
+}
+
+.augmentationItem::marker {
+    content: '';
+}
+
+.augmentationItem {
+    display: flex;
+    flex-direction: column;
+    gap: var(--spectrum-global-dimension-size-25);
+    padding: var(--spectrum-global-dimension-size-100) var(--spectrum-global-dimension-size-125);
+    border: 1px solid var(--spectrum-global-color-gray-200);
+    border-radius: var(--spectrum-alias-border-radius-regular, 4px);
+    background-color: var(--spectrum-global-color-gray-75);
+}
+
+.augmentationItemName {
+    font-size: 13px;
+    font-weight: 500;
+}
+
+.augmentationItemRange {
+    font-size: 12px;
+    color: var(--spectrum-global-color-gray-700);
+}
+
 /* Export format rows: the checkbox sits at the end of the row, with the format
    itself reading first. Spectrum puts the box before its label, so the row is
    reversed rather than restructured, which keeps the whole row clickable. */

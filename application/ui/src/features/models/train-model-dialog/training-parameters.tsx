@@ -13,6 +13,8 @@ import {
     Text,
 } from '@geti-ui/ui';
 
+import { ImageAugmentationOptions } from './image-augmentation-options';
+
 import classes from './train-model-dialog.module.css';
 
 export const MIN_BATCH_SIZE_EXPONENT = 0;
@@ -263,23 +265,7 @@ export const TrainingParameters = ({
                     </Content>
                 </ContextualHelp>
             </Flex>
-            <Flex direction='row' gap='size-100' alignItems='center'>
-                <Checkbox isEmphasized isSelected={augmentImages} onChange={onAugmentImagesChange}>
-                    Augment images
-                </Checkbox>
-                <ContextualHelp variant='info'>
-                    <Heading>Augment images</Heading>
-                    <Content>
-                        <Text>
-                            Randomly varies brightness, contrast, saturation, hue, sharpness and small rotations on
-                            training images, so the policy is less tied to the exact lighting and camera placement it
-                            was recorded under. This could help when your dataset is small or was recorded in one fixed
-                            setup but the robot will run somewhere more varied. It does not always improve results and
-                            makes each epoch slightly slower. Validation images are left untouched.
-                        </Text>
-                    </Content>
-                </ContextualHelp>
-            </Flex>
+            <ImageAugmentationOptions isSelected={augmentImages} onChange={onAugmentImagesChange} />
             {isLoraSupported && (
                 <Flex direction='column' gap='size-150' width='100%'>
                     <Flex direction='row' gap='size-100' alignItems='center'>

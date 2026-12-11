@@ -1560,6 +1560,46 @@ describe('TrainModelDialog', () => {
     });
 
     describe('image augmentation', () => {
+        it('reveals the default transforms without changing whether augmentation is enabled', async () => {
+            const user = userEvent.setup();
+            mockProjectWithRemoteTrainer();
+            renderDialog();
+
+            await user.click(await screen.findByRole('button', { name: /select…/i }));
+            await user.click(await screen.findByRole('option', { name: 'Test dataset' }));
+            await user.click(screen.getByRole('button', { name: 'Next' }));
+
+            const checkbox = screen.getByRole('checkbox', { name: 'Augment images' });
+            const details = screen.getByRole('button', { name: 'Image augmentation details' });
+            expect(details).toHaveAttribute('aria-expanded', 'false');
+            expect(screen.queryByRole('list', { name: 'Image transforms' })).not.toBeInTheDocument();
+
+            await user.click(details);
+            expect(details).toHaveAttribute('aria-expanded', 'true');
+            expect(checkbox).not.toBeChecked();
+            const transforms = screen.getByRole('list', { name: 'Image transforms' });
+            expect(
+                within(transforms)
+                    .getAllByRole('listitem')
+                    .map((item) => item.textContent)
+            ).toEqual([
+                'Brightness0.8×–1.2×',
+                'Contrast0.8×–1.2×',
+                'Saturation0.5×–1.5×',
+                'Hue±5%',
+                'Sharpness0.5×–1.5×',
+                'Rotation & shift±5°, ±5%',
+            ]);
+
+            expect(screen.queryByText('3 of 6 per image')).not.toBeInTheDocument();
+            await user.click(checkbox);
+            expect(screen.getByText('3 of 6 per image')).toBeInTheDocument();
+            expect(details).toHaveAttribute('aria-expanded', 'true');
+            await user.click(details);
+            expect(screen.queryByRole('list', { name: 'Image transforms' })).not.toBeInTheDocument();
+            expect(checkbox).toBeChecked();
+        });
+
         const submitAndCapturePayload = async (toggle: boolean) => {
             const user = userEvent.setup();
             let body: Record<string, unknown> | undefined;

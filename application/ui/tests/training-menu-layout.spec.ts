@@ -73,6 +73,15 @@ for (const policy of policies) {
         await expect(lora).toHaveCount(policy.lora ? 1 : 0);
         await expect(snapflow).toHaveCount(policy.snapflow ? 1 : 0);
         await dialog.screenshot({ path: testInfo.outputPath('training-menu.png') });
+
+        const augmentationDetails = dialog.getByRole('button', { name: 'Image augmentation details' });
+        await expect(dialog.getByRole('list', { name: 'Image transforms' })).toBeHidden();
+        await augmentationDetails.click();
+        await expect(dialog.getByRole('list', { name: 'Image transforms' })).toBeVisible();
+        await dialog.screenshot({ path: testInfo.outputPath('training-menu-augmentations.png') });
+        await augmentationDetails.click();
+        await expect(dialog.getByRole('list', { name: 'Image transforms' })).toBeHidden();
+
         if (policy.lora) {
             await lora.check();
             await expect(dialog.getByRole('textbox', { name: 'LoRA rank', exact: true })).toBeVisible();
