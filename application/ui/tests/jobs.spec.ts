@@ -45,6 +45,8 @@ test.describe('Jobs footer entry point', () => {
 
     test('shows keep weights help on hover', async ({ jobsDialogPage, page }) => {
         await jobsDialogPage.gotoProjectModels(PROJECT_A);
+        // The dialog entrance can move the help button out from under the pointer.
+        await page.addStyleTag({ content: ':root { --spectrum-dialog-entry-animation-distance: 0px; }' });
         await jobsDialogPage.openJobs();
         await jobsDialogPage.row('job-a').getByRole('button', { name: 'Stop' }).click();
         const dialog = page.getByRole('alertdialog', { name: 'Stop training?' });

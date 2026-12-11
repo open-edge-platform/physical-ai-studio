@@ -74,7 +74,11 @@ export const ModelRow = ({
     const version = model.version ?? 1;
 
     return (
-        <Table.ExpandableRow id={model.id} label={model.name} detail={<ModelRowContent model={model} />}>
+        <Table.ExpandableRow
+            id={model.id}
+            label={model.name}
+            detail={<ModelRowContent model={model} wandbRunUrl={trainingJob?.extra_info?.wandb_run_url} />}
+        >
             <Flex alignItems='center' gap='size-100'>
                 <Text>{model.name}</Text>
                 {version > 1 && <Text UNSAFE_className={classes.versionBadge}>v{version}</Text>}

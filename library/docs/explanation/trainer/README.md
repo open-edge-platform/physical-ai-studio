@@ -12,6 +12,8 @@ The `Trainer` class extends Lightning's Trainer with:
 
 ## Usage
 
+Install `physicalai-train[wandb]` to use `WandbLogger` or `physicalai-train[tensorboard]` to use TensorBoard, including when you set `experiment_name`. The `[loggers]` extra still installs both.
+
 ```python
 from physicalai.train import Trainer
 from physicalai.policies import ACT

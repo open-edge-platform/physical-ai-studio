@@ -130,48 +130,50 @@ def test_stashed_secret_is_never_persisted_to_disk(db_path: Path, sample_request
     """The HF token lives only in the store's in-memory cache, never in the SQLite row."""
     store = JobStore(db_path)
     job_id = store.create(sample_request)
-    store.stash_secret(job_id, SecretStr("hf-secret"))
+    store.stash_secret(job_id, "hf_token", SecretStr("hf-secret"))
 
     with db_path.open("rb") as db_file:
         raw = db_file.read()
 
     assert b"hf-secret" not in raw
-    assert store.take_secret(job_id).get_secret_value() == "hf-secret"
+    assert store.take_secret(job_id, "hf_token").get_secret_value() == "hf-secret"
 
 
 def test_take_secret_removes_it(db_path: Path, sample_request: SubmitJobRequest) -> None:
     """A secret is used at most once: a second take returns nothing."""
     store = JobStore(db_path)
     job_id = store.create(sample_request)
-    store.stash_secret(job_id, SecretStr("hf-secret"))
+    store.stash_secret(job_id, "hf_token", SecretStr("hf-secret"))
 
-    assert store.take_secret(job_id) is not None
-    assert store.take_secret(job_id) is None
+    assert store.take_secret(job_id, "hf_token") is not None
+    assert store.take_secret(job_id, "hf_token") is None
 
 
 def test_stash_secret_ignores_none(db_path: Path, sample_request: SubmitJobRequest) -> None:
     store = JobStore(db_path)
     job_id = store.create(sample_request)
-    store.stash_secret(job_id, None)
+    store.stash_secret(job_id, "hf_token", None)
 
-    assert store.take_secret(job_id) is None
+    assert store.take_secret(job_id, "hf_token") is None
 
 
 def test_discard_secret_drops_it_without_returning(db_path: Path, sample_request: SubmitJobRequest) -> None:
     store = JobStore(db_path)
     job_id = store.create(sample_request)
-    store.stash_secret(job_id, SecretStr("hf-secret"))
+    store.stash_secret(job_id, "hf_token", SecretStr("hf-secret"))
+    store.stash_secret(job_id, "wandb_api_key", SecretStr("wandb-secret"))
 
     store.discard_secret(job_id)
 
-    assert store.take_secret(job_id) is None
+    assert store.take_secret(job_id, "hf_token") is None
+    assert store.take_secret(job_id, "wandb_api_key") is None
 
 
 def test_delete_discards_any_cached_secret(db_path: Path, sample_request: SubmitJobRequest) -> None:
     store = JobStore(db_path)
     job_id = store.create(sample_request)
-    store.stash_secret(job_id, SecretStr("hf-secret"))
+    store.stash_secret(job_id, "hf_token", SecretStr("hf-secret"))
 
     store.delete(job_id)
 
-    assert store.take_secret(job_id) is None
+    assert store.take_secret(job_id, "hf_token") is None

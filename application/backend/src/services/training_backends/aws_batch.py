@@ -20,7 +20,7 @@ from services.dataset_download_service import DatasetDownloadService
 from services.staged_archive import cleanup_staged_archive
 from services.training_backends.artifacts import extract_training_artifact
 from services.training_backends.base import TrainingCanceledError, TrainingSuspendedError
-from services.training_backends.local import build_spec, resolve_hf_token
+from services.training_backends.local import build_spec, resolve_hf_token, resolve_wandb_api_key
 from settings import get_settings
 from trainer.batch.status import BatchJobStatus
 from trainer.batch.storage import STOP_AND_KEEP_KEY
@@ -186,8 +186,12 @@ class AwsBatchTrainingBackend:
 
     def _submit(self, context: TrainingContext, prefix: str) -> str:
         target = self._connection.targets[POLICY_INSTANCE_TYPES[context.payload.policy]]
-        token = resolve_hf_token()
-        overrides = {"environment": [{"name": "HF_TOKEN", "value": token.get_secret_value()}]} if token else {}
+        env: list[dict[str, str]] = []
+        if token := resolve_hf_token():
+            env.append({"name": "HF_TOKEN", "value": token.get_secret_value()})
+        if wandb_key := resolve_wandb_api_key():
+            env.append({"name": "WANDB_API_KEY", "value": wandb_key.get_secret_value()})
+        overrides = {"environment": env} if env else {}
         response = self._client("batch").submit_job(
             jobName=f"physicalai-{context.job.id}",
             jobQueue=target.queue,
@@ -216,7 +220,7 @@ class AwsBatchTrainingBackend:
     async def _wait(self, context: TrainingContext, job_id: str, prefix: str) -> None:
         last_contact = time.monotonic()
         last_phase: tuple[str, str] | None = None
-        extra_info: dict[str, Any] = {}
+        extra_info = dict(context.job.extra_info or {})
         progress = max(10, context.job.progress or 0)
         keep_requested = False
         while True:
@@ -247,8 +251,8 @@ class AwsBatchTrainingBackend:
             )
             message, details = self._execution_progress(job, status, task)
             details["job_id"] = job_id
-            extra_info = dict(status.extra_info or {}) if status else {}
-            extra_info["aws_batch"] = details
+            extra_info = dict(status.extra_info or {}) if status is not None else extra_info
+            extra_info = {**extra_info, "aws_batch": details}
             context.progress(progress, message=message, extra_info=extra_info)
             phase = (job["status"], details["phase"])
             if phase != last_phase:

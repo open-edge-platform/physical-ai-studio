@@ -348,7 +348,7 @@ class RemoteTrainingBackend:
         persists that field to disk, only caches it in memory for the job it
         was submitted for (see `trainer.schemas.SubmitJobRequest.hf_token`).
         """
-        from services.training_backends.local import build_spec, resolve_hf_token
+        from services.training_backends.local import build_spec, resolve_hf_token, resolve_wandb_api_key
 
         # An explicitly supplied device takes precedence; otherwise the trainer
         # selects its own hardware.
@@ -365,6 +365,7 @@ class RemoteTrainingBackend:
                 )
         spec = build_spec(context).model_copy(update=device_update)
         hf_token = resolve_hf_token()
+        wandb_api_key = resolve_wandb_api_key()
 
         excluded = {"run_options"}
         if spec.snapflow_start_epoch is None:
@@ -374,6 +375,8 @@ class RemoteTrainingBackend:
             "dataset_transfer": "http",
             "hf_token": hf_token.get_secret_value() if hf_token is not None else None,
         }
+        if wandb_api_key is not None and wandb_api_key.get_secret_value():
+            body["wandb_api_key"] = wandb_api_key.get_secret_value()
         async with await self._client() as client:
             response = await client.post(f"{self._base_url}/jobs", json=body)
             response.raise_for_status()

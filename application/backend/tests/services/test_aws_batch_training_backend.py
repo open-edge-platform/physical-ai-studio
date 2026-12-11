@@ -74,6 +74,7 @@ def aws(monkeypatch):
     session.client.side_effect = {"batch": batch, "s3": s3}.__getitem__
     monkeypatch.setattr(f"{MODULE}._make_session", lambda connection: session)
     monkeypatch.setattr(f"{MODULE}.resolve_hf_token", lambda: SecretStr("test-token"))
+    monkeypatch.setattr(f"{MODULE}.resolve_wandb_api_key", lambda: None)
     batch.submit_job.return_value = {"jobId": str(uuid4())}
     batch.describe_jobs.return_value = {"jobs": [{"status": "SUCCEEDED"}]}
     s3.get_object.side_effect = lambda **kwargs: {
@@ -172,6 +173,18 @@ async def test_submit_routes_by_policy_and_ingests_artifact(context, aws, monkey
     assert b"test-token" not in s3.put_object.call_args.kwargs["Body"]
     assert (context.output_dir / "model.ckpt").read_text() == "trained"
     context.on_remote_job_id.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_submit_forwards_wandb_api_key_in_container_overrides(context, aws, monkeypatch) -> None:
+    batch, _ = aws
+    monkeypatch.setattr(f"{MODULE}.resolve_wandb_api_key", lambda: SecretStr("wandb-secret"))
+    backend = await get_training_backend(context.payload)
+    backend._submit(context, f"jobs/{context.job.id}")
+    assert batch.submit_job.call_args.kwargs["containerOverrides"]["environment"] == [
+        {"name": "HF_TOKEN", "value": "test-token"},
+        {"name": "WANDB_API_KEY", "value": "wandb-secret"},
+    ]
 
 
 @pytest.mark.asyncio
@@ -469,7 +482,8 @@ async def test_training_updates_replace_dataset_ready_and_preserve_loss(context,
     backend = await get_training_backend(context.payload)
     container = {"image": "ghcr.io/example/trainer:submitted-version"}
     ready = BatchJobStatus(status="running", message="Dataset ready", updated_at=datetime.now(UTC))
-    training = ready.model_copy(update={"message": None, "extra_info": {"train/loss_step": 6.45}})
+    url = "https://wandb.ai/team/physical-ai-studio/runs/123"
+    training = ready.model_copy(update={"message": None, "extra_info": {"train/loss_step": 6.45, "wandb_run_url": url}})
     monkeypatch.setattr(
         backend,
         "_poll",
@@ -478,7 +492,7 @@ async def test_training_updates_replace_dataset_ready_and_preserve_loss(context,
                 ({"status": "RUNNING", "container": container}, ready),
                 ({"status": "RUNNING", "container": container}, training),
                 ({"status": "RUNNING", "container": container}, training),
-                ({"status": "SUCCEEDED", "container": container}, training),
+                ({"status": "SUCCEEDED", "container": container}, None),
             ]
         ),
     )
@@ -492,6 +506,7 @@ async def test_training_updates_replace_dataset_ready_and_preserve_loss(context,
     assert "AWS Batch RUNNING: Training model" in updates[2].kwargs["message"]
     assert updates[2].kwargs["extra_info"]["train/loss_step"] == 6.45
     assert updates[2].kwargs["extra_info"]["aws_batch"]["job_id"] == "batch-job-id"
+    assert updates[-1].kwargs["extra_info"]["wandb_run_url"] == url
     assert all(update.kwargs["extra_info"]["aws_batch"]["image"] == container["image"] for update in updates)
 
 

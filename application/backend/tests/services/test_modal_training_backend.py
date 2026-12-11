@@ -72,6 +72,7 @@ def resources(context, monkeypatch, tmp_path):
     function.spawn.return_value = call
     function.info.return_value.secrets = []
     monkeypatch.setattr(f"{MODULE}.resolve_hf_token", MagicMock(return_value=None))
+    monkeypatch.setattr(f"{MODULE}.resolve_wandb_api_key", MagicMock(return_value=None))
     call.get.return_value = 0
     monkeypatch.setattr(f"{MODULE}.modal_resources", lambda connection: (function, volume))
     monkeypatch.setattr("modal.FunctionCall.from_id", MagicMock(return_value=call))
@@ -389,6 +390,21 @@ async def test_no_studio_token_keeps_deployed_secrets(context, resources, connec
 
 
 @pytest.mark.asyncio
+async def test_studio_wandb_api_key_uses_runtime_secret(context, resources, connection, monkeypatch):
+    function, _, call, _ = resources
+    monkeypatch.setattr(f"{MODULE}.resolve_hf_token", MagicMock(return_value=SecretStr("hf-token")))
+    monkeypatch.setattr(f"{MODULE}.resolve_wandb_api_key", MagicMock(return_value=SecretStr("wandb-secret")))
+    function.info.return_value.secrets = []
+    make_secret = MagicMock(wraps=modal.Secret.from_dict)
+    monkeypatch.setattr(modal.Secret, "from_dict", make_secret)
+    function.with_options.return_value.spawn.return_value = call
+
+    await ModalTrainingBackend(connection).train(context)
+
+    make_secret.assert_called_once_with({"HF_TOKEN": "hf-token", "WANDB_API_KEY": "wandb-secret"})
+
+
+@pytest.mark.asyncio
 async def test_unnamed_deployment_secret_is_not_silently_removed(context, resources, connection, monkeypatch):
     function, volume, _, _ = resources
     monkeypatch.setattr(f"{MODULE}.resolve_hf_token", MagicMock(return_value=SecretStr("hf-studio-test-token")))
@@ -416,6 +432,7 @@ async def test_reattach_does_not_upload_or_spawn(context, resources, connection,
     function, volume, _, _ = resources
     resolver = MagicMock(side_effect=AssertionError("Reattachment must not resolve or forward new credentials"))
     monkeypatch.setattr(f"{MODULE}.resolve_hf_token", resolver)
+    monkeypatch.setattr(f"{MODULE}.resolve_wandb_api_key", resolver)
     context.remote_job_id = CALL_ID
     context.payload.backend_options = ModalTrainingOptions(type="modal", gpu="H100")
     context.snapshot = None
@@ -596,12 +613,26 @@ async def test_training_telemetry_is_logged_without_duplicate_polls(context, res
 async def test_missing_status_polls_native_call(context, resources, connection, monkeypatch, error_type):
     _, _, call, files = resources
     context.remote_job_id = CALL_ID
-    del files[f"jobs/{context.job.id}/status.json"]
-    call.get.side_effect = [error_type(), 0]
+    status_key = f"jobs/{context.job.id}/status.json"
+    del files[status_key]
+    url = "https://wandb.ai/team/physical-ai-studio/runs/123"
+
+    def get_call(*, timeout):
+        assert timeout == 0
+        if call.get.call_count == 1:
+            raise error_type()
+        status = BatchJobStatus(
+            status="completed", progress=100, extra_info={"wandb_run_url": url}, updated_at=datetime.now(UTC)
+        )
+        files[status_key] = status.model_dump_json().encode()
+        return 0
+
+    call.get.side_effect = get_call
     sleep = AsyncMock()
     monkeypatch.setattr(f"{MODULE}.asyncio.sleep", sleep)
     await ModalTrainingBackend(connection).train(context)
     assert call.get.call_count == 2
+    assert any(update.kwargs.get("extra_info") == {"wandb_run_url": url} for update in context.progress.call_args_list)
     sleep.assert_awaited_once_with(5)
 
 
