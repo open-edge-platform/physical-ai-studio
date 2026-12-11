@@ -24,6 +24,7 @@ from physicalai.engine import (
     run_job,
     run_worker,
 )
+
 from physicalai_lerobot_policy_plugin.envs import (
     EXPORT_ENV,
     LEROBOT_EXPORT_UPSTREAM_REF,
@@ -31,7 +32,11 @@ from physicalai_lerobot_policy_plugin.envs import (
     TRAIN_ENV,
     WORKER_FILE,
 )
-from physicalai_lerobot_policy_plugin.validation import require_supported_policy, validate_export_processor_configs
+from physicalai_lerobot_policy_plugin.validation import (
+    require_supported_policy,
+    validate_export_processor_configs,
+    validate_peft_adapter_config,
+)
 
 from .cli import (
     cli_options,
@@ -197,44 +202,28 @@ class LeRobotEngine(TrainingEngine):
         cls,
         settings: Mapping[str, Any],
         *,
-        dataset: Path,
-        output_dir: Path,
-        device: str,
+        dataset: Path | None = None,
+        output_dir: Path | None = None,
+        device: str = "auto",
         hooks: TrainHooks | None = None,
         interpreter: str | Path | None = None,
     ) -> Run:
-        """Run headless training with Studio-owned dataset/output/device overrides.
+        """Run headless training with optional Studio dataset, output directory, and device overrides.
+
+        When *dataset* is provided, ``dataset.repo_id="local"`` and ``dataset.root`` are bound to
+        that local dataset path. When *dataset* is ``None``, ``settings`` may specify a Hugging Face
+        Hub or streaming ``dataset.repo_id``, or ``resume=True`` with ``config_path`` to reuse the
+        checkpoint's recorded dataset and output directory.
 
         Returns:
             Native run output and checkpoint paths.
-
-        Raises:
-            ValueError: If the settings set a reward model, an invalid policy identifier, or
-                an unsupported device.
         """
-        flattened: dict[str, object] = {}
-        flatten_settings(settings, "", flattened)
-        if any(
-            value is not None and (name == "reward_model" or name.startswith("reward_model."))
-            for name, value in flattened.items()
-        ):
-            raise ValueError(_REWARD_MODEL_UNSUPPORTED)
-        if "policy.type" in flattened:
-            require_supported_policy(flattened["policy.type"])
-        configured_device = settings_device(flattened)
-        requested_device = (
-            configured_device if device.strip().lower() == "auto" and configured_device is not None else device
+        flags, resolved_device, accelerator = _prepare_run_flags(
+            settings,
+            dataset=dataset,
+            output_dir=output_dir,
+            device=device,
         )
-        resolved_device, accelerator = resolve_worker_device(requested_device, allowed=TRAIN_ENV.accelerators)
-        flattened.update(
-            {
-                "dataset.repo_id": "local",
-                "dataset.root": str(dataset),
-                "output_dir": str(output_dir),
-                "policy.device": resolved_device,
-            },
-        )
-        flags = [f"--{name}={native_value(value)}" for name, value in flattened.items()]
         return run_worker(
             TRAIN_ENV,
             WORKER_FILE,
@@ -252,6 +241,7 @@ class LeRobotEngine(TrainingEngine):
         output_path: str | Path,
         backend: str | None = "native",
         *,
+        use_ema: bool | None = None,
         options: LeRobotExportOptions | None = None,
         interpreter: str | Path | None = None,
         **export_options: Any,  # ruff: ignore[any-type]
@@ -260,15 +250,25 @@ class LeRobotEngine(TrainingEngine):
 
         Supported backends:
         - ``"native"`` (default): packages the native PyTorch checkpoint (``.lerobot``).
+          Supports full-weight and PEFT/LoRA adapter checkpoints.
         - ``"openvino"``: compiles via isolated ``lerobot-export`` to direct OpenVINO IR
           (``.xml`` + ``.bin``) inside a dual-compatible ``.lerobot-bundle`` Runtime package.
         - ``"executorch_openvino"``: compiles via isolated ``lerobot-export`` to ExecuTorch
           ``.pte`` with ``OpenvinoPartitioner`` inside a ``.lerobot-bundle`` Runtime package.
 
+        Note on PEFT/LoRA checkpoints:
+        Bundle export (``openvino`` / ``executorch_openvino``) merges the adapter into its base
+        model via ``merge_and_unload()`` before tracing, so ``base_model_name_or_path`` in
+        ``adapter_config.json`` must be accessible and its config feature shapes must match the
+        fine-tuned checkpoint's dataset/preprocessor dimensions.
+
         Args:
             source: Trained ``Run``, local checkpoint directory, or Hugging Face Hub ``repo_id``.
             output_path: Destination directory for the Runtime package (must not exist yet).
             backend: Target export backend (``"native"``, ``"openvino"``, or ``"executorch_openvino"``).
+            use_ema: Whether to select EMA weights (``pretrained_model_ema``) when resolving
+                from a run/checkpoint step directory or ``Run``. ``None`` prefers EMA when
+                configured and valid. Explicit model directory paths are always respected verbatim.
             options: Optional :class:`LeRobotExportOptions` for ``openvino`` / ``executorch_openvino``.
             interpreter: Optional user-managed Python interpreter bypassing ``envs/export/``.
             **export_options: Keyword arguments forwarded to :class:`LeRobotExportOptions`
@@ -299,7 +299,7 @@ class LeRobotEngine(TrainingEngine):
                 raise ValueError(msg)
             from .packaging import package_lerobot_checkpoint  # ruff: ignore[import-outside-top-level]
 
-            return package_lerobot_checkpoint(source, Path(output_path))
+            return package_lerobot_checkpoint(source, Path(output_path), use_ema=use_ema)
 
         resolved_options = options if options is not None else LeRobotExportOptions(**export_options)
         return cls._export_bundle(
@@ -308,6 +308,7 @@ class LeRobotEngine(TrainingEngine):
             backend=selected_backend,
             options=resolved_options,
             interpreter=interpreter,
+            use_ema=use_ema,
         )
 
     @classmethod
@@ -319,11 +320,13 @@ class LeRobotEngine(TrainingEngine):
         backend: str,
         options: LeRobotExportOptions,
         interpreter: str | Path | None,
+        use_ema: bool | None = None,
     ) -> Path:
         from .packaging import package_lerobot_bundle  # ruff: ignore[import-outside-top-level]
 
-        policy_source, policy_type = _resolve_export_source(source, revision=options.revision)
+        policy_source, policy_type = _resolve_export_source(source, revision=options.revision, use_ema=use_ema)
         validated_policy = require_supported_policy(policy_type)
+        is_peft = (Path(policy_source) / "adapter_config.json").is_file()
 
         output_candidate = output_path.expanduser()
         if output_candidate.exists() or output_candidate.is_symlink():
@@ -340,27 +343,38 @@ class LeRobotEngine(TrainingEngine):
                 backend=backend,
                 options=options,
             )
-            if backend == "openvino":
-                with resources.as_file(OPENVINO_ENABLEMENT_DIR) as ov_dir:
+            try:
+                if backend == "openvino":
+                    with resources.as_file(OPENVINO_ENABLEMENT_DIR) as ov_dir:
+                        run_job(
+                            EXPORT_ENV,
+                            WORKER_FILE,
+                            "export",
+                            kwargs={"argv": export_args, "openvino_enablement_dir": str(ov_dir)},
+                            device="cpu",
+                            accelerator="cpu",
+                            interpreter=interpreter,
+                        )
+                else:
                     run_job(
                         EXPORT_ENV,
                         WORKER_FILE,
                         "export",
-                        kwargs={"argv": export_args, "openvino_enablement_dir": str(ov_dir)},
+                        kwargs={"argv": export_args},
                         device="cpu",
                         accelerator="cpu",
                         interpreter=interpreter,
                     )
-            else:
-                run_job(
-                    EXPORT_ENV,
-                    WORKER_FILE,
-                    "export",
-                    kwargs={"argv": export_args},
-                    device="cpu",
-                    accelerator="cpu",
-                    interpreter=interpreter,
-                )
+            except RuntimeError as exc:
+                if is_peft:
+                    msg = (
+                        f"Failed to export PEFT/LoRA checkpoint with backend {backend!r}: {exc}. "
+                        "Bundle export requires `base_model_name_or_path` in adapter_config.json to be "
+                        "accessible and its config feature shapes to match the fine-tuned dataset/processors; "
+                        "otherwise export with backend='native' or merge adapter weights into model.safetensors first."
+                    )
+                    raise RuntimeError(msg) from exc
+                raise
 
             env_record = isolate.environment_record(EXPORT_ENV, "cpu") if backend == "executorch_openvino" else None
             return package_lerobot_bundle(
@@ -407,7 +421,111 @@ class LeRobotEngine(TrainingEngine):
         return schema
 
 
-def _resolve_export_source(source: Run | str | Path, *, revision: str | None = None) -> tuple[str, str]:
+def _prepare_run_flags(
+    settings: Mapping[str, Any],
+    *,
+    dataset: Path | None,
+    output_dir: Path | None,
+    device: str,
+) -> tuple[list[str], str, str]:
+    flattened: dict[str, object] = {}
+    flatten_settings(settings, "", flattened)
+    if any(
+        value is not None and (name == "reward_model" or name.startswith("reward_model."))
+        for name, value in flattened.items()
+    ):
+        raise ValueError(_REWARD_MODEL_UNSUPPORTED)
+
+    for optional_key in ("policy.type", "policy.path", "config_path"):
+        if flattened.get(optional_key, False) is None:
+            del flattened[optional_key]
+
+    if "policy.type" in flattened:
+        require_supported_policy(flattened["policy.type"])
+    if "policy.path" in flattened and "policy.type" in flattened:
+        msg = "Cannot specify both `policy.path` and `policy.type` in LeRobot settings."
+        raise ValueError(msg)
+
+    is_resume = _is_truthy_resume(flattened.get("resume"))
+    if "config_path" in flattened:
+        flattened["config_path"] = _normalize_config_path(flattened["config_path"])
+    elif is_resume and output_dir is not None:
+        candidate = Path(output_dir).expanduser() / "checkpoints" / "last" / "pretrained_model" / "train_config.json"
+        if candidate.is_file():
+            flattened["config_path"] = str(candidate)
+
+    if is_resume and "policy.path" in flattened and "config_path" in flattened:
+        msg = "Cannot combine `resume=True` with `policy.path`; pass only `config_path` to resume."
+        raise ValueError(msg)
+
+    resolved_device, accelerator = _resolve_run_device(flattened, device=device)
+    _apply_run_io_settings(flattened, dataset=dataset, output_dir=output_dir, is_resume=is_resume)
+    flattened["policy.device"] = resolved_device
+    return [f"--{name}={native_value(value)}" for name, value in flattened.items()], resolved_device, accelerator
+
+
+def _resolve_run_device(flattened: Mapping[str, object], *, device: str) -> tuple[str, str]:
+    cli_hints: dict[str, str] = {}
+    if "policy.path" in flattened:
+        cli_hints["--policy.path"] = str(Path(str(flattened["policy.path"])).expanduser())
+    if "config_path" in flattened:
+        cli_hints["--config_path"] = str(flattened["config_path"])
+    configured_device = settings_device(flattened) or device_from_cli(cli_hints)
+    requested_device = (
+        configured_device if device.strip().lower() == "auto" and configured_device is not None else device
+    )
+    return resolve_worker_device(requested_device, allowed=TRAIN_ENV.accelerators)
+
+
+def _apply_run_io_settings(
+    flattened: dict[str, object],
+    *,
+    dataset: Path | None,
+    output_dir: Path | None,
+    is_resume: bool,
+) -> None:
+    if dataset is not None:
+        flattened["dataset.repo_id"] = "local"
+        flattened["dataset.root"] = str(dataset)
+    elif not is_resume and not flattened.get("dataset.repo_id") and "config_path" not in flattened:
+        msg = "LeRobotEngine.run() requires `dataset` or `settings['dataset']['repo_id']` (unless resuming)."
+        raise ValueError(msg)
+    if output_dir is not None:
+        flattened["output_dir"] = str(output_dir)
+
+
+def _is_truthy_resume(value: object) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return value.strip().lower() in {"true", "1", "yes"}
+    return False
+
+
+def _normalize_config_path(raw_path: object) -> str:
+    if not isinstance(raw_path, (str, Path)):
+        msg = f"LeRobot config_path must be a path or repo id, got {type(raw_path).__name__}."
+        raise TypeError(msg)
+    path = Path(raw_path).expanduser()
+    if path.is_file():
+        return str(path)
+    if path.is_dir():
+        for candidate in (
+            path / "train_config.json",
+            path / "pretrained_model" / "train_config.json",
+            path / "checkpoints" / "last" / "pretrained_model" / "train_config.json",
+        ):
+            if candidate.is_file():
+                return str(candidate)
+    return str(raw_path)
+
+
+def _resolve_export_source(
+    source: Run | str | Path,
+    *,
+    revision: str | None = None,
+    use_ema: bool | None = None,
+) -> tuple[str, str]:
     """Resolve and validate an export source (Run, local path, or HF Hub repo_id).
 
     Hub sources are pinned to a concrete local snapshot via ``huggingface_hub.snapshot_download``
@@ -425,10 +543,16 @@ def _resolve_export_source(source: Run | str | Path, *, revision: str | None = N
         # Hub snapshots link files into <repo_cache>/blobs/<hash>; allow links only inside that cache root.
         cache_root = snapshot_dir.parent.parent.parent if snapshot_dir.parent.name == "snapshots" else None
         validate_export_processor_configs(snapshot_dir, allowed_symlink_root=cache_root)
+        adapter_config = snapshot_dir / "adapter_config.json"
+        if adapter_config.exists() or adapter_config.is_symlink():
+            validate_peft_adapter_config(snapshot_dir, allowed_symlink_root=cache_root)
         return str(snapshot_dir), policy_name_from_dir(snapshot_dir)
 
-    native_dir = native_model_directory(source)
+    native_dir = native_model_directory(source, use_ema=use_ema)
     validate_export_processor_configs(native_dir)
+    adapter_config = native_dir / "adapter_config.json"
+    if adapter_config.exists() or adapter_config.is_symlink():
+        validate_peft_adapter_config(native_dir)
     return str(native_dir), policy_name_from_dir(native_dir)
 
 

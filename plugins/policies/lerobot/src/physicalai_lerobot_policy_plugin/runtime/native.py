@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -16,7 +17,11 @@ from physicalai.inference.adapters.base import RuntimeAdapter
 from physicalai.inference.adapters.registry import adapter_registry
 from physicalai.inference.callbacks.base import Callback
 
-from physicalai_lerobot_policy_plugin.validation import require_supported_policy, validate_processor_configs
+from physicalai_lerobot_policy_plugin.validation import (
+    require_supported_policy,
+    validate_peft_adapter_config,
+    validate_processor_configs,
+)
 
 _IMAGE_RANK_2 = 2
 _IMAGE_RANK_3 = 3
@@ -66,6 +71,9 @@ class LeRobotRuntimeAdapter(RuntimeAdapter):
         # Check the policy type and saved processors before LeRobot parses or imports anything.
         require_supported_policy(_config_policy_type(native_dir / "config.json"))
         validate_processor_configs(native_dir)
+        is_peft = (native_dir / "adapter_config.json").exists() or (native_dir / "adapter_config.json").is_symlink()
+        if is_peft:
+            validate_peft_adapter_config(native_dir)
 
         from lerobot.configs.policies import PreTrainedConfig  # ruff: ignore[import-outside-top-level]
         from lerobot.policies import make_pre_post_processors  # ruff: ignore[import-outside-top-level]
@@ -78,7 +86,11 @@ class LeRobotRuntimeAdapter(RuntimeAdapter):
         require_supported_policy(getattr(config, "type", None))
 
         policy_class = get_policy_class(config.type)
-        policy = policy_class.from_pretrained(native_dir, config=config)
+        policy = (
+            _load_peft_policy(native_dir, config, policy_class)
+            if is_peft
+            else policy_class.from_pretrained(native_dir, config=config)
+        )
         policy.to(self.device).eval()
         preprocessor, postprocessor = make_pre_post_processors(
             policy_cfg=config,
@@ -177,7 +189,19 @@ def _native_model_directory(artifact_path: Path) -> Path:
         msg = "LeRobot artifact directory escapes its Runtime export directory."
         raise ValueError(msg)
     nested = artifact_path / "pretrained_model"
-    native_dir = nested.resolve(strict=True) if nested.is_dir() else artifact_root
+    if nested.is_symlink():
+        msg = "LeRobot pretrained_model directory cannot be a symbolic link."
+        raise ValueError(msg)
+    nested_ema = artifact_path / "pretrained_model_ema"
+    if nested.is_dir():
+        native_dir = nested.resolve(strict=True)
+    elif not (artifact_root / "config.json").is_file() and (nested_ema.is_dir() or nested_ema.is_symlink()):
+        if nested_ema.is_symlink():
+            msg = "LeRobot pretrained_model_ema directory cannot be a symbolic link."
+            raise ValueError(msg)
+        native_dir = nested_ema.resolve(strict=True)
+    else:
+        native_dir = artifact_root
     if not native_dir.is_relative_to(artifact_root):
         msg = "LeRobot pretrained_model directory escapes its Runtime artifact folder."
         raise ValueError(msg)
@@ -188,6 +212,46 @@ def _native_model_directory(artifact_path: Path) -> Path:
         msg = "LeRobot model folders containing symbolic links are not supported."
         raise ValueError(msg)
     return native_dir
+
+
+def _load_peft_policy(
+    native_dir: Path,
+    config: object,
+    policy_class: Any,  # ruff: ignore[any-type]
+) -> Any:  # ruff: ignore[any-type]
+    """Load a PEFT-adapted LeRobot policy from its base model and adapter weights.
+
+    Returns:
+        Instantiated ``PeftModel`` wrapping the loaded base policy.
+
+    Raises:
+        ModuleNotFoundError: If the ``peft`` package is not installed.
+        ValueError: If ``adapter_config.json`` lacks ``base_model_name_or_path``.
+    """
+    try:
+        from peft import PeftConfig, PeftModel  # ruff: ignore[import-outside-top-level]
+    except ImportError as exc:
+        msg = "Loading a LeRobot PEFT/LoRA checkpoint requires the `peft` package; install `peft` or `lerobot[peft]`."
+        raise ModuleNotFoundError(msg) from exc
+
+    peft_config = PeftConfig.from_pretrained(str(native_dir))
+    base_model_path = getattr(peft_config, "base_model_name_or_path", None)
+    if not isinstance(base_model_path, str) or not base_model_path:
+        msg = f"LeRobot PEFT adapter_config.json in {native_dir} is missing 'base_model_name_or_path'."
+        raise ValueError(msg)
+
+    base_policy = policy_class.from_pretrained(
+        base_model_path,
+        config=config,
+        revision=getattr(peft_config, "revision", None),
+    )
+    peft_kwargs: dict[str, Any] = {
+        "config": peft_config,
+        "is_trainable": False,
+    }
+    if "strict_adapter_check" in inspect.signature(PeftModel.from_pretrained).parameters:
+        peft_kwargs["strict_adapter_check"] = "error"
+    return PeftModel.from_pretrained(base_policy, str(native_dir), **peft_kwargs)
 
 
 def _config_policy_type(config_path: Path) -> object:
