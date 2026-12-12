@@ -10,7 +10,7 @@ from physicalai.capture import SharedCamera
 
 from runtime_session.bus import Bus, publish_status
 from runtime_session.store import ImageSpec, Store
-from schemas.project_camera import DEPTH_MAX_SIDE, Camera, camera_stream_keys, streamed_camera
+from schemas.project_camera import Camera, camera_stream_keys, depth_frame_size, streamed_camera
 from schemas.runtime_session import ComponentState
 from utils.camera_factory import build_shared_camera
 from workers.base import ThreadWorker
@@ -26,8 +26,8 @@ def camera_image_spec(config: Camera) -> ImageSpec:
 
 def depth_image_spec(color: ImageSpec) -> ImageSpec:
     """The depth slot for a camera whose color image is ``color``: the same view, at most 640 px on its longest side."""
-    scale = min(1.0, DEPTH_MAX_SIDE / max(color.width, color.height))
-    return ImageSpec.depth(height=max(1, round(color.height * scale)), width=max(1, round(color.width * scale)))
+    width, height = depth_frame_size(color.width, color.height)
+    return ImageSpec.depth(height=height, width=width)
 
 
 def camera_image_specs(key: str, config: Camera) -> dict[str, ImageSpec]:

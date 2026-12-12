@@ -274,6 +274,16 @@ detail than its 720p grid, so it is recorded at most 640 px wide and downsampled
 interpolating between distances.
 """
 
+
+def depth_frame_size(width: int, height: int) -> tuple[int, int]:
+    """Recorded depth ``(width, height)`` for a color image of ``width`` x ``height``.
+
+    Keeps the color image's view while capping the longest side at :data:`DEPTH_MAX_SIDE`.
+    """
+    scale = min(1.0, DEPTH_MAX_SIDE / max(width, height))
+    return max(1, round(width * scale)), max(1, round(height * scale))
+
+
 DEPTH_KEY_SUFFIX = "_depth"
 """Appended to a camera's store key for its depth stream: ``observation.images.<camera>_depth``."""
 

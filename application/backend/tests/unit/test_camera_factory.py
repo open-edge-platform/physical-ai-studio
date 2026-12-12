@@ -31,7 +31,16 @@ def test_realsense_depth_streaming_follows_requested_output(output_type: str | N
         "height": 480,
         "fps": 30,
         "enable_depth": enable_depth,
-        **({"depth_width": 640, "depth_height": 480} if enable_depth else {}),
+        **(
+            {
+                "depth_width": 640,
+                "depth_height": 480,
+                "aligned_depth_width": 640,
+                "aligned_depth_height": 480,
+            }
+            if enable_depth
+            else {}
+        ),
     }
 
     with patch("utils.camera_factory.SharedCamera") as shared:
@@ -107,3 +116,15 @@ def test_depth_is_recorded_at_most_640_px_wide(color: tuple[int, int], depth: tu
 
     assert (spec.width, spec.height) == depth
     assert spec.is_depth
+
+    camera = CameraAdapter.validate_python(
+        {
+            "driver": "realsense",
+            "name": "top",
+            "fingerprint": {"serial": "test-serial"},
+            "hardware_name": None,
+            "payload": {"width": color[0], "height": color[1], "fps": 30, "output_type": "both"},
+        }
+    )
+    init_args = build_camera_config(camera).init_args
+    assert (init_args["aligned_depth_width"], init_args["aligned_depth_height"]) == depth

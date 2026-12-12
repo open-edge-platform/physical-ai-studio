@@ -12,7 +12,7 @@ from loguru import logger
 from physicalai.capture import CameraType, ColorMode, SharedCamera
 from physicalai.config import Config
 
-from schemas.project_camera import DEPTH_MAX_SIDE
+from schemas.project_camera import DEPTH_MAX_SIDE, depth_frame_size
 from utils.v4l2_frame_interval import fix_zero_frame_intervals
 
 if TYPE_CHECKING:
@@ -97,6 +97,9 @@ def build_camera_config(config: Camera) -> Config:
         if init_args["enable_depth"]:
             init_args["depth_width"], init_args["depth_height"] = realsense_depth_resolution(
                 payload["width"], payload["height"], payload["fps"]
+            )
+            init_args["aligned_depth_width"], init_args["aligned_depth_height"] = depth_frame_size(
+                payload["width"], payload["height"]
             )
 
     fingerprint = config.fingerprint

@@ -313,6 +313,25 @@ class TestDepthCamera:
         assert set(np.unique(stored.value)) <= {0, 1000, 4321}
         assert stored.value[0, 0, 0] == 0
 
+    def test_aligned_depth_at_slot_size_passes_through_without_resize(self, depth_store):
+        worker = CameraWorker(_realsense_config(), depth_store, "top")
+        depth = _depth_frame(height=360, width=640, value=2500)
+        depth.data[0, 0] = 0
+        camera = MagicMock()
+
+        def read_latest_rgbd():
+            worker.request_stop()
+            return _make_frame(720, 1280, value=5, timestamp=4.0), depth
+
+        camera.read_latest_rgbd.side_effect = read_latest_rgbd
+        asyncio.run(worker.run_loop(camera))
+
+        stored = depth_store.read_observation("top_depth")
+        assert stored.timestamp == 4.0
+        assert stored.value.shape == (360, 640, 1)
+        assert stored.value[0, 0, 0] == 0
+        assert stored.value[1, 1, 0] == 2500
+
     def test_depth_fit_matches_nearest_neighbor_for_integer_and_non_integer_scales(self, depth_store):
         import cv2
 
