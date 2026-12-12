@@ -194,8 +194,13 @@ class CameraWorker(ThreadWorker[SharedCamera]):
         """``data`` at the store slot's size; depth is resized without interpolating between distances."""
         if data.shape[1::-1] == size:
             return data
-        interpolation = cv2.INTER_NEAREST if data.dtype == np.uint16 else cv2.INTER_LINEAR
-        return cv2.resize(data, size, interpolation=interpolation)
+        if data.dtype == np.uint16:
+            target_w, target_h = size
+            height, width = data.shape[:2]
+            if height >= target_h and width >= target_w and height % target_h == 0 and width % target_w == 0:
+                return data[:: height // target_h, :: width // target_w]
+            return cv2.resize(data, size, interpolation=cv2.INTER_NEAREST)
+        return cv2.resize(data, size, interpolation=cv2.INTER_LINEAR)
 
     async def _reconnect(self, lost: SharedCamera) -> SharedCamera | None:
         """Release a camera that stopped sending frames and reopen it until it is back.

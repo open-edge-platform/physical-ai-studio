@@ -313,6 +313,19 @@ class TestDepthCamera:
         assert set(np.unique(stored.value)) <= {0, 1000, 4321}
         assert stored.value[0, 0, 0] == 0
 
+    def test_depth_fit_matches_nearest_neighbor_for_integer_and_non_integer_scales(self, depth_store):
+        import cv2
+
+        worker = CameraWorker(_realsense_config(), depth_store, "top")
+        rng = np.random.default_rng(0)
+        hd = rng.integers(0, 5000, size=(720, 1280), dtype=np.uint16)
+        assert np.array_equal(worker._fit(hd, (640, 360)), cv2.resize(hd, (640, 360), interpolation=cv2.INTER_NEAREST))
+        # Non-integer ratio falls back to cv2.INTER_NEAREST without interpolating values.
+        odd = rng.integers(0, 5000, size=(480, 848), dtype=np.uint16)
+        assert np.array_equal(
+            worker._fit(odd, (640, 360)), cv2.resize(odd, (640, 360), interpolation=cv2.INTER_NEAREST)
+        )
+
     def test_a_camera_that_stops_sending_depth_fails(self, depth_store):
         from workers.camera_worker import DepthUnavailableError
 

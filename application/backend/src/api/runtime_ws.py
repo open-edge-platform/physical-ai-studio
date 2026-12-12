@@ -224,7 +224,10 @@ async def _sample_store(websocket: WebSocket, session: RuntimeSession, hz: float
             frames = {
                 key: frame
                 for key in store.spec.observations
-                if (frame := store.read_observation(key)) is not None and frame.timestamp != sent.get(key)
+                if (stamp := store.observation_stamp(key)) is not None
+                and stamp != sent.get(key)
+                and (frame := store.read_observation(key)) is not None
+                and frame.timestamp != sent.get(key)
             }
             if frames or (joints_at is not None and joints_at != sent.get(STATE)):
                 jpegs = await asyncio.gather(
