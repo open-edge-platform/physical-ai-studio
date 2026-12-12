@@ -19,10 +19,10 @@ import { Group, Panel, Separator, useDefaultLayout } from 'react-resizable-panel
 
 import { $api } from '../../api/client';
 import { useDeleteEpisodeQuery } from '../../features/datasets/episodes/use-episodes';
+import { useDatasetEnvironmentQuery } from '../../features/datasets/recording-environments/use-dataset-environment';
 import { ThumbnailCameraMenu } from '../../features/datasets/thumbnail-camera/thumbnail-camera-menu';
 import { useThumbnailCamera } from '../../features/datasets/thumbnail-camera/use-thumbnail-camera';
 import { useProjectId } from '../../features/projects/use-project';
-import { InlineAlert } from '../../features/robots/setup-wizard/shared/inline-alert';
 import { paths } from '../../paths';
 import { pluralize } from '../../utils';
 import { ReactComponent as EmptyIllustration } from './../../assets/illustration.svg';
@@ -47,13 +47,8 @@ export const DatasetViewer = () => {
         changeThumbnailCamera,
     } = useThumbnailCamera(dataset.id!);
 
-    const { data: environment } = $api.useSuspenseQuery(
-        'get',
-        '/api/projects/{project_id}/environments/{environment_id}',
-        {
-            params: { path: { project_id, environment_id: dataset.environment_id } },
-        }
-    );
+    const { data: environment } = useDatasetEnvironmentQuery(project_id, dataset.id);
+    const recordPath = paths.project.datasets.record({ project_id, dataset_id: dataset.id! });
 
     const {
         data: selectedEpisode,
@@ -76,9 +71,6 @@ export const DatasetViewer = () => {
         }
     );
 
-    const hasCameras = (environment.cameras?.length ?? 0) > 0;
-    const recordPath = paths.project.datasets.record({ project_id: dataset.project_id, dataset_id: dataset.id! });
-
     const { defaultLayout, onLayoutChanged } = useDefaultLayout({
         id: 'dataset-viewer',
         onlySaveAfterUserInteractions: true,
@@ -90,20 +82,10 @@ export const DatasetViewer = () => {
                 <IllustratedMessage>
                     <EmptyIllustration />
                     <Content>Currently there are no episodes.</Content>
-                    <Text>
-                        {hasCameras
-                            ? "It's time to begin recording a dataset."
-                            : 'This environment has no cameras, so episodes cannot be recorded. ' +
-                              'Add a camera to the environment first.'}
-                    </Text>
+                    <Text>It&apos;s time to begin recording a dataset.</Text>
                     <Heading>No episodes yet</Heading>
                     <View margin={'size-100'}>
-                        <Button
-                            href={hasCameras ? recordPath : undefined}
-                            isDisabled={!hasCameras}
-                            alignSelf='end'
-                            marginBottom={'size-200'}
-                        >
+                        <Button href={recordPath} alignSelf='end' marginBottom='size-200'>
                             <Text>Start recording</Text>
                         </Button>
                     </View>
@@ -136,11 +118,7 @@ export const DatasetViewer = () => {
                 <Panel id='episode-list' defaultSize='35%' minSize='250px' maxSize='70%' className={classes.listPanel}>
                     <Flex justifyContent='space-between' alignItems='center' gap='size-100' marginBottom='size-200'>
                         {selectedEpisodes.length === 0 ? (
-                            <Button
-                                href={hasCameras ? recordPath : undefined}
-                                isDisabled={!hasCameras}
-                                variant='secondary'
-                            >
+                            <Button href={recordPath} variant='secondary'>
                                 <Add fill='white' style={{ marginRight: '4px' }} />
                                 <Text>Add Episode</Text>
                             </Button>
@@ -186,14 +164,6 @@ export const DatasetViewer = () => {
                             </ActionButton>
                         </Flex>
                     </Flex>
-                    {!hasCameras && (
-                        <View marginBottom='size-200'>
-                            <InlineAlert variant='warning'>
-                                This environment has no cameras, so new episodes cannot be recorded. Add a camera to the
-                                environment first.
-                            </InlineAlert>
-                        </View>
-                    )}
                     <EpisodeList
                         episodes={episodes}
                         onSelect={setActiveEpisodeIndex}
