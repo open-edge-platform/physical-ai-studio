@@ -239,14 +239,22 @@ class StudioDepthEncoderConfig(DepthEncoderConfig):
 
     vcodec: str = DEPTH_VCODEC
     pix_fmt: str = "gray12le"
-    g: int | None = 2
+    g: int | None = 10
     crf: int | float | None = None
     preset: int | str | None = "ultrafast"
     fast_decode: int = 0
     video_backend: str = "pyav"
-    # pools/frame-threads cap each depth encoder at 4 threads, so recording never takes the whole machine.
+    # Lossless 12-bit HEVC tuned for live multi-camera recording:
+    # - pools=2/frame-threads=1 caps each depth encoder at 2 threads (avoiding oversubscription across cameras);
+    # - ctu=16/min-cu-size=16/rd=1 skips deep CU quadtree splitting and level-2 RD search (bit-exact lossless);
+    # - bframes=0/rc-lookahead=0/scenecut=0 removes lookahead buffering and speeds up random-access seeking.
     extra_options: dict[str, Any] = field(
-        default_factory=lambda: {"x265-params": "lossless=1:log-level=error:pools=4:frame-threads=1"}
+        default_factory=lambda: {
+            "x265-params": (
+                "lossless=1:log-level=error:pools=2:frame-threads=1"
+                ":ctu=16:min-cu-size=16:rd=1:bframes=0:rc-lookahead=0:scenecut=0"
+            )
+        }
     )
 
     def resolve_vcodec(self) -> None:
