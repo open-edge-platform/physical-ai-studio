@@ -2,10 +2,13 @@
 
 One block per session holds a buffer and a timestamp per feature. Every
 process in the session attaches to it by name and reads or writes without
-locking: a read that overlaps a write can mix two consecutive samples, which
-is acceptable because they are one tick apart. Writers store the values first
-and the timestamp last, and readers read the timestamp first, so a reader
-never mistakes an unwritten feature (NaN timestamp) for zeros.
+locking. The timestamp doubles as a sequence lock: a writer first marks the
+feature as being written (its previous timestamp, negated), then stores the
+values, then the new timestamp. A reader copies the values between two reads
+of the timestamp and reads again when a write overlapped, so a sample's values
+always belong to its timestamp. That matters for a camera's color and depth,
+which are written to two features and paired by timestamp. An unwritten feature
+has a NaN timestamp, so a reader never mistakes it for zeros.
 
 See the "Store design" section of docs/feature_plans/runtime-inhousing-plan.md.
 """
@@ -14,6 +17,7 @@ from __future__ import annotations
 
 import math
 import os
+import time
 from dataclasses import dataclass, field
 from multiprocessing import shared_memory
 from pathlib import Path
@@ -37,6 +41,14 @@ BLOCK_PREFIX = "pai-"
 _BLOCK_SESSION_CHARS = 18
 _SHM_DIR = Path("/dev/shm")  # noqa: S108  # nosec B108 - where Linux exposes POSIX shared memory, not a temp file
 _WORD = 8
+_READ_ATTEMPTS = 50
+_READ_RETRY_S = 0.0002
+"""How often, and how far apart, a read is tried again while a write of the same feature is under way."""
+
+
+def _being_written(stamp: float) -> bool:
+    """Whether ``stamp`` marks a feature whose values a writer is storing (see the module docstring)."""
+    return math.copysign(1.0, stamp) < 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -220,7 +232,7 @@ class Store:
 
     def _stamp(self, slot: _Slot) -> float | None:
         timestamp = float(self._stamps[slot.stamp_index])
-        return None if math.isnan(timestamp) else timestamp
+        return None if math.isnan(timestamp) else abs(timestamp)  # while being written: the previous sample's
 
     def write_observation(self, camera: str, frame: ArrayLike, *, timestamp: float) -> None:
         self._write(self._images[camera], self._views["camera:" + camera], frame, timestamp)
@@ -242,14 +254,28 @@ class Store:
             array = array[..., np.newaxis]
         if array.shape != slot.shape:
             raise ValueError(f"Expected shape {slot.shape}, got {array.shape}")
+        previous = float(self._stamps[slot.stamp_index])
+        if not math.isnan(previous):  # an unwritten feature stays unreadable until its first write is done
+            self._stamps[slot.stamp_index] = -abs(previous)
         view[...] = array
         self._stamps[slot.stamp_index] = timestamp  # last: marks the values as written
 
     def _read(self, slot: _Slot, view: np.ndarray, names: tuple[str, ...]) -> Sample | None:
-        timestamp = float(self._stamps[slot.stamp_index])  # first: see _write
-        if math.isnan(timestamp):
-            return None
-        return Sample(view.copy(), names, timestamp)
+        """The feature's values with the timestamp they were written with; see the module docstring."""
+        index = slot.stamp_index
+        for _ in range(_READ_ATTEMPTS):
+            before = float(self._stamps[index])
+            if math.isnan(before):
+                return None
+            if not _being_written(before):
+                value = view.copy()
+                after = float(self._stamps[index])
+                if after == before and not _being_written(after):
+                    return Sample(value, names, before)
+            time.sleep(_READ_RETRY_S)
+        # A writer that never finishes (it died mid-write): the values may mix two samples.
+        timestamp = float(self._stamps[index])
+        return None if math.isnan(timestamp) else Sample(view.copy(), names, abs(timestamp))
 
     def close(self) -> None:
         """Release this process's mapping."""

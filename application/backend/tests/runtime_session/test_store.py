@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import multiprocessing as mp
 import os
+import time
 import uuid
 from multiprocessing import shared_memory
 
@@ -124,6 +125,46 @@ def test_another_process_attaches_and_writes(store: Store) -> None:
     np.testing.assert_array_equal(state.value, [7.0, 8.0, 9.0])
     assert state.timestamp == 42.0
     assert np.all(top.value == 5)
+
+
+def test_a_read_during_writes_from_another_process_returns_one_sample_with_its_timestamp() -> None:
+    """A camera's color and depth are paired by timestamp, so the values must be the timestamp's sample."""
+    big = FeatureSpec(JOINTS, {"wrist": ImageSpec(720, 1280)})
+    store = Store.create(big, f"test-{uuid.uuid4().hex}")
+    try:
+        child = mp.get_context("spawn").Process(target=_write_big_numbered_frames, args=(store.name, 1500))
+        child.start()
+        mixed, reads = [], 0
+        while child.is_alive() or reads == 0:
+            sample = store.read_observation("wrist")
+            if sample is None:
+                continue
+            reads += 1
+            low, high, expected = int(sample.value.min()), int(sample.value.max()), int(sample.timestamp) % 256
+            if low != expected or high != expected:
+                mixed.append((sample.timestamp, low, high))
+        child.join(timeout=60)
+        assert child.exitcode == 0
+        assert not mixed, f"{len(mixed)}/{reads} reads mixed samples (timestamp, min, max): {mixed[:5]}"
+        assert reads > 100
+    finally:
+        store.unlink()
+
+
+def _write_big_numbered_frames(name: str, count: int) -> None:
+    store = Store.attach(FeatureSpec(JOINTS, {"wrist": ImageSpec(720, 1280)}), name)
+    for number in range(1, count + 1):
+        store.write_observation("wrist", np.full((720, 1280, 3), number % 256, np.uint8), timestamp=float(number))
+        time.sleep(0.001)  # a camera leaves time between frames; back-to-back writes would starve readers
+    store.close()
+
+
+def test_a_stamp_read_during_a_write_is_the_previous_samples(store: Store) -> None:
+    store.write_observation("top", np.zeros((2, 3, 3), np.uint8), timestamp=7.0)
+    slot = store._images["top"]
+    store._stamps[slot.stamp_index] = -7.0  # a writer is storing the next frame
+
+    assert store.observation_stamp("top") == 7.0
 
 
 def test_attach_refuses_a_block_too_small_for_the_spec(store: Store) -> None:

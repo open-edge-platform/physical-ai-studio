@@ -32,7 +32,7 @@ from pydantic import BaseModel
 
 from exceptions import RuntimeSessionCommandError
 from runtime_session.bus import DEADLINE, Bus, command_key, status_key
-from runtime_session.store import ACTION, STATE, FeatureSpec, Store
+from runtime_session.store import ACTION, STATE, FeatureSpec, Sample, Store
 from schemas.project_camera import depth_key
 from schemas.runtime_session import DiscardEpisodeCommand, SaveEpisodeCommand, StartEpisodeCommand, StatusMessage
 from workers.base import ProcessWorker
@@ -53,6 +53,9 @@ MIN_EPISODE_FRAMES = 2
 """lerobot's streaming encoder gives a 1-frame episode no video stats; it saves, then closing the dataset fails."""
 MIN_FREE_BYTES_TO_START = 2 * 1024**3
 """An episode starts only with this much free on the disks the recording writes to, measured when it starts."""
+PAIR_READ_ATTEMPTS = 20
+PAIR_RETRY_S = 0.0005
+"""How often, and how far apart, a camera's color and depth are read again until both are of one capture."""
 
 
 def _gib(size: int) -> str:
@@ -221,7 +224,7 @@ class Recorder:
         if not self._open or self.task is None:
             return
         state, action = self.store.read(STATE), self.store.read(ACTION)
-        frames = {key: self.store.read_observation(key) for key in self.store.spec.observations}
+        frames = self._read_frames()
         for key, frame in frames.items():
             if frame is None:
                 self._camera_lost(key)
@@ -249,6 +252,33 @@ class Recorder:
             self._changed(message)
             return
         self.frames += 1
+
+    def _read_frames(self) -> dict[str, Sample | None]:
+        """The latest frame of every camera stream, with a camera's color and depth from one capture.
+
+        The camera worker writes a capture's depth and color one after the other, both stamped with the
+        capture's timestamp, and the store does not lock. A read between the two writes would pair one
+        capture's color with the next capture's depth, so such a pair is read again until the stamps agree.
+        """
+        frames = {key: self.store.read_observation(key) for key in self.store.spec.observations}
+        for color in list(frames):
+            depth = depth_key(color)
+            if depth not in frames:
+                continue
+            for attempt in range(PAIR_READ_ATTEMPTS + 1):
+                color_frame, depth_frame = frames[color], frames[depth]
+                if color_frame is None or depth_frame is None or color_frame.timestamp == depth_frame.timestamp:
+                    break
+                if attempt == PAIR_READ_ATTEMPTS:
+                    logger.warning(
+                        "Camera {!r}: color and depth are {:.1f} ms apart after reading them again; recording anyway",
+                        color,
+                        1000 * (depth_frame.timestamp - color_frame.timestamp),
+                    )
+                    break
+                time.sleep(PAIR_RETRY_S)
+                frames[color], frames[depth] = self.store.read_observation(color), self.store.read_observation(depth)
+        return frames
 
     def _clear(self) -> bool:
         """Clear the episode buffer; whether that worked. A failure is kept in ``_uncleared``."""
