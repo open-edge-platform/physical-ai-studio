@@ -3551,8 +3551,8 @@ wheels = [
 
 [[package]]
 name = "physicalai"
-version = "0.4.1.dev50+gdee57c6"
-source = { git = "https://github.com/phantomeniasll/physicalai.git?rev=dee57c64aeedae9407de6f052f31f26925d5d5e1#dee57c64aeedae9407de6f052f31f26925d5d5e1" }
+version = "0.4.1.dev52+g34699b7"
+source = { git = "https://github.com/phantomeniasll/physicalai.git?rev=34699b77d62d69bd6d543650c20e845447af44e9#34699b77d62d69bd6d543650c20e845447af44e9" }
 dependencies = [
     { name = "huggingface-hub" },
     { name = "jsonargparse", extra = ["shtab", "signatures"] },
@@ -3593,7 +3593,7 @@ requires-dist = [
     { name = "diffusers", specifier = ">=0.38.0" },
     { name = "lerobot", extras = ["dataset"], specifier = ">=0.7,<0.8" },
     { name = "lerobot", extras = ["training"], marker = "extra == 'train'" },
-    { name = "physicalai", git = "https://github.com/phantomeniasll/physicalai.git?rev=dee57c64aeedae9407de6f052f31f26925d5d5e1" },
+    { name = "physicalai", git = "https://github.com/phantomeniasll/physicalai.git?rev=34699b77d62d69bd6d543650c20e845447af44e9" },
     { name = "physicalai-train", marker = "extra == 'train'", editable = "." },
     { name = "pytest", marker = "extra == 'tests'", specifier = ">=9.0.3" },
 ]
@@ -3789,7 +3789,7 @@ requires-dist = [
     { name = "peft", marker = "extra == 'cosmos3'", specifier = ">=0.13.0,<1.0.0" },
     { name = "peft", marker = "extra == 'molmoact2'", specifier = ">=0.13.0,<1.0.0" },
     { name = "peft", marker = "extra == 'rldx1'", specifier = ">=0.13.0,<1.0.0" },
-    { name = "physicalai", git = "https://github.com/phantomeniasll/physicalai.git?rev=dee57c64aeedae9407de6f052f31f26925d5d5e1" },
+    { name = "physicalai", git = "https://github.com/phantomeniasll/physicalai.git?rev=34699b77d62d69bd6d543650c20e845447af44e9" },
     { name = "physicalai-lerobot-policy-plugin", extras = ["train"], marker = "extra == 'lerobot'", editable = "../plugins/policies/lerobot" },
     { name = "physicalai-train", extras = ["cosmos3"], marker = "extra == 'policies'" },
     { name = "physicalai-train", extras = ["diffusion"], marker = "extra == 'policies'" },
