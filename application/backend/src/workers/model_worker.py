@@ -22,10 +22,12 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from multiprocessing import shared_memory
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Protocol
 
 import numpy as np
 from physicalai.inference.preprocessors.observation_history import ObservationWindow
+from physicalai.runtime.execution.base import RTC_INPUTS, check_export_mode
 from pydantic import BaseModel
 
 from runtime_session.bus import Bus
@@ -46,19 +48,13 @@ READY = "rpc/model/ready"
 # The model input names physicalai.inference expects.
 STATE = "state"
 TASK = "task"
-PREV_CHUNK_LEFT_OVER = "prev_chunk_left_over"
-INFERENCE_DELAY = "inference_delay"
-MAX_GUIDANCE_WEIGHT = "max_guidance_weight"
-EXECUTION_HORIZON = "execution_horizon"
-RTC_INPUTS = (PREV_CHUNK_LEFT_OVER, INFERENCE_DELAY, MAX_GUIDANCE_WEIGHT, EXECUTION_HORIZON)
-"""The inputs an RTC export takes besides the observation."""
+PREV_CHUNK_LEFT_OVER, INFERENCE_DELAY, MAX_GUIDANCE_WEIGHT, EXECUTION_HORIZON = RTC_INPUTS
 RTC_DTYPES = {
     PREV_CHUNK_LEFT_OVER: "float32",
     INFERENCE_DELAY: "int64",
     MAX_GUIDANCE_WEIGHT: "float32",
     EXECUTION_HORIZON: "int64",
 }
-"""Each RTC input's dtype where the manifest does not say, as RTC exports take them."""
 
 
 class Empty(BaseModel):
@@ -191,21 +187,14 @@ class Inference:
     def _rtc_inputs(self, rtc: RtcInputs | None) -> dict[str, Any]:
         if self.rtc_chunk is None:
             if rtc is not None:
-                # The export would drop them without a word and run unguided.
-                raise ValueError(
-                    "This model was exported without real-time chunking (RTC), so it cannot run with RTC: export it "
-                    "with RTC enabled, or run it with sync or async execution"
-                )
+                raise ValueError("Model was exported without RTC inputs")
             return {}
         if rtc is None:
-            raise ValueError(
-                "This model was exported with real-time chunking (RTC), so it runs only with RTC execution: run it "
-                "with RTC, or export it without RTC to use sync or async execution"
-            )
+            raise ValueError("Model requires RTC inputs")
         left_over = np.asarray(rtc.prev_chunk_left_over, dtype=self.rtc_dtypes[PREV_CHUNK_LEFT_OVER])
         if left_over.shape != self.rtc_chunk:
-            raise ValueError(f"prev_chunk_left_over is {left_over.shape}; the export takes {self.rtc_chunk}")
-        # Rank-0 arrays, not NumPy scalars: ONNX Runtime refuses scalars, and ExecuTorch hands inputs to from_numpy.
+            raise ValueError(f"prev_chunk_left_over is {left_over.shape}; expected {self.rtc_chunk}")
+        # Rank-0 arrays rather than NumPy scalars (ONNX Runtime / ExecuTorch requirement).
         return {
             PREV_CHUNK_LEFT_OVER: left_over[np.newaxis],
             INFERENCE_DELAY: np.array(rtc.inference_delay, dtype=self.rtc_dtypes[INFERENCE_DELAY]),
@@ -216,48 +205,24 @@ class Inference:
 
 @dataclass(frozen=True)
 class InputFeature:
-    """One of the manifest's input features, by name: what the runtime's mode check reads of it."""
+    """Minimal manifest feature stub for ``check_export_mode``."""
 
     name: str
 
 
-@dataclass(frozen=True)
-class _ManifestAndGraph:
-    """What ``check_export_mode`` reads of a model: the manifest's input features and the graph's adapter."""
-
-    input_features: list[InputFeature]
-    adapter: object
-
-
 def check_graph(model: Predictor, feature_names: Sequence[str]) -> None:
-    """Refuse an export whose graph takes other RTC inputs than its manifest lists, before it serves inference.
-
-    The runtime refuses such an export in every mode (openvinotoolkit/physicalai#497); this is its own check, asked
-    with the mode the manifest names, so only a broken export (or a manifest that lists some RTC inputs) fails it.
-    Where the adapter names no inputs (torch) the manifest decides, and nothing is refused here.
+    """Verify the loaded graph's RTC inputs match its manifest before serving.
 
     Raises:
         ExecutionModeError: The graph disagrees with the manifest, or the manifest lists only some RTC inputs.
     """
-    from physicalai.runtime.execution.base import check_export_mode
-
-    view = _ManifestAndGraph([InputFeature(name) for name in feature_names], getattr(model, "adapter", None))
-    if feature_names:
-        check_export_mode(view, "Studio", rtc=any(name in RTC_INPUTS for name in feature_names))
-
-
-def graph_inputs(model: Predictor) -> list[str] | None:
-    """The input names the loaded graph takes, as its adapter reports them; ``None`` where it names none (torch)."""
-    names = getattr(getattr(model, "adapter", None), "input_names", None)
-    return [str(name) for name in names] if isinstance(names, list | tuple) and names else None
-
-
-class ModelReady(CommandDone):
-    """The worker's answer once its model is loaded."""
-
-    graph_inputs: list[str] | None = None
-    """The loaded graph's input names, ``None`` when its adapter names none (torch). ``physicalai.runtime``'s mode
-    check compares them with the manifest's RTC inputs, so the parent reports them to it as the adapter would."""
+    if not feature_names:
+        return
+    view = SimpleNamespace(
+        input_features=[InputFeature(name) for name in feature_names],
+        adapter=getattr(model, "adapter", None),
+    )
+    check_export_mode(view, "Studio", rtc=any(name in RTC_INPUTS for name in feature_names))
 
 
 class ModelWorker(ProcessWorker[Inference]):
@@ -325,8 +290,7 @@ class ModelWorker(ProcessWorker[Inference]):
                 )
                 bus.serve(INFER, InferRequest, inference.infer)
                 bus.serve(RESET, Empty, inference.reset)
-                ready = ModelReady(graph_inputs=graph_inputs(model))
-                bus.serve(READY, Empty, lambda _request: ready)
+                bus.serve(READY, Empty, lambda _request: CommandDone())
                 yield inference
         finally:
             store.close()

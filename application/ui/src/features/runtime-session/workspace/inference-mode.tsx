@@ -18,14 +18,11 @@ const EXECUTION_MODES: { key: ExecutionMode; label: string; unavailable: string 
 const fitsModel = (mode: ExecutionMode, modelTakesRtc: boolean | undefined) =>
     modelTakesRtc === undefined || (mode === 'rtc') === modelTakesRtc;
 
-// The manifest decides, as in the runtime. A graph export is checked against it on load; a PyTorch checkpoint names
-// no graph inputs, so nothing checks that its policy uses the RTC inputs.
 const RTC_ONLY = "This export's manifest lists the RTC inputs, so it runs only with RTC.";
 const RTC_UNCHECKED =
     'For a PyTorch checkpoint Studio cannot check that the policy uses them; ' +
     'if it was exported with RTC by mistake, export it again without RTC.';
 
-// The horizon the RTC trials on the reBot ran with: guide 25 of a 50-action chunk.
 const RTC_HORIZON = 25;
 
 /** Inference mode's side bar: the task, the action rate and how chunks are requested, then play / stop. */
@@ -47,14 +44,10 @@ export const InferenceMode = () => {
         guidance,
         setGuidance,
     } = useInferenceSettings();
-    // An export guides at most half its chunk; the default is the reBot trials' 25 when the chunk has room.
-    // The operator's horizon is kept as set and clamped to each export's limit, so a short-chunk export in between
-    // does not lower it for the next one.
     const maxHorizon = Math.min(state?.model?.rtc_max_horizon ?? RTC_HORIZON, MAX_HORIZON);
     const horizon = Math.min(chosenHorizon ?? RTC_HORIZON, maxHorizon);
-    // Unknown until a model is loaded; then its manifest decides which modes it can run in, as in the runtime.
     const modelTakesRtc = state?.model == null ? undefined : state.model.rtc === true;
-    // New item objects whenever the export changes: the Picker caches what it rendered for an item object.
+    // Rebuild item objects when the export changes so Picker refreshes option descriptions.
     const modeItems = useMemo(
         () => EXECUTION_MODES.map((item) => ({ ...item, isUnavailable: !fitsModel(item.key, modelTakesRtc) })),
         [modelTakesRtc]

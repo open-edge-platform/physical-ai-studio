@@ -565,7 +565,7 @@ class RuntimeSession:
         async with self._lock:
             loaded = self._environment.require("Load an environment first.")
             if isinstance(config, ModelControlConfig):
-                # Before the running control and an open episode are stopped for a request that cannot run.
+                # Validate before stopping the active control or open episode.
                 if self._model.value is not None:
                     check_execution(self._model.value, config)
                 elif config.execution.mode == "rtc":

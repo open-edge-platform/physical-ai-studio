@@ -139,13 +139,11 @@ _DEFAULT_HORIZON = 25
 
 
 class _RTCQueue(RTCActionQueue):
-    """``RTCActionQueue`` that remembers how many actions of its last chunk it dropped on the merge.
+    """``RTCActionQueue`` that tracks how many leading actions its last merge dropped for Rerun plots.
 
-    ``RTCExecution`` reports every chunk with offset 0, though the merge drops the actions played while it was
-    inferred; Rerun would plot those as still to come. RTC's prediction plots are approximate in time: they are
-    placed at the control step when RTC reports the chunk, not when the merge or the first pop happened, so they
-    can sit early or late by an unbounded number of ticks. Exact steps need the Runtime to report the merge itself
-    (a follow-up to openvinotoolkit/physicalai#482).
+    ``RTCExecution`` emits every chunk with offset 0; trimming the dropped prefix avoids plotting
+    already-played actions as future predictions (approximate in step alignment until Runtime reports
+    the merge step directly).
     """
 
     def __init__(self) -> None:
@@ -154,13 +152,11 @@ class _RTCQueue(RTCActionQueue):
 
     def merge(self, raw: np.ndarray, processed: np.ndarray, action_index_before_inference: int | None = None) -> None:
         super().merge(raw, processed, action_index_before_inference)
-        # Only RTC's thread merges, and a pop moves the cursor, not the installed chunk.
         with self._lock:
             installed = 0 if self._processed is None else len(self._processed)
         self._last = (processed, len(processed) - installed)
 
     def dropped_from(self, chunk: np.ndarray) -> int | None:
-        """How many leading actions of ``chunk`` the last merge dropped, if ``chunk`` is the one it merged."""
         last = self._last
         return last[1] if last is not None and last[0] is chunk else None
 
@@ -168,69 +164,42 @@ class _RTCQueue(RTCActionQueue):
 _EXECUTIONS = {"sync": "SyncExecution", "async": "AsyncExecution", "rtc": "RTCExecution"}
 
 
-def mode_mismatch(model: ProcessModel, mode: str) -> str | None:
-    """Why the loaded ``model`` cannot run in ``mode``, or ``None`` if it can.
-
-    ``physicalai.runtime``'s own check, which every execution's ``start()`` runs (openvinotoolkit/physicalai#497),
-    asked ahead of time through the ``ProcessModel`` proxy: the same verdict and the same words, whichever of the two
-    refuses first. The manifest's input features decide.
-    """
-    try:
-        check_export_mode(model, _EXECUTIONS[mode], rtc=mode == "rtc")
-    except ExecutionModeError as refusal:
-        return str(refusal)
-    return None
-
-
 def check_execution(model: ProcessModel, config: ModelControlConfig) -> None:
-    """Refuse an execution mode the loaded export cannot run, before anything is stopped for it.
-
-    An RTC export runs only with ``rtc``, and an export without RTC inputs only with ``sync`` or ``async``. (An export
-    whose graph does not take the RTC inputs its manifest lists never loads: the model worker refuses it.)
+    """Validate that ``config``'s execution mode and RTC horizon fit ``model``.
 
     Raises:
-        ValueError: The mode does not match the export (see ``mode_mismatch``), or the RTC horizon is more than
-            the export's chunk has room for.
+        ValueError: Mode does not match the export, or the RTC horizon exceeds half the chunk.
     """
     settings = config.execution
-    if (mismatch := mode_mismatch(model, settings.mode)) is not None:
-        raise ValueError(mismatch)
+    try:
+        check_export_mode(model, _EXECUTIONS[settings.mode], rtc=settings.mode == "rtc")
+    except ExecutionModeError as refusal:
+        raise ValueError(str(refusal)) from refusal
     if settings.mode != "rtc":
         return
-    if model.inputs.rtc_chunk is None:  # a manifest without input features, which the runtime would only warn about
+    if model.inputs.rtc_chunk is None:
         raise ValueError(
             "This model's manifest lists no input features, so RTCExecution cannot size the RTC inputs for it. Export "
             "it again with RTC enabled."
         )
-    chunk_size = model.inputs.rtc_chunk[0]
-    if settings.execution_horizon is not None and settings.execution_horizon > chunk_size // 2:
-        raise ValueError(f"The RTC horizon is at most half the chunk: {settings.execution_horizon} > {chunk_size // 2}")
-
-
-def rtc_horizon(model: ProcessModel, config: ModelControlConfig) -> int:
-    """The RTC horizon ``config`` asks for, or 25 (the reBot trials'), capped at half the export's chunk."""
-    chunk_size = cast("tuple[int, int]", model.inputs.rtc_chunk)[0]
-    return config.execution.execution_horizon or min(_DEFAULT_HORIZON, chunk_size // 2)
+    max_horizon = model.inputs.rtc_chunk[0] // 2
+    if settings.execution_horizon is not None and settings.execution_horizon > max_horizon:
+        raise ValueError(f"The RTC horizon is at most half the chunk: {settings.execution_horizon} > {max_horizon}")
 
 
 def _execution(model: ProcessModel, config: ModelControlConfig) -> tuple[Execution, ActionQueue]:
-    """The executor and queue for ``config``'s mode.
-
-    Raises:
-        ValueError: See ``check_execution``.
-    """
+    """Build the executor and action queue for ``config``."""
     check_execution(model, config)
     settings = config.execution
     if settings.mode != "rtc":
         cls = AsyncExecution if settings.mode == "async" else SyncExecution
         return cls(request_threshold=settings.request_threshold), ChunkedActionQueue(smoother=LerpSmoother())
-    rtc_chunk = cast("tuple[int, int]", model.inputs.rtc_chunk)  # check_execution refused an export without it
+    chunk_size = cast("tuple[int, int]", model.inputs.rtc_chunk)[0]
     execution = RTCExecution(
-        chunk_size=rtc_chunk[0],
-        execution_horizon=rtc_horizon(model, config),
+        chunk_size=chunk_size,
+        execution_horizon=settings.execution_horizon or min(_DEFAULT_HORIZON, chunk_size // 2),
         fps=config.hz,
         max_guidance_weight=settings.max_guidance_weight,
-        # The horizon plus the delay RTC measures itself, from each observation to its chunk's delivery.
         queue_threshold=None,
     )
     return execution, _RTCQueue()
