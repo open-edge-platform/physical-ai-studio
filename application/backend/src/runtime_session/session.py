@@ -1175,8 +1175,17 @@ class RuntimeSession:
 
     async def _on_model(self, status: StatusMessage) -> None:
         """A failed model is unloaded, and the follower holds if it was driving it."""
-        if status.state == "failed":
-            await self.unload_model()
+        if status.state != "failed":
+            return
+        async with self._lock:
+            # Ignore a stale startup failure from an earlier load once a healthy model is loaded.
+            if (model := self._model.value) is None or model.is_alive:
+                return
+            if (loaded := self._environment.value) is not None:
+                await self._unload_model(loaded.environment)
+            else:
+                await self._model.unload()
+        self._emit(StateMessage(data=self.state()))
 
     async def _on_dataset(self, status: StatusMessage) -> None:
         """A failed dataset is unloaded."""

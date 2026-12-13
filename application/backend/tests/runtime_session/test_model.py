@@ -485,6 +485,12 @@ async def test_a_model_that_fails_to_load_is_not_loaded(new_session, fake_camera
     assert session.state().model is None
     with session._registry.deleting_model_export(model.id, "torch"):
         pass
+    # Loading a healthy model right after a startup failure must not be unloaded by the stale failure event.
+    healthy = _model(tmp_path)
+    await session.load_model(healthy, "torch", "cpu")
+    await asyncio.sleep(0.1)
+    assert session.state().model is not None
+    assert session.state().model.model_id == healthy.id
 
 
 async def test_a_dead_model_worker_unloads_the_model_and_holds(

@@ -227,6 +227,11 @@ class ProcessModel:
         return self.inputs.rtc_chunk[0] if self.inputs.rtc_chunk is not None else 1
 
     @property
+    def is_alive(self) -> bool:
+        """Whether the model worker process is still running."""
+        return self._worker.is_alive()
+
+    @property
     def observation_history(self) -> ObservationHistorySpec | None:
         """Read by ``PolicySource`` to collect history windows."""
         return self.inputs.observation_history
