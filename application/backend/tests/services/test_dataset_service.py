@@ -1,6 +1,7 @@
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
+import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from schemas.dataset import Dataset
@@ -26,6 +27,19 @@ def _service_with_dataset(dataset: Dataset) -> DatasetService:
     service.repo.get_by_id.return_value = dataset
     service.repo.delete_by_id.return_value = None
     return service
+
+
+@pytest.mark.parametrize("default_task", [None, "Sort blocks", ""])
+async def test_update_dataset_saves_default_task_only_when_supplied(default_task: str | None) -> None:
+    dataset = _make_dataset()
+    service = _service_with_dataset(dataset)
+    updates = {"name": "New name"}
+    if default_task is not None:
+        updates["default_task"] = default_task
+
+    await service.update_dataset(dataset.id, "New name", default_task=default_task)
+
+    service.repo.update.assert_awaited_once_with(dataset, updates)
 
 
 async def test_delete_dataset_remove_files_missing_dir_does_not_raise(tmp_path) -> None:

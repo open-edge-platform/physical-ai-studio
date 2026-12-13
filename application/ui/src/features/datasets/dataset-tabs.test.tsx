@@ -77,6 +77,23 @@ describe('DatasetTabs', () => {
         );
     });
 
+    it('opens the selected dataset for editing from its contextual menu', async () => {
+        const user = userEvent.setup();
+        renderDatasetTabs(SECOND_DATASET_ID);
+
+        const selectedTab = await screen.findByRole('tab', { name: /second dataset/i });
+        const menuTrigger = selectedTab.querySelector('[aria-haspopup="true"]');
+        if (menuTrigger === null) {
+            throw new Error('Selected dataset is missing its action menu');
+        }
+
+        await user.click(menuTrigger);
+        await user.click(await screen.findByRole('menuitem', { name: 'Edit dataset' }));
+
+        expect(await screen.findByRole('textbox', { name: /Dataset name/ })).toHaveValue('Second dataset');
+        expect(screen.getByRole('textbox', { name: 'Default task' })).toHaveValue('second task');
+    });
+
     it('opens the add and import menu', async () => {
         const user = userEvent.setup();
         renderDatasetTabs();
