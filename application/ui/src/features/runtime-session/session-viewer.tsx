@@ -239,20 +239,37 @@ const FailedSimulationBar = () => {
 
 /** What the environment is doing, or a way to load one when the session has none. */
 const InitializingStatus = ({ cancelHref }: { cancelHref: string }) => {
-    const { state, error, statuses, loading, retry } = useRuntimeSession();
+    const { state, error, statuses, loading, retry, connection, sessionLost, reconnect } = useRuntimeSession();
     const { pendingPart, act } = usePartControls();
     const failure = failureOf(statuses, 'environment');
     const isIdle = state !== null && state.environment == null && loading === null && pendingPart === null;
+    const isDisconnected = state === null && connection === 'closed';
+    const isReconnecting = state === null && connection === 'reconnecting';
+    const isFailed = state?.environment != null && failure !== null && pendingPart === null;
+    const heading = isDisconnected
+        ? 'Disconnected'
+        : isReconnecting
+          ? 'Reconnecting'
+          : isFailed
+            ? 'Environment failed'
+            : isIdle
+              ? 'No environment loaded'
+              : 'Initializing';
 
     return (
         <Flex width='100%' height={'100%'} alignItems={'center'} justifyContent={'center'} direction={'column'}>
             <Heading level={2}>
-                <Text>{isIdle ? 'No environment loaded' : 'Initializing'}</Text>
-                {!isIdle && error === null && failure === null && (
+                <Text>{heading}</Text>
+                {!isIdle && !isDisconnected && error === null && failure === null && (
                     <ProgressCircle marginStart='size-200' size='S' isIndeterminate alignSelf={'center'} />
                 )}
             </Heading>
             <Flex direction='column' margin='size-200' gap='size-100'>
+                {isIdle && sessionLost && (
+                    <InlineAlert variant='warning'>
+                        Connection lost. The robot&apos;s state is unknown; check it before loading the environment.
+                    </InlineAlert>
+                )}
                 {failure !== null && <InlineAlert variant='error'>{failure}</InlineAlert>}
                 {error !== null && <InlineAlert variant='error'>{error.message}</InlineAlert>}
             </Flex>
@@ -260,6 +277,21 @@ const InitializingStatus = ({ cancelHref }: { cancelHref: string }) => {
                 <Button variant={'secondary'} href={cancelHref}>
                     Cancel
                 </Button>
+                {isDisconnected && (
+                    <Button variant='accent' onPress={reconnect}>
+                        Reconnect
+                    </Button>
+                )}
+                {isFailed && (
+                    <Button variant='accent' onPress={() => act('environment', 'reload')}>
+                        Reload environment
+                    </Button>
+                )}
+                {isFailed && (
+                    <Button variant='secondary' onPress={() => act('environment', 'swap')}>
+                        Load environment…
+                    </Button>
+                )}
                 {isIdle && error !== null && (
                     <Button variant='accent' onPress={retry}>
                         Try again
@@ -294,6 +326,29 @@ const Initializing = ({ cancelHref }: { cancelHref: string }) => (
         <InitializingOrStart cancelHref={cancelHref} />
     </Suspense>
 );
+
+/** Over the dock: why the environment failed, with a way to reload it. */
+const EnvironmentFailureBar = () => {
+    const { statuses } = useRuntimeSession();
+    const { pendingPart, act } = usePartControls();
+    const failure = failureOf(statuses, 'environment');
+
+    if (failure === null || pendingPart === 'environment') {
+        return null;
+    }
+    return (
+        <View backgroundColor='gray-100' padding='size-100' borderRadius='regular'>
+            <Flex alignItems='center' justifyContent='space-between' gap='size-100'>
+                <InlineAlert variant='error'>{failure}</InlineAlert>
+                <Flex flexShrink={0}>
+                    <Button variant='accent' onPress={() => act('environment', 'reload')}>
+                        Reload environment
+                    </Button>
+                </Flex>
+            </Flex>
+        </View>
+    );
+};
 
 /**
  * The dock once shown, and before that only for a simulated follower: its cell offers to start the
@@ -356,6 +411,7 @@ export const SessionViewer = ({ toolbar, cancelHref }: { toolbar?: ReactNode; ca
             >
                 <Flex direction={'column'} height={'100%'} gap='size-100'>
                     {toolbar}
+                    <EnvironmentFailureBar />
                     {/* An environment the workspace could not load over this one, for its simulation does not run. */}
                     <Suspense fallback={null}>
                         <FailedSimulationBar />
