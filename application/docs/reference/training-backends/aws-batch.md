@@ -1,3 +1,7 @@
+---
+sidebar_position: 5
+---
+
 # AWS Batch
 
 The AWS Provider target submits one-off policy training jobs to AWS Batch in your account. Studio stages a dataset snapshot in S3, tracks progress, and downloads model artifacts when the job finishes.

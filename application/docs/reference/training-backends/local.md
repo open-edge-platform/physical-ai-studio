@@ -1,3 +1,7 @@
+---
+sidebar_position: 1
+---
+
 # Local training
 
 Local training uses the compute resources of the **Studio backend host**. If the UI is opened on a different computer, training still runs on the backend host, not the browser machine.

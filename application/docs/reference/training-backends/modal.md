@@ -1,3 +1,7 @@
+---
+sidebar_position: 6
+---
+
 # Modal
 
 Modal is a provider integration for on-demand remote training. Studio deploys and connects a new NVIDIA trainer on Modal, uploads a dataset snapshot to a Modal Volume, starts one asynchronous GPU call, streams progress and metrics, and downloads the exported model into Studio. No public trainer HTTP endpoint, SSH host, or AWS resources are needed.

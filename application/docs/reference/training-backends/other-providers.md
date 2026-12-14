@@ -1,3 +1,7 @@
+---
+sidebar_position: 8
+---
+
 # Other providers
 
 Integrate your own compute orchestration around Studio's dataset, job, and artifact contracts. A provider adapter is distinct from replacing the library's Lightning training engine.
