@@ -2,11 +2,12 @@ import { $api } from '../../../../api/client';
 import { CameraFingerprint, fingerprintKey } from '../../../cameras/fingerprint';
 import { CameraDriver } from '../provider';
 
+export const matchesCameraDriver = (cameraDriver: string, driver: CameraDriver) =>
+    cameraDriver === driver || (driver === 'usb_camera' && cameraDriver === 'webcam');
+
 export const useAvailableCameras = (driver: CameraDriver) => {
     const query = $api.useSuspenseQuery('get', '/api/hardware/cameras');
-    const availableCameras = query.data.filter(
-        (camera) => camera.driver === driver || (driver === 'usb_camera' && camera.driver === 'webcam')
-    );
+    const availableCameras = query.data.filter((camera) => matchesCameraDriver(camera.driver, driver));
 
     return availableCameras;
 };

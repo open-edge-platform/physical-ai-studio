@@ -2,13 +2,23 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
-from cameras.catalog import CameraCatalogDefinition, CatalogRegistry
+from cameras.catalog import HARDWARE_CAMERA_UI, CameraCatalogDefinition, CatalogRegistry
 
 
 class GenicamCameraPayload(BaseModel):
     """Configuration for GenicamCapture."""
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "x-physicalai-ui": [
+                HARDWARE_CAMERA_UI[0],
+                {"kind": "stream_profile", "fps_fallback": "first", "resolution_optional": True},
+            ],
+            "x-physicalai-form-defaults": {"fps": 30},
+        }
+    )
 
     serial_number: str | None = Field(None, description="Camera serial number")
     cti_files: list[str] = Field(default_factory=list, description="GenTL producer files")

@@ -14,6 +14,13 @@ if TYPE_CHECKING:
     from physicalai.capture import Camera
 
 
+# Keep the existing hardware picker layout separate from payload validation.
+HARDWARE_CAMERA_UI = [
+    {"kind": "camera_device"},
+    {"kind": "stream_profile"},
+]
+
+
 @dataclass(frozen=True)
 class CameraDeviceInfo:
     """Stable identity and display name of a discovered camera."""

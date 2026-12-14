@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from cameras._capture_probe import CaptureProbe, serial_from_fingerprint
-from cameras.catalog import CameraCatalogDefinition, CatalogCamera, CatalogRegistry
+from cameras.catalog import HARDWARE_CAMERA_UI, CameraCatalogDefinition, CatalogCamera, CatalogRegistry
 
 if TYPE_CHECKING:
     from physicalai.capture import Camera
@@ -15,6 +15,8 @@ if TYPE_CHECKING:
 
 class RealsenseCameraPayload(BaseModel):
     """Configuration for RealsenseCapture."""
+
+    model_config = ConfigDict(json_schema_extra={"x-physicalai-ui": HARDWARE_CAMERA_UI})
 
     width: int = Field(640, ge=424, le=1920, description="Frame width in pixels")
     height: int = Field(480, ge=240, le=1080, description="Frame height in pixels")
@@ -43,7 +45,7 @@ def register_physicalai_studio_plugin(registry: CatalogRegistry) -> None:
     registry.register_camera(
         CameraCatalogDefinition(
             type="realsense",
-            display_name="Intel RealSense Camera",
+            display_name="Realsense",
             camera_payload=RealsenseCameraPayload,
             camera_builder=build_camera,
             probe=CaptureProbe("RealSenseCamera"),

@@ -8,7 +8,18 @@ export type CameraField = FieldSchema & {
     maximum?: number;
     minLength?: number;
 };
-export type CameraSchema = JsonSchema & { properties?: Record<string, CameraField> };
+type CameraControl =
+    | { kind: 'camera_device' }
+    | { kind: 'stream_profile'; fps_fallback?: 'first'; resolution_optional?: boolean }
+    | { kind: 'field'; name: string; fingerprint_key?: string };
+
+export type CameraSchema = Omit<JsonSchema, 'x-physicalai-ui'> & {
+    properties?: Record<string, CameraField>;
+    'x-physicalai-ui'?: CameraControl[];
+    'x-physicalai-form-defaults'?: Record<string, unknown>;
+};
+
+export const streamProfileFields = ['width', 'height', 'fps'] as const;
 
 /** Reuse the robot form's references and defaults without its robot-specific controls. */
 export const resolveCameraField = (field: CameraField, schema: CameraSchema): CameraField => {
@@ -19,8 +30,14 @@ export const resolveCameraField = (field: CameraField, schema: CameraSchema): Ca
     return { ...variant, ...resolved, type: variant.type };
 };
 
-export const payloadDefaults = (schema: CameraSchema): Record<string, unknown> =>
-    schemaDefaults(schema.properties ?? {}, schema.$defs ?? {});
+export const payloadDefaults = (schema: CameraSchema): Record<string, unknown> => {
+    const defaults = schemaDefaults(schema.properties ?? {}, schema.$defs ?? {});
+    if (schema['x-physicalai-ui']?.some(({ kind }) => kind === 'stream_profile')) {
+        // The user chooses a hardware profile; backend defaults alone aren't a selection.
+        for (const field of streamProfileFields) delete defaults[field];
+    }
+    return { ...defaults, ...schema['x-physicalai-form-defaults'] };
+};
 
 /** Lightweight form feedback; Pydantic remains the authoritative validation boundary. */
 export const payloadErrors = (schema: CameraSchema, payload: Record<string, unknown>): string[] =>
@@ -57,3 +74,12 @@ export const payloadErrors = (schema: CameraSchema, payload: Record<string, unkn
         if (field.type === 'boolean' && typeof value !== 'boolean') return [`${name} must be a boolean`];
         return [];
     });
+
+export const isCameraPayloadReady = (schema: CameraSchema | undefined, payload: Record<string, unknown>) => {
+    if (!schema || payloadErrors(schema, payload).length) return false;
+    const streamPicker = schema['x-physicalai-ui']?.find(({ kind }) => kind === 'stream_profile');
+    return (
+        streamPicker?.kind !== 'stream_profile' ||
+        (!!payload.fps && (streamPicker.resolution_optional === true || (!!payload.width && !!payload.height)))
+    );
+};

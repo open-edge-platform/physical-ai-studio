@@ -3,7 +3,7 @@ import { createContext, ReactNode, SetStateAction, useCallback, useContext, useS
 import { $api } from '../../../api/client';
 import { SchemaSimulationCameraInput } from '../../../api/openapi-spec';
 import { SchemaProjectCamera } from '../../../api/types';
-import { CameraSchema, payloadDefaults, payloadErrors } from './components/camera-schema';
+import { CameraSchema, isCameraPayloadReady, payloadDefaults } from './components/camera-schema';
 
 export type CameraDriver = string;
 type Payload = { width?: number | null; height?: number | null; fps?: number | null; [key: string]: unknown };
@@ -30,23 +30,30 @@ interface SetCameraFormContextType {
 const CameraFormContext = createContext<CameraFormContextType | null>(null);
 export const SetCameraFormContext = createContext<SetCameraFormContextType | null>(null);
 
+export const useCameraPayloadSchema = (driver: string) => {
+    const query = $api.useQuery(
+        'get',
+        '/api/cameras/catalog/{camera_type}/schema',
+        { params: { path: { camera_type: driver } } },
+        { enabled: driver !== '' && driver !== 'simulation' }
+    );
+    return query.data as CameraSchema | undefined;
+};
+
 export function CameraFormProvider({ children, camera }: { children: ReactNode; camera?: SchemaProjectCamera }) {
     const [state, setState] = useState<CameraFormContextType['state']>({
         activeDriver: camera?.driver ?? '',
         formData: camera ? { [camera.driver]: camera } : {},
     });
-    const schemaQuery = $api.useQuery(
-        'get',
-        '/api/cameras/catalog/{camera_type}/schema',
-        { params: { path: { camera_type: state.activeDriver } } },
-        { enabled: state.activeDriver !== '' && state.activeDriver !== 'simulation' }
-    );
-    const schema = schemaQuery.data as CameraSchema | undefined;
+    const schema = useCameraPayloadSchema(state.activeDriver);
     const setActiveDriver = useCallback((driver: string) => {
         setState((previous) => ({ ...previous, activeDriver: driver }));
     }, []);
-    const getFormData = <T extends string>(driver: T): DriverFormSchema<T> => {
-        const data = state.formData[driver] ?? { driver };
+    const readFormData = <T extends string>(
+        driver: T,
+        current: CameraFormContextType['state']
+    ): DriverFormSchema<T> => {
+        const data = current.formData[driver] ?? { driver };
         return {
             ...data,
             payload: { ...(driver === state.activeDriver && schema ? payloadDefaults(schema) : {}), ...data.payload },
@@ -54,7 +61,9 @@ export function CameraFormProvider({ children, camera }: { children: ReactNode; 
     };
 
     return (
-        <CameraFormContext.Provider value={{ state, initialCamera: camera, schema, getFormData }}>
+        <CameraFormContext.Provider
+            value={{ state, initialCamera: camera, schema, getFormData: (driver) => readFormData(driver, state) }}
+        >
             <SetCameraFormContext.Provider
                 value={{
                     setActiveDriver,
@@ -63,7 +72,8 @@ export function CameraFormProvider({ children, camera }: { children: ReactNode; 
                             ...previous,
                             formData: {
                                 ...previous.formData,
-                                [driver]: typeof update === 'function' ? update(getFormData(driver)) : update,
+                                [driver]:
+                                    typeof update === 'function' ? update(readFormData(driver, previous)) : update,
                             },
                         })),
                 }}
@@ -94,10 +104,7 @@ export const isValid = (camera: DriverFormSchema<string>): camera is SchemaProje
 export const useCameraFormBody = (camera_id: string): SchemaProjectCamera | null => {
     const { getFormData, state, schema } = useCameraForm();
     const camera = getFormData(state.activeDriver);
-    if (
-        !isValid(camera) ||
-        (camera.driver !== 'simulation' && (!schema || payloadErrors(schema, camera.payload).length))
-    ) {
+    if (!isValid(camera) || (camera.driver !== 'simulation' && !isCameraPayloadReady(schema, camera.payload))) {
         return null;
     }
     return { ...camera, id: camera_id, hardware_name: camera.hardware_name ?? camera.name };

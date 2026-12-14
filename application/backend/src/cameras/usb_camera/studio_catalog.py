@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from cameras._capture_probe import CaptureProbe
-from cameras.catalog import CameraCatalogDefinition, CatalogCamera, CatalogRegistry
+from cameras.catalog import HARDWARE_CAMERA_UI, CameraCatalogDefinition, CatalogCamera, CatalogRegistry
 
 if TYPE_CHECKING:
     from physicalai.capture import Camera
@@ -15,6 +15,8 @@ if TYPE_CHECKING:
 
 class USBCameraPayload(BaseModel):
     """Configuration for WebcamCaptureNokhwa."""
+
+    model_config = ConfigDict(json_schema_extra={"x-physicalai-ui": HARDWARE_CAMERA_UI})
 
     width: int = Field(..., ge=160, le=4096, description="Frame width in pixels")
     height: int = Field(..., ge=120, le=2160, description="Frame height in pixels")

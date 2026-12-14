@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from cameras._capture_probe import CaptureProbe, serial_from_fingerprint
-from cameras.catalog import CameraCatalogDefinition, CatalogCamera, CatalogRegistry
+from cameras.catalog import HARDWARE_CAMERA_UI, CameraCatalogDefinition, CatalogCamera, CatalogRegistry
 
 if TYPE_CHECKING:
     from physicalai.capture import Camera
@@ -15,6 +15,13 @@ if TYPE_CHECKING:
 
 class BaslerCameraPayload(BaseModel):
     """Configuration for BaslerCapture."""
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "x-physicalai-ui": [HARDWARE_CAMERA_UI[0], {"kind": "stream_profile", "fps_fallback": "first"}],
+            "x-physicalai-form-defaults": {"fps": 30},
+        }
+    )
 
     serial_number: str | None = Field(None, description="Camera serial number")
     exposure: float | None = Field(None, ge=1, le=1000000, description="Exposure time in microseconds")
@@ -43,7 +50,7 @@ def register_physicalai_studio_plugin(registry: CatalogRegistry) -> None:
     registry.register_camera(
         CameraCatalogDefinition(
             type="basler",
-            display_name="Basler Camera",
+            display_name="Basler",
             camera_payload=BaslerCameraPayload,
             camera_builder=build_camera,
             probe=CaptureProbe("BaslerCamera", formats=((640, 480, 30), (768, 480, 30), (1920, 1200, 30))),

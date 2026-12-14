@@ -47,6 +47,19 @@ def test_catalog_lists_types_and_schemas_without_constructing_cameras(catalog):
     catalog.get_definition("custom").camera_builder.assert_not_called()
 
 
+def test_builtin_layouts_expose_only_the_previous_form_controls(catalog):
+    client = TestClient(app)
+    for driver in ("usb_camera", "realsense", "basler"):
+        schema = client.get(f"/api/cameras/catalog/{driver}/schema").json()
+        assert [control["kind"] for control in schema["x-physicalai-ui"]] == ["camera_device", "stream_profile"]
+        assert {"width", "height", "fps"} <= schema["properties"].keys()
+
+    ip_schema = client.get("/api/cameras/catalog/ipcam/schema").json()
+    assert ip_schema["x-physicalai-ui"] == [{"kind": "field", "name": "url", "fingerprint_key": "url"}]
+    assert ip_schema["x-physicalai-form-defaults"] == {"width": 640, "height": 480, "fps": 30, "url": ""}
+    assert ip_schema["properties"]["fps"]["default"] == 25
+
+
 def test_discovery_only_calls_the_selected_probe_and_groups_profiles(catalog):
     client = TestClient(app)
     response = client.get("/api/cameras/catalog/custom/discover?all=true")

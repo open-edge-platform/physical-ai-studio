@@ -10,6 +10,7 @@ import { useProjectId } from '../../../features/projects/use-project';
 import { paths } from '../../../paths';
 import { CameraIcon } from './camera-icon';
 import { CatalogCameraFields } from './components/catalog-camera-fields';
+import { matchesCameraDriver } from './components/use-camera-data';
 import { SimulationFormFields } from './drivers/simulation';
 import { useCameraForm, useSetCameraForm } from './provider';
 import { SubmitNewCameraButton } from './submit-new-camera-button';
@@ -19,14 +20,19 @@ const CameraFormFields = ({ isEdit }: { isEdit: boolean }) => {
     const { state } = useCameraForm();
     const { setActiveDriver } = useSetCameraForm();
     const { data: catalog } = $api.useQuery('get', '/api/cameras/catalog');
+    const { data: hardware } = $api.useQuery('get', '/api/hardware/cameras', {}, { enabled: !isEdit });
     const entries = (catalog ?? []).filter(
-        (entry) => entry.configurable && (isEdit || entry.type !== 'ipcam' || featureFlags.ipCamera)
+        (entry) =>
+            entry.configurable &&
+            (!entry.discoverable || hardware?.some(({ driver }) => matchesCameraDriver(driver, entry.type))) &&
+            (entry.type !== 'ipcam' || featureFlags.ipCamera)
     );
     useEffect(() => {
-        if (!isEdit && entries.length && !entries.some((entry) => entry.type === state.activeDriver)) {
-            setActiveDriver(entries[0].type);
+        if (!isEdit && catalog && hardware && !entries.some((entry) => entry.type === state.activeDriver)) {
+            const nextDriver = entries[0]?.type ?? '';
+            if (nextDriver !== state.activeDriver) setActiveDriver(nextDriver);
         }
-    }, [entries, isEdit, state.activeDriver, setActiveDriver]);
+    }, [catalog, entries, hardware, isEdit, state.activeDriver, setActiveDriver]);
     if (isEdit) {
         const entry = catalog?.find((item) => item.type === state.activeDriver);
         return entry ? <CatalogCameraFields entry={entry} /> : <Text>This camera integration is unavailable.</Text>;
@@ -57,13 +63,15 @@ export const CameraForm = ({ isEdit = false }) => {
                 backLabel='Back to cameras'
             />
             <Divider orientation='horizontal' size='S' />
-            {isEdit && state.activeDriver === 'simulation' ? (
-                <SimulationFormFields />
-            ) : (
-                <CameraFormFields isEdit={isEdit} />
-            )}
-            <Divider orientation='horizontal' size='S' />
-            <View>{isEdit ? <UpdateCameraButton /> : <SubmitNewCameraButton />}</View>
+            <Flex direction='column' gap='size-200'>
+                {isEdit && state.activeDriver === 'simulation' ? (
+                    <SimulationFormFields />
+                ) : (
+                    <CameraFormFields isEdit={isEdit} />
+                )}
+                <Divider orientation='horizontal' size='S' />
+                <View>{isEdit ? <UpdateCameraButton /> : <SubmitNewCameraButton />}</View>
+            </Flex>
         </Flex>
     );
 };

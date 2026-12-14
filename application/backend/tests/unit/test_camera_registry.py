@@ -1,6 +1,7 @@
 """Registry construction preserves the existing camera recipes."""
 
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 from physicalai.config import Config, export_config, instantiate
