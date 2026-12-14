@@ -12,6 +12,7 @@ license = "Apache-2.0"
 dependencies = [
     "physicalai>=0.4.1.dev57,<0.5",
     "numpy>=1.26",
+    "openvino>=2025.0",
     "safetensors>=0.4.5",
 ]
 

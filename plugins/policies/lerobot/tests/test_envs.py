@@ -38,10 +38,14 @@ def test_lerobot_plugin_owns_engine_and_runtime_adapter_entrypoints() -> None:
     package = resources.files("physicalai_lerobot_policy_plugin")
     assert (package / "envs" / "train" / "pyproject.toml").is_file()
     assert (package / "envs" / "train" / "uv.lock").is_file()
+    assert (package / "envs" / "export" / "pyproject.toml").is_file()
+    assert (package / "envs" / "export" / "uv.lock").is_file()
 
 
 def test_worker_lock_is_inside_the_range_declared_by_plugin_metadata() -> None:
     assert locked_version(LeRobotEngine.env) in supported_versions(LeRobotEngine.env)
+    export_env = LeRobotEngine.environment("openvino")
+    assert locked_version(export_env) in supported_versions(export_env)
 
 
 def test_worker_project_has_only_locked_framework_dependencies() -> None:
@@ -143,13 +147,13 @@ def test_library_lerobot_extra_installs_plugin_train_extra() -> None:
     plugin = distribution(_PLUGIN_DISTRIBUTION)
     plugin_requirements = [Requirement(requirement) for requirement in plugin.requires or []]
 
-    # Base install stays lightweight: no torch/lerobot/diffusers/physicalai-train.
+    # Base install stays lightweight for Tier 3 OpenVINO inference: no torch/lerobot/diffusers/physicalai-train.
     base_names = {
         requirement.name
         for requirement in plugin_requirements
         if requirement.marker is None or requirement.marker.evaluate({"extra": ""})
     }
-    assert {"physicalai", "numpy", "safetensors"} <= base_names
+    assert {"physicalai", "numpy", "openvino", "safetensors"} <= base_names
     assert not ({"lerobot", "torch", "diffusers", "physicalai-train"} & base_names)
 
     # [native] extra enables in-process PyTorch .lerobot loading without physicalai-train.

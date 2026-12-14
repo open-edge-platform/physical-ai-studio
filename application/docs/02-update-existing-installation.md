@@ -33,7 +33,7 @@ Then restart the backend by running `./run.sh` as mentioned in [Installation](./
 
 ### Update the UI
 
-Go to `./application/ui` and update its dependencies,
+Make sure your Node.js and npm versions meet the [frontend prerequisites](./01-installation.md#frontend), then update the UI dependencies from `./application/ui`:
 
 ```bash
 npm install

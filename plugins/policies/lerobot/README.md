@@ -4,10 +4,10 @@ This plugin connects LeRobot's native trainer and policy format to Physical AI. 
 
 ## Install
 
-The plugin's base install stays lightweight (`physicalai`, `numpy`, `safetensors` — zero PyTorch, zero LeRobot, zero `physicalai-train`), with optional extras for host-side native inference and Studio training:
+The plugin's base install stays lightweight (`physicalai`, `numpy`, `openvino`, `safetensors` — zero PyTorch, zero LeRobot, zero `physicalai-train`) so edge robots can load exported Tier 3 OpenVINO `.lerobot-bundle` packages directly:
 
-- **Lightweight base:** `uv add physicalai-lerobot-policy-plugin`
-- **Robot running native `.lerobot` checkpoints:** `uv add 'physicalai-lerobot-policy-plugin[native]'`
+- **Edge robot (exported OpenVINO bundles):** `uv add physicalai-lerobot-policy-plugin`
+- **Robot running unexported native `.lerobot` checkpoints:** `uv add 'physicalai-lerobot-policy-plugin[native]'`
 - **Studio / training host:** `uv add 'physicalai-lerobot-policy-plugin[train]'` (or via `library/`'s `--extra lerobot`)
 
 For library development, install the host torch variant that matches the machine and the LeRobot engine extra from `library/`:
@@ -63,13 +63,17 @@ model = Engine.load(package)
 
 `Engine.get("lerobot")` returns the class, and `Engine.create("lerobot")` creates an engine instance. `LeRobotEngine.run()` accepts native settings and overrides `dataset.repo_id`, `dataset.root`, `output_dir`, and `policy.device` with its standard inputs. Its `device` argument selects both the LeRobot device and matching worker torch extra; use `device="auto"` for hardware-aware detection.
 
-LeRobot's worker project and lock ship as plugin package data under `envs/train/`. Because LeRobot 0.7 shares one non-conflicting dependency pin set across all compatible policy extras, every policy trains inside the single locked `envs/train/` environment (per accelerator: `cpu`, `cu132`, `xpu`). Runtime `physicalai.isolate` synchronizes it into the shared cache keyed by its source and Python/extras profile and records `env.*` labels so `pai engine list` and `pai engine prune` track it (and `pai engine prune` cleans up older per-family environments). Training runs through `worker.py` over `physicalai.isolate.Worker`'s pickle-free `PAI1` protocol (with version handshakes, streaming progress, and cooperative cancellation).
+LeRobot's worker projects and locks ship as plugin package data under `envs/train/` (training) and `envs/export/` (OpenVINO and ExecuTorch OpenVINO export). All compatible LeRobot 0.7 policy extras share the single locked `envs/train/` training environment (per accelerator: `cpu`, `cu132`, `xpu`), while `envs/export/` serves both export enablements. Runtime `physicalai.isolate` synchronizes each project into the shared cache keyed by its source and Python/extras profile and records `env.*` labels so `pai engine list` and `pai engine prune` track them (and `pai engine prune` cleans up older per-family environments). Training, export, and Tier 2 ExecuTorch bundle inference all run through a single flat `worker.py` module over `physicalai.isolate.Worker`'s pickle-free `PAI1` protocol (with version handshakes, streaming progress, and cooperative cancellation).
 
 ## Runtime Packages
 
-Exporting a LeRobot checkpoint (`backend="native"`, default) packages the unchanged `pretrained_model/` files under a `.lerobot` artifact directory. The native Runtime adapter loads LeRobot's saved pre/postprocessor pipelines in-process, calls `select_action()`, and forwards resets to the policy and processors. _(Note: host-side native loading requires any policy-specific optional extras — such as `lerobot[groot]` or `lerobot[pi]` — to be installed in the host environment.)_
+Exporting a LeRobot checkpoint produces a Runtime package under one of three backends:
 
-The plugin exposes the full LeRobot 0.7 policy catalog across training, `cli()`, and native packaging while enforcing structural safety checks (`validation.py`): valid policy identifiers, `lerobot.*` processor classes and safe `.safetensors` state files without symlinks or path traversal, and reward-model training rejection. Policy families known to fetch unpinned remote Hugging Face code (`fineart_vla`, `gaussian_actor`, `groot`, `pi0_fast`, `wall_x`) log a warning when selected.
+- `native` (default): packages the unchanged `pretrained_model/` files under a `.lerobot` artifact directory. The native Runtime adapter loads LeRobot's saved pre/postprocessor pipelines in-process, calls `select_action()`, and forwards resets to the policy and processors. _(Note: host-side native loading requires any policy-specific optional extras — such as `lerobot[groot]` or `lerobot[pi]` — to be installed in the host environment; exported `openvino` and `executorch_openvino` bundles have no such host dependency.)_
+- `openvino`: compiles the policy inside the isolated `envs/export/` worker to direct OpenVINO IR (`.xml` + `.bin`, with optional NNCF `fp16` / `int8` / `int4` weight compression) inside a dual-compatible `.lerobot-bundle` package. The bundle Runtime adapter executes it in-process using only `openvino`, `numpy`, and `safetensors` (zero PyTorch, zero LeRobot, zero `physicalai.isolate`).
+- `executorch_openvino`: compiles the policy inside `envs/export/` to ExecuTorch `.pte` with the OpenVINO delegate inside a `.lerobot-bundle` package. The bundle Runtime adapter verifies environment provenance with `isolate.require_environment(...)` and runs `worker.py`'s `BundlePolicy` handler through `EXPORT_ENV.worker(...)` (or a user-managed `--interpreter` via `isolate.ExternalInterpreter`), keeping PyTorch out of RAM (`torch_loaded=False`).
+
+The plugin exposes the full LeRobot 0.7 policy catalog across training, `cli()`, native packaging, and bundle export while enforcing structural safety checks (`validation.py`): valid policy identifiers, `lerobot.*` processor classes and safe `.safetensors` state files without symlinks or path traversal, strict `export.json` `runtime_imports` allowlisting, and reward-model training rejection. Policy families known to fetch unpinned remote Hugging Face code (`fineart_vla`, `gaussian_actor`, `groot`, `pi0_fast`, `wall_x`) log a warning when selected.
 
 ## Development Checks
 
@@ -77,7 +81,7 @@ The plugin has no lockfile of its own: `library/uv.lock` locks it as an editable
 
 ```bash
 uv run --project library --extra cu132 --extra tests --extra lerobot \
-    pytest -c library/pyproject.toml library/tests/unit/engine plugins/policies/lerobot/tests
+    pytest library/tests/unit/engine plugins/policies/lerobot/tests
 ```
 
 uv also reads this plugin's `[tool.uv.sources]` when it resolves the library, so its `physicalai` pin must match the ones in `library/pyproject.toml` and `application/backend/pyproject.toml`; move all three together.

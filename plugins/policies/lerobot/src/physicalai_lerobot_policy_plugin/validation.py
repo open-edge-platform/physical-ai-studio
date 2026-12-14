@@ -71,23 +71,50 @@ def require_supported_policy(policy_type: object) -> str:
     return normalized
 
 
+def validate_export_processor_configs(
+    model_dir: Path,
+    *,
+    allowed_symlink_root: Path | None = None,
+) -> None:
+    """Validate any processor pipeline JSONs present in a checkpoint before export-time loading.
+
+    Args:
+        model_dir: Resolved local checkpoint or pinned Hub snapshot directory.
+        allowed_symlink_root: Optional cache root (e.g., Hugging Face Hub cache containing
+            ``blobs/``) that symlinks inside a Hub snapshot are permitted to resolve within.
+    """
+    _validate_processor_configs(
+        model_dir.resolve(strict=True),
+        require_present=False,
+        allowed_symlink_root=allowed_symlink_root,
+    )
+
+
 def validate_processor_configs(model_dir: Path) -> None:
     """Check a checkpoint's saved processor pipelines before LeRobot loads them.
 
     LeRobot instantiates registered steps or ``class`` paths named in these files, and
     loads each step's ``state_file`` from the model directory. Allow registered LeRobot
-    steps, classes strictly under the ``lerobot.*`` namespace, and plain ``.safetensors``
-    state files inside *model_dir*.
-
-    Raises:
-        FileNotFoundError: If a processor config or one of its state files is missing.
-        ValueError: If a processor config is malformed or names an unsafe class or file.
+    steps (excluding unpinned remote-code steps), classes strictly under the ``lerobot.*``
+    namespace, and plain ``.safetensors`` state files inside *model_dir*.
     """
+    _validate_processor_configs(model_dir, require_present=True, allowed_symlink_root=None)
+
+
+def _validate_processor_configs(
+    model_dir: Path,
+    *,
+    require_present: bool,
+    allowed_symlink_root: Path | None,
+) -> None:
     for name in PROCESSOR_CONFIGS:
         path = model_dir / name
-        if path.is_symlink():
-            msg = f"LeRobot {name} cannot be a symbolic link: {path}"
-            raise ValueError(msg)
+        if not path.exists() and not path.is_symlink():
+            if require_present:
+                msg = f"LeRobot checkpoint is missing {name}: {model_dir}"
+                raise FileNotFoundError(msg)
+            continue
+        _check_file_link(path, label=name, allowed_symlink_root=allowed_symlink_root)
         if not path.is_file():
             msg = f"LeRobot checkpoint is missing {name}: {model_dir}"
             raise FileNotFoundError(msg)
@@ -101,10 +128,35 @@ def validate_processor_configs(model_dir: Path) -> None:
             msg = f"LeRobot {name} must contain a list of steps."
             raise ValueError(msg)  # ruff: ignore[type-check-without-type-error]
         for index, step in enumerate(steps):
-            _validate_step(model_dir, name, index, step)
+            _validate_step(
+                model_dir,
+                name,
+                index,
+                step,
+                allowed_symlink_root=allowed_symlink_root,
+            )
 
 
-def _validate_step(model_dir: Path, name: str, index: int, step: object) -> None:
+def _check_file_link(path: Path, *, label: str, allowed_symlink_root: Path | None) -> None:
+    if not path.is_symlink():
+        return
+    if allowed_symlink_root is None:
+        msg = f"LeRobot {label} cannot be a symbolic link: {path}"
+        raise ValueError(msg)
+    resolved = path.resolve(strict=True)
+    if not resolved.is_relative_to(allowed_symlink_root.resolve(strict=True)):
+        msg = f"LeRobot {label} symbolic link escapes cache root: {path}"
+        raise ValueError(msg)
+
+
+def _validate_step(
+    model_dir: Path,
+    name: str,
+    index: int,
+    step: object,
+    *,
+    allowed_symlink_root: Path | None,
+) -> None:
     if not isinstance(step, dict):
         msg = f"LeRobot {name} step {index} must be an object."
         raise ValueError(msg)  # ruff: ignore[type-check-without-type-error]
@@ -139,9 +191,11 @@ def _validate_step(model_dir: Path, name: str, index: int, step: object) -> None
         msg = f"LeRobot {name} step {index} has an invalid state file: {state_file!r}."
         raise ValueError(msg)
     state_path = model_dir / state_file
-    if state_path.is_symlink():
-        msg = f"LeRobot {name} step {index} state file cannot be a symbolic link: {state_path}"
-        raise ValueError(msg)
+    _check_file_link(
+        state_path,
+        label=f"{name} step {index} state file",
+        allowed_symlink_root=allowed_symlink_root,
+    )
     if not state_path.is_file():
         msg = f"LeRobot {name} step {index} state file is missing: {state_file}"
         raise FileNotFoundError(msg)

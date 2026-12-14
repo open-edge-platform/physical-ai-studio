@@ -35,6 +35,15 @@ class TestLocalTarget:
         payload = LocalTrainJobPayload(**_base_kwargs())
         assert payload.training_target is TrainingTarget.LOCAL
 
+    def test_retraining_is_rejected_only_for_new_requests(self) -> None:
+        base_model_id = uuid4()
+        payload = {**_base_kwargs(), "training_target": "local", "base_model_id": base_model_id}
+
+        with pytest.raises(ValidationError, match="Retraining from a Studio model is disabled"):
+            LocalTrainJobPayload(**payload)
+
+        assert TrainJobPayloadAdapter.validate_python(payload).base_model_id == base_model_id
+
     @pytest.mark.parametrize(
         "extra",
         [

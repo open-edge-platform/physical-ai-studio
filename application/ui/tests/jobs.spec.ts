@@ -47,7 +47,12 @@ test.describe('Jobs footer entry point', () => {
         await jobsDialogPage.gotoProjectModels(PROJECT_A);
         await jobsDialogPage.openJobs();
         await jobsDialogPage.row('job-a').getByRole('button', { name: 'Stop' }).click();
-        const dialog = page.getByRole('alertdialog');
+        const dialog = page.getByRole('alertdialog', { name: 'Stop training?' });
+        // Playwright can hover during the modal's transition delay, before it slides into place.
+        const modal = page.getByTestId('modal').filter({ has: dialog });
+        await modal.evaluate(async (element) => {
+            await Promise.all(element.getAnimations().map((animation) => animation.finished));
+        });
         await dialog.getByRole('button', { name: 'About keeping model weights' }).hover();
         await expect(page.getByText(/uncheck to discard the results/i)).toBeVisible();
     });

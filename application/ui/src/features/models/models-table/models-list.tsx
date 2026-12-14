@@ -20,11 +20,10 @@ const MODEL_COLUMNS: TableColumn[] = [
 interface ModelsListProps {
     models: SchemaModel[];
     jobs: SchemaJob[];
-    onRetrain: (model: SchemaModel) => void;
     onViewLogs: (model: SchemaModel) => void;
 }
 
-export const ModelsList = ({ models, jobs, onRetrain, onViewLogs }: ModelsListProps) => {
+export const ModelsList = ({ models, jobs, onViewLogs }: ModelsListProps) => {
     const sortedModels = models.toSorted(
         (a, b) => new Date(b.created_at!).getTime() - new Date(a.created_at!).getTime()
     );
@@ -50,7 +49,6 @@ export const ModelsList = ({ models, jobs, onRetrain, onViewLogs }: ModelsListPr
                     model={model}
                     trainingJob={model.train_job_id ? jobsById.get(model.train_job_id) : undefined}
                     onDelete={() => deleteModel(model)}
-                    onRetrain={() => onRetrain(model)}
                     onViewLogs={() => onViewLogs(model)}
                 />
             ))}

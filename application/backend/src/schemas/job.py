@@ -172,7 +172,7 @@ class TrainJobPayloadBase(BaseModel):
         default=False,
         description="Run batch-size finder before training (power scaling)",
     )
-    base_model_id: UUID | None = Field(default=None, description="Model ID to resume training from")
+    base_model_id: UUID | None = Field(default=None, description="Base model ID for retraining (currently disabled)")
     val_split: float = Field(
         default=0.1,
         ge=0.0,
@@ -443,6 +443,13 @@ class TrainJobRequestPayloadBase(TrainJobPayloadBase):
 
 class LocalTrainJobRequest(LocalTrainJobPayload, TrainJobRequestPayloadBase):
     """Strict request for a new local training job."""
+
+    @field_validator("base_model_id")
+    @classmethod
+    def reject_retraining(cls, value: UUID | None) -> None:
+        """Reject weights-only retraining without blocking reads of saved jobs."""
+        if value is not None:
+            raise ValueError("Retraining from a Studio model is disabled. Start a new training job instead.")
 
 
 class RemoteTrainJobRequest(RemoteTrainJobPayload, TrainJobRequestPayloadBase):

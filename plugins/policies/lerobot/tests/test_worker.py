@@ -12,6 +12,7 @@ import logging
 import subprocess
 import sys
 from importlib import resources
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -56,7 +57,14 @@ def test_worker_warns_for_remote_code_policies_and_stays_in_sync_with_validation
     assert any("unpinned remote code" in record.getMessage() for record in caplog.records)
 
 
-def test_worker_imports_cleanly_under_isolated_python_without_physicalai_or_torch() -> None:
+def test_worker_staging_device_forwarding_and_isolation_boundaries(tmp_path: Path) -> None:
+    with resources.as_file(resources.files("physicalai_lerobot_policy_plugin") / "enablements" / "openvino") as ov_dir:
+        staged = worker._stage_openvino_enablement(tmp_path / "stage", str(ov_dir))
+    assert staged is not None
+    assert (Path(staged) / "physicalai_lerobot_policy_plugin" / "enablements" / "openvino" / "runtime.py").is_file()
+    assert worker._requested_ov_device(["--backend.ov_device=GPU"]) == "GPU"
+    assert worker._requested_ov_device(["--backend.ov_device", "NPU"]) == "NPU"
+
     with resources.as_file(resources.files("physicalai_lerobot_policy_plugin") / "worker.py") as path:
         code = (
             "import importlib.util, sys; "
