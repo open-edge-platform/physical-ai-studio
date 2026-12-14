@@ -17,8 +17,8 @@ model:
 data:
   class_path: physicalai.data.lerobot.LeRobotDataModule
   init_args:
-    repo_id: alfieroddan/pick-n-place-so101
-    revision: 55331af1d3b589adc5cb54a6196ac0625b601821
+    repo_id: physicalai-studio/pick-n-place-so101
+    revision: dee82191bb8bd78a4851b15fb064cbc190336501
     train_batch_size: 32
     val_batch_size: 32
     data_format: physicalai

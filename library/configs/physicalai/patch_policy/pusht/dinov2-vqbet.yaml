@@ -10,7 +10,7 @@ model:
 data:
   class_path: physicalai.data.lerobot.LeRobotDataModule
   init_args:
-    repo_id: ugenc/pushT-224x224
+    repo_id: physicalai-studio/pushT-224x224
     revision: 54ad15c259d217bfe918604ae57da0b848e587f1
     train_batch_size: 8
     num_workers: 0 # PushT gym requires single-threaded data loading

@@ -89,7 +89,7 @@ def test_pusht_yaml_preserves_reference_recipe() -> None:
     assert model.compile_model is False
     assert model.use_random_noise is True
     data = cfg.data.init_args
-    assert data.repo_id == "ugenc/pushT-224x224"
+    assert data.repo_id == "physicalai-studio/pushT-224x224"
     assert data.revision == "54ad15c259d217bfe918604ae57da0b848e587f1"
     assert (data.train_batch_size, data.num_workers, data.num_rollouts_val) == (8, 0, 10)
     assert data.val_split == 0.0
