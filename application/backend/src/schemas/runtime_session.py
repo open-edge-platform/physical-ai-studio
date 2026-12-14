@@ -12,7 +12,7 @@ from __future__ import annotations
 from typing import Annotated, Any, Literal
 from uuid import UUID  # noqa: TC003 - pydantic resolves annotations at runtime
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, TypeAdapter
 
 from schemas.base import UTCDatetime
 from schemas.environment import CameraEnvironmentConfiguration, RobotEnvironmentConfiguration
@@ -42,14 +42,49 @@ class TeleopControlConfig(BaseModel):
     )
 
 
-class ExecutionConfig(BaseModel):
-    """How a model's action chunks are requested, as ``physicalai.runtime`` runs them."""
+class SyncExecutionConfig(BaseModel):
+    """Infer in the control tick and wait for the chunk."""
 
-    mode: Literal["sync", "async"] = "sync"
-    """``sync`` infers in the control's tick and waits; ``async`` infers alongside, while the queue plays."""
+    mode: Literal["sync"] = "sync"
     request_threshold: float = Field(
-        default=0.5, ge=0, le=1, description="Request the next chunk once this fraction of the current one is left"
+        default=0.5,
+        ge=0,
+        le=1,
+        description="Request the next chunk once this fraction of the current one is left",
     )
+
+
+class AsyncExecutionConfig(BaseModel):
+    """Infer alongside the control loop while the queue keeps playing."""
+
+    mode: Literal["async"] = "async"
+    request_threshold: float = Field(
+        default=0.5,
+        ge=0,
+        le=1,
+        description="Request the next chunk once this fraction of the current one is left",
+    )
+
+
+class RTCExecutionConfig(BaseModel):
+    """Real-time chunking: guide each new chunk to continue the actions still queued."""
+
+    mode: Literal["rtc"] = "rtc"
+    execution_horizon: int | None = Field(
+        default=None,
+        ge=1,
+        le=100,
+        description="Queued actions to guide towards (at most half the chunk; default min(25, half the chunk))",
+    )
+    max_guidance_weight: float = Field(
+        default=5.0, ge=0, le=100, description="How strongly the new chunk is pulled towards the queued actions"
+    )
+
+
+ExecutionConfig = Annotated[
+    SyncExecutionConfig | AsyncExecutionConfig | RTCExecutionConfig, Field(discriminator="mode")
+]
+ExecutionConfigAdapter: TypeAdapter[ExecutionConfig] = TypeAdapter(ExecutionConfig)
 
 
 class ModelControlConfig(BaseModel):
@@ -59,7 +94,7 @@ class ModelControlConfig(BaseModel):
     task: str = ""
     """What the model is asked to do, for a policy that takes a task."""
     hz: float = Field(30, gt=0, le=500, description="How often an action is taken from the model's queue")
-    execution: ExecutionConfig = ExecutionConfig()
+    execution: ExecutionConfig = Field(default_factory=SyncExecutionConfig)
     grace_s: float = Field(
         3,
         ge=0,
@@ -303,6 +338,10 @@ class SessionModel(BaseModel):
     tasks: list[str] = []
     """The tasks the model takes, when it only knows a fixed set; empty if it takes any text."""
     variant: VariantId = "original"
+    rtc: bool = False
+    """True when the export's manifest declares RTC inputs (runs only with ``rtc`` execution)."""
+    rtc_max_horizon: int | None = None
+    """Maximum RTC execution horizon (half the chunk size), when ``rtc`` is True."""
 
 
 AutopilotRecordingPhase = Literal[
