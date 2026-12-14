@@ -53,4 +53,4 @@ Follow this path from a fresh install to a policy running on hardware:
 - [Reference](reference/README.md) identifies application and service contracts and training-target boundaries.
 - [Development](development/README.md) documents contribution workflows, standards, and testing.
 
-For programmatic training, use the [PhysicalAI library](https://github.com/open-edge-platform/physical-ai-studio/blob/main/library/README.md). To build a standalone application, use [OpenVINO PhysicalAI](https://github.com/openvinotoolkit/physicalai).
+For programmatic training, use the [PhysicalAI library](https://github.com/open-edge-platform/physical-ai-studio/blob/main/library/docs/index.md). To build a standalone application, use [OpenVINO PhysicalAI](https://github.com/openvinotoolkit/physicalai/blob/main/docs/index.md).

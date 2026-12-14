@@ -1,3 +1,7 @@
+---
+sidebar_position: 3
+---
+
 # Training
 
 | **Train model policy**                           | **Open model training logs**            | **Model formats**                                   |

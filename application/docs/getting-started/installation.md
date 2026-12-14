@@ -1,3 +1,7 @@
+---
+sidebar_position: 1
+---
+
 # Installation
 
 This guide installs Physical AI Studio and confirms that the UI is ready.

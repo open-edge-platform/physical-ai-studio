@@ -1,3 +1,7 @@
+---
+sidebar_position: 1
+---
+
 # Commands
 
 The Studio application and the remote training service have separate entry points. They are not Runtime robot-execution commands or replacements for the library's `fit` and `export` workflows.

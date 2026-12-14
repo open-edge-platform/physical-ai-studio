@@ -1,3 +1,7 @@
+---
+sidebar_position: 4
+---
+
 # Remote training
 
 Remote training executes a training job on a GPU-equipped trainer host. Studio uploads a dataset snapshot, monitors the job, and downloads the model artifacts when training finishes.

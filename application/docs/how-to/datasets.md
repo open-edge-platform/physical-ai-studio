@@ -1,3 +1,7 @@
+---
+sidebar_position: 2
+---
+
 # Datasets
 
 | **Create a new dataset**              | **Dataset overview**                        | **Dataset recording**                 |

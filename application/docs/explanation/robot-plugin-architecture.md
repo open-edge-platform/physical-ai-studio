@@ -1,3 +1,7 @@
+---
+sidebar_position: 6
+---
+
 # Robot Plugin Architecture
 
 Physical AI Studio uses Python packages to extend its robot catalog without

@@ -1,3 +1,7 @@
+---
+sidebar_position: 3
+---
+
 # Architecture
 
 The stack separates learning from deployment. Studio orchestrates these components through its UI; developers can also use them independently.

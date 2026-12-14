@@ -1,3 +1,7 @@
+---
+sidebar_position: 2
+---
+
 # Training backends
 
 A training backend determines where a job runs. Studio registers it as a **training target**. Choose it independently of the robot's eventual inference backend.

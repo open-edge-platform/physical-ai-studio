@@ -1,3 +1,7 @@
+---
+sidebar_position: 1
+---
+
 # Contributing
 
 This guide sets up a development environment for Physical AI Studio, shows how to test local changes to Runtime and plugin packages, and summarizes the repository's pull-request conventions. The repository-wide [Contributing guide](https://github.com/open-edge-platform/physical-ai-studio/blob/main/CONTRIBUTING.md) remains the canonical policy source.

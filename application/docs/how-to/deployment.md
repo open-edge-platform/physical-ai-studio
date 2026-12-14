@@ -1,3 +1,7 @@
+---
+sidebar_position: 5
+---
+
 # Deployment
 
 | **Run model policy**               | **Model inference screen**                  |

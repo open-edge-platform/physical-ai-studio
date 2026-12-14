@@ -1,3 +1,7 @@
+---
+sidebar_position: 3
+---
+
 # Record, train, deploy with Studio
 
 **Goal:** complete a visual learning workflow while preserving the environment and dataset contract.

@@ -1,5 +1,6 @@
 ---
-sidebar_position: 10
+sidebar_position: 2
+sidebar_label: Getting Started
 ---
 
 # Getting started

@@ -1,3 +1,7 @@
+---
+sidebar_position: 4
+---
+
 # Export from Studio and run without Studio
 
 **Goal:** move a trained policy from the UI to a standalone application while preserving the model and hardware contracts.

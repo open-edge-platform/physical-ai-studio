@@ -1,3 +1,7 @@
+---
+sidebar_position: 7
+---
+
 # Backup
 
 **Goal:** preserve the local data and configuration needed to recover a Studio installation. This is a preparation checklist, not a verified backup and restore recipe for every release or storage backend. Confirm the installed release's supported snapshot and restore procedures before relying on a backup.

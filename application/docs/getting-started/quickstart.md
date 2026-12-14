@@ -1,3 +1,7 @@
+---
+sidebar_position: 2
+---
+
 # Quickstart
 
 **Goal:** configure an environment, record demonstrations, train a model, and run a supervised trial. This is the fastest path from a fresh install to your first trained model in the UI.

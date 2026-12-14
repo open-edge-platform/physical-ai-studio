@@ -1,3 +1,7 @@
+---
+sidebar_position: 8
+---
+
 # Virtual USB ports
 
 Use this guide when your robot is connected by USB to a different machine (for example, a NUC), but you run Physical AI Studio on your workstation.

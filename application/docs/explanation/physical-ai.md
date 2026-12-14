@@ -1,3 +1,7 @@
+---
+sidebar_position: 2
+---
+
 # Physical AI concepts
 
 Physical AI connects learned behavior to observations and actions in a physical environment. A robot policy does not simply label an image: it uses the inputs defined by its model contract to predict actions that an application can dispatch to a robot. Those actions can produce motion, so hardware protective controls and supervised evaluation remain essential.

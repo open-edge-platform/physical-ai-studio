@@ -1,3 +1,7 @@
+---
+sidebar_position: 2
+---
+
 # Robot Plugins
 
 Robot plugins add robots to Physical AI Studio without requiring changes to
