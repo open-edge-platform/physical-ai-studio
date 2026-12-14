@@ -1,6 +1,6 @@
 # How-To Guides
 
-Goal-oriented guides for specific tasks. Each guide assumes you've completed the [Getting Started](../getting-started/) tutorials.
+Goal-oriented guides for specific tasks. Each guide assumes you've completed the [Getting Started](../getting-started/README.md) tutorials.
 
 ## Data
 
@@ -47,5 +47,5 @@ Goal-oriented guides for specific tasks. Each guide assumes you've completed the
 
 Looking for something else?
 
-- **New to PhysicalAI?** → [Getting Started](../getting-started/)
-- **Architecture details?** → [Explanation](../explanation/)
+- **New to PhysicalAI?** → [Getting Started](../getting-started/README.md)
+- **Architecture details?** → [Explanation](../explanation/README.md)

@@ -220,7 +220,7 @@ See your robot's documentation for specific observation and action formats.
 
 ## What's Next?
 
-- [How-To Guides](../how-to/) for advanced deployment scenarios
+- [How-To Guides](../how-to/README.md) for advanced deployment scenarios
 - [Export Design](../explanation/export/README.md) for backend details
 - [Inference Design](../explanation/inference/README.md) for architecture
 

@@ -52,7 +52,7 @@ phase boundary and rebuilds the optimizer over the now-trainable parameters. No
 checkpoint handoff, no second command.
 
 A complete worked config ships at
-[`configs/physicalai/pi05/so101/finetune_and_snapflow.yaml`](../../../configs/physicalai/pi05/so101/finetune_and_snapflow.yaml):
+[`configs/physicalai/pi05/so101/finetune_and_snapflow.yaml`](https://github.com/open-edge-platform/physical-ai-studio/blob/main/library/configs/physicalai/pi05/so101/finetune_and_snapflow.yaml):
 
 ```bash
 physicalai fit --config configs/physicalai/pi05/so101/finetune_and_snapflow.yaml

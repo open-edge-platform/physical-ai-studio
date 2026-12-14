@@ -39,5 +39,5 @@ By the end of these tutorials, you'll have:
 
 After completing the Getting Started tutorials:
 
-- [How-To Guides](../how-to/) - Solve specific problems
-- [Explanation](../explanation/) - Understand the architecture
+- [How-To Guides](../how-to/README.md) - Solve specific problems
+- [Explanation](../explanation/README.md) - Understand the architecture
