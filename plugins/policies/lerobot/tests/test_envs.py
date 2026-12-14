@@ -14,6 +14,7 @@ from importlib.metadata import distribution, entry_points, metadata
 from packaging.requirements import Requirement
 from physicalai.engine._environment import locked_version, supported_versions
 
+from physicalai_lerobot_policy_plugin import envs as lerobot_envs
 from physicalai_lerobot_policy_plugin.engine import LeRobotEngine
 
 _PLUGIN_DISTRIBUTION = "physicalai-lerobot-policy-plugin"
@@ -40,6 +41,9 @@ def test_lerobot_plugin_owns_engine_and_runtime_adapter_entrypoints() -> None:
     assert (package / "envs" / "train" / "uv.lock").is_file()
     assert (package / "envs" / "export" / "pyproject.toml").is_file()
     assert (package / "envs" / "export" / "uv.lock").is_file()
+    assert lerobot_envs.TRAIN_WORKER.is_file()
+    assert lerobot_envs.EXPORT_WORKER.is_file()
+    assert lerobot_envs.BUNDLE_WORKER.is_file()
 
 
 def test_worker_lock_is_inside_the_range_declared_by_plugin_metadata() -> None:

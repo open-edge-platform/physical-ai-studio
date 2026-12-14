@@ -27,10 +27,11 @@ from physicalai.engine import (
 
 from physicalai_lerobot_policy_plugin.envs import (
     EXPORT_ENV,
+    EXPORT_WORKER,
     LEROBOT_EXPORT_UPSTREAM_REF,
     OPENVINO_ENABLEMENT_DIR,
     TRAIN_ENV,
-    WORKER_FILE,
+    TRAIN_WORKER,
 )
 from physicalai_lerobot_policy_plugin.validation import (
     require_supported_policy,
@@ -158,7 +159,7 @@ class LeRobotEngine(TrainingEngine):
                 raise FileNotFoundError(msg)
             return run_worker(
                 TRAIN_ENV,
-                WORKER_FILE,
+                TRAIN_WORKER,
                 kwargs={"argv": [f"--config_path={config_path}"]},
                 device=device,
                 hooks=hooks,
@@ -176,7 +177,7 @@ class LeRobotEngine(TrainingEngine):
     ) -> int:
         """Run ``lerobot-train`` with inherited standard streams and its exact exit code.
 
-        In a managed environment the command runs through ``worker.py``, which validates the
+        In a managed environment the command runs through ``worker/train.py``, which validates the
         resolved policy identifier and rejects reward models once LeRobot parses its CLI and
         config files. A user-managed *interpreter* runs ``lerobot-train`` as given.
 
@@ -195,7 +196,7 @@ class LeRobotEngine(TrainingEngine):
         if "--policy.type" in options:
             require_supported_policy(options["--policy.type"])
         _, accelerator = resolve_worker_device(device_from_cli(options), allowed=TRAIN_ENV.accelerators)
-        return run_cli(TRAIN_ENV, argv, entrypoint=WORKER_FILE, accelerator=accelerator)
+        return run_cli(TRAIN_ENV, argv, entrypoint=TRAIN_WORKER, accelerator=accelerator)
 
     @classmethod
     def run(
@@ -226,7 +227,7 @@ class LeRobotEngine(TrainingEngine):
         )
         return run_worker(
             TRAIN_ENV,
-            WORKER_FILE,
+            TRAIN_WORKER,
             kwargs={"argv": flags},
             device=resolved_device,
             hooks=hooks,
@@ -344,23 +345,12 @@ class LeRobotEngine(TrainingEngine):
                 options=options,
             )
             try:
-                if backend == "openvino":
-                    with resources.as_file(OPENVINO_ENABLEMENT_DIR) as ov_dir:
-                        run_job(
-                            EXPORT_ENV,
-                            WORKER_FILE,
-                            "export",
-                            kwargs={"argv": export_args, "openvino_enablement_dir": str(ov_dir)},
-                            device="cpu",
-                            accelerator="cpu",
-                            interpreter=interpreter,
-                        )
-                else:
+                with resources.as_file(OPENVINO_ENABLEMENT_DIR) as ov_dir:
                     run_job(
                         EXPORT_ENV,
-                        WORKER_FILE,
+                        EXPORT_WORKER,
                         "export",
-                        kwargs={"argv": export_args},
+                        kwargs={"argv": export_args, "openvino_enablement_dir": str(ov_dir)},
                         device="cpu",
                         accelerator="cpu",
                         interpreter=interpreter,

@@ -8,7 +8,7 @@ Dispatches exported bundles to either:
   for direct OpenVINO IR bundles (``.xml`` + ``.bin``) with zero ``torch``, ``lerobot``,
   ``executorch``, or ``physicalai.isolate``.
 - **Tier 2 (isolated worker)**: :class:`IsolatedBundleExecutor` for ExecuTorch bundles
-  (``.pte``) via ``worker.py`` (``BundlePolicy``) launched with ``EXPORT_ENV.worker(...)``.
+  (``.pte``) via ``worker/bundle.py`` (``BundlePolicy``) launched with ``EXPORT_ENV.worker(...)``.
 """
 
 from __future__ import annotations
@@ -312,8 +312,8 @@ class IsolatedBundleExecutor:
     ) -> None:
         """Start an isolated Tier 2 worker and load *bundle_dir* inside it."""
         from physicalai_lerobot_policy_plugin.envs import (  # ruff: ignore[import-outside-top-level]
+            BUNDLE_WORKER,
             EXPORT_ENV,
-            WORKER_FILE,
         )
 
         self._worker: isolate.Worker | None = None
@@ -321,7 +321,7 @@ class IsolatedBundleExecutor:
 
         env = EXPORT_ENV if interpreter is not None else _resolve_export_environment(_read_package_metadata(bundle_dir))
         worker = env.worker(
-            WORKER_FILE,
+            BUNDLE_WORKER,
             handler="BundlePolicy",
             accelerator="cpu",
             interpreter=interpreter,
