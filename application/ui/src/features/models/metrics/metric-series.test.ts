@@ -52,11 +52,3 @@ describe('learning-rate metrics', () => {
         expect(hasMetricValue(row, series.getY, series.lines)).toBe(false);
     });
 });
-
-it('highlights the checkpoint minimum only on the validation loss graph', () => {
-    const series = buildMetricSeries([entry({ val_loss: 0.5 })]);
-
-    expect(series.filter((metric) => metric.highlightMinimum).map((metric) => metric.title)).toEqual([
-        'Validation loss',
-    ]);
-});

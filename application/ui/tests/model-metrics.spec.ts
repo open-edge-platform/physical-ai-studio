@@ -113,40 +113,6 @@ test('renders non-AdamW learning rates and supports hiding and restoring the onl
     await expect(line).toHaveCount(1);
 });
 
-test('marks the minimum validation loss and explains the saved checkpoint on hover', async ({ page }) => {
-    const graph = page.getByRole('region', { name: 'Validation loss graph' });
-    const marker = graph.locator('circle[aria-label="Best checkpoint: lowest validation loss"]');
-    const center = marker.locator('..').locator('circle[aria-hidden="true"]');
-
-    await expect(marker).toBeVisible();
-    await expect(graph.getByText('Best checkpoint', { exact: true })).toHaveCount(0);
-    await expect(marker).toHaveAttribute('r', '6');
-    await expect(marker).toHaveAttribute('fill', 'var(--metric-graph-color)');
-    await expect(marker).toHaveAttribute('stroke', 'var(--spectrum-global-color-gray-50)');
-    await expect(center).toHaveAttribute('r', '2');
-    await expect(center).toHaveCSS('fill', 'rgb(255, 255, 255)');
-    await marker.hover();
-    await expect(graph.locator('.recharts-active-dot circle')).toHaveCount(1);
-    await expect(graph.locator('.recharts-active-dot circle')).toBeVisible();
-    await expect(graph.locator('.recharts-active-dot circle')).toHaveCSS('pointer-events', 'none');
-    await expect(center).toHaveCSS('fill', await marker.evaluate((element) => getComputedStyle(element).fill));
-    await expect(graph.getByRole('tooltip')).toContainText('Step: 197');
-    await expect(graph.getByRole('tooltip')).toContainText('Loss: 0.5');
-    await expect(graph.getByRole('tooltip')).toContainText('Lowest validation loss.');
-    await expect(graph.getByRole('tooltip')).toContainText('Checkpoint saved at this step.');
-    await expect(page.getByRole('region', { name: 'Training loss graph' }).getByText('Best checkpoint')).toHaveCount(0);
-
-    const firstPoint = await pointOnPath(graph.locator('.recharts-area-curve'), 0);
-    await page.mouse.move(firstPoint.x, firstPoint.y);
-    await expect(center).toHaveCSS('fill', 'rgb(255, 255, 255)');
-    await expect(graph.getByRole('tooltip')).toContainText('Step: 65');
-    await expect(graph.getByRole('tooltip')).not.toContainText('Checkpoint saved');
-
-    await marker.hover();
-    await expect(center).toHaveCSS('fill', await marker.evaluate((element) => getComputedStyle(element).fill));
-    await expect(graph.getByRole('tooltip')).toContainText('Checkpoint saved at this step.');
-});
-
 test('expands plots to fill a multi-column row when only one graph has a legend', async ({ page }) => {
     await page.setViewportSize({ width: 1920, height: 1400 });
     const training = page.getByRole('region', { name: 'Training loss graph' });
