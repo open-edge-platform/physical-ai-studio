@@ -7,21 +7,27 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import math
+from collections import deque
+from collections.abc import Mapping
+from dataclasses import fields, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, cast
+from typing import IO, TYPE_CHECKING, Any, Literal
+from zipfile import is_zipfile
 
 import torch
 from huggingface_hub import hf_hub_download
+from huggingface_hub.errors import EntryNotFoundError
 from physicalai.inference.data import InferenceFeature, InferenceFeatureDtype, InferenceFeatureType
 from physicalai.inference.manifest import ComponentSpec
 from safetensors.torch import load_file
 
+from physicalai.data import Feature, FeatureType
 from physicalai.data.constants import NOISE, RTC_EXECUTION_HORIZON, RTC_INFERENCE_DELAY, RTC_MAX_GUIDANCE_WEIGHT
-from physicalai.data.dataset import Dataset
-from physicalai.data.observation import ACTION, IMAGES, PREV_CHUNK_LEFT_OVER, STATE, TASK, FeatureType
+from physicalai.data.observation import ACTION, IMAGES, PREV_CHUNK_LEFT_OVER, STATE, TASK
 from physicalai.export import ExportablePolicyMixin, ExportBackend
 from physicalai.export.backends import (
     ExecuTorchExportParameters,
@@ -33,6 +39,17 @@ from physicalai.export.backends import (
 from physicalai.policies.base import Policy
 from physicalai.policies.mixins import RTCPolicyMixin, SnapFlowPolicyMixin
 from physicalai.policies.mixins.peft import PeftPolicyMixin
+from physicalai.policies.utils.features import (
+    canonical_feature_name,
+    closest_feature,
+    feature_contract,
+    feature_from_normalizer,
+    features_from_stats,
+    normalization_stats,
+    with_normalization_mode,
+    without_normalization,
+)
+from physicalai.policies.utils.normalization import NormalizationType
 from physicalai.train.optimizers import build_adamw_auto_precision
 from physicalai.train.schedulers import cosine_decay_with_warmup_scheduler
 from physicalai.train.utils import reformat_dataset_to_match_policy
@@ -40,10 +57,7 @@ from physicalai.train.utils import reformat_dataset_to_match_policy
 from .config import Pi05Config
 from .model import Pi05Model
 from .preprocessor import make_pi05_preprocessors
-from .pretrained_utils import detect_normalization_mode as _detect_normalization_mode
-from .pretrained_utils import extract_dataset_stats as _extract_dataset_stats
-from .pretrained_utils import fix_state_dict_keys as _fix_state_dict_keys
-from .pretrained_utils import validate_hub_filename
+from .pretrained_utils import detect_normalization_mode, fix_state_dict_keys, pretrained_features, validate_hub_filename
 
 if TYPE_CHECKING:
     from physicalai.data import Observation
@@ -52,15 +66,51 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+_POLICY_CONFIG_VERSION = 1
+
+# Config fields a caller may override on a restored checkpoint: they change inference, not the architecture.
+_RUNTIME_FIELDS = (
+    "n_action_steps",
+    "num_inference_steps",
+    "use_random_input_noise",
+    "snapflow_enabled",
+    "snapflow_alpha",
+    "snapflow_lambda",
+    "snapflow_num_inference_steps",
+    "lora_lr_scale",
+)
+_RECIPE_HPARAMS = (
+    "gradient_checkpointing",
+    "compile_mode",
+    "freeze_vision_encoder",
+    "train_expert_only",
+    "optimizer_lr",
+    "optimizer_betas",
+    "optimizer_eps",
+    "optimizer_weight_decay",
+    "optimizer_grad_clip_norm",
+    "scheduler_warmup_steps",
+    "scheduler_decay_steps",
+    "scheduler_decay_lr",
+)
+_FEATURE_FIELDS = frozenset({"input_features", "output_features"})
+_NORMALIZER_KEYS = {FeatureType.STATE: STATE, FeatureType.ACTION: ACTION}
+
 
 class Pi05(PeftPolicyMixin, SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolicyMixin, Policy):
     """Pi05 Policy - Physical Intelligence's flow matching VLA model.
 
     Lightning wrapper for training and inference with Pi05 model.
 
-    Uses dual-path initialization:
-    - **Lazy path**: `Pi05(pretrained_name_or_path=None)` + `trainer.fit()` - model built in setup()
-    - **Eager path**: `Pi05.load_from_checkpoint()` - model built immediately
+    Ordered features and architecture live in ``Pi05Config``. All construction routes
+    materialize the model and its processors through ``configure_model()``. Optimizer,
+    scheduler, fine-tuning, gradient checkpointing and compilation settings belong to
+    the policy. LoRA settings stay in the config because adapters change the state dict.
+
+    Features read from a pretrained artifact only describe the data it was trained on:
+    dataset or explicit features replace them without rebuilding the model, because the
+    architecture depends only on ``max_action_dim``. Features restored from a checkpoint
+    are binding.
 
     Args:
         pretrained_name_or_path: HuggingFace repo ID or local path for pretrained weights and config.
@@ -71,7 +121,7 @@ class Pi05(PeftPolicyMixin, SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolic
         n_obs_steps: Number of observation steps. Default: 1.
         chunk_size: Size of action chunks. Default: 50.
         n_action_steps: Number of action steps to execute. Default: 50.
-        max_state_dim: Maximum state dimension (padded). Default: 32.
+        max_state_dim: Maximum state dimension. Kept for LeRobot config compatibility. Default: 32.
         max_action_dim: Maximum action dimension (padded). Default: 32.
         num_inference_steps: Denoising steps for inference. Default: 10.
         time_sampling_beta_alpha: Alpha for beta distribution time sampling. Default: 1.5.
@@ -102,7 +152,14 @@ class Pi05(PeftPolicyMixin, SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolic
             down both warmup and decay. ``None`` requires a finite step budget and
             uses it as the horizon. Default: 30000.
         scheduler_decay_lr: Final learning rate after cosine decay. Default: 2.5e-6.
-        dataset_stats: Dataset stats for eager initialization. Default: None.
+        input_features: Ordered state and camera features for eager construction. Otherwise
+            resolved from the pretrained artifact or the dataset.
+        output_features: Ordered action features for eager construction. Otherwise resolved
+            from the pretrained artifact or the dataset.
+        pretrained_revision: Hugging Face branch, tag or commit of a remote pretrained artifact.
+            ``None`` resolves the repo's default branch.
+        lora_*: LoRA/DoRA settings, see :class:`Pi05Config`.
+        snapflow_*: SnapFlow settings, see :class:`Pi05Config`.
 
     Example:
         Training:
@@ -118,6 +175,7 @@ class Pi05(PeftPolicyMixin, SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolic
     """
 
     skip_pretrained_on_checkpoint_load = True
+    policy_config_class = Pi05Config
 
     def __init__(  # noqa: PLR0913
         self,
@@ -180,420 +238,383 @@ class Pi05(PeftPolicyMixin, SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolic
         scheduler_warmup_steps: int = 1_000,
         scheduler_decay_steps: int | None = 30_000,
         scheduler_decay_lr: float = 2.5e-6,
-        # Eager initialization
-        dataset_stats: dict[str, dict[str, list[float] | str | tuple]] | None = None,
+        # Explicit features and pretrained revision
+        input_features: list[Feature] | None = None,
+        output_features: list[Feature] | None = None,
+        pretrained_revision: str | None = None,
     ) -> None:
-        """Initialize Pi05 policy."""
-        super().__init__(n_action_steps=n_action_steps)
+        """Initialize Pi05 policy.
 
-        weight_file = None
+        Store recipe settings and resolve the ordered config before materialization.
+
+        Raises:
+            ValueError: If the scheduler horizon is not positive.
+        """
+        super().__init__(n_action_steps=n_action_steps)
+        if scheduler_decay_steps is not None and scheduler_decay_steps < 1:
+            msg = f"scheduler_decay_steps must be positive or None, got {scheduler_decay_steps}."
+            raise ValueError(msg)
+        self.gradient_checkpointing = gradient_checkpointing
+        self.compile_model = compile_model
+        self.compile_mode = compile_mode
+        self.freeze_vision_encoder = freeze_vision_encoder
+        self.train_expert_only = train_expert_only
+        self.optimizer_lr = optimizer_lr
+        self.optimizer_betas = tuple(optimizer_betas)
+        self.optimizer_eps = optimizer_eps
+        self.optimizer_weight_decay = optimizer_weight_decay
+        self.optimizer_grad_clip_norm = optimizer_grad_clip_norm
+        self.scheduler_warmup_steps = scheduler_warmup_steps
+        self.scheduler_decay_steps = scheduler_decay_steps
+        self.scheduler_decay_lr = scheduler_decay_lr
+        self._weights_file: Path | None = None
+        self._materialized_config: Pi05Config | None = None
+        # Feature lists read from a pretrained artifact rather than the dataset or the caller.
+        self._provisional_inputs = False
+        self._provisional_outputs = False
+
+        overrides: dict[str, Any] = {
+            "dtype": dtype,
+            "n_action_steps": n_action_steps,
+            "max_state_dim": max_state_dim,
+            "num_inference_steps": num_inference_steps,
+            "use_random_input_noise": use_random_input_noise,
+            "snapflow_enabled": snapflow_enabled,
+            "snapflow_alpha": snapflow_alpha,
+            "snapflow_lambda": snapflow_lambda,
+            "snapflow_num_inference_steps": snapflow_num_inference_steps,
+            "lora_enabled": lora_enabled,
+            "lora_rank": lora_rank,
+            "lora_alpha": lora_alpha,
+            "lora_dropout": lora_dropout,
+            "lora_target_modules": lora_target_modules,
+            "lora_adapter_dtype": lora_adapter_dtype,
+            "lora_use_dora": lora_use_dora,
+            "lora_lr_scale": lora_lr_scale,
+        }
         if pretrained_name_or_path is not None:
-            self.config, pretrained_stats, weight_file = self._from_hf(
+            self.config, self._weights_file = self._from_hf(
                 pretrained_name_or_path,
-                dtype=dtype,
-                n_action_steps=n_action_steps,
-                max_state_dim=max_state_dim,
-                num_inference_steps=num_inference_steps,
-                use_random_input_noise=use_random_input_noise,
-                gradient_checkpointing=gradient_checkpointing,
-                compile_model=compile_model,
-                compile_mode=compile_mode,
-                freeze_vision_encoder=freeze_vision_encoder,
-                train_expert_only=train_expert_only,
-                lora_enabled=lora_enabled,
-                lora_rank=lora_rank,
-                lora_alpha=lora_alpha,
-                lora_dropout=lora_dropout,
-                lora_target_modules=lora_target_modules,
-                lora_adapter_dtype=lora_adapter_dtype,
-                lora_use_dora=lora_use_dora,
-                lora_lr_scale=lora_lr_scale,
-                optimizer_lr=optimizer_lr,
-                optimizer_betas=optimizer_betas,
-                optimizer_eps=optimizer_eps,
-                optimizer_weight_decay=optimizer_weight_decay,
-                optimizer_grad_clip_norm=optimizer_grad_clip_norm,
-                scheduler_warmup_steps=scheduler_warmup_steps,
-                scheduler_decay_steps=scheduler_decay_steps,
-                scheduler_decay_lr=scheduler_decay_lr,
-                snapflow_enabled=snapflow_enabled,
-                snapflow_alpha=snapflow_alpha,
-                snapflow_lambda=snapflow_lambda,
-                snapflow_num_inference_steps=snapflow_num_inference_steps,
+                revision=pretrained_revision,
+                overrides=overrides,
             )
-            if dataset_stats is None:
-                dataset_stats = pretrained_stats
+            self._provisional_inputs = bool(self.config.input_features)
+            self._provisional_outputs = bool(self.config.output_features)
         else:
             self.config = Pi05Config(
+                **overrides,
                 paligemma_variant=paligemma_variant,
                 action_expert_variant=action_expert_variant,
-                dtype=dtype,
                 n_obs_steps=n_obs_steps,
                 chunk_size=chunk_size,
-                n_action_steps=n_action_steps,
-                max_state_dim=max_state_dim,
                 max_action_dim=max_action_dim,
-                num_inference_steps=num_inference_steps,
                 time_sampling_beta_alpha=time_sampling_beta_alpha,
                 time_sampling_beta_beta=time_sampling_beta_beta,
                 time_sampling_scale=time_sampling_scale,
                 time_sampling_offset=time_sampling_offset,
                 min_period=min_period,
                 max_period=max_period,
-                snapflow_enabled=snapflow_enabled,
-                snapflow_alpha=snapflow_alpha,
-                snapflow_lambda=snapflow_lambda,
-                snapflow_num_inference_steps=snapflow_num_inference_steps,
                 image_resolution=image_resolution,
                 empty_cameras=empty_cameras,
                 tokenizer_max_length=tokenizer_max_length,
-                use_random_input_noise=use_random_input_noise,
-                gradient_checkpointing=gradient_checkpointing,
-                compile_model=compile_model,
-                compile_mode=compile_mode,
-                freeze_vision_encoder=freeze_vision_encoder,
-                train_expert_only=train_expert_only,
-                lora_enabled=lora_enabled,
-                lora_rank=lora_rank,
-                lora_alpha=lora_alpha,
-                lora_dropout=lora_dropout,
-                lora_target_modules=lora_target_modules,
-                lora_adapter_dtype=lora_adapter_dtype,
-                lora_use_dora=lora_use_dora,
-                lora_lr_scale=lora_lr_scale,
                 normalization_mode=normalization_mode,
-                optimizer_lr=optimizer_lr,
-                optimizer_betas=optimizer_betas,
-                optimizer_eps=optimizer_eps,
-                optimizer_weight_decay=optimizer_weight_decay,
-                optimizer_grad_clip_norm=optimizer_grad_clip_norm,
-                scheduler_warmup_steps=scheduler_warmup_steps,
-                scheduler_decay_steps=scheduler_decay_steps,
-                scheduler_decay_lr=scheduler_decay_lr,
             )
-        # captures raw init args
-        self.save_hyperparameters(ignore=["config", "pretrained_name_or_path", "compile_model"])
-        # overwrites with resolved self.config values
-        self._set_hparam_keys()
+        if input_features is not None:
+            self.config = replace(self.config, input_features=list(input_features))
+            self._provisional_inputs = False
+        if output_features is not None:
+            self.config = replace(self.config, output_features=list(output_features))
+            self._provisional_outputs = False
+        self._check_peft_flags()
 
-        self.model: Pi05Model | None = None
-
-        self._preprocessor: Pi05Preprocessor | None = None
-        self._postprocessor: Pi05Postprocessor | None = None
-
-        self._dataset_stats = dataset_stats
-
-        if self.config.use_lora and pretrained_name_or_path is None and weight_file is None:
+        if self.config.use_lora and pretrained_name_or_path is None:
             logger.warning(
                 "LoRA is enabled (lora_rank=%d) but no pretrained_name_or_path was given. "
                 "LoRA fine-tuning on a randomly initialized model is unlikely to be useful.",
                 self.config.lora_rank,
             )
 
-        if dataset_stats is not None:
-            self._initialize_model(dataset_stats, weight_file)
+        self.save_hyperparameters(*_RECIPE_HPARAMS, *_RUNTIME_FIELDS)
+        self._set_hparam_keys()
+
+        self.model: Pi05Model | None = None
+        self._preprocessor: Pi05Preprocessor | None = None
+        self._postprocessor: Pi05Postprocessor | None = None
+        self.configure_model()
+
+    def _check_peft_flags(self) -> None:
+        """Reject trainability flags that LoRA injection would silently override.
+
+        Raises:
+            ValueError: If LoRA is combined with ``freeze_vision_encoder`` or ``train_expert_only``.
+        """
+        conflicting = [name for name in ("freeze_vision_encoder", "train_expert_only") if getattr(self, name)]
+        if self.config.lora_enabled and conflicting:
+            msg = (
+                f"lora_enabled=True is incompatible with {conflicting}: LoRA injection freezes all base "
+                "parameters, so these flags would be silently overridden. Control which submodules "
+                "train via lora_target_modules instead."
+            )
+            raise ValueError(msg)
 
     def _set_hparam_keys(self) -> None:
-        """Sync top-level checkpoint hparams from the resolved policy config."""
-        for key, value in self.config.__dict__.items():
-            if key == "compile_model" or key not in self.hparams:
-                continue
-            self.hparams[key] = value
-        self.hparams["config"] = self.config.to_dict()
+        """Sync runtime checkpoint hparams from the resolved config and the fine-tuning recipe."""
+        for key in _RUNTIME_FIELDS:
+            self.hparams[key] = getattr(self.config, key)
+        self.hparams["train_expert_only"] = self.train_expert_only
 
-    def _initialize_model(
-        self,
-        dataset_stats: dict[str, dict[str, list[float] | str | tuple]],
-        weights_file: Path | None = None,
-    ) -> None:
-        """Initialize model and preprocessors.
+    @classmethod
+    def from_config(cls, config: Pi05Config, **recipe: Any) -> Pi05:  # noqa: ANN401
+        """Construct from an ordered feature and architecture contract.
 
-        Called by both lazy (setup) and eager (checkpoint) paths.
+        Args:
+            config: Config with resolved input and output features.
+            **recipe: Policy-owned settings such as ``optimizer_lr``, ``train_expert_only`` or ``compile_model``.
+
+        Returns:
+            An initialized policy using the supplied config and recipe settings.
+
+        Raises:
+            ValueError: If either feature list is unresolved.
+            TypeError: If ``recipe`` contains a config-owned or unknown setting.
         """
+        if not config.input_features or not config.output_features:
+            msg = "from_config requires resolved input and output features."
+            raise ValueError(msg)
+        unknown = set(recipe) - {*_RECIPE_HPARAMS, "compile_model"}
+        if unknown:
+            msg = f"from_config only accepts policy recipe settings, got {sorted(unknown)}."
+            raise TypeError(msg)
+        policy = cls(pretrained_name_or_path=None, **recipe)
+        policy.config = copy.deepcopy(config)
+        policy._check_peft_flags()
+        policy._set_hparam_keys()
+        policy.configure_model()
+        return policy
+
+    @classmethod
+    def load_from_checkpoint(
+        cls,
+        checkpoint_path: str | Path | IO[bytes],
+        *args: Any,  # noqa: ANN401
+        **kwargs: Any,  # noqa: ANN401
+    ) -> Pi05:
+        """Restore config and tensors from the checkpoint alone.
+
+        The saved architecture seeds the constructor so it validates against the
+        checkpoint's horizons rather than the defaults; caller keyword arguments win.
+
+        Returns:
+            The policy reconstructed from the checkpoint's saved config and tensors.
+        """
+        saved = _saved_architecture(checkpoint_path)
+        kwargs = {**saved, **kwargs, "input_features": None, "output_features": None}
+        return super().load_from_checkpoint(checkpoint_path, *args, **kwargs)
+
+    def configure_model(self) -> None:
+        """Materialize the model and processors once from the resolved config."""
+        if self.model is not None:
+            self._check_materialized()
+            return
+        if not self.config.input_features or not self.config.output_features:
+            return
+        config = self.config
+        weights_file = self._weights_file
+        self._n_action_steps = config.n_action_steps
+        self._action_queue: deque[torch.Tensor] = deque(maxlen=self._n_action_steps)
+
         self.model = Pi05Model(
-            dataset_stats,
-            paligemma_variant=self.config.paligemma_variant,
-            action_expert_variant=self.config.action_expert_variant,
-            dtype=self.config.dtype,
-            chunk_size=self.config.chunk_size,
-            max_action_dim=self.config.max_action_dim,
-            n_action_steps=self.config.n_action_steps,
-            num_inference_steps=self.config.num_inference_steps,
-            time_sampling_beta_alpha=self.config.time_sampling_beta_alpha,
-            time_sampling_beta_beta=self.config.time_sampling_beta_beta,
-            time_sampling_scale=self.config.time_sampling_scale,
-            time_sampling_offset=self.config.time_sampling_offset,
-            min_period=self.config.min_period,
-            max_period=self.config.max_period,
-            snapflow_enabled=self.config.snapflow_enabled,
-            snapflow_alpha=self.config.snapflow_alpha,
-            snapflow_lambda=self.config.snapflow_lambda,
-            snapflow_num_inference_steps=self.config.snapflow_num_inference_steps,
-            image_resolution=self.config.image_resolution,
-            tokenizer_max_length=self.config.tokenizer_max_length,
-            freeze_vision_encoder=self.config.freeze_vision_encoder,
-            train_expert_only=self.config.train_expert_only,
-            gradient_checkpointing=self.config.gradient_checkpointing,
-            compile_model=self.config.compile_model,
-            use_random_input_noise=self.config.use_random_input_noise,
+            _action_dim(config),
+            paligemma_variant=config.paligemma_variant,
+            action_expert_variant=config.action_expert_variant,
+            dtype=config.dtype,
+            chunk_size=config.chunk_size,
+            max_action_dim=config.max_action_dim,
+            n_action_steps=config.n_action_steps,
+            num_inference_steps=config.num_inference_steps,
+            time_sampling_beta_alpha=config.time_sampling_beta_alpha,
+            time_sampling_beta_beta=config.time_sampling_beta_beta,
+            time_sampling_scale=config.time_sampling_scale,
+            time_sampling_offset=config.time_sampling_offset,
+            min_period=config.min_period,
+            max_period=config.max_period,
+            snapflow_enabled=config.snapflow_enabled,
+            snapflow_alpha=config.snapflow_alpha,
+            snapflow_lambda=config.snapflow_lambda,
+            snapflow_num_inference_steps=config.snapflow_num_inference_steps,
+            image_resolution=config.image_resolution,
+            tokenizer_max_length=config.tokenizer_max_length,
+            freeze_vision_encoder=self.freeze_vision_encoder,
+            train_expert_only=self.train_expert_only,
+            gradient_checkpointing=self.gradient_checkpointing,
+            compile_model=self.compile_model,
+            use_random_input_noise=config.use_random_input_noise,
         )
         if weights_file is not None:
-            # load raw state dict
-            original_sd = load_file(str(weights_file))
-
-            # fix keys (same logic as lerobot's _fix_pytorch_state_dict_keys)
-            fixed_sd = _fix_state_dict_keys(original_sd)
-
-            # load into model
-            missing, unexpected = self.model.load_state_dict(fixed_sd, strict=False, assign=True)
-            if missing:
-                msg = f"Missing keys when loading pretrained weights: {len(missing)} keys"
-                logger.warning(msg)
-                for k in missing[:10]:
-                    msg = f"  - {k}"
-                    logger.warning(msg)
-            if unexpected:
-                msg = f"Unexpected keys when loading pretrained weights: {len(unexpected)} keys"
-                logger.warning(msg)
-                for k in unexpected[:10]:
-                    msg = f"  - {k}"
-                    logger.warning(msg)
-
-            # Apply dtype/precision
-            self.model.paligemma_with_expert.to_bfloat16_for_selected_params(self.config.dtype)
-            self.model.paligemma_with_expert._set_requires_grad()  # noqa: SLF001
-
-        if self.config.use_lora:
+            self._load_pretrained_weights(weights_file)
+        if config.use_lora:
             self._inject_lora()
+        self._build_processors()
+        self.model.train(self.training)
+        self._materialized_config = copy.deepcopy(config)
+        self._weights_file = None
+        # Apply any RTC state requested before the model was built.
+        self._sync_rtc_to_model()
 
+    def _check_materialized(self) -> None:
+        """Fail when the config was edited after the model was built.
+
+        Raises:
+            ValueError: If the config differs from the materialized one.
+        """
+        if self.model is not None and (self._materialized_config is None or self.config != self._materialized_config):
+            msg = "Resolved Pi05 config does not match the initialized model."
+            raise ValueError(msg)
+
+    def _load_pretrained_weights(self, weights_file: Path) -> None:
+        """Load a LeRobot Pi0.5 ``model.safetensors`` into the materialized model."""
+        model = self.model
+        if model is None:
+            return
+        fixed_sd = fix_state_dict_keys(load_file(str(weights_file)))
+        missing, unexpected = model.load_state_dict(fixed_sd, strict=False, assign=True)
+        if missing:
+            logger.warning("Missing keys when loading pretrained weights: %d keys", len(missing))
+            for key in missing[:10]:
+                logger.warning("  - %s", key)
+        if unexpected:
+            logger.warning("Unexpected keys when loading pretrained weights: %d keys", len(unexpected))
+            for key in unexpected[:10]:
+                logger.warning("  - %s", key)
+        model.paligemma_with_expert.to_bfloat16_for_selected_params(self.config.dtype)
+        model.paligemma_with_expert._set_requires_grad()  # noqa: SLF001
+
+    def _build_processors(self) -> None:
+        """Rebuild pre- and postprocessors from the config features and their normalization."""
+        cameras = [
+            str(canonical_feature_name(feature))
+            for feature in self.config.input_features
+            if feature.ftype is FeatureType.VISUAL
+        ]
         self._preprocessor, self._postprocessor = make_pi05_preprocessors(
             max_action_dim=self.config.max_action_dim,
-            stats=dataset_stats,
+            features=[*self.config.input_features, *self.config.output_features],
             image_resolution=self.config.image_resolution,
             max_token_len=self.config.tokenizer_max_length,
             empty_cameras=self.config.empty_cameras,
             normalization_mode=self.config.normalization_mode,
+            # Artifact camera names describe its training data, not the batches it will see.
+            camera_names=None if self._provisional_inputs else cameras,
         )
+        self._preprocessor.train(self.training)
+        self._postprocessor.train(self.training)
 
-        self._dataset_stats = dataset_stats
+    def _bind_features(self, input_features: list[Feature], output_features: list[Feature]) -> None:
+        """Adopt features (and their normalization) without rebuilding an existing model."""
+        self._check_materialized()
+        mode = NormalizationType(self.config.normalization_mode)
+        self.config = replace(
+            self.config,
+            input_features=[with_normalization_mode(feature, mode) for feature in input_features],
+            output_features=[with_normalization_mode(feature, mode) for feature in output_features],
+        )
+        self._provisional_inputs = False
+        self._provisional_outputs = False
+        if self.model is None:
+            self.configure_model()
+            return
+        self.model.action_dim = _action_dim(self.config)
+        self._build_processors()
+        self._materialized_config = copy.deepcopy(self.config)
 
-        # Apply any RTC state requested before the model was built.
-        self._sync_rtc_to_model()
+    def _update_snapflow_config(self, **changes: Any) -> None:  # noqa: ANN401
+        """Replace the frozen config so the materialized contract stays in sync."""
+        self._check_materialized()
+        self.config = replace(self.config, **changes)
+        if self.model is not None:
+            self._materialized_config = copy.deepcopy(self.config)
 
-    def _from_hf(  # noqa: PLR6301, PLR0913, PLR0912, PLR0915, C901
-        self,
+    @staticmethod
+    def _from_hf(
         pretrained_name_or_path: str | Path,
         *,
-        dtype: Literal["bfloat16", "float32"] = "bfloat16",
-        n_action_steps: int | None = 50,
-        max_state_dim: int | None = None,
-        num_inference_steps: int | None = None,
-        use_random_input_noise: bool = True,
-        snapflow_enabled: bool | None = None,
-        snapflow_alpha: float | None = None,
-        snapflow_lambda: float | None = None,
-        snapflow_num_inference_steps: int | None = None,
-        gradient_checkpointing: bool = True,
-        compile_model: bool = False,
-        compile_mode: str | None = "default",
-        freeze_vision_encoder: bool = False,
-        train_expert_only: bool = False,
-        lora_enabled: bool = False,
-        lora_rank: int = 32,
-        lora_alpha: int | None = None,
-        lora_dropout: float = 0.05,
-        lora_target_modules: str | tuple[str, ...] | None = None,
-        lora_adapter_dtype: Literal["float32", "auto"] = "float32",
-        lora_use_dora: bool = False,
-        lora_lr_scale: float = 10.0,
-        optimizer_lr: float = 2.5e-5,
-        optimizer_betas: tuple[float, float] = (0.9, 0.95),
-        optimizer_eps: float = 1e-8,
-        optimizer_weight_decay: float = 0.01,
-        optimizer_grad_clip_norm: float = 1.0,
-        scheduler_warmup_steps: int = 1_000,
-        scheduler_decay_steps: int | None = 30_000,
-        scheduler_decay_lr: float = 2.5e-6,
-        **kwargs: Any,  # noqa: ANN401
-    ) -> tuple[Pi05Config, dict[str, dict[str, list[float] | str | tuple]], Path]:
-        """Load pretrained Pi05 from a HuggingFace model repo.
+        revision: str | None,
+        overrides: dict[str, Any],
+    ) -> tuple[Pi05Config, Path]:
+        """Resolve a LeRobot Pi0.5 artifact (local dir or HF Hub repo) without constructing a model.
 
-        Loads weights from a HuggingFace model ID (e.g. ``lerobot/pi05_libero_finetuned``)
-        or a local directory containing ``config.json`` and ``model.safetensors``.
-
-        Handles the key remapping and normalization stat conversion
-        from the lerobot QUANTILES format (q01/q99) to MEAN_STD (mean/std).
-
-        All caller-provided parameters override values from the pretrained
-        config.json so that training-time settings (dtype, finetuning flags,
-        optimizer/scheduler) are always controlled by the caller.
-
-        Args:
-            pretrained_name_or_path: HuggingFace repo ID or local path.
-            dtype: Override model precision.
-            n_action_steps: Override number of action steps to execute.
-            max_state_dim: Override maximum state dimension.
-            num_inference_steps: Override denoising steps for inference.
-            use_random_input_noise: Override whether to use random noise as initial denoising input.
-            snapflow_enabled: Override whether to enable SnapFlow self-distillation.
-            snapflow_alpha: Override SnapFlow consistency loss probability.
-            snapflow_lambda: Override SnapFlow consistency loss weight.
-            snapflow_num_inference_steps: Override SnapFlow Euler steps at test time.
-            gradient_checkpointing: Override gradient checkpointing.
-            compile_model: Override whether to use torch.compile.
-            compile_mode: Override torch compile mode.
-            freeze_vision_encoder: Override whether to freeze the vision encoder.
-            train_expert_only: Override whether to train only the action expert.
-            lora_enabled: Override whether LoRA/DoRA fine-tuning is enabled.
-            lora_rank: Override LoRA rank.
-            lora_alpha: Override LoRA alpha scaling factor. ``None`` resolves to lora_rank.
-            lora_dropout: Override LoRA dropout probability.
-            lora_target_modules: Override LoRA target modules (regex or suffix tuple).
-            lora_adapter_dtype: Override precision for newly created LoRA parameters.
-            lora_use_dora: Override whether to use DoRA instead of plain LoRA.
-            lora_lr_scale: Override the LoRA/DoRA learning-rate multiplier.
-            optimizer_lr: Override learning rate.
-            optimizer_betas: Override Adam beta coefficients.
-            optimizer_eps: Override optimizer epsilon.
-            optimizer_weight_decay: Override weight decay.
-            optimizer_grad_clip_norm: Override gradient clip norm.
-            scheduler_warmup_steps: Override warmup steps.
-            scheduler_decay_steps: Override decay steps. ``None`` follows the trainer budget.
-            scheduler_decay_lr: Override final decay learning rate.
-            **kwargs: Extra arguments forwarded to ``huggingface_hub.hf_hub_download``.
+        Architecture comes from the artifact's ``config.json`` and its normalization mode from
+        the preprocessor; ``overrides`` carry the caller's runtime and LoRA choices. The
+        artifact's features are provisional.
 
         Returns:
-            Tuple of (config_kwargs, dataset_stats, weights_file).
-             - config_kwargs: Dict of arguments to construct Pi05Config.
-             - dataset_stats: Dict of dataset stats for preprocessor construction.
-             - weights_file: Path to the downloaded weights file.
+            Tuple of (config, weights_file).
         """
         path = Path(pretrained_name_or_path)
-        is_local = path.is_dir()
-
-        # --- resolve files (local or hub) ---
-        if is_local:
+        preprocessor_file: Path | None
+        if path.is_dir():
             config_file = path / "config.json"
             weights_file = path / "model.safetensors"
             preprocessor_file = path / "policy_preprocessor.json"
-            preprocessor_dir = path
+            if not preprocessor_file.is_file():
+                preprocessor_file = None
         else:
-            hub_kwargs = {
-                k: v
-                for k, v in kwargs.items()
-                if k
-                in {
-                    "cache_dir",
-                    "force_download",
-                    "resume_download",
-                    "proxies",
-                    "token",
-                    "revision",
-                    "local_files_only",
-                }
-            }
-            config_file = Path(hf_hub_download(pretrained_name_or_path, "config.json", **hub_kwargs))  # nosec B615
-            weights_file = Path(hf_hub_download(pretrained_name_or_path, "model.safetensors", **hub_kwargs))  # nosec B615
+            repo_id = str(pretrained_name_or_path)
+            config_file = Path(hf_hub_download(repo_id, "config.json", revision=revision))
+            weights_file = Path(hf_hub_download(repo_id, "model.safetensors", revision=revision))
             try:
-                preprocessor_file = Path(
-                    hf_hub_download(pretrained_name_or_path, "policy_preprocessor.json", **hub_kwargs),  # nosec B615
-                )
-                preprocessor_dir = preprocessor_file.parent
-
-                # Also download referenced state files
-                with Path(preprocessor_file).open(encoding="utf-8") as f:
+                preprocessor_file = Path(hf_hub_download(repo_id, "policy_preprocessor.json", revision=revision))
+            except EntryNotFoundError:
+                preprocessor_file = None
+            if preprocessor_file is not None:
+                with preprocessor_file.open(encoding="utf-8") as f:
                     preproc_data = json.load(f)
                 for step in preproc_data.get("steps", []):
-                    sf = step.get("state_file")
-                    if sf:
-                        hf_hub_download(pretrained_name_or_path, validate_hub_filename(sf), **hub_kwargs)  # nosec B615
-            except Exception:  # noqa: BLE001
-                preprocessor_file = None
-                preprocessor_dir = None
+                    if state_file := step.get("state_file"):
+                        hf_hub_download(repo_id, validate_hub_filename(state_file), revision=revision)
+        preprocessor_dir = None if preprocessor_file is None else preprocessor_file.parent
 
-        # --- parse config.json ---
-        with Path(config_file).open(encoding="utf-8") as f:
+        with config_file.open(encoding="utf-8") as f:
             hf_config = json.load(f)
 
-        # Apply caller overrides before from_dict so they get coerced properly
-        hf_config["dtype"] = dtype
-        if n_action_steps is not None:
-            hf_config["n_action_steps"] = n_action_steps
-        if max_state_dim is not None:
-            hf_config["max_state_dim"] = max_state_dim
-        if num_inference_steps is not None:
-            hf_config["num_inference_steps"] = num_inference_steps
-        hf_config["use_random_input_noise"] = use_random_input_noise
-        if snapflow_enabled is not None:
-            hf_config["snapflow_enabled"] = snapflow_enabled
-        if snapflow_alpha is not None:
-            hf_config["snapflow_alpha"] = snapflow_alpha
-        if snapflow_lambda is not None:
-            hf_config["snapflow_lambda"] = snapflow_lambda
-        if snapflow_num_inference_steps is not None:
-            hf_config["snapflow_num_inference_steps"] = snapflow_num_inference_steps
-        hf_config["gradient_checkpointing"] = gradient_checkpointing
-        hf_config["compile_model"] = compile_model
-        if compile_mode is not None:
-            hf_config["compile_mode"] = compile_mode
-        hf_config["freeze_vision_encoder"] = freeze_vision_encoder
-        hf_config["train_expert_only"] = train_expert_only
-        hf_config["lora_enabled"] = lora_enabled
-        hf_config["lora_rank"] = lora_rank
-        if lora_alpha is not None:
-            hf_config["lora_alpha"] = lora_alpha
-        hf_config["lora_dropout"] = lora_dropout
-        if lora_target_modules is not None:
-            hf_config["lora_target_modules"] = lora_target_modules
-        hf_config["lora_adapter_dtype"] = lora_adapter_dtype
-        hf_config["lora_use_dora"] = lora_use_dora
-        hf_config["lora_lr_scale"] = lora_lr_scale
-        hf_config["optimizer_lr"] = optimizer_lr
-        hf_config["optimizer_betas"] = optimizer_betas
-        hf_config["optimizer_eps"] = optimizer_eps
-        hf_config["optimizer_weight_decay"] = optimizer_weight_decay
-        hf_config["optimizer_grad_clip_norm"] = optimizer_grad_clip_norm
-        hf_config["scheduler_warmup_steps"] = scheduler_warmup_steps
-        hf_config["scheduler_decay_steps"] = scheduler_decay_steps
-        hf_config["scheduler_decay_lr"] = scheduler_decay_lr
-
-        # Auto-detect normalization_mode from pretrained preprocessor.
-        # The pretrained model's mode always wins over caller defaults.
-        if preprocessor_file is not None:
-            detected = _detect_normalization_mode(preprocessor_file)
-            if detected is not None:
-                hf_config["normalization_mode"] = detected
-
-        # strict=False: ignore legacy config.json keys not present in Pi05Config
-        config = Pi05Config.from_dict(hf_config, strict=False)
-
-        # --- build dataset_stats from HF artefacts ---
-        dataset_stats = _extract_dataset_stats(hf_config, preprocessor_file, preprocessor_dir)
-
-        return config, dataset_stats, weights_file
-
-    def on_load_checkpoint(self, checkpoint: dict[str, Any]) -> None:
-        """Migrate vision-tower keys from checkpoints saved before Transformers 5.15."""
-        super().on_load_checkpoint(checkpoint)
-        checkpoint["state_dict"] = {
-            key.replace(".vision_tower.vision_model.", ".vision_tower."): value
-            for key, value in checkpoint["state_dict"].items()
-        }
+        config_data = {key: value for key, value in hf_config.items() if key not in _FEATURE_FIELDS}
+        config_data.update(overrides)
+        # The pretrained normalization mode wins: its statistics only make sense in that mode.
+        if preprocessor_file is not None and (detected := detect_normalization_mode(preprocessor_file)) is not None:
+            config_data["normalization_mode"] = detected
+        # strict=False: ignore LeRobot config.json keys that are not part of Pi05Config.
+        config = Pi05Config.from_dict(config_data, strict=False)
+        features = pretrained_features(
+            hf_config,
+            preprocessor_file,
+            preprocessor_dir,
+            NormalizationType(config.normalization_mode),
+        )
+        config = replace(
+            config,
+            input_features=[f for f in features if f.ftype in {FeatureType.STATE, FeatureType.VISUAL}],
+            output_features=[f for f in features if f.ftype is FeatureType.ACTION],
+        )
+        return config, weights_file
 
     def setup(self, stage: str) -> None:
-        """Set up model from datamodule (lazy or fine-tuning path).
+        """Resolve features from the training dataset and materialize the model if needed.
 
-        Called by Lightning before fit/validate/test/predict.
+        Pretrained (provisional) or missing feature lists are replaced by the dataset's.
+        Binding feature lists must match the dataset; when fitting, the dataset's
+        normalization statistics are adopted.
 
-        - **Lazy path**: model is None → build model + preprocessors from dataset stats.
-        - **Fine-tuning path**: model already loaded from pretrained → rebuild
-          preprocessors with the training dataset's stats so normalization
-          matches the new data distribution.
+        Args:
+            stage: Lightning stage. Only ``fit`` and ``validate`` read the datamodule.
 
         Raises:
-            TypeError: If the train dataset is not a physicalai Dataset.
+            TypeError: If train dataset is not a physicalai Dataset.
+            ValueError: If the dataset feature contract differs from binding config features.
         """
-        del stage
+        if stage not in {"fit", "validate"}:
+            return
+
+        from physicalai.data.dataset import Dataset  # noqa: PLC0415
 
         datamodule = self.trainer.datamodule  # type: ignore[attr-defined]
         train_dataset = datamodule.train_dataset
@@ -602,44 +623,95 @@ class Pi05(PeftPolicyMixin, SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolic
             msg = f"Expected physicalai Dataset, got {type(train_dataset)}"
             raise TypeError(msg)
 
-        stats_dict = train_dataset.stats
-
-        if self.model is not None:
-            # Fine-tuning path: model exists from pretrained, but the
-            # preprocessor stats must match the training data distribution.
-            self._update_preprocessor_stats(stats_dict)
-            reformat_dataset_to_match_policy(self, datamodule)
-            return
-
-        self.hparams["dataset_stats"] = stats_dict
-
-        self._initialize_model(stats_dict)
+        observed_inputs = [
+            feature
+            for feature in train_dataset.observation_features.values()
+            if feature.ftype in {FeatureType.STATE, FeatureType.VISUAL}
+        ]
+        observed_outputs = list(train_dataset.action_features.values())
+        resolved: list[list[Feature]] = []
+        for configured, observed, provisional in (
+            (self.config.input_features, observed_inputs, self._provisional_inputs),
+            (self.config.output_features, observed_outputs, self._provisional_outputs),
+        ):
+            binding = bool(configured) and not provisional
+            if binding and feature_contract(configured) != feature_contract(observed):
+                msg = "Configured Pi05 features do not match the training dataset features."
+                raise ValueError(msg)
+            resolved.append(configured if binding and stage != "fit" else observed)
+        if resolved != [self.config.input_features, self.config.output_features] or self.model is None:
+            self._bind_features(*resolved)
 
         reformat_dataset_to_match_policy(self, datamodule)
 
-    def _update_preprocessor_stats(
-        self,
-        dataset_stats: dict[str, dict[str, list[float] | str | tuple]],
-    ) -> None:
-        """Rebuild preprocessor/postprocessor with new dataset stats.
+    def on_save_checkpoint(self, checkpoint: dict[str, Any]) -> None:
+        """Persist a complete, versioned config next to the tensors.
 
-        Used when fine-tuning a pretrained model on a new dataset: the model
-        weights come from the checkpoint, but normalization statistics must
-        reflect the training data.
+        Raises:
+            RuntimeError: If the policy is not initialized.
         """
-        logger.info("Updating preprocessor stats for fine-tuning dataset")
-        self._preprocessor, self._postprocessor = make_pi05_preprocessors(
-            max_action_dim=self.config.max_action_dim,
-            stats=dataset_stats,
-            image_resolution=self.config.image_resolution,
-            max_token_len=self.config.tokenizer_max_length,
-            empty_cameras=self.config.empty_cameras,
-            normalization_mode=self.config.normalization_mode,
-        )
-        self._dataset_stats = dataset_stats
-        self.hparams["dataset_stats"] = dataset_stats
+        if self.model is None:
+            msg = "Cannot save Pi05 before its feature contract is resolved."
+            raise RuntimeError(msg)
+        self.configure_model()
+        checkpoint["policy_config_version"] = _POLICY_CONFIG_VERSION
+        checkpoint["policy_config"] = self.config.to_dict()
+        super().on_save_checkpoint(checkpoint)
+
+    def on_load_checkpoint(self, checkpoint: dict[str, Any]) -> None:
+        """Restore the checkpoint's config, materialize the model, and migrate legacy checkpoints.
+
+        Architecture, LoRA and features come from the checkpoint; runtime fields
+        (``num_inference_steps``, ``snapflow_*``, ...) follow the constructor, which
+        Lightning resolves from caller overrides and saved hparams.
+
+        Raises:
+            ValueError: If the checkpoint metadata is invalid or does not match an initialized model.
+            TypeError: If the checkpoint config is not a mapping.
+        """
+        if "policy_config" in checkpoint:
+            if checkpoint.get("policy_config_version") != _POLICY_CONFIG_VERSION:
+                msg = "Unsupported Pi05 policy_config_version."
+                raise ValueError(msg)
+            if not isinstance(checkpoint["policy_config"], Mapping):
+                msg = "Pi05 checkpoint policy_config must be a mapping."
+                raise TypeError(msg)
+            saved = Pi05Config.from_dict(checkpoint["policy_config"])
+        else:
+            saved = _legacy_checkpoint_config(checkpoint)
+        if not saved.input_features or not saved.output_features:
+            msg = "Pi05 checkpoint must contain resolved input and output features."
+            raise ValueError(msg)
+        config = replace(saved, **{key: getattr(self.config, key) for key in _RUNTIME_FIELDS})
+
         if self.model is not None:
-            self.model.set_dataset_stats(dataset_stats)
+            current = self.config
+            if self._provisional_inputs or self._provisional_outputs:
+                current = replace(current, input_features=config.input_features, output_features=config.output_features)
+            if _model_contract(current) != _model_contract(config):
+                msg = "Checkpoint config does not match the initialized Pi05 policy."
+                raise ValueError(msg)
+            self._bind_features(config.input_features, config.output_features)
+        self.config = config
+        self._provisional_inputs = False
+        self._provisional_outputs = False
+        self._weights_file = None
+        if self.model is not None:
+            self._materialized_config = copy.deepcopy(config)
+        self.configure_model()
+
+        state_dict = checkpoint.get("state_dict")
+        if isinstance(state_dict, dict):
+            # Checkpoints saved before Transformers 5.15 nest the vision tower one level deeper.
+            checkpoint["state_dict"] = state_dict = {
+                key.replace(".vision_tower.vision_model.", ".vision_tower."): value for key, value in state_dict.items()
+            }
+            if self._preprocessor is not None:
+                self.config = _config_with_checkpoint_normalization(self.config, self._preprocessor, state_dict)
+                self._materialized_config = copy.deepcopy(self.config)
+        self._set_hparam_keys()
+
+        super().on_load_checkpoint(checkpoint)
 
     def forward(self, batch: Observation) -> torch.Tensor | tuple[torch.Tensor, dict[str, torch.Tensor | float]]:
         """Forward pass through the model.
@@ -735,7 +807,7 @@ class Pi05(PeftPolicyMixin, SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolic
     def freeze_vlm(self) -> None:
         """Freeze PaliGemma so only the action expert and target-time embedding train."""
         inner = self.inner_model
-        object.__setattr__(self.config, "train_expert_only", True)  # noqa: PLC2801
+        self.train_expert_only = True
         inner.paligemma_with_expert.train_expert_only = True
         inner.paligemma_with_expert._set_requires_grad()  # noqa: SLF001
         inner.train()
@@ -761,17 +833,17 @@ class Pi05(PeftPolicyMixin, SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolic
         """
         params = [p for p in self.parameters() if p.requires_grad]
 
-        peak_lr = self.config.optimizer_lr
-        decay_lr = self.config.scheduler_decay_lr
+        peak_lr = self.optimizer_lr
+        decay_lr = self.scheduler_decay_lr
         if self.config.lora_enabled:
             lr_multiplier = self.config.lora_lr_scale
             peak_lr *= lr_multiplier
             decay_lr *= lr_multiplier
             logger.info(
                 "LoRA/DoRA enabled: scaling optimizer_lr %.3g -> %.3g and scheduler_decay_lr %.3g -> %.3g (x%.3g)",
-                self.config.optimizer_lr,
+                self.optimizer_lr,
                 peak_lr,
-                self.config.scheduler_decay_lr,
+                self.scheduler_decay_lr,
                 decay_lr,
                 lr_multiplier,
             )
@@ -779,15 +851,15 @@ class Pi05(PeftPolicyMixin, SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolic
         optimizer = build_adamw_auto_precision(
             params,
             lr=peak_lr,
-            weight_decay=self.config.optimizer_weight_decay,
-            betas=self.config.optimizer_betas,
-            eps=self.config.optimizer_eps,
+            weight_decay=self.optimizer_weight_decay,
+            betas=self.optimizer_betas,
+            eps=self.optimizer_eps,
         )
 
         total_steps = self.trainer.estimated_stepping_batches
         has_step_budget = math.isfinite(total_steps) and total_steps > 0
-        num_decay_steps = self.config.scheduler_decay_steps
-        num_warmup_steps = self.config.scheduler_warmup_steps
+        num_decay_steps = self.scheduler_decay_steps
+        num_warmup_steps = self.scheduler_warmup_steps
         if num_decay_steps is None:
             if not has_step_budget:
                 msg = "Set scheduler_decay_steps explicitly when the trainer has no positive, finite step budget."
@@ -824,8 +896,8 @@ class Pi05(PeftPolicyMixin, SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolic
         gradient_clip_val: float | None = None,
         gradient_clip_algorithm: str | None = None,
     ) -> None:
-        """Configure gradient clipping from policy config."""
-        clip_val = gradient_clip_val if gradient_clip_val is not None else self.config.optimizer_grad_clip_norm
+        """Configure gradient clipping from the policy recipe."""
+        clip_val = gradient_clip_val if gradient_clip_val is not None else self.optimizer_grad_clip_norm
 
         if clip_val and clip_val > 0:
             self.clip_gradients(
@@ -857,40 +929,30 @@ class Pi05(PeftPolicyMixin, SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolic
             A list of feature descriptors matching the model's expected input format,
             covering the robot state, image observations, language task, and any
             real-time chunking control tensors when :attr:`rtc_enabled` is ``True``.
-            Returns ``None`` if the underlying model or dataset stats have not been
-            initialized yet.
+            Returns ``None`` if the underlying model has not been initialized yet.
         """
-        if self.model is None or self._dataset_stats is None:
+        if self.model is None:
             return None
 
-        dataset_stats = self._dataset_stats
-
         schema: list[InferenceFeature] = []
+        num_image_features = sum(feature.ftype is FeatureType.VISUAL for feature in self.config.input_features)
 
-        num_image_features = sum(
-            1 for feature in dataset_stats.values() if str(FeatureType.VISUAL) in str(feature.get("type", ""))
-        )
-
-        for feature_id, feature in dataset_stats.items():
-            feature_type = str(feature.get("type", ""))
-            if STATE in feature_id:
+        for feature in self.config.input_features:
+            if feature.ftype is FeatureType.STATE:
                 schema.append(
                     InferenceFeature(
                         ftype=InferenceFeatureType.STATE,
-                        shape=cast("tuple", feature["shape"]),
+                        shape=tuple(feature.shape or ()),
                         name=STATE,
                         dtype=InferenceFeatureDtype.FLOAT32,
                     ),
                 )
-            elif str(FeatureType.VISUAL) in feature_type:
-                feature_name = (
-                    str(feature.get("name", feature_id)).removeprefix("observation.").removeprefix(f"{IMAGES}.")
-                )
-                name = IMAGES if num_image_features == 1 else f"{IMAGES}.{feature_name}"
+            elif feature.ftype is FeatureType.VISUAL:
+                name = IMAGES if num_image_features == 1 else f"{IMAGES}.{canonical_feature_name(feature)}"
                 schema.append(
                     InferenceFeature(
                         ftype=InferenceFeatureType.VISUAL,
-                        shape=cast("tuple", feature["shape"]),
+                        shape=tuple(feature.shape or ()),
                         name=name,
                         dtype=InferenceFeatureDtype.FLOAT32,
                     ),
@@ -917,7 +979,7 @@ class Pi05(PeftPolicyMixin, SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolic
             )
 
         if self.rtc_enabled:
-            action_shape = cast("tuple", self._dataset_stats[ACTION]["shape"])
+            action_shape = tuple(self.config.output_features[0].shape or ())
             schema.extend(
                 [
                     InferenceFeature(
@@ -956,13 +1018,13 @@ class Pi05(PeftPolicyMixin, SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolic
         Returns:
             A list with a single ``action`` feature of shape
             ``(chunk_size, *action_dim)``, where ``action_dim`` is the actual
-            action dimension taken from the dataset stats. Returns ``None`` if the
-            underlying model or dataset stats have not been initialized yet.
+            action dimension of the configured action feature. Returns ``None`` if the
+            underlying model has not been initialized yet.
         """
-        if self.model is None or self._dataset_stats is None:
+        if self.model is None:
             return None
 
-        action_shape = cast("tuple", self._dataset_stats[ACTION]["shape"])
+        action_shape = tuple(self.config.output_features[0].shape or ())
 
         return [
             InferenceFeature(
@@ -981,18 +1043,18 @@ class Pi05(PeftPolicyMixin, SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolic
             dict[str, ExportParameters]: A dictionary mapping format names to their export parameters.
 
         Raises:
-            ValueError: If dataset stats are not available for export.
+            ValueError: If the policy has no resolved features to export.
         """
-        if self._dataset_stats is None:
-            msg = (
-                "Dataset stats are required for export. Initialize the policy with dataset_stats"
-                " or train for at least one epoch to populate them."
-            )
+        if self.model is None:
+            msg = "Pi05 export requires resolved features. Construct with features, load a checkpoint, or fit first."
             raise ValueError(msg)
 
-        normalize_stats: dict[str, Any] = {STATE: self._dataset_stats[f"observation.{STATE}"]}
+        mode = NormalizationType(self.config.normalization_mode)
+        state_feature = next(f for f in self.config.input_features if f.ftype is FeatureType.STATE)
+        action_stats = normalization_stats(self.config.output_features[0], mode)
+        normalize_stats: dict[str, Any] = {STATE: normalization_stats(state_feature, mode)}
         if self.rtc_enabled:
-            normalize_stats[PREV_CHUNK_LEFT_OVER] = self._dataset_stats[ACTION]
+            normalize_stats[PREV_CHUNK_LEFT_OVER] = action_stats
 
         noise_specs = (
             [ComponentSpec(type="noise", shape=[self.config.chunk_size, self.config.max_action_dim])]
@@ -1015,7 +1077,7 @@ class Pi05(PeftPolicyMixin, SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolic
         postproc_specs = [
             ComponentSpec(
                 type="denormalize",
-                stats={ACTION: self._dataset_stats[ACTION]},
+                stats={ACTION: action_stats},
                 mode=self.config.normalization_mode.lower(),
             ),
         ]
@@ -1081,3 +1143,137 @@ class Pi05(PeftPolicyMixin, SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolic
         )
 
         return extra_args
+
+
+def _action_dim(config: Pi05Config) -> int:
+    """Return the unpadded action width of a resolved config."""
+    return int(config.output_features[0].shape[-1])  # type: ignore[index]
+
+
+def _model_contract(config: Pi05Config) -> Pi05Config:
+    """Separate reconstruction identity from feature naming and statistics.
+
+    Returns:
+        A config suitable for comparing initialized architecture contracts.
+    """
+
+    def identity(features: list[Feature]) -> list[Feature]:
+        return [replace(feature, name=canonical_feature_name(feature)) for feature in without_normalization(features)]
+
+    return replace(
+        config,
+        input_features=identity(config.input_features),
+        output_features=identity(config.output_features),
+    )
+
+
+def _config_with_checkpoint_normalization(
+    config: Pi05Config,
+    preprocessor: Pi05Preprocessor,
+    state_dict: Mapping[str, torch.Tensor],
+) -> Pi05Config:
+    """Replace saved feature statistics that disagree with the checkpoint's normalizer tensors.
+
+    Returns:
+        Config whose state/action normalization matches the checkpoint tensors.
+    """
+    prefix = "_preprocessor."
+    normalizer_state = {
+        key.removeprefix(prefix): value
+        for key, value in state_dict.items()
+        if key.startswith(f"{prefix}_state_action_normalizer.")
+    }
+    if not normalizer_state:
+        return config
+    preprocessor.load_state_dict(normalizer_state, strict=False)
+    normalizer = preprocessor._state_action_normalizer  # noqa: SLF001
+    mode = NormalizationType(config.normalization_mode)
+
+    def sync(feature: Feature) -> Feature:
+        key = _NORMALIZER_KEYS.get(feature.ftype)  # type: ignore[arg-type]
+        if key is None:
+            return feature
+        return closest_feature(feature, feature_from_normalizer(feature, key, normalizer, mode), mode)
+
+    return replace(
+        config,
+        input_features=[sync(feature) for feature in config.input_features],
+        output_features=[sync(feature) for feature in config.output_features],
+    )
+
+
+def _legacy_checkpoint_config(checkpoint: Mapping[str, Any]) -> Pi05Config:
+    """Convert a checkpoint saved before ``policy_config`` existed to the versioned contract.
+
+    Returns:
+        The complete config reconstructed from legacy ``config`` and ``dataset_stats`` hparams.
+
+    Raises:
+        TypeError: If feature reconstruction metadata is missing.
+    """
+    hparams = checkpoint.get("hyper_parameters")
+    if not isinstance(hparams, Mapping):
+        msg = "Legacy Pi05 checkpoint is missing hyper_parameters."
+        raise TypeError(msg)
+    config_data = hparams.get("config")
+    if not isinstance(config_data, Mapping):
+        config_data = hparams
+    config_data = {
+        field.name: config_data[field.name]
+        for field in fields(Pi05Config)
+        if field.name in config_data and field.name not in _FEATURE_FIELDS
+    }
+    stats = hparams.get("dataset_stats")
+    if not isinstance(stats, Mapping) or not stats:
+        msg = "Legacy Pi05 checkpoint is missing dataset_stats required to reconstruct its features."
+        raise TypeError(msg)
+    config = Pi05Config.from_dict(config_data)
+    features = features_from_stats(_typed_legacy_stats(stats), NormalizationType(config.normalization_mode))
+    return replace(
+        config,
+        input_features=[f for f in features if f.ftype in {FeatureType.STATE, FeatureType.VISUAL}],
+        output_features=[f for f in features if f.ftype is FeatureType.ACTION],
+    )
+
+
+def _typed_legacy_stats(stats: Mapping[str, Any]) -> dict[str, Any]:
+    """Type legacy stats entries that pretrained artifacts saved without a usable feature type.
+
+    Returns:
+        The state, camera and action entries with a valid ``type``.
+    """
+    typed: dict[str, Any] = {}
+    for key, stat in stats.items():
+        ftype = str(stat.get("type", ""))
+        if ftype not in {FeatureType.STATE.value, FeatureType.VISUAL.value, FeatureType.ACTION.value}:
+            if "image" in key:
+                ftype = FeatureType.VISUAL.value
+            elif ACTION in key:
+                ftype = FeatureType.ACTION.value
+            elif STATE in key:
+                ftype = FeatureType.STATE.value
+            else:
+                continue
+        typed[key] = {**stat, "type": ftype}
+    return typed
+
+
+def _saved_architecture(checkpoint_path: str | Path | IO[bytes]) -> dict[str, Any]:
+    """Read the non-runtime config fields of a local checkpoint's ``policy_config``.
+
+    Returns:
+        Constructor arguments describing the saved architecture, or an empty dict when unavailable.
+    """
+    if not isinstance(checkpoint_path, (str, Path)) or not Path(checkpoint_path).is_file():
+        return {}
+    # weights_only=True restricts deserialization to tensors and plain containers.
+    checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=True, mmap=is_zipfile(checkpoint_path))
+    policy_config = checkpoint.get("policy_config")
+    if not isinstance(policy_config, Mapping):
+        return {}
+    saved = Pi05Config.from_dict(policy_config)
+    return {
+        field.name: getattr(saved, field.name)
+        for field in fields(Pi05Config)
+        if field.name not in {*_FEATURE_FIELDS, *_RUNTIME_FIELDS}
+    }

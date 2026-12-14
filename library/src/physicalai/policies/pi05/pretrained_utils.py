@@ -16,20 +16,29 @@ from __future__ import annotations
 import json
 import logging
 import re
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from safetensors.torch import load_file
 
+from physicalai.data import Feature, FeatureType, NormalizationParameters
 from physicalai.data.observation import ACTION
-from physicalai.policies.utils.features import infer_shape_from_stats
+from physicalai.policies.utils.features import NORMALIZATION_STATS, canonical_feature_name, infer_shape_from_stats
 
 if TYPE_CHECKING:
     import torch
 
+    from physicalai.policies.utils.normalization import NormalizationType
+
 logger = logging.getLogger(__name__)
 
 _SAFE_HUB_SUFFIXES = frozenset({".safetensors", ".json", ".txt", ".md"})
+_POLICY_FEATURE_TYPES = frozenset({FeatureType.STATE.value, FeatureType.VISUAL.value, FeatureType.ACTION.value})
+
+
+class UnsafeHubFilenameError(ValueError):
+    """A file name in pretrained metadata could escape the snapshot directory."""
 
 
 def validate_hub_filename(name: str) -> str:
@@ -39,11 +48,11 @@ def validate_hub_filename(name: str) -> str:
         ``name`` unchanged when it is a plain file name with an allowed extension.
 
     Raises:
-        ValueError: If the name contains path separators, ``..``, or a disallowed extension.
+        UnsafeHubFilenameError: If the name contains path separators, ``..``, or a disallowed extension.
     """
     if not name or any(token in name for token in ("/", "\\", "..")) or Path(name).suffix not in _SAFE_HUB_SUFFIXES:
         msg = f"Unsafe file name in pretrained metadata: {name!r}"
-        raise ValueError(msg)
+        raise UnsafeHubFilenameError(msg)
     return name
 
 
@@ -101,6 +110,9 @@ def extract_dataset_stats(
 
     Returns:
         Dataset stats dict mapping feature names to stat dicts.
+
+    Raises:
+        UnsafeHubFilenameError: If the preprocessor references an unsafe state file name.
     """
     stats: dict[str, dict[str, Any]] = {}
 
@@ -112,12 +124,50 @@ def extract_dataset_stats(
             stats = parse_preprocessor_stats(preproc_config, hf_config, preprocessor_dir)
             if stats:
                 return stats
+        except UnsafeHubFilenameError:
+            raise
         except Exception:  # noqa: BLE001
             msg = "Could not parse preprocessor file, falling back to config.json"
             logger.debug(msg)
 
     # Fallback: build minimal stats from config.json features
     return parse_config_features(hf_config)
+
+
+def pretrained_features(
+    hf_config: dict[str, Any],
+    preprocessor_file: Path | None,
+    preprocessor_dir: Path | None,
+    mode: NormalizationType,
+) -> list[Feature]:
+    """Return a LeRobot Pi0.5 artifact's typed features in ``config.json`` order.
+
+    State and action features carry the statistics ``mode`` reads, taken from the
+    preprocessor state file when available and identity statistics otherwise.
+
+    Returns:
+        Ordered state, camera and action features with canonical names.
+
+    Raises:
+        TypeError: If a feature lacks its type or shape metadata.
+    """
+    stats = extract_dataset_stats(hf_config, preprocessor_file, preprocessor_dir)
+    identity = parse_config_features(hf_config)
+    features: list[Feature] = []
+    for section in ("input_features", "output_features"):
+        for name, info in (hf_config.get(section) or {}).items():
+            if not isinstance(info, dict) or not isinstance(info.get("shape"), (list, tuple)):
+                msg = f"Pretrained Pi05 feature {name!r} requires type and shape metadata."
+                raise TypeError(msg)
+            if info.get("type") not in _POLICY_FEATURE_TYPES:
+                continue
+            feature = Feature(name=name, ftype=FeatureType(info["type"]), shape=tuple(info["shape"]))
+            if feature.ftype is not FeatureType.VISUAL:
+                stat = stats.get(name) or identity.get(name, {})
+                norm = NormalizationParameters(**{key: stat.get(key) for key in NORMALIZATION_STATS[mode]})
+                feature = replace(feature, normalization_data=norm)
+            features.append(replace(feature, name=canonical_feature_name(feature)))
+    return features
 
 
 def parse_preprocessor_stats(

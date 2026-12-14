@@ -8,11 +8,16 @@ Fast, self-contained tests with no external dependencies (no HuggingFace model d
 
 from __future__ import annotations
 
+from dataclasses import fields
+from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
+from unittest.mock import patch
 
 import pytest
 import torch
 from physicalai.config import Config
+from physicalai.data import Feature, FeatureType, NormalizationParameters
 from physicalai.data.observation import IMAGES, STATE
 from physicalai.policies.pi05 import Pi05, Pi05Config, Pi05Model
 from physicalai.policies.pi05.pretrained_utils import (
@@ -20,6 +25,39 @@ from physicalai.policies.pi05.pretrained_utils import (
     parse_config_features,
     resolve_feature_shape,
 )
+
+
+def _tiny_input_features(state_dim: int = 8) -> list[Feature]:
+    return [
+        Feature(
+            name="state",
+            ftype=FeatureType.STATE,
+            shape=(state_dim,),
+            normalization_data=NormalizationParameters(
+                mean=[0.0] * state_dim,
+                std=[1.0] * state_dim,
+                q01=[-1.0] * state_dim,
+                q99=[1.0] * state_dim,
+            ),
+        ),
+        Feature(name="top", ftype=FeatureType.VISUAL, shape=(3, 32, 32)),
+    ]
+
+
+def _tiny_output_features(action_dim: int = 7) -> list[Feature]:
+    return [
+        Feature(
+            name="action",
+            ftype=FeatureType.ACTION,
+            shape=(action_dim,),
+            normalization_data=NormalizationParameters(
+                mean=[0.0] * action_dim,
+                std=[1.0] * action_dim,
+                q01=[-1.0] * action_dim,
+                q99=[1.0] * action_dim,
+            ),
+        ),
+    ]
 
 
 # ============================================================================ #
@@ -47,28 +85,18 @@ class TestPi05Config:
             action_expert_variant="gemma_2b",
             chunk_size=100,
             n_action_steps=50,
-            optimizer_lr=1e-4,
-            freeze_vision_encoder=True,
-            train_expert_only=True,
         )
         assert config.paligemma_variant == "gemma_2b"
         assert config.action_expert_variant == "gemma_2b"
         assert config.chunk_size == 100
         assert config.n_action_steps == 50
-        assert config.optimizer_lr == 1e-4
-        assert config.freeze_vision_encoder is True
-        assert config.train_expert_only is True
 
-    def test_training_config_values(self) -> None:
-        """Test training-related configuration values."""
-        config = Pi05Config()
-        assert config.optimizer_betas == (0.9, 0.95)
-        assert config.optimizer_eps == 1e-8
-        assert config.optimizer_weight_decay == 0.01
-        assert config.optimizer_grad_clip_norm == 1.0
-        assert config.scheduler_warmup_steps == 1_000
-        assert config.scheduler_decay_steps == 30_000
-        assert config.scheduler_decay_lr == 2.5e-6
+    def test_recipe_lives_on_the_policy(self) -> None:
+        """Optimizer, scheduler and fine-tuning settings are not config fields."""
+        names = {field.name for field in fields(Pi05Config)}
+        for recipe in ("optimizer_lr", "scheduler_decay_steps", "train_expert_only", "gradient_checkpointing"):
+            assert recipe not in names
+        assert {"lora_enabled", "lora_rank", "input_features", "output_features"} <= names
 
     def test_flow_matching_config_values(self) -> None:
         """Test flow matching configuration values."""
@@ -128,16 +156,32 @@ class TestPi05Config:
 
     def test_inheritance_and_serialization(self) -> None:
         """Test config inherits from base Config and supports serialization."""
-        config = Pi05Config(chunk_size=100, optimizer_lr=1e-4)
+        config = Pi05Config(
+            input_features=_tiny_input_features(),
+            output_features=_tiny_output_features(),
+            chunk_size=100,
+        )
         assert isinstance(config, Config)
 
         config_dict = config.to_dict()
         assert config_dict["chunk_size"] == 100
-        assert config_dict["optimizer_lr"] == 1e-4
 
         restored = Pi05Config.from_dict(config_dict)
-        assert restored.chunk_size == 100
-        assert restored.optimizer_lr == 1e-4
+        assert restored == config
+
+    @pytest.mark.parametrize(
+        ("kwargs", "match"),
+        [
+            ({"input_features": [Feature(name="top", ftype=FeatureType.VISUAL, shape=(3, 8, 8))]}, "one state"),
+            ({"input_features": [Feature(name="state", ftype=FeatureType.STATE, shape=(2,))]}, "visual"),
+            ({"output_features": [Feature(name="action", ftype=FeatureType.ACTION, shape=(40,))]}, "max_action_dim"),
+            ({"input_features": [Feature(name="state", ftype=FeatureType.STATE, shape=())]}, "positive shapes"),
+        ],
+    )
+    def test_invalid_features_rejected(self, kwargs: dict, match: str) -> None:
+        """Feature contracts are validated on construction."""
+        with pytest.raises(ValueError, match=match):
+            Pi05Config(**kwargs)
 
     def test_frozen_dataclass(self) -> None:
         """Test Pi05Config is frozen (immutable)."""
@@ -167,11 +211,11 @@ class TestPi05Policy:
             optimizer_lr=1e-4,
             freeze_vision_encoder=True,
         )
-        assert policy.hparams.chunk_size == 100
         assert policy.hparams.optimizer_lr == 1e-4
         assert policy.hparams.freeze_vision_encoder is True
-        assert "config" in policy.hparams
-        assert policy.hparams["config"]["chunk_size"] == 100
+        assert policy.hparams.n_action_steps == 50
+        assert "config" not in policy.hparams
+        assert "chunk_size" not in policy.hparams, "architecture is saved in policy_config"
 
     def test_config_attribute(self) -> None:
         """Test Pi05 policy has config attribute."""
@@ -179,18 +223,13 @@ class TestPi05Policy:
 
         assert policy.config is not None
         assert policy.config.chunk_size == 100
-        assert policy.config.optimizer_lr == 1e-4
+        assert policy.optimizer_lr == 1e-4
 
     def test_n_action_steps(self) -> None:
         """Test n_action_steps is correctly set."""
         policy = Pi05(pretrained_name_or_path=None, n_action_steps=25, chunk_size=50)
         assert policy._n_action_steps == 25
         assert policy.config.n_action_steps == 25
-
-    def test_dataset_stats_none_by_default(self) -> None:
-        """Test dataset_stats is None when not provided."""
-        policy = Pi05(pretrained_name_or_path=None)
-        assert policy._dataset_stats is None
 
     def test_preprocessor_none_by_default(self) -> None:
         """Test preprocessors are None before initialization."""
@@ -208,35 +247,19 @@ class TestPi05Policy:
         with pytest.raises(ValueError, match="not initialized"):
             getattr(policy, method)(dummy_obs)
 
-    def test_eager_initialization_with_stats(self) -> None:
-        """Test eager initialization with dataset_stats creates model."""
-        stats = {
-            "observation.state": {
-                "name": "observation.state",
-                "shape": (8,),
-                "mean": [0.0] * 8,
-                "std": [1.0] * 8,
-                "q01": [-1.0] * 8,
-                "q99": [1.0] * 8,
-            },
-            "action": {
-                "name": "action",
-                "shape": (7,),
-                "mean": [0.0] * 7,
-                "std": [1.0] * 7,
-                "q01": [-1.0] * 7,
-                "q99": [1.0] * 7,
-            },
-        }
+    def test_eager_initialization_with_features(self) -> None:
+        """Explicit features materialize the model eagerly."""
         # Use smallest variants to keep memory usage low in CI (~300M params instead of ~2.6B)
         policy = Pi05(
             pretrained_name_or_path=None,
-            dataset_stats=stats,
+            input_features=_tiny_input_features(),
+            output_features=_tiny_output_features(),
             paligemma_variant="gemma_300m",
             action_expert_variant="gemma_300m",
         )
         assert policy.model is not None
         assert isinstance(policy.model, Pi05Model)
+        assert policy.model.action_dim == 7
         assert policy._preprocessor is not None
         assert policy._postprocessor is not None
 
@@ -256,7 +279,7 @@ class TestPi05Policy:
         assert policy.config.dtype == "float32"
         assert policy.config.num_inference_steps == 20
         assert policy.config.image_resolution == (224, 224)
-        assert policy.config.gradient_checkpointing is True
+        assert policy.gradient_checkpointing is True
 
 
 class TestPi05ConfigureOptimizersLoraLR:
@@ -351,7 +374,7 @@ class TestPi05ConfigureOptimizersSchedule:
     @pytest.mark.parametrize("decay_steps", [0, -1])
     def test_rejects_nonpositive_decay_horizon(self, decay_steps: int) -> None:
         with pytest.raises(ValueError, match="scheduler_decay_steps must be positive"):
-            Pi05Config(scheduler_decay_steps=decay_steps)
+            Pi05(pretrained_name_or_path=None, scheduler_decay_steps=decay_steps)
 
 
 # ============================================================================ #
@@ -671,7 +694,7 @@ class TestPi05Preprocessor:
 
         preprocessor, postprocessor = make_pi05_preprocessors(
             max_action_dim=32,
-            stats=None,
+            features=None,
             image_resolution=(224, 224),
             max_token_len=200,
         )
@@ -737,57 +760,62 @@ class TestPi05Preprocessor:
         result = postprocessor(batch)
         assert "other_key" in result
 
-    def test_make_preprocessors_with_stats(self) -> None:
-        """Test make_pi05_preprocessors with dataset statistics."""
+    def test_make_preprocessors_with_features(self) -> None:
+        """make_pi05_preprocessors keeps only the statistics of the normalization mode."""
         from physicalai.policies.pi05.preprocessor import make_pi05_preprocessors
-
-        stats: dict[str, dict] = {
-            "observation.state": {
-                "name": "observation.state",
-                "shape": (8,),
-                "mean": [0.0] * 8,
-                "std": [1.0] * 8,
-                "q01": [-1.0] * 8,
-                "q99": [1.0] * 8,
-            },
-            "action": {
-                "name": "action",
-                "shape": (7,),
-                "mean": [0.0] * 7,
-                "std": [1.0] * 7,
-                "q01": [-1.0] * 7,
-                "q99": [1.0] * 7,
-            },
-        }
 
         preprocessor, postprocessor = make_pi05_preprocessors(
             max_action_dim=32,
-            stats=stats,
+            features=[*_tiny_input_features(), *_tiny_output_features()],
             image_resolution=(224, 224),
             max_token_len=200,
         )
 
-        assert preprocessor is not None
-        assert postprocessor is not None
-
-    def test_make_preprocessors_maps_observation_prefix(self) -> None:
-        """Test that make_pi05_preprocessors strips 'observation.' prefix from names."""
-        from physicalai.policies.pi05.preprocessor import make_pi05_preprocessors
-
-        stats = {
-            "observation.state": {
-                "name": "observation.state",
-                "shape": (8,),
-                "mean": [0.0] * 8,
-                "std": [1.0] * 8,
-                "q01": [-1.0] * 8,
-                "q99": [1.0] * 8,
-            },
+        assert set(preprocessor.state_dict()) == {
+            "_state_action_normalizer.buffer_state.q01",
+            "_state_action_normalizer.buffer_state.q99",
+            "_state_action_normalizer.buffer_action.q01",
+            "_state_action_normalizer.buffer_action.q99",
+        }
+        assert set(postprocessor.state_dict()) == {
+            "_action_denormalizer.buffer_action.q01",
+            "_action_denormalizer.buffer_action.q99",
         }
 
-        preprocessor, _ = make_pi05_preprocessors(stats=stats)
-        # The normalizer should have "state" mapped (not "observation.state")
-        assert hasattr(preprocessor, "_state_action_normalizer")
+    def test_normalizers_are_keyed_by_batch_field(self) -> None:
+        """State and action columns with any name normalize the ``state``/``action`` batch fields."""
+        from dataclasses import replace
+
+        from physicalai.data.observation import ACTION
+        from physicalai.policies.pi05.preprocessor import make_pi05_preprocessors
+
+        state, top = _tiny_input_features()
+        (action,) = _tiny_output_features()
+        features = [replace(state, name="joints"), top, replace(action, name="joint_targets")]
+        stats = NormalizationParameters(q01=[0.0] * 7, q99=[2.0] * 7)
+        features[2] = replace(features[2], normalization_data=stats)
+        _, postprocessor = make_pi05_preprocessors(features=features)
+
+        result = postprocessor({ACTION: torch.zeros(1, 2, 7)})[ACTION]
+
+        torch.testing.assert_close(result, torch.ones(1, 2, 7))
+
+    def test_cameras_follow_the_configured_order(self) -> None:
+        """Batch camera order does not change the camera slots the model sees."""
+        from physicalai.policies.pi05.preprocessor import Pi05Preprocessor
+
+        preprocessor = Pi05Preprocessor(camera_names=["top", "wrist"])
+
+        assert preprocessor._ordered_camera_keys([f"{IMAGES}.wrist", f"{IMAGES}.top"]) == [
+            f"{IMAGES}.top",
+            f"{IMAGES}.wrist",
+        ]
+        with pytest.raises(ValueError, match="expects cameras"):
+            preprocessor._ordered_camera_keys([f"{IMAGES}.top", f"{IMAGES}.side"])
+        assert Pi05Preprocessor()._ordered_camera_keys([f"{IMAGES}.b", f"{IMAGES}.a"]) == [
+            f"{IMAGES}.b",
+            f"{IMAGES}.a",
+        ]
 
 
 # ============================================================================ #
@@ -854,7 +882,7 @@ class TestSampleInput:
     """
 
     @staticmethod
-    def _call_sample_input(dataset_stats: dict) -> dict:
+    def _call_sample_input(input_features: list[Feature]) -> dict:
         """Invoke the Pi05.sample_input property on a minimal stub."""
 
         class _ModelStub:
@@ -863,59 +891,39 @@ class TestSampleInput:
                 self.paligemma_with_expert = torch.nn.Linear(1, 1)
 
         class _Stub:
-            def __init__(self, stats: dict) -> None:
-                self._dataset_stats = stats
+            def __init__(self) -> None:
                 self.model = _ModelStub()
-                self.config = Pi05Config()
+                self.config = Pi05Config(input_features=input_features, output_features=_tiny_output_features())
                 self.rtc_enabled = False
 
-        stub = _Stub(dataset_stats)
+        stub = _Stub()
         stub.inputs_schema = Pi05.inputs_schema.fget(stub)  # type: ignore[attr-defined]
         return Pi05.sample_input.fget(stub)  # type: ignore[attr-defined]
 
+    @staticmethod
+    def _camera(name: str) -> Feature:
+        return Feature(name=name, ftype=FeatureType.VISUAL, shape=(3, 224, 224))
+
     def test_sample_input_single_visual_feature_with_image_in_id(self) -> None:
-        """Single visual feature whose id contains 'image' produces IMAGES key."""
-        stats = {
-            "observation.state": {"name": "state", "shape": (8,), "type": "STATE"},
-            "observation.image": {"name": "image", "shape": (3, 224, 224), "type": "VISUAL"},
-        }
-        sample_input = self._call_sample_input(stats)
+        """Single visual feature produces the IMAGES key."""
+        sample_input = self._call_sample_input([_tiny_input_features()[0], self._camera("observation.images.image")])
         assert STATE in sample_input
         assert IMAGES in sample_input
         assert sample_input[STATE].shape == (1, 8)
         assert sample_input[IMAGES].shape == (1, 3, 224, 224)
 
     def test_sample_input_single_visual_feature_without_image_in_id(self) -> None:
-        """Visual feature without 'image' in id is still detected via the 'type' field."""
-        stats = {
-            "observation.state": {"name": "state", "shape": (8,), "type": "STATE"},
-            "observation.front_cam": {
-                "name": "front_cam",
-                "shape": (3, 224, 224),
-                "type": "VISUAL",
-            },
-        }
-        sample_input = self._call_sample_input(stats)
+        """Visual feature without 'image' in its name is detected by type."""
+        sample_input = self._call_sample_input([_tiny_input_features()[0], self._camera("front_cam")])
         assert STATE in sample_input
         assert IMAGES in sample_input
         assert sample_input[IMAGES].shape == (1, 3, 224, 224)
 
     def test_sample_input_multiple_visual_features_without_image_in_id(self) -> None:
-        """Multiple visual features without 'image' in id produce per-feature IMAGES.<name> keys."""
-        stats = {
-            "observation.state": {"name": "state", "shape": (8,), "type": "STATE"},
-            "observation.front_cam": {
-                "name": "front_cam",
-                "shape": (3, 224, 224),
-                "type": "VISUAL",
-            },
-            "observation.wrist_cam": {
-                "name": "wrist_cam",
-                "shape": (3, 224, 224),
-                "type": "VISUAL",
-            },
-        }
-        sample_input = self._call_sample_input(stats)
+        """Multiple visual features produce per-feature IMAGES.<name> keys."""
+        sample_input = self._call_sample_input(
+            [_tiny_input_features()[0], self._camera("front_cam"), self._camera("observation.images.wrist_cam")],
+        )
         assert STATE in sample_input
         assert f"{IMAGES}.front_cam" in sample_input
         assert f"{IMAGES}.wrist_cam" in sample_input
@@ -1032,12 +1040,12 @@ class TestPi05FineTuning:
     def test_gradient_checkpointing_default_true(self) -> None:
         """Test gradient_checkpointing defaults to True in Pi05 policy."""
         policy = Pi05(pretrained_name_or_path=None)
-        assert policy.config.gradient_checkpointing is True
+        assert policy.gradient_checkpointing is True
 
     def test_gradient_checkpointing_false(self) -> None:
         """Test gradient_checkpointing can be set to False."""
         policy = Pi05(pretrained_name_or_path=None, gradient_checkpointing=False)
-        assert policy.config.gradient_checkpointing is False
+        assert policy.gradient_checkpointing is False
 
     def test_save_hyperparameters_ignores_pretrained(self) -> None:
         """Test pretrained_name_or_path is excluded from saved hyperparameters."""
@@ -1049,112 +1057,26 @@ class TestPi05FineTuning:
         policy = Pi05(pretrained_name_or_path=None, compile_model=True)
         assert "compile_model" not in policy.hparams
 
-    def test_update_preprocessor_stats(self) -> None:
-        """Test _update_preprocessor_stats rebuilds preprocessors with new stats."""
-        stats = {
-            "observation.state": {
-                "name": "observation.state",
-                "shape": (8,),
-                "mean": [0.0] * 8,
-                "std": [1.0] * 8,
-                "q01": [-1.0] * 8,
-                "q99": [1.0] * 8,
-            },
-            "action": {
-                "name": "action",
-                "shape": (7,),
-                "mean": [0.0] * 7,
-                "std": [1.0] * 7,
-                "q01": [-1.0] * 7,
-                "q99": [1.0] * 7,
-            },
-        }
-        # Use smallest variants to keep memory usage low
+    def test_bind_features_reuses_the_model(self) -> None:
+        """New dataset features rebuild the processors and action width, not the model."""
         policy = Pi05(
             pretrained_name_or_path=None,
-            dataset_stats=stats,
+            input_features=_tiny_input_features(),
+            output_features=_tiny_output_features(),
             paligemma_variant="gemma_300m",
             action_expert_variant="gemma_300m",
         )
-        assert policy._preprocessor is not None
+        model, old_preprocessor = policy.model, policy._preprocessor
 
-        # Now update with different stats
-        new_stats = {
-            "observation.state": {
-                "name": "observation.state",
-                "shape": (4,),
-                "mean": [1.0] * 4,
-                "std": [2.0] * 4,
-                "q01": [-2.0] * 4,
-                "q99": [2.0] * 4,
-            },
-            "action": {
-                "name": "action",
-                "shape": (3,),
-                "mean": [1.0] * 3,
-                "std": [2.0] * 3,
-                "q01": [-2.0] * 3,
-                "q99": [2.0] * 3,
-            },
-        }
-        old_preprocessor = policy._preprocessor
-        policy._update_preprocessor_stats(new_stats)
+        policy._bind_features(_tiny_input_features(state_dim=4), _tiny_output_features(action_dim=3))
 
-        assert policy._dataset_stats is new_stats
-        assert policy.hparams["dataset_stats"] is new_stats
-        # Preprocessor should be a new object
+        assert policy.model is model
+        assert policy.model.action_dim == 3
         assert policy._preprocessor is not old_preprocessor
+        assert policy.config.input_features[0].shape == (4,)
 
-    def test_update_preprocessor_stats_updates_model(self) -> None:
-        """Test _update_preprocessor_stats forwards stats to model."""
-        stats = {
-            "observation.state": {
-                "name": "observation.state",
-                "shape": (8,),
-                "mean": [0.0] * 8,
-                "std": [1.0] * 8,
-                "q01": [-1.0] * 8,
-                "q99": [1.0] * 8,
-            },
-            "action": {
-                "name": "action",
-                "shape": (7,),
-                "mean": [0.0] * 7,
-                "std": [1.0] * 7,
-                "q01": [-1.0] * 7,
-                "q99": [1.0] * 7,
-            },
-        }
-        policy = Pi05(
-            pretrained_name_or_path=None,
-            dataset_stats=stats,
-            paligemma_variant="gemma_300m",
-            action_expert_variant="gemma_300m",
-        )
-
-        new_stats = {
-            "observation.state": {
-                "name": "observation.state",
-                "shape": (4,),
-                "mean": [2.0] * 4,
-                "std": [3.0] * 4,
-                "q01": [-3.0] * 4,
-                "q99": [3.0] * 4,
-            },
-            "action": {
-                "name": "action",
-                "shape": (3,),
-                "mean": [2.0] * 3,
-                "std": [3.0] * 3,
-                "q01": [-3.0] * 3,
-                "q99": [3.0] * 3,
-            },
-        }
-        policy._update_preprocessor_stats(new_stats)
-        assert policy.model._dataset_stats is new_stats
-
-    def test_config_with_all_optimizer_params(self) -> None:
-        """Test all optimizer/scheduler params are stored in config."""
+    def test_recipe_params_live_on_the_policy(self) -> None:
+        """Test all optimizer/scheduler params are stored on the policy."""
         policy = Pi05(
             pretrained_name_or_path=None,
             optimizer_lr=1e-3,
@@ -1166,14 +1088,14 @@ class TestPi05FineTuning:
             scheduler_decay_steps=10_000,
             scheduler_decay_lr=1e-5,
         )
-        assert policy.config.optimizer_lr == 1e-3
-        assert policy.config.optimizer_betas == (0.8, 0.99)
-        assert policy.config.optimizer_eps == 1e-7
-        assert policy.config.optimizer_weight_decay == 0.1
-        assert policy.config.optimizer_grad_clip_norm == 0.5
-        assert policy.config.scheduler_warmup_steps == 500
-        assert policy.config.scheduler_decay_steps == 10_000
-        assert policy.config.scheduler_decay_lr == 1e-5
+        assert policy.optimizer_lr == 1e-3
+        assert policy.optimizer_betas == (0.8, 0.99)
+        assert policy.optimizer_eps == 1e-7
+        assert policy.optimizer_weight_decay == 0.1
+        assert policy.optimizer_grad_clip_norm == 0.5
+        assert policy.scheduler_warmup_steps == 500
+        assert policy.scheduler_decay_steps == 10_000
+        assert policy.scheduler_decay_lr == 1e-5
 
 
 # ============================================================================ #
@@ -1181,43 +1103,48 @@ class TestPi05FineTuning:
 # ============================================================================ #
 
 
+def _export_stub(**config_kwargs: object) -> SimpleNamespace:
+    """A materialized-looking policy for export properties, without building the model."""
+    config = Pi05Config(
+        input_features=_tiny_input_features(),
+        output_features=_tiny_output_features(),
+        **config_kwargs,  # type: ignore[arg-type]
+    )
+    stub = SimpleNamespace(model=object(), config=config, rtc_enabled=False)
+    stub.inputs_schema = Pi05.inputs_schema.fget(stub)  # type: ignore[attr-defined]
+    stub.outputs_schema = Pi05.outputs_schema.fget(stub)  # type: ignore[attr-defined]
+    return stub
+
+
+def _extra_export_args(stub: SimpleNamespace) -> dict:
+    return Pi05.extra_export_args.fget(stub)  # type: ignore[attr-defined]
+
+
 class TestPi05ExtraExportArgs:
     """Tests for Pi05.extra_export_args preprocessor ordering and contents."""
 
-    @staticmethod
-    def _mock_stats() -> dict[str, dict[str, list[float] | str | tuple]]:
-        return {
-            "observation.state": {
-                "name": "observation.state",
-                "shape": (8,),
-                "mean": [0.0] * 8,
-                "std": [1.0] * 8,
-                "q01": [-1.0] * 8,
-                "q99": [1.0] * 8,
-            },
-            "action": {
-                "name": "action",
-                "shape": (7,),
-                "mean": [0.0] * 7,
-                "std": [1.0] * 7,
-                "q01": [-1.0] * 7,
-                "q99": [1.0] * 7,
-            },
-        }
-
-    def test_raises_without_dataset_stats(self) -> None:
-        """extra_export_args should raise if dataset_stats are unavailable."""
+    def test_raises_without_features(self) -> None:
+        """extra_export_args should raise if the feature contract is unresolved."""
         policy = Pi05(pretrained_name_or_path=None)
-        with pytest.raises(ValueError, match="Dataset stats are required"):
+        with pytest.raises(ValueError, match="requires resolved features"):
             _ = policy.extra_export_args
+
+    @pytest.mark.parametrize("mode", ["QUANTILES", "MEAN_STD"])
+    def test_manifest_normalizers_use_mode_statistics(self, mode: str) -> None:
+        """The manifest carries only the statistics the normalization mode reads."""
+        args = _extra_export_args(_export_stub(normalization_mode=mode))["openvino"]
+        normalize = args.preprocessors_specs[0].model_dump()
+        denormalize = args.postprocessors_specs[0].model_dump()
+
+        keys = {"QUANTILES": {"q01", "q99"}, "MEAN_STD": {"mean", "std"}}[mode]
+        assert normalize["mode"] == mode.lower()
+        assert set(normalize["stats"][STATE]) == keys
+        assert set(denormalize["stats"]["action"]) == keys
 
     @pytest.mark.parametrize(("backend", "expected"), [("onnx", [[50, 32]]), ("openvino", [[50, 32]]), ("torch", [])])
     def test_manifest_draws_the_noise_for_graph_exports(self, backend: str, expected: list) -> None:
         """Graph exports get the start noise from the runtime; eager torch samples it itself."""
-        policy = Pi05(pretrained_name_or_path=None)
-        policy._dataset_stats = self._mock_stats()
-
-        specs = policy.extra_export_args[backend].preprocessors_specs
+        specs = _extra_export_args(_export_stub())[backend].preprocessors_specs
         noise = [spec.model_dump() for spec in specs if spec.type == "noise"]
 
         assert [spec["shape"] for spec in noise] == expected
@@ -1226,21 +1153,15 @@ class TestPi05ExtraExportArgs:
         """With ``use_random_input_noise=False`` eager inference starts from zeros; exports must too."""
         from physicalai.data.constants import NOISE
 
-        policy = Pi05(pretrained_name_or_path=None, use_random_input_noise=False)
-        policy._dataset_stats = self._mock_stats()
+        stub = _export_stub(use_random_input_noise=False)
 
-        specs = [spec for args in policy.extra_export_args.values() for spec in args.preprocessors_specs]
+        specs = [spec for args in _extra_export_args(stub).values() for spec in args.preprocessors_specs]
         assert not [spec for spec in specs if spec.type == "noise"]
-        stub = SimpleNamespace(model=object(), _dataset_stats=policy._dataset_stats, config=policy.config, rtc_enabled=False)
-        assert NOISE not in {feature.name for feature in Pi05.inputs_schema.fget(stub)}  # type: ignore[attr-defined]
+        assert NOISE not in {feature.name for feature in stub.inputs_schema}
 
     def test_preprocessor_order_normalize_before_pi05(self) -> None:
         """Normalize must run before the pi05 image transform; tokenizer runs last."""
-        policy = Pi05(pretrained_name_or_path=None)
-        # Inject mock stats directly to avoid building the heavy model.
-        policy._dataset_stats = self._mock_stats()
-
-        args = policy.extra_export_args
+        args = _extra_export_args(_export_stub())
 
         tokenizers = {"onnx": "hf_tokenizer", "openvino": "ov_tokenizer", "executorch": "hf_tokenizer"}
         for backend, tokenizer in tokenizers.items():
@@ -1511,7 +1432,7 @@ class TestActionPaddingMask:
         velocity = losses.clone().sqrt()
         stub = SimpleNamespace(
             _snapflow_enabled=False,
-            _dataset_stats={ACTION: {"shape": (action_dim,)}},
+            action_dim=action_dim,
             sample_noise=lambda shape, _device: torch.zeros(shape),
             sample_time=lambda b, _device: torch.full((b,), 0.5),
             embed_prefix=lambda *_a, **_kw: (None, None, None),
@@ -1617,7 +1538,7 @@ class TestActionPaddingMask:
 
         stub = SimpleNamespace(
             _snapflow_enabled=False,
-            _dataset_stats={ACTION: {"shape": (2,)}},
+            action_dim=2,
             sample_noise=lambda shape, _device: torch.zeros(shape),
             sample_time=lambda b, _device: torch.full((b,), 0.5),
             embed_prefix=lambda *_a, **_kw: (None, None, None),
@@ -1667,7 +1588,7 @@ class TestActionPaddingMask:
             _snapflow_enabled=True,
             _snapflow_alpha=0.0,
             _snapflow_lambda=1.0,
-            _dataset_stats={ACTION: {"shape": (2,)}},
+            action_dim=2,
             sample_noise=lambda shape, _device: torch.zeros(shape),
             sample_time=lambda b, _device: torch.full((b,), 0.5),
             embed_prefix=lambda *_a, **_kw: (torch.zeros(1, 1, 1),) * 3,
@@ -1722,7 +1643,7 @@ class TestActionPaddingMask:
             batch[EXTRA + ".action_is_pad"] = action_is_pad
 
         stub = SimpleNamespace(
-            _dataset_stats={ACTION: {"shape": (action_dim,)}},
+            action_dim=action_dim,
             predict_action_chunk=lambda _b: predicted,
         )
         loss, _ = Pi05Model.compute_val_loss(stub, batch)
@@ -1874,22 +1795,22 @@ class TestPi05LoRAConfig:
     def test_lora_enabled_rejects_non_default_freeze_vision_encoder(self) -> None:
         """Test lora_enabled=True with freeze_vision_encoder=True (non-default) is rejected."""
         with pytest.raises(ValueError, match="freeze_vision_encoder"):
-            Pi05Config(lora_enabled=True, freeze_vision_encoder=True)
+            Pi05(pretrained_name_or_path=None, lora_enabled=True, freeze_vision_encoder=True)
 
     def test_lora_enabled_rejects_non_default_train_expert_only(self) -> None:
         """Test lora_enabled=True with train_expert_only=True (non-default) is rejected."""
         with pytest.raises(ValueError, match="train_expert_only"):
-            Pi05Config(lora_enabled=True, train_expert_only=True)
+            Pi05(pretrained_name_or_path=None, lora_enabled=True, train_expert_only=True)
 
     def test_lora_enabled_allows_default_freeze_flags(self) -> None:
         """Test lora_enabled=True with freeze flags at their defaults is allowed."""
-        config = Pi05Config(lora_enabled=True, freeze_vision_encoder=False, train_expert_only=False)
-        assert config.use_lora is True
+        policy = Pi05(pretrained_name_or_path=None, lora_enabled=True)
+        assert policy.config.use_lora is True
 
     def test_freeze_flags_allowed_when_lora_disabled(self) -> None:
         """Test non-default freeze flags are fine when LoRA is disabled."""
-        config = Pi05Config(lora_enabled=False, train_expert_only=True)
-        assert config.train_expert_only is True
+        policy = Pi05(pretrained_name_or_path=None, lora_enabled=False, train_expert_only=True)
+        assert policy.train_expert_only is True
 
 
     """Construction-only Pi05 + LoRA integration tests.
@@ -1907,68 +1828,18 @@ class TestPi05LoRAConfig:
     """
 
     @pytest.fixture(autouse=True)
-    def _patch_tiny_gemma_config(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Shrink the VLM backbone and action expert to a tiny, uniform config.
-
-        Also shrinks the vision tower, which otherwise defaults to the full SigLIP-so400m
-        size (``hidden_size=1152``, 27 layers) regardless of ``paligemma_variant``.
-        """
-        import physicalai.policies.pi05.model as pi05_model_mod
-
-        tiny = pi05_model_mod.GemmaVariantConfig(
-            width=64,
-            depth=2,
-            mlp_dim=128,
-            num_heads=1,
-            num_kv_heads=1,
-            head_dim=64,
-        )
-        monkeypatch.setattr(pi05_model_mod, "get_gemma_config", lambda variant: tiny)  # noqa: ARG005
-
-        orig_config_mapping_getitem = pi05_model_mod.CONFIG_MAPPING.__getitem__
-
-        def _tiny_paligemma_factory() -> object:
-            cfg = orig_config_mapping_getitem("paligemma")()
-            cfg.vision_config.hidden_size = 32
-            cfg.vision_config.intermediate_size = 64
-            cfg.vision_config.num_hidden_layers = 1
-            cfg.vision_config.num_attention_heads = 1
-            return cfg
-
-        class _TinyConfigMapping(dict):
-            def __getitem__(self, key: str) -> object:
-                if key == "paligemma":
-                    return _tiny_paligemma_factory
-                return orig_config_mapping_getitem(key)
-
-        monkeypatch.setattr(pi05_model_mod, "CONFIG_MAPPING", _TinyConfigMapping())
+    def _patch_tiny_gemma_config(self, tiny_pi05_backbone: None) -> None:
+        """Shrink the VLM backbone, action expert and vision tower to a tiny, uniform config."""
 
     @staticmethod
-    def _stats() -> dict:
-        return {
-            "observation.state": {
-                "name": "observation.state",
-                "shape": (8,),
-                "mean": [0.0] * 8,
-                "std": [1.0] * 8,
-                "q01": [-1.0] * 8,
-                "q99": [1.0] * 8,
-            },
-            "action": {
-                "name": "action",
-                "shape": (7,),
-                "mean": [0.0] * 7,
-                "std": [1.0] * 7,
-                "q01": [-1.0] * 7,
-                "q99": [1.0] * 7,
-            },
-        }
+    def _features() -> dict:
+        return {"input_features": _tiny_input_features(), "output_features": _tiny_output_features()}
 
     def test_lora_injection_reduces_trainable_params(self) -> None:
         """Test enabling LoRA drastically reduces the number of trainable parameters."""
         policy = Pi05(
             pretrained_name_or_path=None,
-            dataset_stats=self._stats(),
+            **self._features(),
             paligemma_variant="gemma_300m",
             action_expert_variant="gemma_300m",
             lora_enabled=True,
@@ -1989,7 +1860,7 @@ class TestPi05LoRAConfig:
         """Test LoRA adapter parameters are fp32 even when the base model is bf16."""
         policy = Pi05(
             pretrained_name_or_path=None,
-            dataset_stats=self._stats(),
+            **self._features(),
             paligemma_variant="gemma_300m",
             action_expert_variant="gemma_300m",
             dtype="bfloat16",
@@ -2004,7 +1875,7 @@ class TestPi05LoRAConfig:
         """Test lora_adapter_dtype='auto' lets adapters inherit the base layer's dtype."""
         policy = Pi05(
             pretrained_name_or_path=None,
-            dataset_stats=self._stats(),
+            **self._features(),
             paligemma_variant="gemma_300m",
             action_expert_variant="gemma_300m",
             dtype="bfloat16",
@@ -2020,7 +1891,7 @@ class TestPi05LoRAConfig:
         """Test lora_use_dora=True injects DoRA adapters (magnitude vector) on Pi05Model."""
         policy = Pi05(
             pretrained_name_or_path=None,
-            dataset_stats=self._stats(),
+            **self._features(),
             paligemma_variant="gemma_300m",
             action_expert_variant="gemma_300m",
             lora_enabled=True,
@@ -2038,3 +1909,340 @@ class TestPi05LoRAConfig:
         trainable = sum(p.numel() for p in policy.parameters() if p.requires_grad)
         total = sum(p.numel() for p in policy.parameters())
         assert 0 < trainable < total
+
+
+# ============================================================================ #
+# Config lifecycle                                                             #
+# ============================================================================ #
+
+
+def _quantile_feature(name: str, ftype: FeatureType, shape: tuple[int, ...], bound: float = 1.0) -> Feature:
+    width = shape[0]
+    return Feature(
+        name=name,
+        ftype=ftype,
+        shape=shape,
+        normalization_data=NormalizationParameters(q01=[-bound] * width, q99=[bound] * width),
+    )
+
+
+def _lifecycle_features(
+    state_dim: int = 6,
+    action_dim: int = 4,
+    cameras: tuple[str, ...] = ("top", "wrist"),
+    bound: float = 1.0,
+) -> tuple[list[Feature], list[Feature]]:
+    inputs = [
+        _quantile_feature("state", FeatureType.STATE, (state_dim,), bound),
+        *(Feature(name=camera, ftype=FeatureType.VISUAL, shape=(3, 32, 32)) for camera in cameras),
+    ]
+    return inputs, [_quantile_feature("action", FeatureType.ACTION, (action_dim,), bound)]
+
+
+def _save(policy: Pi05, path: Any) -> dict[str, Any]:
+    from lightning.pytorch import __version__ as lightning_version
+
+    checkpoint = {
+        "state_dict": policy.state_dict(),
+        "hyper_parameters": dict(policy.hparams),
+        "pytorch-lightning_version": lightning_version,
+    }
+    policy.on_save_checkpoint(checkpoint)
+    torch.save(checkpoint, path)
+    return checkpoint
+
+
+def _attach_dataset(policy: Pi05, inputs: list[Feature], outputs: list[Feature]) -> None:
+    from unittest.mock import MagicMock
+
+    from physicalai.data import Dataset
+
+    dataset = MagicMock(spec=Dataset)
+    dataset.observation_features = {feature.name: feature for feature in inputs}
+    dataset.action_features = {feature.name: feature for feature in outputs}
+    policy.trainer = MagicMock()
+    policy.trainer.datamodule.train_dataset = dataset
+
+
+def _assert_same_tensors(actual: Pi05, expected: Pi05) -> None:
+    actual_state, expected_state = actual.state_dict(), expected.state_dict()
+    assert actual_state.keys() == expected_state.keys()
+    for key, value in expected_state.items():
+        torch.testing.assert_close(actual_state[key], value, msg=key)
+
+
+def _normalizer_bounds(policy: Pi05, key: str) -> list[float]:
+    return policy._preprocessor._state_action_normalizer.buffers_lookup[key]["q99"].tolist()  # noqa: SLF001
+
+
+@pytest.mark.usefixtures("tiny_pi05_backbone")
+class TestPi05ConfigLifecycle:
+    """Feature-based construction and self-contained checkpoint reconstruction."""
+
+    @pytest.fixture
+    def policy(self) -> Pi05:
+        inputs, outputs = _lifecycle_features()
+        return Pi05(
+            pretrained_name_or_path=None,
+            input_features=inputs,
+            output_features=outputs,
+            chunk_size=60,
+            n_action_steps=60,
+        )
+
+    def test_explicit_features_materialize_eagerly(self, policy: Pi05) -> None:
+        assert policy.model is not None
+        assert policy.model.action_dim == 4
+        assert policy._preprocessor.camera_names == ["top", "wrist"]  # noqa: SLF001
+
+    def test_lazy_policy_waits_for_features(self) -> None:
+        policy = Pi05(pretrained_name_or_path=None)
+        assert policy.model is None
+        inputs, outputs = _lifecycle_features()
+        _attach_dataset(policy, inputs, outputs)
+        with patch("physicalai.policies.pi05.policy.reformat_dataset_to_match_policy"):
+            policy.setup("validate")
+        assert policy.model is not None
+        assert policy.config.input_features == inputs
+
+    def test_from_config(self, policy: Pi05) -> None:
+        restored = Pi05.from_config(policy.config, optimizer_lr=3e-4)
+        assert restored.config == policy.config
+        assert restored.optimizer_lr == 3e-4
+        with pytest.raises(TypeError, match="recipe"):
+            Pi05.from_config(policy.config, chunk_size=8)
+
+    def test_checkpoint_round_trip_restores_offline(self, policy: Pi05, tmp_path: Path) -> None:
+        checkpoint = _save(policy, tmp_path / "policy.ckpt")
+        assert checkpoint["policy_config_version"] == 1
+        assert "dataset_stats" not in checkpoint["hyper_parameters"]
+        assert "chunk_size" not in checkpoint["hyper_parameters"]
+
+        with patch("physicalai.policies.pi05.policy.hf_hub_download", side_effect=AssertionError("network")):
+            restored = Pi05.load_from_checkpoint(tmp_path / "policy.ckpt")
+
+        assert restored.config == policy.config
+        _assert_same_tensors(restored, policy)
+
+    def test_runtime_overrides_apply_on_checkpoint_load(self, policy: Pi05, tmp_path: Path) -> None:
+        _save(policy, tmp_path / "policy.ckpt")
+
+        restored = Pi05.load_from_checkpoint(
+            tmp_path / "policy.ckpt",
+            num_inference_steps=3,
+            snapflow_enabled=True,
+            train_expert_only=True,
+            chunk_size=99,
+        )
+
+        assert restored.config.num_inference_steps == 3
+        assert restored.config.snapflow_enabled is True
+        assert restored.inner_model._snapflow_enabled is True  # noqa: SLF001
+        assert restored.train_expert_only is True
+        assert restored.config.chunk_size == 60, "architecture comes from the checkpoint"
+
+    def test_legacy_checkpoint_migrates_without_changing_tensors(self, policy: Pi05, tmp_path: Path) -> None:
+        from lightning.pytorch import __version__ as lightning_version
+
+        legacy_config = {
+            **{k: v for k, v in policy.config.to_dict().items() if k not in {"input_features", "output_features"}},
+            "optimizer_lr": 1e-4,
+            "train_expert_only": False,
+            "compile_model": False,
+        }
+        quantiles = {"mean": [0.0] * 6, "std": [1.0] * 6, "q01": [-1.0] * 6, "q99": [1.0] * 6}
+        stats = {
+            # Stats derived from a pretrained artifact were saved without a usable type.
+            "observation.state": {"name": "observation.state", "type": "UNKNOWN", "shape": (6,), **quantiles},
+            "observation.top": {"name": "top", "type": "VISUAL", "shape": (3, 32, 32)},
+            "observation.wrist": {"name": "wrist", "type": "VISUAL", "shape": (3, 32, 32)},
+            # Stale: the checkpoint tensors hold [-1, 1].
+            "action": {"name": "action", "type": "ACTION", "shape": (4,), "q01": [-5.0] * 4, "q99": [5.0] * 4},
+        }
+        hparams = {**legacy_config, "config": legacy_config, "dataset_stats": stats}
+        torch.save(
+            {
+                "state_dict": policy.state_dict(),
+                "hyper_parameters": hparams,
+                "pytorch-lightning_version": lightning_version,
+            },
+            tmp_path / "legacy.ckpt",
+        )
+
+        restored = Pi05.load_from_checkpoint(tmp_path / "legacy.ckpt")
+
+        assert [f.name for f in restored.config.input_features] == ["observation.state", "top", "wrist"]
+        assert restored.config.chunk_size == 60
+        _assert_same_tensors(restored, policy)
+        action_norm = restored.config.output_features[0].normalization_data
+        assert action_norm is not None
+        assert action_norm.q99 == pytest.approx([1.0] * 4)
+        assert action_norm.mean is None, "only the statistics of the normalization mode are kept"
+
+    def test_lora_checkpoint_restores_adapters(self, tmp_path: Path) -> None:
+        from physicalai.policies.mixins.peft import is_lora_injected
+
+        inputs, outputs = _lifecycle_features()
+        policy = Pi05(
+            pretrained_name_or_path=None,
+            input_features=inputs,
+            output_features=outputs,
+            lora_enabled=True,
+            lora_rank=4,
+        )
+        _save(policy, tmp_path / "lora.ckpt")
+
+        restored = Pi05.load_from_checkpoint(tmp_path / "lora.ckpt")
+
+        assert restored.config.lora_enabled is True
+        assert is_lora_injected(restored.model)
+        _assert_same_tensors(restored, policy)
+
+    def test_invalid_checkpoint_metadata_fails(self, policy: Pi05) -> None:
+        with pytest.raises(ValueError, match="policy_config_version"):
+            policy.on_load_checkpoint({"policy_config": policy.config.to_dict(), "policy_config_version": 2})
+        with pytest.raises(TypeError, match="dataset_stats"):
+            policy.on_load_checkpoint({"hyper_parameters": {"config": {}}})
+
+    def test_pretrained_features_are_replaced_by_the_dataset(self, policy: Pi05) -> None:
+        with patch.object(Pi05, "_from_hf", return_value=(policy.config, None)):
+            pretrained = Pi05(pretrained_name_or_path="stub/repo")
+        model = pretrained.model
+        assert pretrained._preprocessor.camera_names is None, "artifact cameras do not bind batches"  # noqa: SLF001
+
+        inputs, outputs = _lifecycle_features(state_dim=3, action_dim=2, cameras=("left", "right"), bound=0.5)
+        _attach_dataset(pretrained, inputs, outputs)
+        with patch("physicalai.policies.pi05.policy.reformat_dataset_to_match_policy"):
+            pretrained.setup("fit")
+
+        assert pretrained.model is model, "features are a processor contract; the model is reused"
+        assert pretrained.model.action_dim == 2
+        assert pretrained.config.input_features == inputs
+        assert pretrained._preprocessor.camera_names == ["left", "right"]  # noqa: SLF001
+        assert _normalizer_bounds(pretrained, STATE) == pytest.approx([0.5] * 3)
+
+    def test_binding_features_reject_a_mismatched_dataset(self, policy: Pi05) -> None:
+        model = policy.model
+        inputs, outputs = _lifecycle_features(state_dim=3)
+        _attach_dataset(policy, inputs, outputs)
+        with pytest.raises(ValueError, match="training dataset features"):
+            policy.setup("fit")
+        assert policy.model is model
+
+    def test_partial_explicit_features_resolve_the_rest_from_the_dataset(self) -> None:
+        inputs, outputs = _lifecycle_features()
+        policy = Pi05(pretrained_name_or_path=None, input_features=inputs)
+        assert policy.model is None
+
+        _attach_dataset(policy, inputs, outputs)
+        with patch("physicalai.policies.pi05.policy.reformat_dataset_to_match_policy"):
+            policy.setup("validate")
+
+        assert policy.config.output_features == outputs
+        mismatched = Pi05(pretrained_name_or_path=None, output_features=_lifecycle_features(action_dim=3)[1])
+        _attach_dataset(mismatched, inputs, outputs)
+        with pytest.raises(ValueError, match="training dataset features"):
+            mismatched.setup("validate")
+
+    @pytest.mark.parametrize(("stage", "expected"), [("fit", 0.7), ("validate", 1.0)])
+    def test_only_fit_adopts_dataset_statistics(self, policy: Pi05, stage: str, expected: float) -> None:
+        inputs, outputs = _lifecycle_features(bound=0.7)
+        _attach_dataset(policy, inputs, outputs)
+        with patch("physicalai.policies.pi05.policy.reformat_dataset_to_match_policy"):
+            policy.setup(stage)
+        assert _normalizer_bounds(policy, STATE) == pytest.approx([expected] * 6)
+
+    def test_enable_snapflow_keeps_the_materialized_contract(self, policy: Pi05, tmp_path: Path) -> None:
+        policy.enable_snapflow(alpha=0.3, num_inference_steps=1)
+
+        assert policy.train_expert_only is True
+        assert policy.hparams["snapflow_enabled"] is True
+        _save(policy, tmp_path / "snapflow.ckpt")
+        restored = Pi05.load_from_checkpoint(tmp_path / "snapflow.ckpt")
+        assert restored.config.snapflow_enabled is True
+        assert restored.config.snapflow_alpha == 0.3
+
+    def test_in_place_config_mutation_is_detected(self, policy: Pi05) -> None:
+        from dataclasses import replace
+
+        policy.config = replace(policy.config, max_period=8.0)
+        with pytest.raises(ValueError, match="initialized model"):
+            policy.on_save_checkpoint({})
+        with pytest.raises(ValueError, match="initialized model"):
+            policy._bind_features(*_lifecycle_features())  # noqa: SLF001
+
+
+class TestPretrainedResolution:
+    @pytest.mark.parametrize("revision", [None, "v1.0"])
+    def test_revision_is_optional_and_forwarded(self, revision: str | None) -> None:
+        with (
+            patch("physicalai.policies.pi05.policy.hf_hub_download", side_effect=RuntimeError("stop")) as download,
+            pytest.raises(RuntimeError, match="stop"),
+        ):
+            Pi05(pretrained_name_or_path="someone/pi05_finetune", pretrained_revision=revision)
+        assert download.call_args.kwargs["revision"] == revision
+
+    @staticmethod
+    def _write_artifact(path: Path, state_file: str) -> None:
+        import json
+
+        from safetensors.torch import save_file
+
+        config = {
+            "type": "pi05",
+            "input_features": {
+                "observation.images.base_0_rgb": {"type": "VISUAL", "shape": [3, 224, 224]},
+                "observation.state": {"type": "STATE", "shape": [3]},
+                "observation.environment_state": {"type": "ENV", "shape": [2]},
+            },
+            "output_features": {"action": {"type": "ACTION", "shape": [2]}},
+        }
+        (path / "config.json").write_text(json.dumps(config))
+        steps = [
+            {
+                "registry_name": "normalizer_processor",
+                "state_file": state_file,
+                "config": {"norm_map": {"STATE": "QUANTILES", "ACTION": "QUANTILES"}},
+            },
+        ]
+        (path / "policy_preprocessor.json").write_text(json.dumps({"steps": steps}))
+        save_file(
+            {
+                "observation.state.q01": torch.full((3,), -2.0),
+                "observation.state.q99": torch.full((3,), 2.0),
+                "action.q01": torch.full((2,), -3.0),
+                "action.q99": torch.full((2,), 3.0),
+            },
+            str(path / "stats.safetensors"),
+        )
+
+    def test_pretrained_features_are_typed_and_ordered(self, tmp_path: Path) -> None:
+        import json
+
+        from physicalai.policies.pi05.pretrained_utils import pretrained_features
+        from physicalai.policies.utils.normalization import NormalizationType
+
+        self._write_artifact(tmp_path, "stats.safetensors")
+
+        features = pretrained_features(
+            json.loads((tmp_path / "config.json").read_text()),
+            tmp_path / "policy_preprocessor.json",
+            tmp_path,
+            NormalizationType.QUANTILES,
+        )
+
+        assert [(f.name, f.ftype) for f in features] == [
+            ("base_0_rgb", FeatureType.VISUAL),
+            ("state", FeatureType.STATE),
+            ("action", FeatureType.ACTION),
+        ]
+        assert features[1].normalization_data == NormalizationParameters(q01=[-2.0] * 3, q99=[2.0] * 3)
+        assert features[2].normalization_data == NormalizationParameters(q01=[-3.0] * 2, q99=[3.0] * 2)
+
+    def test_unsafe_state_file_is_not_silently_ignored(self, tmp_path: Path) -> None:
+        from physicalai.policies.pi05.pretrained_utils import UnsafeHubFilenameError
+
+        self._write_artifact(tmp_path, "../stats.safetensors")
+
+        with pytest.raises(UnsafeHubFilenameError):
+            Pi05._from_hf(tmp_path, revision=None, overrides={})  # noqa: SLF001

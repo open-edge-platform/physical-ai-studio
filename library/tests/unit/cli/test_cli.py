@@ -313,7 +313,11 @@ class TestDispatch:
             if policy_name == "XR0"
             else patch.object(policy_class, "_from_hf")
         )
-        init_method = {"MolmoAct2": "initialize_model", "SmolVLA": "_load_pretrained_weights"}.get(
+        init_method = {
+            "MolmoAct2": "initialize_model",
+            "SmolVLA": "_load_pretrained_weights",
+            "Pi05": "_load_pretrained_weights",
+        }.get(
             policy_name,
             "_initialize_model",
         )
@@ -333,10 +337,12 @@ class TestDispatch:
         assert kwargs["ckpt_path"] == str(checkpoint)
         model = kwargs["model"]
         chunk_size = model.chunk_size if policy_name == "MolmoAct2" else model.config.chunk_size
-        optimizer_lr = model.optimizer_lr if policy_name in {"MolmoAct2", "SmolVLA"} else model.config.optimizer_lr
+        optimizer_lr = (
+            model.optimizer_lr if policy_name in {"MolmoAct2", "SmolVLA", "Pi05"} else model.config.optimizer_lr
+        )
         assert chunk_size == hparams["chunk_size"]
         assert optimizer_lr == pytest.approx(7e-6)
-        if policy_name == "SmolVLA":
+        if policy_name in {"SmolVLA", "Pi05"}:
             assert model.model is None
 
     @pytest.mark.parametrize("method", ["fit", "validate"])

@@ -161,7 +161,7 @@ class SnapFlowPolicyMixin:
     def freeze_vlm(self) -> None:
         """Freeze the VLM backbone so only the action expert keeps training.
 
-        Implementations set ``config.train_expert_only``, flip ``requires_grad``
+        Implementations set the policy's ``train_expert_only``, flip ``requires_grad``
         on the backbone, and re-apply train/eval modes.
 
         Raises:
