@@ -25,7 +25,15 @@ from runtime_session.session import RuntimeSession
 from runtime_session.store import ACTION, STATE, FeatureSpec, ImageSpec, Store
 from schemas.dataset import Dataset
 from schemas.model import Model
-from schemas.runtime_session import ExecutionConfig, ModelControlConfig, StartEpisodeCommand, TeleopControlConfig
+from schemas.runtime_session import (
+    AsyncExecutionConfig,
+    ExecutionConfig,
+    ModelControlConfig,
+    RTCExecutionConfig,
+    StartEpisodeCommand,
+    SyncExecutionConfig,
+    TeleopControlConfig,
+)
 from tests.workers.fake_dataset import FakeDatasetWorker
 from tests.workers.fake_model import CHUNK, NO_FRAME, FakeModelWorker
 from workers.base import WorkerStartupError
@@ -182,6 +190,14 @@ def test_an_rtc_export_says_the_dtypes_of_its_rtc_inputs(tmp_path: Path) -> None
         model_inputs(_rtc_export(tmp_path / "b", features), SPEC)
 
 
+def _execution(mode: str, *, execution_horizon: int | None = None) -> ExecutionConfig:
+    if mode == "rtc":
+        return RTCExecutionConfig(execution_horizon=execution_horizon)
+    if mode == "async":
+        return AsyncExecutionConfig()
+    return SyncExecutionConfig()
+
+
 @pytest.mark.parametrize(("mode", "rtc_export"), [("sync", False), ("async", False), ("rtc", True)])
 @pytest.mark.parametrize("history", [None, {"n_obs_steps": 1}, {"n_obs_steps": 3, "stride": 2}])
 async def test_the_model_drives_the_follower(
@@ -197,7 +213,7 @@ async def test_the_model_drives_the_follower(
     assert session.state().model.rtc_max_horizon == (CHUNK // 2 if rtc_export else None)
 
     start = session.store.read(STATE).value.copy()
-    execution = ExecutionConfig(mode=mode, execution_horizon=5)
+    execution = _execution(mode, execution_horizon=5)
     config = ModelControlConfig(task="pick", hz=50, execution=execution, grace_s=0)
     await session.set_control(config)
     assert session.state().control == config
@@ -223,7 +239,7 @@ async def test_rtc_sends_the_guided_tail_and_settings_across_to_the_model(
     export = Path(model.path) / "exports" / "torch"
     (export / "record").touch()
     await session.load_model(model, "torch", "cpu")
-    execution = ExecutionConfig(mode="rtc", execution_horizon=4, max_guidance_weight=3.5)
+    execution = RTCExecutionConfig(execution_horizon=4, max_guidance_weight=3.5)
     await session.set_control(ModelControlConfig(task="pick", hz=50, execution=execution, grace_s=0))
     await _until(lambda: len(_received(export)) >= 5)
     await session.set_control(None)
@@ -257,7 +273,7 @@ async def test_a_failed_inference_reports_the_models_own_error(
     (Path(model.path) / "exports" / "torch" / "fail").touch()
     await session.load_model(model, "torch", "cpu")
     statuses = subscribe_statuses(session)
-    execution = ExecutionConfig(mode=mode, execution_horizon=5)
+    execution = _execution(mode, execution_horizon=5)
     await session.set_control(ModelControlConfig(task="pick", hz=50, execution=execution, grace_s=0))
     status = await next_status(statuses, "control")
     assert status.state == "failed"
@@ -293,12 +309,12 @@ async def test_a_torch_checkpoint_with_an_rtc_manifest_runs_only_with_rtc(
     assert session.state().model.rtc is True
 
     with pytest.raises(ValueError, match="SyncExecution cannot run it"):
-        await session.set_control(ModelControlConfig(execution=ExecutionConfig(mode="sync")))
+        await session.set_control(ModelControlConfig(execution=SyncExecutionConfig()))
     assert _received(export) == []
 
     start = session.store.read(STATE).value.copy()
     await session.set_control(
-        ModelControlConfig(task="pick", hz=50, execution=ExecutionConfig(mode="rtc", execution_horizon=5), grace_s=0)
+        ModelControlConfig(task="pick", hz=50, execution=RTCExecutionConfig(execution_horizon=5), grace_s=0)
     )
     await _until(lambda: session.store.read(STATE).value[0] > start[0] + 3)
     await session.set_control(None)
@@ -331,14 +347,12 @@ async def test_a_refused_request_keeps_the_running_control_and_episode(
     with patch("runtime_session.dataset.DatasetWorker", FakeDatasetWorker):
         await session.load_environment(make_environment())
         await session.load_model(_model(tmp_path, rtc_chunk=rtc_chunk), "torch", "cpu")
-        execution = ExecutionConfig(mode="rtc", execution_horizon=5) if rtc_chunk else ExecutionConfig(mode="sync")
+        execution = RTCExecutionConfig(execution_horizon=5) if rtc_chunk else SyncExecutionConfig()
         running = ModelControlConfig(task="pick", hz=50, execution=execution, grace_s=0)
         await session.set_control(running)
         await _start_recording(session)
 
-        refused = ModelControlConfig(
-            task="pick", hz=50, execution=ExecutionConfig(mode=mode, execution_horizon=horizon)
-        )
+        refused = ModelControlConfig(task="pick", hz=50, execution=_execution(mode, execution_horizon=horizon))
         with pytest.raises(ValueError, match=reason):
             await session.set_control(refused)
 
@@ -357,7 +371,7 @@ async def test_refused_load_or_missing_model_keeps_active_control_and_episode(
         await session.set_control(teleop)
         await _start_recording(session)
         with pytest.raises(ValueError, match="Load a model first"):
-            await session.set_control(ModelControlConfig(execution=ExecutionConfig(mode="rtc")))
+            await session.set_control(ModelControlConfig(execution=RTCExecutionConfig()))
         assert session.state().control == teleop
         assert session.state().dataset.is_recording
 
@@ -389,7 +403,7 @@ async def test_rtc_without_a_horizon_defaults_to_half_the_chunk(
     export = Path(model.path) / "exports" / "torch"
     (export / "record").touch()
     await session.load_model(model, "torch", "cpu")
-    await session.set_control(ModelControlConfig(task="pick", hz=50, execution=ExecutionConfig(mode="rtc"), grace_s=0))
+    await session.set_control(ModelControlConfig(task="pick", hz=50, execution=RTCExecutionConfig(), grace_s=0))
     await _until(lambda: len(_received(export)) >= 3)
     await session.set_control(None)
     guided = [row["rtc"] for row in _received(export)[1:]]
@@ -403,7 +417,7 @@ async def test_each_run_logs_its_task_and_settings(new_session, fake_cameras, fa
     messages: list[str] = []
     sink_id = logger.add(lambda message: messages.append(message.record["message"]), level="INFO")
     try:
-        execution = ExecutionConfig(mode="async", request_threshold=0.2)
+        execution = AsyncExecutionConfig(request_threshold=0.2)
         await session.set_control(ModelControlConfig(task="Put the red cube in the bucket", hz=15, execution=execution))
         # Another task mid-run restarts the control, and is logged too.
         await session.set_control(ModelControlConfig(task="Sort the bucket", hz=15, execution=execution))
@@ -514,9 +528,7 @@ async def test_a_failed_async_refill_keeps_the_runtimes_own_report(
     model = _model(tmp_path)
     await session.load_model(model, "torch", "cpu")
     statuses = subscribe_statuses(session)
-    await session.set_control(
-        ModelControlConfig(task="pick", hz=50, execution=ExecutionConfig(mode="async"), grace_s=0)
-    )
+    await session.set_control(ModelControlConfig(task="pick", hz=50, execution=AsyncExecutionConfig(), grace_s=0))
     start = session.store.read(STATE).value.copy()
     await _until(lambda: session.store.read(STATE).value[0] > start[0] + 1)
     (Path(model.path) / "exports" / "torch" / "fail").touch()

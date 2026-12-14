@@ -1212,12 +1212,7 @@ class RuntimeSession:
 def _describe_control(config: ControlConfig) -> str:
     """The control's settings as one line: ``task='pick', hz=30.0, grace_s=3.0, mode='sync', request_threshold=0.5``."""
     fields = config.model_dump(exclude={"type"})
-    execution = fields.pop("execution", {})
-    if execution:
-        # Only the settings the mode uses: the threshold for sync and async, the guidance for rtc.
-        rtc = {"execution_horizon", "max_guidance_weight"}
-        unused = {"request_threshold"} if execution["mode"] == "rtc" else rtc
-        fields.update({name: value for name, value in execution.items() if name not in unused})
+    fields.update(fields.pop("execution", {}))
     return ", ".join(f"{name}={value!r}" for name, value in fields.items())
 
 

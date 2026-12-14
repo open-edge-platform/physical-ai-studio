@@ -3,9 +3,12 @@ import { createContext, ReactNode, useCallback, useContext, useEffect, useMemo, 
 import { toast } from '@geti-ui/ui';
 
 import { $api } from '../../../api/client';
-import { SchemaExecutionConfig } from '../../../api/openapi-spec';
+import { SchemaModelControlConfig } from '../../../api/openapi-spec';
 import { useProjectId } from '../../projects/use-project';
 import { useRuntimeSession } from '../runtime-session-provider';
+
+export type ExecutionConfig = NonNullable<SchemaModelControlConfig['execution']>;
+export type ExecutionMode = ExecutionConfig['mode'];
 
 interface Range {
     min: number;
@@ -19,7 +22,7 @@ export const HZ_RANGE: Range = { min: 5, max: 100, step: 5 };
 export const THRESHOLD_RANGE: Range = { min: 0, max: 1, step: 0.05 };
 /** The RTC guidance weight slider's range. */
 export const GUIDANCE_RANGE: Range = { min: 0, max: 10, step: 0.5 };
-/** The API's own bound on RTC's execution_horizon (ExecutionConfig). */
+/** The API's own bound on RTC's execution_horizon (RTCExecutionConfig). */
 export const MAX_HORIZON = 100;
 
 /** What the next Play runs the model with, as the operator last set it. */
@@ -31,7 +34,7 @@ interface Settings {
     modelId: string | null;
     /** Whether the model last loaded still owes its default task: it fills the task once known, if empty. */
     fillPending: boolean;
-    mode: SchemaExecutionConfig['mode'];
+    mode: ExecutionMode;
     threshold: number;
     // shortcut: set by hand, upgrade to the model's training fps once exports record it.
     hz: number;
@@ -162,8 +165,8 @@ interface InferenceSettings {
     setTask: (task: string) => void;
     /** A task picked for the operator, such as a fixed-task model's first one: kept unless they set one. */
     offerTask: (task: string) => void;
-    mode: SchemaExecutionConfig['mode'];
-    setMode: (mode: SchemaExecutionConfig['mode']) => void;
+    mode: ExecutionMode;
+    setMode: (mode: ExecutionMode) => void;
     threshold: number;
     setThreshold: (threshold: number) => void;
     hz: number;

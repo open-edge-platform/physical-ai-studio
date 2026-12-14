@@ -20,6 +20,7 @@ from physicalai.runtime.execution.base import check_export_mode
 
 from runtime_session.controls.base import Control
 from runtime_session.store import ACTION, STATE
+from schemas.runtime_session import RTCExecutionConfig
 
 if TYPE_CHECKING:
     import numpy as np
@@ -175,7 +176,7 @@ def check_execution(model: ProcessModel, config: ModelControlConfig) -> None:
         check_export_mode(model, _EXECUTIONS[settings.mode], rtc=settings.mode == "rtc")
     except ExecutionModeError as refusal:
         raise ValueError(str(refusal)) from refusal
-    if settings.mode != "rtc":
+    if not isinstance(settings, RTCExecutionConfig):
         return
     if model.inputs.rtc_chunk is None:
         raise ValueError(
@@ -191,7 +192,7 @@ def _execution(model: ProcessModel, config: ModelControlConfig) -> tuple[Executi
     """Build the executor and action queue for ``config``."""
     check_execution(model, config)
     settings = config.execution
-    if settings.mode != "rtc":
+    if not isinstance(settings, RTCExecutionConfig):
         cls = AsyncExecution if settings.mode == "async" else SyncExecution
         return cls(request_threshold=settings.request_threshold), ChunkedActionQueue(smoother=LerpSmoother())
     chunk_size = cast("tuple[int, int]", model.inputs.rtc_chunk)[0]

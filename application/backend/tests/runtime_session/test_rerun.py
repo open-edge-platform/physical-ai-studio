@@ -23,7 +23,14 @@ from runtime_session.rerun import _BACKGROUND_SERVERS, RerunObserver, _listening
 from runtime_session.rerun import _background_server as background_server
 from runtime_session.session import RuntimeSession
 from runtime_session.store import STATE, FeatureSpec, ImageSpec, Store
-from schemas.runtime_session import ExecutionConfig, ModelControlConfig, SessionState, StateMessage, TeleopControlConfig
+from schemas.runtime_session import (
+    AsyncExecutionConfig,
+    ModelControlConfig,
+    SessionState,
+    StateMessage,
+    SyncExecutionConfig,
+    TeleopControlConfig,
+)
 from settings import RerunSettings
 
 from .fixtures import make_environment
@@ -291,7 +298,8 @@ async def test_model_control_emits_predictions_ticks_and_queue_depth(
 ) -> None:
     observer = callback_observer
     store.write(STATE, [1, 2], timestamp=time.monotonic())
-    config = ModelControlConfig(hz=100, grace_s=0, execution=ExecutionConfig(mode=mode))
+    execution = AsyncExecutionConfig() if mode == "async" else SyncExecutionConfig()
+    config = ModelControlConfig(hz=100, grace_s=0, execution=execution)
     async with ModelControl(store, _FarModel(), config, observer=observer):  # type: ignore[arg-type]
         async with asyncio.timeout(5):
             while not any(isinstance(item, _Prediction) for item in observer._events):  # noqa: ASYNC110

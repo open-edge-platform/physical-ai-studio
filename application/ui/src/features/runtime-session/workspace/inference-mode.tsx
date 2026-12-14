@@ -2,11 +2,10 @@ import { useEffect, useMemo, useState } from 'react';
 
 import { Button, Flex, Item, Picker, Slider, Text, TextArea, toast } from '@geti-ui/ui';
 
-import { SchemaExecutionConfig, SchemaModelControlConfig } from '../../../api/openapi-spec';
+import { SchemaModelControlConfig } from '../../../api/openapi-spec';
 import { ERROR_TOAST, failureOf, useRuntimeSession } from '../runtime-session-provider';
-import { GUIDANCE_RANGE, HZ_RANGE, MAX_HORIZON, THRESHOLD_RANGE, useInferenceSettings } from './inference-settings';
-
-type ExecutionMode = SchemaExecutionConfig['mode'];
+import { clampHorizon, ExecutionConfigFields } from './execution-config-fields';
+import { ExecutionConfig, ExecutionMode, HZ_RANGE, useInferenceSettings } from './inference-settings';
 
 const EXECUTION_MODES: { key: ExecutionMode; label: string; unavailable: string }[] = [
     { key: 'sync', label: 'Synchronous', unavailable: 'Needs a model exported without RTC' },
@@ -23,8 +22,6 @@ const RTC_UNCHECKED =
     'For a PyTorch checkpoint Studio cannot check that the policy uses them; ' +
     'if it was exported with RTC by mistake, export it again without RTC.';
 
-const RTC_HORIZON = 25;
-
 /** Inference mode's side bar: the task, the action rate and how chunks are requested, then play / stop. */
 export const InferenceMode = () => {
     const { state, statuses, send } = useRuntimeSession();
@@ -36,16 +33,11 @@ export const InferenceMode = () => {
         mode: chosenMode,
         setMode,
         threshold,
-        setThreshold,
         hz,
         setHz,
         horizon: chosenHorizon,
-        setHorizon,
         guidance,
-        setGuidance,
     } = useInferenceSettings();
-    const maxHorizon = Math.min(state?.model?.rtc_max_horizon ?? RTC_HORIZON, MAX_HORIZON);
-    const horizon = Math.min(chosenHorizon ?? RTC_HORIZON, maxHorizon);
     const modelTakesRtc = state?.model == null ? undefined : state.model.rtc === true;
     // Rebuild item objects when the export changes so Picker refreshes option descriptions.
     const modeItems = useMemo(
@@ -86,19 +78,20 @@ export const InferenceMode = () => {
         }
     };
 
+    const buildExecution = (): ExecutionConfig => {
+        if (mode === 'rtc') {
+            const { horizon } = clampHorizon(chosenHorizon, state?.model?.rtc_max_horizon);
+            return { mode: 'rtc', execution_horizon: horizon, max_guidance_weight: guidance };
+        }
+        return { mode, request_threshold: threshold };
+    };
+
     const play = () =>
         void setControl({
             type: 'model',
             task: selectedTask,
             hz,
-            // Each mode reads its own settings: the threshold for sync and async, the rest for RTC, which measures
-            // its inference delay itself.
-            execution: {
-                mode,
-                request_threshold: threshold,
-                execution_horizon: horizon,
-                max_guidance_weight: guidance,
-            },
+            execution: buildExecution(),
             // The follower eases onto the model's actions, which may start far from where it is.
             grace_s: 3,
         });
@@ -153,47 +146,11 @@ export const InferenceMode = () => {
                 getValueLabel={(value) => `${value} Hz`}
                 isDisabled={isRunning}
             />
-            {mode === 'rtc' ? (
-                <>
-                    {maxHorizon > 1 ? (
-                        <Slider
-                            label='Guided actions (horizon)'
-                            width='100%'
-                            minValue={1}
-                            maxValue={maxHorizon}
-                            step={1}
-                            value={horizon}
-                            onChange={setHorizon}
-                            isDisabled={isRunning}
-                        />
-                    ) : (
-                        // A chunk of 2 or 3 actions guides exactly one: nothing to choose.
-                        <Text>Guided actions (horizon): 1</Text>
-                    )}
-                    <Slider
-                        label='Guidance weight'
-                        width='100%'
-                        minValue={GUIDANCE_RANGE.min}
-                        maxValue={GUIDANCE_RANGE.max}
-                        step={GUIDANCE_RANGE.step}
-                        value={guidance}
-                        onChange={setGuidance}
-                        isDisabled={isRunning}
-                    />
-                </>
-            ) : (
-                <Slider
-                    label='Request the next chunk at'
-                    width='100%'
-                    minValue={THRESHOLD_RANGE.min}
-                    maxValue={THRESHOLD_RANGE.max}
-                    step={THRESHOLD_RANGE.step}
-                    value={threshold}
-                    onChange={setThreshold}
-                    formatOptions={{ style: 'percent' }}
-                    isDisabled={isRunning}
-                />
-            )}
+            <ExecutionConfigFields
+                mode={mode}
+                exportMaxHorizon={state?.model?.rtc_max_horizon}
+                isDisabled={isRunning}
+            />
             {isRunning ? (
                 <Button variant='secondary' isPending={isPending} onPress={() => void setControl(null)}>
                     Stop
