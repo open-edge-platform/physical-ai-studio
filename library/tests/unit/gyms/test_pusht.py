@@ -4,6 +4,7 @@
 """Unit Tests - PushT Gym."""
 
 import numpy as np
+import pytest
 import torch
 
 from physicalai.data.observation import Observation
@@ -89,3 +90,51 @@ def test_pixels_only_obs():
     assert isinstance(obs.images, dict)
     assert obs.images["top"].shape == (1, 3, 32, 32)
     assert obs.state is None
+
+
+class TestPushTGymCameraKeys:
+    """Tests for configurable camera_keys on PushTGym."""
+
+    @pytest.mark.parametrize(("camera_keys", "expected"), [(None, ["top"]), (["image"], ["image"])])
+    def test_camera_keys_propagates_through_reset_and_step(self, camera_keys, expected):
+        """camera_keys defaults to ['top'] and propagates through reset() and step()."""
+        gym = PushTGym(camera_keys=camera_keys)
+        try:
+            assert gym.camera_keys == expected
+            obs, _ = gym.reset(seed=42)
+            assert isinstance(obs.images, dict) and list(obs.images.keys()) == expected
+            assert obs.images[expected[0]].shape == (1, 3, 96, 96)
+            assert obs.state is not None and obs.state.shape == (1, 2)
+            assert isinstance(obs.task, list)
+
+            step_obs, *_ = gym.step(gym.sample_action())
+            assert isinstance(step_obs.images, dict) and list(step_obs.images.keys()) == expected
+        finally:
+            gym.close()
+
+    @pytest.mark.parametrize(("bad_keys", "exc", "match"), [([], ValueError, "must not be empty"), ("image", TypeError, "not str")])
+    def test_invalid_camera_keys_rejected(self, bad_keys, exc, match):
+        """Empty list or bare string camera_keys fails fast across all entrypoints."""
+        raw_obs = {"pixels": np.zeros((1, 32, 32, 3), dtype=np.float32)}
+        with pytest.raises(exc, match=match):
+            PushTGym(camera_keys=bad_keys)  # type: ignore[arg-type]
+        with pytest.raises(exc, match=match):
+            PushTGym.convert_raw_to_observation(raw_obs, camera_keys=bad_keys)  # type: ignore[arg-type]
+        with pytest.raises(exc, match=match):
+            PushTGym.vectorize("gym_pusht/PushT-v0", num_envs=2, camera_keys=bad_keys)  # type: ignore[arg-type]
+
+    def test_vectorize_forwards_camera_keys(self):
+        """PushTGym.vectorize applies custom camera_keys without passing it to gym.make."""
+        gym = PushTGym.vectorize(
+            "gym_pusht/PushT-v0",
+            num_envs=2,
+            obs_type="pixels_agent_pos",
+            camera_keys=["image"],
+        )
+        try:
+            assert gym.camera_keys == ["image"]
+            obs, _ = gym.reset(seed=42)
+            assert obs.batch_size == 2
+            assert isinstance(obs.images, dict) and list(obs.images.keys()) == ["image"]
+        finally:
+            gym.close()
