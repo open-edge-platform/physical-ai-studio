@@ -22,7 +22,7 @@ Collect demonstrations, train policies, and run inference through a visual inter
 </p>
 <!-- markdownlint-enable MD033 -->
 
-[Start Studio with Docker](./application/docs/01-installation.md#install-with-docker-recommended) · [Native setup](./application/docs/01-installation.md#alternatively-install-natively)
+[Start Studio with Docker](./application/docs/getting-started/installation.md#install-with-docker-recommended) · [Native setup](./application/docs/getting-started/installation.md#alternatively-install-natively)
 
 <details>
 <summary>Copy Docker start commands</summary>
@@ -42,7 +42,7 @@ Open <http://localhost:7860>. See the [Docker guide](./application/docker/README
 <details>
 <summary>Native development commands</summary>
 
-Native setup is for contributors and requires OS-level libraries, [uv](https://docs.astral.sh/uv/getting-started/installation/), Node.js 26.3.0 or later, and npm 12.2.3 or later. See the [OS prerequisites](./application/docs/01-installation.md#prerequisites) and [frontend setup](./application/docs/01-installation.md#frontend).
+Native setup is for contributors and requires OS-level libraries, [uv](https://docs.astral.sh/uv/getting-started/installation/), Node.js 26.3.0 or later, and npm 12.2.3 or later. See the [OS prerequisites](./application/docs/getting-started/installation.md#prerequisites) and [frontend setup](./application/docs/getting-started/installation.md#frontend).
 
 In one terminal, from the repository root:
 

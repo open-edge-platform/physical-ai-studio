@@ -5,7 +5,7 @@ Studio itself. A plugin provides a Python entry point, one or more catalog
 definitions, and the code needed to build and connect each robot.
 
 This page covers installing and using plugins, then developing a plugin. For the
-internal design and lifecycle, see [Robot Plugin Architecture](./explanation/robot-plugin-architecture.md).
+internal design and lifecycle, see [Robot Plugin Architecture](../explanation/robot-plugin-architecture.md).
 
 ## Install a Curated Plugin
 

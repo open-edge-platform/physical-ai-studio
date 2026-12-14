@@ -8,7 +8,7 @@ configuration forms, and runtime orchestration. Each plugin builds a
 and connecting its physical devices.
 
 For installation and plugin development instructions, see
-[Robot Plugins](../robot-plugins.md). This document explains the internal
+[Robot Plugins](../development/robot-plugins.md). This document explains the internal
 boundaries and the reasons behind them.
 
 ## Contents
