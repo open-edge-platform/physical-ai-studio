@@ -10,12 +10,14 @@ Export, load, actions and reset with a real checkpoint are covered by
 from __future__ import annotations
 
 import json
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
+from physicalai.engine import Run
 
 from physicalai_lerobot_policy_plugin.engine import LeRobotEngine
-from physicalai_lerobot_policy_plugin.validation import validate_processor_configs
+from physicalai_lerobot_policy_plugin.engine.packaging import native_model_directory
+from physicalai_lerobot_policy_plugin.validation import validate_peft_adapter_config, validate_processor_configs
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -166,3 +168,184 @@ def test_export_accepts_newly_unlocked_policy_and_rejects_incomplete_checkpoint(
     _write_native_checkpoint(unlocked, policy="vqbet")
     pkg = LeRobotEngine.export(unlocked, output_path=tmp_path / "export-unlocked")
     assert (pkg / "vqbet.lerobot" / "pretrained_model" / "config.json").is_file()
+
+
+def _write_ema_run(run_dir: Path, *, ema_enabled: bool = True) -> tuple[Path, Path, Path]:
+    step_dir = run_dir / "checkpoints" / "000005"
+    live_dir = step_dir / "pretrained_model"
+    ema_dir = step_dir / "pretrained_model_ema"
+    _write_native_checkpoint(live_dir, policy="diffusion")
+    _write_native_checkpoint(ema_dir, policy="diffusion")
+    (live_dir / "model.safetensors").write_bytes(b"live weights")
+    (ema_dir / "model.safetensors").write_bytes(b"ema weights")
+    ema_cfg: dict[str, Any] | None = {"type": "warmup"} if ema_enabled else None
+    for model_dir in (live_dir, ema_dir):
+        (model_dir / "train_config.json").write_text(
+            json.dumps({"policy": {"type": "diffusion"}, "steps": 5, "ema": ema_cfg}),
+            encoding="utf-8",
+        )
+    last_dir = run_dir / "checkpoints" / "last"
+    last_dir.symlink_to("000005")
+    return step_dir, live_dir, ema_dir
+
+
+def test_ema_checkpoint_discovery_selection_and_explicit_path_precedence(tmp_path: Path) -> None:
+    run_dir = tmp_path / "ema_run"
+    step_dir, live_dir, ema_dir = _write_ema_run(run_dir, ema_enabled=True)
+
+    # Run / step directory defaults to EMA when enabled & valid, and respects explicit use_ema.
+    assert native_model_directory(run_dir) == ema_dir.resolve()
+    assert native_model_directory(run_dir, use_ema=True) == ema_dir.resolve()
+    assert native_model_directory(run_dir, use_ema=False) == live_dir.resolve()
+    assert native_model_directory(run_dir / "checkpoints" / "last") == ema_dir.resolve()
+    assert native_model_directory(step_dir, use_ema=False) == live_dir.resolve()
+
+    # Run object respects use_ema=None / True / False regardless of whether Run.checkpoint points to EMA or live.
+    ema_run = Run(
+        framework="lerobot",
+        output_dir=run_dir,
+        checkpoint=run_dir / "checkpoints" / "last" / "pretrained_model_ema",
+    )
+    live_run = Run(
+        framework="lerobot",
+        output_dir=run_dir,
+        checkpoint=run_dir / "checkpoints" / "last" / "pretrained_model",
+    )
+    assert native_model_directory(ema_run) == ema_dir.resolve()
+    assert native_model_directory(ema_run, use_ema=False) == live_dir.resolve()
+    assert native_model_directory(live_run) == ema_dir.resolve()
+    assert native_model_directory(live_run, use_ema=False) == live_dir.resolve()
+
+    # Explicit .../pretrained_model and .../pretrained_model_ema paths are ALWAYS respected verbatim.
+    assert native_model_directory(live_dir) == live_dir.resolve()
+    assert native_model_directory(live_dir, use_ema=True) == live_dir.resolve()
+    assert native_model_directory(ema_dir) == ema_dir.resolve()
+    assert native_model_directory(ema_dir, use_ema=False) == ema_dir.resolve()
+
+    # Exporting a Run defaults to EMA weights and honors use_ema=False for live weights.
+    pkg_ema = LeRobotEngine.export(ema_run, tmp_path / "pkg_ema")
+    pkg_live = LeRobotEngine.export(ema_run, tmp_path / "pkg_live", use_ema=False)
+    assert (pkg_ema / "diffusion.lerobot" / "pretrained_model" / "model.safetensors").read_bytes() == b"ema weights"
+    assert (pkg_live / "diffusion.lerobot" / "pretrained_model" / "model.safetensors").read_bytes() == b"live weights"
+
+
+def test_ema_missing_or_disabled_and_symlink_escape(tmp_path: Path) -> None:
+    disabled_run = tmp_path / "disabled_ema_run"
+    _, live_dir, _ = _write_ema_run(disabled_run, ema_enabled=False)
+    assert native_model_directory(disabled_run) == live_dir.resolve()
+
+    no_ema_run = tmp_path / "no_ema_run"
+    _write_native_checkpoint(no_ema_run / "checkpoints" / "last" / "pretrained_model")
+    with pytest.raises(FileNotFoundError, match=r"No EMA LeRobot config\.json"):
+        native_model_directory(no_ema_run, use_ema=True)
+
+    outside = tmp_path / "outside" / "pretrained_model_ema"
+    _write_native_checkpoint(outside)
+    escaping_run = tmp_path / "escaping_run"
+    escaping_run.mkdir()
+    (escaping_run / "pretrained_model_ema").symlink_to(outside, target_is_directory=True)
+    with pytest.raises(ValueError, match="escapes"):
+        native_model_directory(escaping_run, use_ema=True)
+
+
+def _write_peft_checkpoint(
+    model_dir: Path,
+    *,
+    base_model: object = "HuggingFaceVLA/smolvla_libero",
+    adapter_overrides: dict[str, object] | None = None,
+) -> None:
+    model_dir.mkdir(parents=True, exist_ok=True)
+    (model_dir / "config.json").write_text(json.dumps({"type": "smolvla", "use_peft": True}), encoding="utf-8")
+    adapter_cfg: dict[str, object] = {
+        "peft_type": "LORA",
+        "base_model_name_or_path": base_model,
+        "revision": None,
+        "inference_mode": True,
+        "r": 8,
+        "lora_alpha": 8,
+        "auto_mapping": {
+            "base_model_class": "SmolVLAPolicy",
+            "parent_library": "lerobot.policies.smolvla.modeling_smolvla",
+        },
+    }
+    if adapter_overrides:
+        adapter_cfg.update(adapter_overrides)
+    (model_dir / "adapter_config.json").write_text(json.dumps(adapter_cfg), encoding="utf-8")
+    (model_dir / "adapter_model.safetensors").write_bytes(b"lora weights")
+    _write_processors(model_dir)
+
+
+def test_peft_packaging_and_validation_accepts_hub_and_local_bases(tmp_path: Path) -> None:
+    hub_peft = tmp_path / "hub_peft" / "pretrained_model"
+    _write_peft_checkpoint(hub_peft, base_model="HuggingFaceVLA/smolvla_libero")
+    pkg = LeRobotEngine.export(hub_peft, tmp_path / "pkg_hub_peft")
+    packaged = pkg / "smolvla.lerobot" / "pretrained_model"
+    assert (packaged / "adapter_config.json").is_file()
+    assert (packaged / "adapter_model.safetensors").is_file()
+    assert not (packaged / "model.safetensors").exists()
+
+    local_base = tmp_path / "local_base"
+    local_base.mkdir()
+    (local_base / "config.json").write_text('{"type": "smolvla"}', encoding="utf-8")
+    local_peft = tmp_path / "local_peft" / "pretrained_model"
+    _write_peft_checkpoint(local_peft, base_model=str(local_base))
+    validate_peft_adapter_config(local_peft)
+
+
+@pytest.mark.parametrize(
+    ("adapter_overrides", "match"),
+    [
+        ({"base_model_name_or_path": "../outside"}, "cannot contain '..'"),
+        ({"base_model_name_or_path": "/base/../etc"}, "cannot contain '..'"),
+        ({"base_model_name_or_path": "https://evil.example/model"}, "unsafe base_model_name_or_path"),
+        ({"base_model_name_or_path": "/nonexistent/local/model"}, "valid Hugging Face repo id or existing"),
+        ({"base_model_name_or_path": ""}, "non-empty 'base_model_name_or_path'"),
+        ({"trust_remote_code": True}, "trust_remote_code"),
+        ({"auto_mapping": {"base_model_class": "Popen", "parent_library": "subprocess"}}, "disallowed auto_mapping"),
+        ({"megatron_core": "os"}, "disallowed megatron_core"),
+        ({"revision": "../main"}, "invalid revision"),
+    ],
+)
+def test_peft_validation_rejects_unsafe_adapter_configs(
+    tmp_path: Path,
+    adapter_overrides: dict[str, object],
+    match: str,
+) -> None:
+    model_dir = tmp_path / "bad_peft" / "pretrained_model"
+    _write_peft_checkpoint(model_dir, adapter_overrides=adapter_overrides)
+    with pytest.raises(ValueError, match=match):
+        LeRobotEngine.export(model_dir, tmp_path / "pkg_should_not_exist")
+    assert not (tmp_path / "pkg_should_not_exist").exists()
+
+
+def test_peft_validation_rejects_symlinks_invalid_json_and_missing_weights(tmp_path: Path) -> None:
+    outside = tmp_path / "outside.safetensors"
+    outside.write_bytes(b"weights")
+
+    missing_weights = tmp_path / "missing_weights"
+    _write_peft_checkpoint(missing_weights)
+    (missing_weights / "adapter_model.safetensors").unlink()
+    with pytest.raises(FileNotFoundError, match=r"missing adapter_model\.safetensors"):
+        validate_peft_adapter_config(missing_weights)
+
+    symlink_weights = tmp_path / "symlink_weights"
+    _write_peft_checkpoint(symlink_weights)
+    (symlink_weights / "adapter_model.safetensors").unlink()
+    (symlink_weights / "adapter_model.safetensors").symlink_to(outside)
+    with pytest.raises(ValueError, match="symbolic link"):
+        validate_peft_adapter_config(symlink_weights)
+
+    symlink_cfg = tmp_path / "symlink_cfg"
+    _write_peft_checkpoint(symlink_cfg)
+    outside_cfg = tmp_path / "outside.json"
+    outside_cfg.write_text("{}", encoding="utf-8")
+    (symlink_cfg / "adapter_config.json").unlink()
+    (symlink_cfg / "adapter_config.json").symlink_to(outside_cfg)
+    with pytest.raises(ValueError, match="symbolic link"):
+        validate_peft_adapter_config(symlink_cfg)
+
+    bad_json = tmp_path / "bad_json"
+    _write_peft_checkpoint(bad_json)
+    (bad_json / "adapter_config.json").write_text("{not json", encoding="utf-8")
+    with pytest.raises(ValueError, match="not valid JSON"):
+        validate_peft_adapter_config(bad_json)

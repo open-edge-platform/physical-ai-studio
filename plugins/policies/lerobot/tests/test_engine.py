@@ -9,6 +9,7 @@ Training, packaging and loading through a real worker environment are covered by
 
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 from typing import TYPE_CHECKING
@@ -247,3 +248,135 @@ def test_reward_model_training_is_rejected_before_a_worker_starts(
         {"policy": {"type": "act"}, "reward_model": None}, dataset=tmp_path, output_dir=tmp_path, device="cpu"
     )
     assert [call[0] for call in started] == ["train"]
+
+
+def test_run_supports_hub_and_streaming_datasets_without_local_override(
+    started: list[tuple[str, str, list[str]]],
+    tmp_path: Path,
+) -> None:
+    LeRobotEngine.run(
+        {
+            "policy": {"type": "diffusion"},
+            "dataset": {"repo_id": "lerobot/pusht", "streaming": True},
+            "steps": 10,
+        },
+        dataset=None,
+        output_dir=tmp_path / "out",
+        device="cpu",
+    )
+
+    ((environment, device, flags),) = started
+    assert (environment, device) == ("train", "cpu")
+    assert {
+        "--policy.type=diffusion",
+        "--dataset.repo_id=lerobot/pusht",
+        "--dataset.streaming=true",
+        "--steps=10",
+        f"--output_dir={tmp_path / 'out'}",
+        "--policy.device=cpu",
+    } <= set(flags)
+    assert "--dataset.repo_id=local" not in flags
+    assert not any(flag.startswith("--dataset.root=") for flag in flags)
+
+
+def test_run_supports_resume_with_config_path_without_clobbering_checkpoint_config(
+    started: list[tuple[str, str, list[str]]],
+    tmp_path: Path,
+) -> None:
+    run_dir = tmp_path / "run"
+    ckpt_model_dir = run_dir / "checkpoints" / "last" / "pretrained_model"
+    ckpt_model_dir.mkdir(parents=True)
+    train_config = ckpt_model_dir / "train_config.json"
+    train_config.write_text(json.dumps({"policy": {"type": "act", "device": "xpu"}}), encoding="utf-8")
+
+    # Passing config_path as checkpoint dir resolves train_config.json, preserves dataset/output_dir,
+    # and picks up policy.device from train_config.json when device="auto".
+    LeRobotEngine.run({"resume": True, "config_path": run_dir, "steps": 20})
+
+    ((environment, device, flags),) = started
+    assert (environment, device) == ("train", "xpu")
+    assert {
+        "--resume=true",
+        f"--config_path={train_config}",
+        "--steps=20",
+        "--policy.device=xpu",
+    } == set(flags)
+
+    # When config_path is omitted but output_dir has checkpoints/last/pretrained_model/train_config.json,
+    # run() discovers it automatically and honors explicit device overrides.
+    started.clear()
+    LeRobotEngine.run({"resume": True, "steps": 30}, output_dir=run_dir, device="cpu")
+    ((_, device2, flags2),) = started
+    assert device2 == "cpu"
+    assert {
+        "--resume=true",
+        f"--config_path={train_config}",
+        "--steps=30",
+        f"--output_dir={run_dir}",
+        "--policy.device=cpu",
+    } == set(flags2)
+
+
+def test_run_rejects_missing_dataset_and_conflicting_policy_resume_flags(
+    started: list[tuple[str, str, list[str]]],
+    tmp_path: Path,
+) -> None:
+    with pytest.raises(ValueError, match="requires `dataset`"):
+        LeRobotEngine.run({"policy": {"type": "act"}}, device="cpu")
+
+    with pytest.raises(ValueError, match=r"Cannot specify both `policy\.path` and `policy\.type`"):
+        LeRobotEngine.run(
+            {"policy": {"type": "act", "path": "lerobot/act_pusht"}},
+            dataset=tmp_path,
+            output_dir=tmp_path,
+            device="cpu",
+        )
+
+    with pytest.raises(ValueError, match=r"Cannot combine `resume=True` with `policy\.path`"):
+        LeRobotEngine.run(
+            {
+                "resume": True,
+                "config_path": "org/repo",
+                "policy": {"path": "lerobot/act_pusht"},
+            },
+            device="cpu",
+        )
+
+    assert started == []
+
+    # Unset optional fields (`None`) must not emit `--policy.path=null` / `--policy.type=null`.
+    LeRobotEngine.run(
+        {"policy": {"path": "lerobot/act_pusht", "type": None}, "config_path": None},
+        dataset=tmp_path,
+        output_dir=tmp_path,
+        device="cpu",
+    )
+    ((_, _, flags),) = started
+    assert "--policy.path=lerobot/act_pusht" in flags
+    assert not any(flag.startswith(("--policy.type=", "--config_path=")) for flag in flags)
+
+
+def test_export_bundle_raises_actionable_error_for_peft_failure(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    peft_dir = tmp_path / "pretrained_model"
+    peft_dir.mkdir()
+    (peft_dir / "config.json").write_text(json.dumps({"type": "smolvla", "use_peft": True}), encoding="utf-8")
+    (peft_dir / "adapter_config.json").write_text(
+        json.dumps({"peft_type": "LORA", "base_model_name_or_path": "HuggingFaceVLA/smolvla_libero"}),
+        encoding="utf-8",
+    )
+    (peft_dir / "adapter_model.safetensors").write_bytes(b"adapter")
+    (peft_dir / "policy_preprocessor.json").write_text(json.dumps({"steps": []}), encoding="utf-8")
+    (peft_dir / "policy_postprocessor.json").write_text(json.dumps({"steps": []}), encoding="utf-8")
+
+    def fail_run_job(*args: object, **kwargs: object) -> dict[str, str]:
+        del args, kwargs
+        msg = "lerobot worker raised RuntimeError: size of tensor a (6) must match tensor b (8)"
+        raise RuntimeError(msg)
+
+    monkeypatch.setattr(lerobot_engine_module, "run_job", fail_run_job)
+
+    with pytest.raises(RuntimeError, match=r"Failed to export PEFT/LoRA checkpoint.*base_model_name_or_path"):
+        LeRobotEngine.export(peft_dir, tmp_path / "pkg_ov", backend="openvino")

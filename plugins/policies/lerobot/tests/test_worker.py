@@ -75,3 +75,50 @@ def test_worker_staging_device_forwarding_and_isolation_boundaries(tmp_path: Pat
         )
         result = subprocess.run([sys.executable, "-P", "-c", code], capture_output=True, text=True, check=False)
         assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize(
+    ("ema_config", "create_ema_dir", "expected_subdir"),
+    [
+        (SimpleNamespace(type="warmup"), True, "pretrained_model_ema"),
+        (SimpleNamespace(type="warmup"), False, "pretrained_model"),
+        (None, True, "pretrained_model"),
+    ],
+    ids=["ema-enabled-complete", "ema-enabled-missing-config", "ema-disabled"],
+)
+def test_worker_train_selects_ema_checkpoint_when_enabled_and_valid(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    ema_config: object,
+    *,
+    create_ema_dir: bool,
+    expected_subdir: str,
+) -> None:
+    from lerobot.configs.train import TrainPipelineConfig
+    from lerobot.scripts import lerobot_train
+
+    run_dir = tmp_path / "run"
+    last_dir = run_dir / "checkpoints" / "last"
+    live_dir = last_dir / "pretrained_model"
+    live_dir.mkdir(parents=True)
+    (live_dir / "config.json").write_text('{"type": "diffusion"}', encoding="utf-8")
+    if create_ema_dir:
+        ema_dir = last_dir / "pretrained_model_ema"
+        ema_dir.mkdir(parents=True)
+        (ema_dir / "config.json").write_text('{"type": "diffusion"}', encoding="utf-8")
+
+    monkeypatch.setattr(TrainPipelineConfig, "validate", lambda _self: None)
+
+    def fake_main() -> None:
+        cfg = SimpleNamespace(
+            output_dir=run_dir,
+            policy=SimpleNamespace(type="diffusion"),
+            reward_model=None,
+            ema=ema_config,
+            steps=5,
+        )
+        TrainPipelineConfig.validate(cfg)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(lerobot_train, "main", fake_main)
+    result = worker.train(SimpleNamespace(hosted=False), [])
+    assert result == {"output_dir": str(run_dir), "checkpoint": str(last_dir / expected_subdir)}

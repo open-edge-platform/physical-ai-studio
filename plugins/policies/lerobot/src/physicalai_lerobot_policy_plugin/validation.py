@@ -14,10 +14,7 @@ from __future__ import annotations
 import json
 import logging
 import re
-from typing import TYPE_CHECKING
-
-if TYPE_CHECKING:
-    from pathlib import Path
+from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +42,9 @@ _POLICY_NAME_RE = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
 _REGISTRY_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$")
 _LEROBOT_CLASS_RE = re.compile(r"^lerobot(?:\.[A-Za-z_][A-Za-z0-9_]*)+$")
 _STATE_FILE_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*\.safetensors")
+_HUB_REPO_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$")
+_PEFT_REVISION_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+_IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
 def require_supported_policy(policy_type: object) -> str:
@@ -99,6 +99,135 @@ def validate_processor_configs(model_dir: Path) -> None:
     namespace, and plain ``.safetensors`` state files inside *model_dir*.
     """
     _validate_processor_configs(model_dir, require_present=True, allowed_symlink_root=None)
+
+
+def validate_peft_adapter_config(
+    model_dir: Path,
+    *,
+    allowed_symlink_root: Path | None = None,
+) -> dict[str, object]:
+    """Validate a PEFT adapter checkpoint directory before packaging or loading.
+
+    Rejects symlinks, path traversal, invalid JSON, missing ``adapter_model.safetensors``,
+    unsafe ``base_model_name_or_path`` references, and remote-code or arbitrary-import gadgets
+    inside ``adapter_config.json``.
+
+    Args:
+        model_dir: Resolved LeRobot model directory containing ``adapter_config.json``.
+        allowed_symlink_root: Optional cache root that symlinks inside a Hub snapshot are
+            permitted to resolve within.
+
+    Returns:
+        Parsed ``adapter_config.json`` dictionary.
+
+    Raises:
+        FileNotFoundError: If ``adapter_config.json`` or ``adapter_model.safetensors`` is missing.
+        ValueError: If any file is a symlink, escapes *model_dir*, contains invalid JSON,
+            enables remote code, or specifies an unsafe ``base_model_name_or_path``.
+    """
+    resolved_dir = model_dir.resolve(strict=True)
+    config_path = model_dir / "adapter_config.json"
+    _check_file_link(config_path, label="adapter_config.json", allowed_symlink_root=allowed_symlink_root)
+    if not config_path.is_file():
+        msg = f"LeRobot PEFT checkpoint is missing adapter_config.json: {model_dir}"
+        raise FileNotFoundError(msg)
+    if allowed_symlink_root is None and not config_path.resolve(strict=True).is_relative_to(resolved_dir):
+        msg = f"LeRobot adapter_config.json escapes checkpoint directory: {config_path}"
+        raise ValueError(msg)
+
+    try:
+        adapter_config = json.loads(config_path.read_text(encoding="utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        msg = "LeRobot adapter_config.json is not valid JSON."
+        raise ValueError(msg) from error
+    if not isinstance(adapter_config, dict):
+        msg = "LeRobot adapter_config.json must contain a JSON object."
+        raise ValueError(msg)  # ruff: ignore[type-check-without-type-error]
+
+    weights_path = model_dir / "adapter_model.safetensors"
+    _check_file_link(weights_path, label="adapter_model.safetensors", allowed_symlink_root=allowed_symlink_root)
+    if not weights_path.is_file():
+        msg = f"LeRobot PEFT checkpoint is missing adapter_model.safetensors: {model_dir}"
+        raise FileNotFoundError(msg)
+    if allowed_symlink_root is None and not weights_path.resolve(strict=True).is_relative_to(resolved_dir):
+        msg = f"LeRobot adapter_model.safetensors escapes checkpoint directory: {weights_path}"
+        raise ValueError(msg)
+
+    if adapter_config.get("trust_remote_code"):
+        msg = "LeRobot adapter_config.json cannot enable trust_remote_code."
+        raise ValueError(msg)
+
+    _validate_peft_imports(adapter_config)
+    _validate_peft_revision(adapter_config.get("revision"))
+    _validate_peft_base_model(adapter_config.get("base_model_name_or_path"))
+    return adapter_config
+
+
+def _validate_peft_imports(adapter_config: dict[str, object]) -> None:
+    auto_mapping = adapter_config.get("auto_mapping")
+    if auto_mapping is not None:
+        if not isinstance(auto_mapping, dict):
+            msg = "LeRobot adapter_config.json field 'auto_mapping' must be an object or null."
+            raise ValueError(msg)
+        parent_library = auto_mapping.get("parent_library")
+        if parent_library is not None and (
+            not isinstance(parent_library, str) or _LEROBOT_CLASS_RE.fullmatch(parent_library) is None
+        ):
+            msg = f"LeRobot adapter_config.json names a disallowed auto_mapping library: {parent_library!r}."
+            raise ValueError(msg)
+        base_class = auto_mapping.get("base_model_class")
+        if base_class is not None and (not isinstance(base_class, str) or _IDENTIFIER_RE.fullmatch(base_class) is None):
+            msg = f"LeRobot adapter_config.json names an invalid base_model_class: {base_class!r}."
+            raise ValueError(msg)
+
+    megatron_core = adapter_config.get("megatron_core")
+    if megatron_core is not None and megatron_core != "megatron.core":
+        msg = f"LeRobot adapter_config.json names a disallowed megatron_core module: {megatron_core!r}."
+        raise ValueError(msg)
+
+
+def _validate_peft_revision(revision: object) -> None:
+    if revision is None:
+        return
+    if not isinstance(revision, str) or ".." in revision or _PEFT_REVISION_RE.fullmatch(revision) is None:
+        msg = f"LeRobot adapter_config.json contains an invalid revision: {revision!r}."
+        raise ValueError(msg)
+
+
+def _validate_peft_base_model(base_model: object) -> None:
+    if not isinstance(base_model, str) or not base_model or base_model.strip() != base_model:
+        msg = "LeRobot adapter_config.json must specify a non-empty 'base_model_name_or_path'."
+        raise ValueError(msg)
+    if "\x00" in base_model or "\\" in base_model or "://" in base_model:
+        msg = f"LeRobot adapter_config.json has an unsafe base_model_name_or_path: {base_model!r}."
+        raise ValueError(msg)
+    if ".." in Path(base_model).parts:
+        msg = f"LeRobot adapter_config.json base_model_name_or_path cannot contain '..': {base_model!r}."
+        raise ValueError(msg)
+
+    base_path = Path(base_model).expanduser()
+    if _HUB_REPO_RE.fullmatch(base_model) is not None and ".." not in base_model:
+        if base_path.exists() and not base_path.is_dir():
+            msg = f"LeRobot PEFT base_model_name_or_path is not a directory: {base_model!r}."
+            raise ValueError(msg)
+        return
+
+    if base_path.is_symlink():
+        msg = f"LeRobot PEFT base_model_name_or_path cannot be a symbolic link: {base_model!r}."
+        raise ValueError(msg)
+    if not base_path.is_dir():
+        msg = (
+            "LeRobot PEFT base_model_name_or_path must be a valid Hugging Face repo id or existing "
+            f"local directory, got {base_model!r}."
+        )
+        raise ValueError(msg)
+    resolved_base = base_path.resolve(strict=True)
+    config_file = base_path / "config.json"
+    if config_file.is_symlink() or (
+        config_file.exists() and not config_file.resolve(strict=True).is_relative_to(resolved_base)
+    ):
+        msg = f"LeRobot PEFT base model config.json cannot escape base directory: {base_model!r}."
+        raise ValueError(msg)
 
 
 def _validate_processor_configs(
