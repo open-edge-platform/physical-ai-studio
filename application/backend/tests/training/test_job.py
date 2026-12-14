@@ -675,6 +675,68 @@ class TestRunTrainingJob:
         assert "state_dict" in sample
         assert "optimizer_states" not in sample
 
+    def test_milestone_callback_resolves_percentages_after_batch_size_tuning(self, tmp_path: Path) -> None:
+        import lightning
+        import torch
+        from lightning.pytorch.callbacks import Callback
+
+        class _ToyModule(lightning.LightningModule):
+            def __init__(self) -> None:
+                super().__init__()
+                self.weight = torch.nn.Parameter(torch.zeros(1))
+
+            def training_step(self, batch: list[torch.Tensor], _batch_idx: int) -> torch.Tensor:
+                return (self.weight - batch[0]).pow(2).mean()
+
+            def configure_optimizers(self) -> torch.optim.Optimizer:
+                return torch.optim.SGD(self.parameters(), lr=0.1)
+
+        class _ResizableDataModule(lightning.LightningDataModule):
+            def __init__(self) -> None:
+                super().__init__()
+                self.batch_size = 1
+
+            def train_dataloader(self) -> torch.utils.data.DataLoader[tuple[torch.Tensor, ...]]:
+                dataset = torch.utils.data.TensorDataset(torch.ones(8, 1))
+                return torch.utils.data.DataLoader(dataset, batch_size=self.batch_size)
+
+        class _ResizeBatchInFitStart(Callback):
+            """Mimic BatchSizeFinder appended after user callbacks by physicalai.train.Trainer."""
+
+            def __init__(self, datamodule: _ResizableDataModule) -> None:
+                self._datamodule = datamodule
+
+            def on_fit_start(self, _trainer: lightning.Trainer, _pl_module: lightning.LightningModule) -> None:
+                self._datamodule.batch_size = 4
+
+        spec = TrainingJobSpec(
+            policy="act",
+            max_epochs=4,
+            extra_checkpoints=ExtraCheckpoints(percentages=[50, 75]),
+        )
+        callback = _build_milestone_callback(spec, tmp_path)
+        assert callback is not None
+
+        # Pre-tuning: 8 samples / batch 1 * 4 epochs = 32 steps (50%/75% would be 16/24 and never hit).
+        # Post-tuning: 8 samples / batch 4 * 4 epochs = 8 steps (50%/75% are steps 4 and 6).
+        datamodule = _ResizableDataModule()
+        trainer = lightning.Trainer(
+            max_epochs=4,
+            callbacks=[callback, _ResizeBatchInFitStart(datamodule)],
+            logger=False,
+            enable_checkpointing=False,
+            enable_progress_bar=False,
+            enable_model_summary=False,
+        )
+        trainer.fit(_ToyModule(), datamodule=datamodule)
+
+        checkpoints_dir = tmp_path / CHECKPOINTS_DIRNAME
+        files = sorted(path.name for path in checkpoints_dir.iterdir())
+        assert files == [
+            "pct-50-epoch-2-step-4.ckpt",
+            "pct-75-epoch-3-step-6.ckpt",
+        ]
+
     def test_missing_checkpoint_from_the_callback_falls_back_to_an_explicit_save(self, tmp_path: Path) -> None:
         """A run with nothing for the callback to monitor (e.g. no validation split) still gets a checkpoint."""
         trainer_class = _run(TrainingJobSpec(policy="act"), tmp_path, write_checkpoint=False)

@@ -1,5 +1,9 @@
+import asyncio
+import csv
+import math
 import re
 import shutil
+import threading
 from datetime import UTC, datetime
 from importlib.util import find_spec
 from pathlib import Path
@@ -35,11 +39,99 @@ from training.job import CHECKPOINT_NAME, CHECKPOINTS_DIRNAME, SNAPFLOW_CHECKPOI
 from utils.filesystem import FileTree
 
 _CHECKPOINT_FILENAME_RE = re.compile(r"^[A-Za-z0-9._-]+\.ckpt$")
+_COPY_CHUNK_BYTES = 8 * 1024 * 1024
 _PCT_CHECKPOINT_RE = re.compile(
     rf"^(?:{re.escape(SNAPFLOW_CHECKPOINT_PREFIX)})?pct-(\d+)-epoch-(\d+)-step-(\d+)\.ckpt$"
 )
 _EPOCH_CHECKPOINT_RE = re.compile(rf"^(?:{re.escape(SNAPFLOW_CHECKPOINT_PREFIX)})?epoch-(\d+)-step-(\d+)\.ckpt$")
 _STEP_CHECKPOINT_RE = re.compile(rf"^(?:{re.escape(SNAPFLOW_CHECKPOINT_PREFIX)})?step-(\d+)-epoch-(\d+)\.ckpt$")
+
+
+class _CopyCancelledError(Exception):
+    """Internal signal raised when an in-flight checkpoint copy is cancelled."""
+
+
+def _copy_file_cancellable(source: Path, destination: Path, cancel_event: threading.Event) -> None:
+    """Copy ``source`` to ``destination`` in chunks, aborting promptly when cancelled."""
+    with source.open("rb") as src, destination.open("wb") as dst:
+        while True:
+            if cancel_event.is_set():
+                raise _CopyCancelledError
+            chunk = src.read(_COPY_CHUNK_BYTES)
+            if not chunk:
+                break
+            dst.write(chunk)
+    shutil.copystat(source, destination)
+
+
+def _copy_metrics_up_to_step(
+    source: Path,
+    destination: Path,
+    max_step: int,
+    cancel_event: threading.Event,
+) -> None:
+    """Copy a Lightning ``metrics.csv`` keeping only rows with ``step <= max_step``."""
+    with source.open(encoding="utf-8", newline="") as src:
+        reader = csv.reader(src)
+        header = next(reader, None)
+        if not header or "step" not in header:
+            return
+        step_index = header.index("step")
+        rows: list[list[str]] = []
+        for row in reader:
+            if cancel_event.is_set():
+                raise _CopyCancelledError
+            if step_index >= len(row):
+                continue
+            raw_step = row[step_index].strip()
+            if not raw_step:
+                continue
+            try:
+                step = float(raw_step)
+            except ValueError:
+                continue
+            if math.isfinite(step) and step <= max_step:
+                rows.append(row)
+    if not rows:
+        return
+    if cancel_event.is_set():
+        raise _CopyCancelledError
+    destination.parent.mkdir(exist_ok=True)
+    with destination.open("w", encoding="utf-8", newline="") as dst:
+        writer = csv.writer(dst)
+        writer.writerow(header)
+        writer.writerows(rows)
+
+
+def _copy_promoted_files(
+    checkpoint_path: Path,
+    source_logs: Path,
+    target_dir: Path,
+    checkpoint_step: int | None,
+    cancel_event: threading.Event,
+    state_lock: threading.Lock,
+    copy_finished: list[bool],
+) -> None:
+    """Copy a milestone checkpoint and truncated logs into ``target_dir`` on a worker thread."""
+    try:
+        target_dir.mkdir(parents=True, exist_ok=False)
+        _copy_file_cancellable(checkpoint_path, target_dir / CHECKPOINT_NAME, cancel_event)
+        if source_logs.is_dir():
+            target_logs = target_dir / "version_0"
+            hparams = source_logs / "hparams.yaml"
+            if hparams.is_file() and not hparams.is_symlink():
+                target_logs.mkdir(exist_ok=True)
+                _copy_file_cancellable(hparams, target_logs / "hparams.yaml", cancel_event)
+            metrics = source_logs / "metrics.csv"
+            if checkpoint_step is not None and metrics.is_file() and not metrics.is_symlink():
+                _copy_metrics_up_to_step(metrics, target_logs / "metrics.csv", checkpoint_step, cancel_event)
+        with state_lock:
+            if cancel_event.is_set():
+                raise _CopyCancelledError
+            copy_finished[0] = True
+    except BaseException:
+        shutil.rmtree(target_dir, ignore_errors=True)
+        raise
 
 
 def _checkpoint_info(path: Path) -> ModelCheckpointInfo:
@@ -289,17 +381,20 @@ class ModelService:
 
         new_id = uuid4()
         target_dir = FileTree(models_dir).resolve(Path(str(new_id)))
-        target_dir.mkdir(parents=True, exist_ok=False)
+        cancel_event = threading.Event()
+        state_lock = threading.Lock()
+        copy_finished = [False]
         try:
-            shutil.copy2(checkpoint_path, target_dir / CHECKPOINT_NAME)
-            source_logs = Path(source.path) / "version_0"
-            if source_logs.is_dir():
-                target_logs = target_dir / "version_0"
-                target_logs.mkdir(exist_ok=True)
-                for log_name in ("hparams.yaml", "metrics.csv"):
-                    candidate = source_logs / log_name
-                    if candidate.is_file() and not candidate.is_symlink():
-                        shutil.copy2(candidate, target_logs / log_name)
+            await asyncio.to_thread(
+                _copy_promoted_files,
+                checkpoint_path,
+                Path(source.path) / "version_0",
+                target_dir,
+                info.step,
+                cancel_event,
+                state_lock,
+                copy_finished,
+            )
 
             properties = dict(source.properties)
             if SNAPFLOW_PROPERTY in properties:
@@ -324,8 +419,12 @@ class ModelService:
                 version=source.version,
             )
             return await self.repo.save(promoted)
-        except Exception:
-            shutil.rmtree(target_dir, ignore_errors=True)
+        except BaseException:
+            with state_lock:
+                cancel_event.set()
+                should_cleanup = copy_finished[0]
+            if should_cleanup:
+                shutil.rmtree(target_dir, ignore_errors=True)
             raise
 
     async def delete_checkpoint(self, model_id: UUID, filename: str) -> None:

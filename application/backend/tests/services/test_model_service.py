@@ -310,6 +310,133 @@ class TestMilestoneCheckpoints:
             await service.promote_checkpoint(source.id, "../model.ckpt")
 
     @pytest.mark.anyio
+    async def test_promote_checkpoint_truncates_metrics_and_skips_blank_steps(self, tmp_path, monkeypatch) -> None:
+        source_dir = tmp_path / "models" / "source"
+        (source_dir / "checkpoints").mkdir(parents=True)
+        (source_dir / "checkpoints" / "pct-50-epoch-3-step-150.ckpt").write_bytes(b"weights")
+        (source_dir / "version_0").mkdir()
+        (source_dir / "version_0" / "metrics.csv").write_text(
+            "epoch,step,train/loss,val/loss\n"
+            "0,0,2.5,\n"
+            "1,100,1.5,\n"
+            "2,150,1.0,\n"
+            "2,150,,0.9\n"
+            "2,,0.8,\n"
+            "3,200,0.5,\n"
+            "4,300,0.2,\n"
+        )
+
+        source = _make_model()
+        source.path = str(source_dir)
+        service = ModelService(AsyncMock())
+        service.repo = MagicMock()
+        service.repo.get_by_id = AsyncMock(return_value=source)
+        service.repo.save = AsyncMock(side_effect=lambda m: m)
+        monkeypatch.setattr("services.model_service.get_settings", lambda: MagicMock(models_dir=tmp_path / "models"))
+
+        promoted = await service.promote_checkpoint(source.id, "pct-50-epoch-3-step-150.ckpt")
+
+        metrics_path = tmp_path / "models" / str(promoted.id) / "version_0" / "metrics.csv"
+        assert metrics_path.read_text().splitlines() == [
+            "epoch,step,train/loss,val/loss",
+            "0,0,2.5,",
+            "1,100,1.5,",
+            "2,150,1.0,",
+            "2,150,,0.9",
+        ]
+
+    @pytest.mark.anyio
+    async def test_promote_checkpoint_omits_metrics_when_step_is_unknown(self, tmp_path, monkeypatch) -> None:
+        source_dir = tmp_path / "models" / "source"
+        (source_dir / "checkpoints").mkdir(parents=True)
+        (source_dir / "checkpoints" / "custom.ckpt").write_bytes(b"weights")
+        (source_dir / "version_0").mkdir()
+        (source_dir / "version_0" / "hparams.yaml").write_text("lr: 0.001\n")
+        (source_dir / "version_0" / "metrics.csv").write_text("epoch,step,train/loss\n0,10,1.0\n")
+
+        source = _make_model()
+        source.path = str(source_dir)
+        service = ModelService(AsyncMock())
+        service.repo = MagicMock()
+        service.repo.get_by_id = AsyncMock(return_value=source)
+        service.repo.save = AsyncMock(side_effect=lambda m: m)
+        monkeypatch.setattr("services.model_service.get_settings", lambda: MagicMock(models_dir=tmp_path / "models"))
+
+        promoted = await service.promote_checkpoint(source.id, "custom.ckpt")
+
+        promoted_dir = tmp_path / "models" / str(promoted.id)
+        assert (promoted_dir / "model.ckpt").read_bytes() == b"weights"
+        assert (promoted_dir / "version_0" / "hparams.yaml").is_file()
+        assert not (promoted_dir / "version_0" / "metrics.csv").exists()
+
+    @pytest.mark.anyio
+    async def test_promote_checkpoint_offloads_copy_and_cleans_up_on_cancellation(self, tmp_path, monkeypatch) -> None:
+        import asyncio
+        import threading
+
+        import services.model_service as model_service_module
+
+        source_dir = tmp_path / "models" / "source"
+        (source_dir / "checkpoints").mkdir(parents=True)
+        (source_dir / "checkpoints" / "step-10-epoch-1.ckpt").write_bytes(b"weights")
+
+        source = _make_model()
+        source.path = str(source_dir)
+        service = ModelService(AsyncMock())
+        service.repo = MagicMock()
+        service.repo.get_by_id = AsyncMock(return_value=source)
+        monkeypatch.setattr("services.model_service.get_settings", lambda: MagicMock(models_dir=tmp_path / "models"))
+
+        # Verify file copies execute on a worker thread and cleanup runs when repo.save is cancelled.
+        loop_thread = threading.get_ident()
+        copy_threads: list[int] = []
+        original_copy = model_service_module._copy_promoted_files
+
+        def _recording_copy(*args, **kwargs):
+            copy_threads.append(threading.get_ident())
+            return original_copy(*args, **kwargs)
+
+        monkeypatch.setattr(model_service_module, "_copy_promoted_files", _recording_copy)
+        service.repo.save = AsyncMock(side_effect=asyncio.CancelledError)
+
+        with pytest.raises(asyncio.CancelledError):
+            await service.promote_checkpoint(source.id, "step-10-epoch-1.ckpt")
+
+        assert copy_threads == [copy_threads[0]]
+        assert copy_threads[0] != loop_thread
+        assert [p.name for p in (tmp_path / "models").iterdir()] == ["source"]
+
+        # Verify cancelling mid-copy aborts the worker thread and cleans up target_dir.
+        loop = asyncio.get_running_loop()
+        copy_started = asyncio.Event()
+        worker_done = asyncio.Event()
+        original_chunk_copy = model_service_module._copy_file_cancellable
+
+        def _blocking_copy(src, dst, cancel_event):
+            loop.call_soon_threadsafe(copy_started.set)
+            assert cancel_event.wait(timeout=5.0)
+            original_chunk_copy(src, dst, cancel_event)
+
+        def _notifying_copy(*args, **kwargs):
+            try:
+                return original_copy(*args, **kwargs)
+            finally:
+                loop.call_soon_threadsafe(worker_done.set)
+
+        monkeypatch.setattr(model_service_module, "_copy_promoted_files", _notifying_copy)
+        monkeypatch.setattr(model_service_module, "_copy_file_cancellable", _blocking_copy)
+        service.repo.save = AsyncMock(side_effect=lambda m: m)
+
+        task = asyncio.create_task(service.promote_checkpoint(source.id, "step-10-epoch-1.ckpt"))
+        await asyncio.wait_for(copy_started.wait(), timeout=5.0)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        await asyncio.wait_for(worker_done.wait(), timeout=5.0)
+        assert [p.name for p in (tmp_path / "models").iterdir()] == ["source"]
+
+    @pytest.mark.anyio
     async def test_delete_checkpoint_removes_file_and_prunes_empty_directory(self, tmp_path) -> None:
         from exceptions import ResourceNotFoundError
 

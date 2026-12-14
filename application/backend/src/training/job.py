@@ -557,7 +557,7 @@ def _build_milestone_callback(spec: TrainingJobSpec, cache_dir: Path) -> Any:
             self._target_epochs: set[int] = set(requested.epochs)
             self._saved_steps: set[int] = set()
 
-        def on_fit_start(self, trainer: Any, pl_module: Any) -> None:
+        def on_train_start(self, trainer: Any, pl_module: Any) -> None:
             del pl_module
             if not requested.percentages:
                 return
