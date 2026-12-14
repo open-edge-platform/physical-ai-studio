@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="420" viewBox="0 0 800 420" role="img" aria-label="LeRobot integration architecture diagram placeholder">
+  <rect width="800" height="420" rx="12" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="2"/>
+  <rect x="24" y="24" width="752" height="372" rx="8" fill="none" stroke="#94a3b8" stroke-width="2" stroke-dasharray="8 6"/>
+  <text x="400" y="190" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="24" font-weight="600" fill="#1e293b">LeRobot Integration Architecture</text>
+  <text x="400" y="226" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="14" fill="#475569">Named alias or dynamic wrapper → native LeRobot policy → Lightning or LeRobotEngine</text>
+  <text x="400" y="264" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="13" fill="#64748b">Architecture diagram placeholder — replace with final diagram</text>
+</svg>
