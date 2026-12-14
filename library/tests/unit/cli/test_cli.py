@@ -336,7 +336,7 @@ class TestDispatch:
 
     @pytest.mark.parametrize("method", ["fit", "validate"])
     def test_dispatch_restores_act_policy_config(self, tmp_path: Path, method: str) -> None:
-        """Rebuild ACT's saved non-default architecture so checkpoint restore accepts it."""
+        """Rebuild ACT from its saved config, letting explicit arguments override it."""
         from dataclasses import replace
 
         from physicalai.policies.act import ACT, ACTConfig
@@ -376,7 +376,7 @@ class TestDispatch:
             pretrained_backbone_weights=None,
             use_imagenet_stats=False,
         )
-        policy = ACT.from_config(saved)
+        policy = ACT.from_config(saved, optimizer_weight_decay=3e-3)
         checkpoint_data: dict[str, object] = {"hyper_parameters": dict(policy.hparams)}
         policy.on_save_checkpoint(checkpoint_data)
         checkpoint = tmp_path / "act.ckpt"
@@ -385,7 +385,10 @@ class TestDispatch:
         spec = _SUBCOMMAND_MODULES[method].register()
         cfg = spec.parser.parse_object(
             {
-                "model": {"class_path": "physicalai.policies.ACT"},
+                "model": {
+                    "class_path": "physicalai.policies.ACT",
+                    "init_args": {"optimizer_lr": 7e-6, "n_action_steps": 3},
+                },
                 "data": {
                     "class_path": "physicalai.data.lerobot.LeRobotDataModule",
                     "init_args": {"repo_id": "lerobot/pusht"},
@@ -401,9 +404,11 @@ class TestDispatch:
             assert spec.dispatch(spec.parser, cfg) == 0
 
         model = trainer_method.call_args.kwargs["model"]
-        assert model.model is None
-        resolved = replace(model.config, input_features=saved.input_features, output_features=saved.output_features)
-        assert _model_contract(resolved) == _model_contract(saved)
+        assert model.model is not None
+        assert model.config.n_action_steps == 3
+        assert _model_contract(model.config) == _model_contract(replace(saved, n_action_steps=3))
+        assert model.optimizer_lr == pytest.approx(7e-6)
+        assert model.optimizer_weight_decay == pytest.approx(3e-3)
 
     def test_fit_dispatch_weights_from_warm_starts_without_resuming(self) -> None:
         """``--weights_from`` must load weights only, replaying --model init_args as overrides."""

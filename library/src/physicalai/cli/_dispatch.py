@@ -20,6 +20,8 @@ from physicalai.cli._logging import configure_console_logging  # noqa: PLC2701
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from physicalai.config import Config
+
     from physicalai.policies.base import Policy
 
 _SKIP_BY_METHOD: Final[dict[str, set[int | str]]] = {
@@ -28,6 +30,11 @@ _SKIP_BY_METHOD: Final[dict[str, set[int | str]]] = {
     "test": {"self", "model", "dataloaders", "datamodule"},
     "predict": {"self", "model", "dataloaders", "datamodule"},
 }
+
+# Constructor arguments a checkpoint always determines itself.
+_CHECKPOINT_OWNED_ARGS: Final[frozenset[str]] = frozenset(
+    {"self", "pretrained_name_or_path", "pretrained_revision", "input_features", "output_features", "dataset_stats"},
+)
 
 
 def _build_lightning_parser(method_name: str) -> ArgumentParser:
@@ -159,11 +166,9 @@ def _instantiate_checkpoint_policy(
             weights_only=True,
             mmap=is_zipfile(checkpoint_file),
         )
-        hparams = dict(checkpoint.get("hyper_parameters", {}))
-        # Policies such as ACT save their architecture in a versioned policy_config instead of hparams.
-        policy_config = checkpoint.get("policy_config")
-        if isinstance(policy_config, dict):
-            hparams.update(policy_config)
+        if policy_class.policy_config_class is not None and isinstance(checkpoint.get("policy_config"), dict):
+            return _policy_from_saved_config(policy_class, policy_class.policy_config_class, checkpoint, init_args)
+        hparams = checkpoint.get("hyper_parameters", {})
         defaults = {name: param.default for name, param in inspect.signature(policy_class.__init__).parameters.items()}
         for key in init_args.keys() & hparams.keys():
             if key in {"dataset_stats", "input_features", "output_features"}:
@@ -173,6 +178,40 @@ def _instantiate_checkpoint_policy(
                 init_args[key] = hparams[key]
         init_args["pretrained_name_or_path"] = None
     return policy_class(**init_args)
+
+
+def _policy_from_saved_config(
+    policy_class: type[Policy],
+    config_class: type[Config],
+    checkpoint: dict[str, Any],
+    init_args: dict[str, Any],
+) -> Policy:
+    """Rebuild a policy from its saved ``policy_config`` instead of constructor defaults.
+
+    Arguments the caller sets to a non-default value win: config fields override the saved
+    config, other arguments are passed to ``from_config``. Unset non-config arguments fall
+    back to the checkpoint's hparams.
+
+    Returns:
+        The policy materialized from the checkpoint config.
+    """
+    hparams = checkpoint.get("hyper_parameters", {})
+    config_fields = inspect.signature(config_class).parameters.keys()
+    overrides: dict[str, Any] = {}
+    recipe: dict[str, Any] = {}
+    for name, param in inspect.signature(policy_class.__init__).parameters.items():
+        if name in _CHECKPOINT_OWNED_ARGS or param.kind in {param.VAR_POSITIONAL, param.VAR_KEYWORD}:
+            continue
+        explicit = name in init_args and init_args[name] != param.default
+        if name in config_fields:
+            if explicit:
+                overrides[name] = init_args[name]
+        elif explicit:
+            recipe[name] = init_args[name]
+        elif name in hparams:
+            recipe[name] = hparams[name]
+    config = config_class.from_dict({**checkpoint["policy_config"], **overrides})
+    return policy_class.from_config(config, **recipe)  # type: ignore[attr-defined]
 
 
 def _model_init_args(cfg: Namespace) -> dict[str, Any]:
