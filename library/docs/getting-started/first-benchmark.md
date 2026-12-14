@@ -1,3 +1,7 @@
+---
+sidebar_position: 3
+---
+
 # First Benchmark
 
 Evaluate your trained policy on standardized simulation environments.

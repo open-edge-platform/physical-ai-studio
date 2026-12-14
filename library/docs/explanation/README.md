@@ -1,3 +1,8 @@
+---
+sidebar_position: 5
+sidebar_label: Explanation
+---
+
 # Explanation
 
 Understanding-oriented documentation that explains why things work the way they do.

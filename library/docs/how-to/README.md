@@ -1,3 +1,8 @@
+---
+sidebar_position: 3
+sidebar_label: How-To Guides
+---
+
 # How-To Guides
 
 Goal-oriented guides for specific tasks. Each guide assumes you've completed the [Getting Started](../getting-started/README.md) tutorials.
