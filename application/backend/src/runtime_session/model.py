@@ -113,6 +113,9 @@ class ProcessModel:
     that dies is reported ``failed``.
     """
 
+    on_attention: Callable[[AttentionSnapshot], None] | None = None
+    vision_map_options: VisionMapOptions | None = None
+
     def __init__(
         self, model: Model, session_id: str, store: Store, *, backend: str, device: str, variant: VariantId = "original"
     ) -> None:
