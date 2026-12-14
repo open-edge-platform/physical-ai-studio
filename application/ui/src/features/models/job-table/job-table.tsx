@@ -35,6 +35,7 @@ import { PeftBadge } from '../shared/peft-badge';
 import { SnapflowBadge } from '../shared/snapflow-badge';
 import { SingleBadge, SplitBadge } from '../shared/split-badge';
 import { getTrainerLabel } from '../shared/trainer';
+import { WandbRunLink } from '../shared/wandb-run-link';
 import { SchemaTrainJob } from '../train-model-dialog/train-model-dialog';
 import { JobRowContent } from './job-row-content';
 
@@ -100,6 +101,7 @@ const TrainerCell = ({ job }: { job: SchemaTrainJob }) => {
                 )
             )}
             {image && <Text UNSAFE_className={classes.rowInfo}>Trainer image: {image}</Text>}
+            <WandbRunLink url={job.extra_info?.wandb_run_url} />
         </Flex>
     );
 };

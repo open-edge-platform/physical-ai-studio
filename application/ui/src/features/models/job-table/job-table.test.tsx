@@ -552,11 +552,9 @@ describe('TrainingRow', () => {
         { url: 'https://wandb.ai/team/physical-ai-studio/runs/123', showsLink: true },
         { url: 'javascript:alert(1)', showsLink: false },
         { url: undefined, showsLink: false },
-    ])('shows a W&B link only for a valid run URL ($url)', async ({ url, showsLink }) => {
+    ])('shows a W&B link under the trainer only for a valid run URL ($url)', ({ url, showsLink }) => {
         renderTrainingRow({ extra_info: { wandb_run_url: url } });
-        await userEvent.setup().click(screen.getByText('pick-and-place'));
-        const panel = await screen.findByRole('tabpanel', { name: 'Model Metrics' });
-        const link = within(panel).queryByRole('link', { name: /view run in weights & biases/i });
+        const link = within(screen.getByTestId('trainer-cell')).queryByRole('link', { name: /w&b run/i });
 
         if (showsLink) {
             expect(link).toHaveAttribute('href', url);
@@ -564,6 +562,14 @@ describe('TrainingRow', () => {
         } else {
             expect(link).not.toBeInTheDocument();
         }
+    });
+
+    it('does not expand the row when the W&B link is clicked', async () => {
+        renderTrainingRow({ extra_info: { wandb_run_url: 'https://wandb.ai/team/physical-ai-studio/runs/123' } });
+
+        await userEvent.setup().click(screen.getByRole('link', { name: /w&b run/i }));
+
+        expect(screen.queryByRole('tab', { name: 'Model Metrics' })).not.toBeInTheDocument();
     });
 
     // TODO: Unskip this test once training datasets are supported

@@ -1,5 +1,5 @@
 import { rs } from '@rstest/core';
-import { screen, waitFor } from '@testing-library/react';
+import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { HttpResponse } from 'msw';
 
@@ -257,15 +257,15 @@ describe('ModelRow', () => {
         expect(screen.getByRole('tab', { name: 'Model formats' })).toBeInTheDocument();
     });
 
-    it('links to the W&B run from a completed model’s metrics', async () => {
+    it('links to the W&B run under the trainer without expanding the row', async () => {
         const url = 'https://wandb.ai/team/physical-ai-studio/runs/123';
         renderModelRow({ trainingJobOverride: { ...trainingJob, extra_info: { wandb_run_url: url } } });
 
-        const user = userEvent.setup();
-        await user.click(screen.getByText('pick-and-place'));
-        await user.click(await screen.findByRole('tab', { name: 'Model Metrics' }));
+        const link = within(screen.getByTestId('trainer-cell')).getByRole('link', { name: /w&b run/i });
+        expect(link).toHaveAttribute('href', url);
 
-        expect(await screen.findByRole('link', { name: /view run in weights & biases/i })).toHaveAttribute('href', url);
+        await userEvent.setup().click(link);
+        expect(screen.queryByRole('tab', { name: 'Model formats' })).not.toBeInTheDocument();
     });
 
     it('collapses an expanded row when it is clicked again', async () => {

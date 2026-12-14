@@ -2,7 +2,6 @@ import { Item, TabList, TabPanels, Tabs, View } from '@geti-ui/ui';
 
 import { SchemaTrainJob } from '../../../api/openapi-spec';
 import { JobMetricsContent } from '../metrics/metrics';
-import { WandbRunLink } from '../metrics/wandb-run-link';
 
 import classes from '../models-table/model-row-content.module.css';
 
@@ -20,7 +19,6 @@ export const JobRowContent = ({ job }: JobRowContentProps) => {
                 </TabList>
                 <TabPanels>
                     <Item key='metrics'>
-                        <WandbRunLink url={job.extra_info?.wandb_run_url} />
                         <JobMetricsContent jobId={job.id!} />
                     </Item>
                     {/*<Item key='datasets'>
