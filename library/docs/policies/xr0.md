@@ -5,6 +5,11 @@ sidebar_label: XR0
 
 # XR0
 
+[![GitHub](https://img.shields.io/badge/GitHub-Source-181717?logo=github)](https://github.com/open-edge-platform/physical-ai-studio/tree/main/library/src/physicalai/policies/xr0)
+[![Install](https://img.shields.io/badge/Extra-physicalai--train[xr0]-blue)](#installation)
+[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://github.com/open-edge-platform/physical-ai-studio/blob/main/LICENSE)
+[![Hugging Face](https://img.shields.io/badge/Hugging_Face-XiaomiRobotics%2FXiaomi--Robotics--0--Pretrain-FFD21E?logo=huggingface&logoColor=black)](https://huggingface.co/XiaomiRobotics/Xiaomi-Robotics-0-Pretrain)
+
 XR0 is Xiaomi's flow-matching Vision-Language-Action model, combining a
 Qwen3-VL-4B backbone with a DiT action expert.
 
@@ -18,6 +23,16 @@ Qwen3-VL-4B backbone with a DiT action expert.
 | VLM backbone          | `Qwen/Qwen3-VL-4B-Instruct`                                             |
 | Extra                 | `physicalai-train[xr0]`                                                 |
 | Export backends       | Torch, OpenVINO                                                         |
+
+## Architecture
+
+![XR0 architecture diagram](../assets/policies/xr0-architecture.svg)
+
+## Installation
+
+```bash
+uv add 'physicalai-train[xr0]'
+```
 
 ## Quick Start
 
@@ -88,4 +103,10 @@ installed, training logs a warning and falls back to `torch.optim.AdamW`.
 
 XR0 supports Torch and OpenVINO export. The policy's export mixin bakes the fixed
 vision geometry and OpenVINO-friendly RMSNorm into the model for a
-self-contained graph. See [Export & Inference Guide](../how-to/export-inference.md).
+self-contained graph.
+
+```python
+policy.export("./exports", backend="openvino")
+```
+
+See [Export & Inference Guide](../how-to/export-inference.md).

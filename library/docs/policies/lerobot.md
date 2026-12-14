@@ -1,9 +1,13 @@
 ---
-sidebar_position: 9
+sidebar_position: 99
 sidebar_label: Third-Party (LeRobot)
 ---
 
 # Third-Party Policies (LeRobot)
+
+[![GitHub](https://img.shields.io/badge/GitHub-Source-181717?logo=github)](https://github.com/open-edge-platform/physical-ai-studio/tree/main/library/src/physicalai/policies/lerobot)
+[![Install](https://img.shields.io/badge/Extra-physicalai--train[lerobot]-blue)](#installation)
+[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://github.com/open-edge-platform/physical-ai-studio/blob/main/LICENSE)
 
 PhysicalAI integrates third-party LeRobot policies in two ways:
 
@@ -13,7 +17,53 @@ PhysicalAI integrates third-party LeRobot policies in two ways:
 2. **Native framework engine plugin** (`LeRobotEngine`) that runs LeRobot's own
    configuration, CLI, and trainer in a locked worker environment.
 
-Install support with `pip install physicalai-train[lerobot]`.
+## At a Glance
+
+| Item             | Value                                      |
+| ---------------- | ------------------------------------------ |
+| Package          | `physicalai.policies.lerobot`              |
+| Named aliases    | 8 curated aliases                          |
+| Dynamic wrapper  | `LeRobotPolicy(policy_name=...)`           |
+| Native engine    | `LeRobotEngine`                            |
+| Extra            | `physicalai-train[lerobot]`                |
+
+## Architecture
+
+![LeRobot integration architecture diagram](../assets/policies/lerobot-architecture.svg)
+
+## Installation
+
+```bash
+uv add 'physicalai-train[lerobot]'
+```
+
+## Quick Start
+
+```python
+from physicalai.policies import get_policy
+from physicalai.policies.lerobot import ACT, Diffusion, LeRobotPolicy
+
+# Named alias through the factory
+policy = get_policy("act", source="lerobot", optimizer_lr=1e-4)
+
+# Dynamic selection
+policy = LeRobotPolicy(policy_name="diffusion", optimizer_lr=1e-4)
+```
+
+Train with LeRobot's native CLI:
+
+```bash
+physicalai train lerobot --policy.type=act --dataset.repo_id=lerobot/pusht --steps=20000
+```
+
+## Configuration
+
+LeRobot wrappers are configured through LeRobot's own `PreTrainedConfig`
+dataclasses (`ACTConfig`, `DiffusionConfig`, and so on); YAML configs target the
+alias class path. See [Named Aliases](#named-aliases) and
+[Dynamic Wrapper](#dynamic-wrapper) for configuration examples, and
+[Native LeRobot Engine](#native-lerobot-engine) for running LeRobot's own
+`TrainPipelineConfig`.
 
 ## Named Aliases
 
@@ -132,3 +182,15 @@ steps or `lerobot.*` classes with plain `.safetensors` state files.
 See [Native Framework Engines and Policy Plugins](../explanation/policy/engine-and-frameworks.md)
 for the engine API, worker environments, enablements, and Runtime package
 details.
+
+## Export
+
+Use the native engine backend to export a trained run:
+
+```python
+package = engine.export(run, "exports/act", backend="native")
+```
+
+The package includes the native `pretrained_model/` folder and a Runtime
+manifest. See [Native LeRobot Engine](#native-lerobot-engine) for the Runtime
+adapter and safety checks.

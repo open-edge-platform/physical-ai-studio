@@ -5,6 +5,12 @@ sidebar_label: MolmoAct2
 
 # MolmoAct2
 
+[![GitHub](https://img.shields.io/badge/GitHub-Source-181717?logo=github)](https://github.com/open-edge-platform/physical-ai-studio/tree/main/library/src/physicalai/policies/molmoact2)
+[![Install](https://img.shields.io/badge/Extra-physicalai--train[molmoact2]-blue)](#installation)
+[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://github.com/open-edge-platform/physical-ai-studio/blob/main/LICENSE)
+[![Hugging Face](https://img.shields.io/badge/Hugging_Face-allenai%2FMolmoAct2-FFD21E?logo=huggingface&logoColor=black)](https://huggingface.co/allenai/MolmoAct2)
+[![Paper](https://img.shields.io/badge/arXiv-2605.02881-b31b1b?logo=arxiv)](https://arxiv.org/abs/2605.02881)
+
 MolmoAct2 is a Vision-Language-Action policy from the Allen Institute for AI.
 It consumes camera images, robot state, and a task string, then predicts a chunk
 of future actions.
@@ -22,7 +28,21 @@ of future actions.
 | Extra                 | `physicalai-train[molmoact2]`                                               |
 | Export backends       | Torch, OpenVINO                                                             |
 
-## Loading
+## Architecture
+
+![MolmoAct2 architecture diagram](../assets/policies/molmoact2-architecture.svg)
+
+## Installation
+
+```bash
+uv add 'physicalai-train[molmoact2]'
+```
+
+## Quick Start
+
+```bash
+physicalai fit --config configs/physicalai/molmoact2/libero.yaml
+```
 
 MolmoAct2 has two loading paths:
 
@@ -91,11 +111,7 @@ python -m lerobot.scripts.augment_dataset_quantile_stats \
 ## Fine-Tuning Notes
 
 Recipes ship in `configs/physicalai/molmoact2/libero.yaml` and
-`configs/physicalai/molmoact2/so101.yaml`:
-
-```bash
-physicalai fit --config configs/physicalai/molmoact2/libero.yaml
-```
+`configs/physicalai/molmoact2/so101.yaml`.
 
 - `lora_enabled=True` adds adapters to the VLM and action expert while freezing
   base weights. `lora_target_modules` overrides the default targets,

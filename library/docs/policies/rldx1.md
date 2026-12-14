@@ -5,11 +5,19 @@ sidebar_label: RLDX-1
 
 # RLDX-1
 
+[![GitHub](https://img.shields.io/badge/GitHub-Source-181717?logo=github)](https://github.com/open-edge-platform/physical-ai-studio/tree/main/library/src/physicalai/policies/rldx1)
+[![Install](https://img.shields.io/badge/Extra-physicalai--train[rldx1]-blue)](#installation)
+[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://github.com/open-edge-platform/physical-ai-studio/blob/main/LICENSE)
+[![Hugging Face](https://img.shields.io/badge/Hugging_Face-RLWRLD%2FRLDX--1--PT-FFD21E?logo=huggingface&logoColor=black)](https://huggingface.co/RLWRLD/RLDX-1-PT)
+
 RLDX-1 (`Rldx1`) is RLWRLD's flow-matching Vision-Language-Action model, built
 on a Qwen3-VL-8B backbone and a Multi-Stream Action Transformer (MSAT) action
 head.
 
 ## At a Glance
+
+> **License note:** Upstream weights ship under the non-commercial RLWRLD Model
+> License v1.0. The integration is research-only unless RLWRLD relicenses.
 
 | Item                  | Value                                                             |
 | --------------------- | ----------------------------------------------------------------- |
@@ -19,12 +27,19 @@ head.
 | Extra                 | `physicalai-train[rldx1]`                                         |
 | Export backends       | Torch, ONNX, OpenVINO                                             |
 
-> **License note:** Upstream weights ship under the non-commercial RLWRLD Model
-> License v1.0. The integration is research-only unless RLWRLD relicenses.
-
 The v1 scope is the pre-train (`PT`) to fine-tune (`FT`) path starting from
 `RLWRLD/RLDX-1-PT`. The motion, memory, and physics add-on streams and the
 RECAP RL trainer are deferred to phase 2.
+
+## Architecture
+
+![RLDX-1 architecture diagram](../assets/policies/rldx1-architecture.svg)
+
+## Installation
+
+```bash
+uv add 'physicalai-train[rldx1]'
+```
 
 ## Quick Start
 
@@ -98,5 +113,10 @@ backbone; `action_model_use_lora` injects adapters into the MSAT projections.
 
 ## Export
 
-RLDX-1 supports Torch, ONNX, and OpenVINO export. See
-[Export & Inference Guide](../how-to/export-inference.md).
+RLDX-1 supports Torch, ONNX, and OpenVINO export:
+
+```python
+policy.export("./exports", backend="openvino")
+```
+
+See [Export & Inference Guide](../how-to/export-inference.md).

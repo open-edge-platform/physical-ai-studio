@@ -15,6 +15,10 @@ by short name (the default), or `source="lerobot"` for a LeRobot wrapper.
 the package directories: `act`, `cosmos3`, `molmoact2`, `patch_policy`, `pi05`,
 `rldx1`, `smolvla`, and `xr0`.
 
+For sidebar ordering, first-party policies use sequential `sidebar_position`
+values starting at `1`, while `lerobot.md` (`99`) stays at the end so new
+first-party policies can be appended before it.
+
 ## First-Party Policies
 
 | Policy                                | Classes                                  | Package                        | Export backends                                      |

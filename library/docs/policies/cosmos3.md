@@ -5,6 +5,12 @@ sidebar_label: Cosmos3
 
 # Cosmos3
 
+[![GitHub](https://img.shields.io/badge/GitHub-Source-181717?logo=github)](https://github.com/open-edge-platform/physical-ai-studio/tree/main/library/src/physicalai/policies/cosmos3)
+[![Install](https://img.shields.io/badge/Extra-physicalai--train[cosmos3]-blue)](#installation)
+[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://github.com/open-edge-platform/physical-ai-studio/blob/main/LICENSE)
+[![Hugging Face](https://img.shields.io/badge/Hugging_Face-nvidia%2FCosmos3--Edge-FFD21E?logo=huggingface&logoColor=black)](https://huggingface.co/nvidia/Cosmos3-Edge)
+[![Paper](https://img.shields.io/badge/arXiv-2606.02800-b31b1b?logo=arxiv)](https://arxiv.org/abs/2606.02800)
+
 Cosmos3 is the first-party integration of the NVIDIA Cosmos3 World Action Model
 policy ([NVIDIA et al. 2026](https://arxiv.org/abs/2606.02800)) for physical
 robot control. It uses rectified flow matching over continuous action spaces
@@ -20,7 +26,17 @@ closed-loop action-chunk inference.
 | Default checkpoint    | `nvidia/Cosmos3-Edge` (pinned revision by default)                      |
 | Required option       | `embodiment` (`pusht`, `droid_lerobot`, or `aloha`)                     |
 | Extra                 | `physicalai-train[cosmos3]`                                             |
-| Export                | Out of scope for the multimodal diffusion backbone; use native PyTorch inference |
+| Export backends       | Out of scope for the multimodal diffusion backbone; use native PyTorch inference |
+
+## Architecture
+
+![Cosmos3 architecture diagram](../assets/policies/cosmos3-architecture.svg)
+
+## Installation
+
+```bash
+uv add 'physicalai-train[cosmos3]'
+```
 
 ## Quick Start
 
@@ -89,7 +105,7 @@ The `paradigm` selects the denoising objective over a shared video world model:
 For architecture, embodiment action spaces, prompt conditioning, and extension
 notes, see [NVIDIA Cosmos3 Policy](../explanation/policy/cosmos3.md).
 
-## Export and Deployment
+## Export
 
 Export via ONNX, OpenVINO, or ExecuTorch is currently out of scope for the
 multimodal diffusion backbone. Deployment and benchmarking use native PyTorch
