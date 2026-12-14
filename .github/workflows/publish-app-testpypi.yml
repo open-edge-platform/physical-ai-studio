@@ -42,8 +42,8 @@ jobs:
           package-manager-cache: false
           node-version-file: application/ui/.nvmrc
 
-      - name: Ensure npm supports min-release-age
-        run: npm i -g npm@11.14.0 # zizmor: ignore[adhoc-packages]
+      - name: Install npm 12
+        run: npm i -g npm@12.2.3 # zizmor: ignore[adhoc-packages]
 
       - name: Set dev version for TestPyPI
         run: |

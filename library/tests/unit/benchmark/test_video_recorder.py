@@ -73,3 +73,15 @@ class TestVideoRecorder:
                 r.record_frame(f)
             result2 = r.finish_episode(success=False)
             assert result2 is not None and "failure" in result2.name
+
+    def test_odd_frame_size(self, tmp_path: Path):
+        import imageio.v3 as iio
+
+        from physicalai.eval.video import VideoRecorder
+        with VideoRecorder(output_dir=tmp_path, record_mode="failures") as r:
+            r.start_episode("odd")
+            for _ in range(5):
+                r.record_frame(np.random.randint(0, 255, (255, 255, 3), dtype=np.uint8))
+            path = r.finish_episode(success=False)
+        assert path is not None and path.exists() and path.stat().st_size > 0
+        assert len(iio.imread(path)) == 5

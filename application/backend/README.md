@@ -210,15 +210,6 @@ uv run pyrefly check -c pyproject.toml
 
 ## Troubleshooting
 
-### Data/Storage Migration Behavior
-
-On startup (`./run.sh`), the backend runs migration checks before Alembic:
-
-- Storage migration: old `~/.cache/physicalai` -> `STORAGE_DIR`
-- Database migration: old `data/physicalai.db`, Docker legacy `/app/data/physicalai.db`, or a legacy `$DATA_DIR/physicalai.db` -> `$STORAGE_DIR/data/physicalai.db`
-
-In interactive terminals, users are prompted for confirmation when a migration is needed.
-
 ### Camera Not Detected
 
 - **RealSense**: Install [librealsense](https://github.com/IntelRealSense/librealsense)

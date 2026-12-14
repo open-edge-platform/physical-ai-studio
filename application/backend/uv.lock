@@ -36,6 +36,7 @@ physicalai = false
 physicalai-bimanual-so101-plugin = false
 physicalai-lerobot-plugin = false
 physicalai-mujoco-plugin = false
+physicalai-openarm-plugin = false
 physicalai-rebot-b601-plugin = false
 physicalai-so101-plugin = false
 physicalai-stararm-plugin = false

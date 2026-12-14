@@ -17,17 +17,8 @@ def database() -> None:
 def _run_migrations() -> None:
     from db.migration import MigrationManager
     from settings import get_settings
-    from storage_migration import StorageMigrationError, migrate_default_storage_dir
 
-    settings = get_settings()
-
-    try:
-        migrate_default_storage_dir(settings)
-    except StorageMigrationError as e:
-        click.echo(f"✗ Storage migration failed: {e}", err=True)
-        sys.exit(1)
-
-    migration_manager = MigrationManager(settings)
+    migration_manager = MigrationManager(get_settings())
     if not migration_manager.initialize_database():
         click.echo("✗ Migration failed!", err=True)
         sys.exit(1)
@@ -111,7 +102,7 @@ def check_db() -> None:
 
 @database.command("migrate")
 def migrate() -> None:
-    """Migrate legacy storage if needed and upgrade the database schema.
+    """Upgrade the configured database schema.
 
     Modifies the configured local installation. Back up data before upgrading.
     """

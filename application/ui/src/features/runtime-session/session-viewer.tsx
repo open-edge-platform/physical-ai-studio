@@ -20,7 +20,7 @@ import { useSimulationDialog } from '../simulation/simulation-dialog';
 import { SimulationNotRunning } from '../simulation/simulation-not-running';
 import { useRobotSimulation } from '../simulation/use-robot-simulation';
 import { useSimulation } from '../simulation/use-simulation';
-import { CameraCell } from './cells/camera-cell';
+import { CameraCell, CameraPaneActions } from './cells/camera-cell';
 import { RobotCell } from './cells/robot-cell';
 import { failureOf, useRuntimeSession } from './runtime-session-provider';
 import { usePartControls } from './workspace/part-controls';
@@ -80,7 +80,12 @@ const SessionDock = ({ environment }: { environment: SchemaSessionEnvironment })
 
     return (
         <View flex backgroundColor={'gray-200'} height={'100%'} minHeight={0} position={'relative'}>
-            <DockviewReact onReady={onReady} components={components} theme={physicalAiTheme} />
+            <DockviewReact
+                onReady={onReady}
+                components={components}
+                rightHeaderActionsComponent={CameraPaneActions}
+                theme={physicalAiTheme}
+            />
         </View>
     );
 };

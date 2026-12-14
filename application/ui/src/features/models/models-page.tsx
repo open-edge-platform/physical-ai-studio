@@ -24,7 +24,6 @@ export const ModelsPage = () => {
     const jobs = useProjectTrainingJobs(project_id);
     const activeJobs = jobs.filter(isActiveJob);
 
-    const [retrainModel, setRetrainModel] = useState<SchemaModel | null>(null);
     const [logsSourceId, setLogsSourceId] = useState<string | undefined>();
 
     const { addJob } = useJobCache();
@@ -79,30 +78,12 @@ export const ModelsPage = () => {
                                     setLogsSourceId(job.id);
                                 }}
                             />
-                            {hasModels && (
-                                <ModelsList
-                                    models={models}
-                                    jobs={jobs}
-                                    onRetrain={setRetrainModel}
-                                    onViewLogs={handleViewLogs}
-                                />
-                            )}
+                            {hasModels && <ModelsList models={models} jobs={jobs} onViewLogs={handleViewLogs} />}
                         </Flex>
                     </Flex>
                 )}
             </Flex>
 
-            <DialogContainer onDismiss={() => setRetrainModel(null)}>
-                {retrainModel && (
-                    <TrainModelDialog
-                        baseModel={retrainModel}
-                        close={(job) => {
-                            if (job) addJob(job);
-                            setRetrainModel(null);
-                        }}
-                    />
-                )}
-            </DialogContainer>
             <DialogContainer type='fullscreen' onDismiss={() => setLogsSourceId(undefined)}>
                 {logsSourceId != null && (
                     <LogsDialog close={() => setLogsSourceId(undefined)} initialSourceId={`job-${logsSourceId}`} />

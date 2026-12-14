@@ -8,7 +8,7 @@ import { $api } from '../../../api/client';
 import { SchemaEnvironmentDraft } from '../../../api/openapi-spec';
 import { physicalAiTheme } from '../../dockview';
 import { useProjectId } from '../../projects/use-project';
-import { CameraCell } from '../../runtime-session/cells/camera-cell';
+import { CameraCell, CameraPaneActions } from '../../runtime-session/cells/camera-cell';
 import { RobotCell } from '../../runtime-session/cells/robot-cell';
 import { RuntimeSessionProvider } from '../../runtime-session/runtime-session-provider';
 import { ReactComponent as RobotIllustration } from './../../../assets/illustrations/INTEL_08_NO-TESTS.svg';
@@ -153,7 +153,14 @@ const ActualPreview = () => {
         buildDockviewPanels(api.current, environment, cameraNameMap, cameraIds);
     }, [environment, cameraNameMap, cameraIds]);
 
-    return <DockviewReact onReady={onReady} components={components} theme={physicalAiTheme} />;
+    return (
+        <DockviewReact
+            onReady={onReady}
+            components={components}
+            rightHeaderActionsComponent={CameraPaneActions}
+            theme={physicalAiTheme}
+        />
+    );
 };
 
 /** What the session loads: the form's devices, saved or not. A fixed name, so typing one does not reconnect. */

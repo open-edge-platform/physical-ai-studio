@@ -59,7 +59,6 @@ interface SetupStepProps {
     isLoadingPolicies: boolean;
     policiesUnavailable?: boolean;
     onSelectedPolicyChange: (policy: string) => void;
-    isPolicyDisabled: boolean;
     isModalTarget?: boolean;
     policyAccessBackend: PolicyAccessBackend;
     modalGpu?: Key | null;
@@ -85,7 +84,6 @@ export const SetupStep = ({
     isLoadingPolicies,
     policiesUnavailable,
     onSelectedPolicyChange,
-    isPolicyDisabled,
     isModalTarget = false,
     policyAccessBackend,
     modalGpu,
@@ -171,7 +169,6 @@ export const SetupStep = ({
             isLoadingPolicies={isLoadingPolicies}
             policiesUnavailable={policiesUnavailable}
             onSelectionChange={onSelectedPolicyChange}
-            isDisabled={isPolicyDisabled}
             trainingDevice={activeDevice}
         />
         <PolicyAccessAlert policy={selectedPolicy} backend={policyAccessBackend} />

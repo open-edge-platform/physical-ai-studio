@@ -3,6 +3,7 @@ import { useMemo, useRef, useState } from 'react';
 import useWebSocket from 'react-use-websocket';
 
 import { fetchClient } from '../../api/client';
+import { CameraAlignmentView } from '../camera-alignment/camera-alignment-view';
 import { StreamedCamera } from './camera-format';
 import { CameraView, FrameSource } from './camera-view';
 
@@ -54,16 +55,20 @@ export const useCameraSocket = (camera: StreamedCamera) => {
     return { source, error };
 };
 
-export const WebsocketCamera = ({ camera }: { camera: StreamedCamera }) => {
+/** `alignProjectId`: offer the camera alignment overlay, with that project's datasets as references. */
+export const WebsocketCamera = ({ camera, alignProjectId }: { camera: StreamedCamera; alignProjectId?: string }) => {
     const { source, error } = useCameraSocket(camera);
+    const view = {
+        source,
+        label: `Camera: ${camera.name}`,
+        width: camera.payload?.width,
+        height: camera.payload?.height,
+        error,
+    };
 
-    return (
-        <CameraView
-            source={source}
-            label={`Camera: ${camera.name}`}
-            width={camera.payload?.width}
-            height={camera.payload?.height}
-            error={error}
-        />
+    return alignProjectId === undefined ? (
+        <CameraView {...view} />
+    ) : (
+        <CameraAlignmentView projectId={alignProjectId} camera={camera.name} {...view} />
     );
 };
