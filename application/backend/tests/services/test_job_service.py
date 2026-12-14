@@ -3,13 +3,16 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
 import pytest
+from pydantic import ValidationError
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
+from db.schema import Base, ProjectDB
 from exceptions import InvalidJobStateError, InvalidResourceError, ResourceInUseError, ResourceNotFoundError
 from schemas.aws_auth import AwsAuthenticationIssue
 from schemas.base_job import JobStatus
 from schemas.job import LocalTrainJobPayload, RemoteTrainJobPayload, TrainJob
+from schemas.job_response import job_response
 from services import remote_trainer_service as remote_trainer_service_module
 from services.job_service import JobService
 from services.remote_trainer_service import RemoteTrainerService
@@ -293,6 +296,45 @@ async def test_stop_and_keep_only_records_running_training_jobs(status: JobStatu
             signal_cancel.assert_not_called()
     finally:
         await engine.dispose()
+
+
+@pytest.mark.anyio
+async def test_interrupt_with_keep_checkpoints_returns_flag_on_response() -> None:
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    async with engine.begin() as connection:
+        await connection.run_sync(Base.metadata.create_all)
+    session_factory = async_sessionmaker(engine, expire_on_commit=False)
+    job = _job(status=JobStatus.RUNNING)
+    try:
+        async with session_factory() as session:
+            session.add(ProjectDB(id=str(job.project_id), name="Test project"))
+            await session.commit()
+            await JobService(session).create_job(job)
+
+        async with session_factory() as session:
+            updated = await JobService(session).interrupt_job(job.id, MagicMock(), keep_checkpoints=True)
+            assert updated is not None
+            assert isinstance(updated, TrainJob)
+            assert updated.payload.keep_checkpoints_requested is True
+            assert job_response(updated).payload.keep_checkpoints_requested is True
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.anyio
+async def test_submit_train_job_rejects_keep_checkpoints_requested() -> None:
+    payload = LocalTrainJobPayload(
+        project_id=uuid4(),
+        dataset_id=uuid4(),
+        policy="act",
+        model_name="model",
+        keep_checkpoints_requested=True,
+    )
+    with patch("services.job_service.JobRepository") as repository_type:
+        service = JobService(MagicMock(spec=AsyncSession))
+        with pytest.raises(ValidationError):
+            await service.submit_train_job(payload)
+        repository_type.return_value.save.assert_not_called()
 
 
 @pytest.mark.anyio

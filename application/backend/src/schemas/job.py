@@ -295,6 +295,10 @@ class TrainJobPayloadBase(BaseModel):
     snapshot_id: UUID | None = Field(
         default=None, description="Dataset snapshot id retained while a remote run is in flight (for model provenance)"
     )
+    keep_checkpoints_requested: bool = Field(
+        default=False,
+        description="Persisted early-stop request asking the worker to publish the current checkpoint",
+    )
 
     @field_serializer("project_id")
     def serialize_project_id(self, project_id: UUID, _info: Any) -> str:
@@ -381,6 +385,14 @@ class TrainJobRequestPayloadBase(TrainJobPayloadBase):
 
     model_config = ConfigDict(extra="forbid")
 
+    @field_validator("keep_checkpoints_requested")
+    @classmethod
+    def reject_keep_checkpoints_on_submission(cls, value: bool) -> bool:
+        """Prevent new jobs from starting with an active early-stop request."""
+        if value:
+            raise ValueError("keep_checkpoints_requested cannot be set when submitting a new training job.")
+        return value
+
     @field_validator("image_key_reorder_map")
     @classmethod
     def strip_observation_prefix(cls, value: dict[str, int]) -> dict[str, int]:
@@ -433,6 +445,8 @@ class TrainJobRequestPayloadBase(TrainJobPayloadBase):
 class LocalTrainJobRequest(LocalTrainJobPayload, TrainJobRequestPayloadBase):
     """Strict request for a new local training job."""
 
+    keep_checkpoints_requested: SkipJsonSchema[bool] = False
+
     @field_validator("base_model_id")
     @classmethod
     def reject_retraining(cls, value: UUID | None) -> None:
@@ -443,6 +457,8 @@ class LocalTrainJobRequest(LocalTrainJobPayload, TrainJobRequestPayloadBase):
 
 class RemoteTrainJobRequest(RemoteTrainJobPayload, TrainJobRequestPayloadBase):
     """Strict request for a new remote training job."""
+
+    keep_checkpoints_requested: SkipJsonSchema[bool] = False
 
 
 TrainJobRequest = Annotated[LocalTrainJobRequest | RemoteTrainJobRequest, Field(discriminator="training_target")]
