@@ -247,3 +247,225 @@ class TestSnapFlowFlag:
         model.properties = {"snapflow_enabled": True}
 
         assert model.model_dump()["snapflow_enabled"] is True
+
+
+class TestMilestoneCheckpoints:
+    def test_get_checkpoints_lists_and_parses_filenames_ignoring_symlinks(self, tmp_path) -> None:
+        model = _make_model()
+        model.path = str(tmp_path)
+        ckpts = tmp_path / "checkpoints"
+        ckpts.mkdir()
+        (ckpts / "pct-50-epoch-3-step-150.ckpt").write_bytes(b"a" * 10)
+        (ckpts / "epoch-2-step-100.ckpt").write_bytes(b"b" * 20)
+        (ckpts / "step-200-epoch-4.ckpt").write_bytes(b"c" * 30)
+        (ckpts / "notes.txt").write_text("ignored")
+        (ckpts / "link.ckpt").symlink_to(ckpts / "epoch-2-step-100.ckpt")
+
+        result = ModelService.get_checkpoints(model)
+
+        assert [(item.filename, item.label, item.step, item.epoch, item.percentage) for item in result] == [
+            ("epoch-2-step-100.ckpt", "Epoch 2 (step 100)", 100, 2, None),
+            ("pct-50-epoch-3-step-150.ckpt", "50% (epoch 3, step 150)", 150, 3, 50),
+            ("step-200-epoch-4.ckpt", "Step 200 (epoch 4)", 200, 4, None),
+        ]
+
+    @pytest.mark.anyio
+    async def test_promote_checkpoint_creates_standalone_model_without_sharing_snapshot_or_job(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        from exceptions import InvalidResourceError
+
+        source_dir = tmp_path / "models" / "source"
+        (source_dir / "checkpoints").mkdir(parents=True)
+        (source_dir / "checkpoints" / "pct-50-epoch-3-step-150.ckpt").write_bytes(b"weights")
+        (source_dir / "version_0").mkdir()
+        (source_dir / "version_0" / "hparams.yaml").write_text("lr: 0.001\n")
+
+        source = _make_model(snapshot_id=uuid4())
+        source.path = str(source_dir)
+        source.train_job_id = uuid4()
+        source.properties = {"lora_enabled": True, "snapflow_enabled": True}
+
+        service = ModelService(AsyncMock())
+        service.repo = MagicMock()
+        service.repo.get_by_id = AsyncMock(return_value=source)
+        service.repo.save = AsyncMock(side_effect=lambda m: m)
+
+        monkeypatch.setattr("services.model_service.get_settings", lambda: MagicMock(models_dir=tmp_path / "models"))
+
+        promoted = await service.promote_checkpoint(source.id, "pct-50-epoch-3-step-150.ckpt")
+
+        assert promoted.id != source.id
+        assert promoted.name == "test-model (50% (epoch 3, step 150))"
+        assert promoted.parent_model_id == source.id
+        assert promoted.snapshot_id is None
+        assert promoted.train_job_id is None
+        assert promoted.properties["lora_enabled"] is True
+        assert promoted.properties["snapflow_enabled"] is False
+        assert promoted.properties["source_checkpoint"] == "pct-50-epoch-3-step-150.ckpt"
+        assert (tmp_path / "models" / str(promoted.id) / "model.ckpt").read_bytes() == b"weights"
+        assert (tmp_path / "models" / str(promoted.id) / "version_0" / "hparams.yaml").is_file()
+
+        with pytest.raises(InvalidResourceError):
+            await service.promote_checkpoint(source.id, "../model.ckpt")
+
+    @pytest.mark.anyio
+    async def test_promote_checkpoint_truncates_metrics_and_skips_blank_steps(self, tmp_path, monkeypatch) -> None:
+        source_dir = tmp_path / "models" / "source"
+        (source_dir / "checkpoints").mkdir(parents=True)
+        (source_dir / "checkpoints" / "pct-50-epoch-3-step-150.ckpt").write_bytes(b"weights")
+        (source_dir / "version_0").mkdir()
+        (source_dir / "version_0" / "metrics.csv").write_text(
+            "epoch,step,train/loss,val/loss\n"
+            "0,0,2.5,\n"
+            "1,100,1.5,\n"
+            "2,150,1.0,\n"
+            "2,150,,0.9\n"
+            "2,,0.8,\n"
+            "3,200,0.5,\n"
+            "4,300,0.2,\n"
+        )
+
+        source = _make_model()
+        source.path = str(source_dir)
+        service = ModelService(AsyncMock())
+        service.repo = MagicMock()
+        service.repo.get_by_id = AsyncMock(return_value=source)
+        service.repo.save = AsyncMock(side_effect=lambda m: m)
+        monkeypatch.setattr("services.model_service.get_settings", lambda: MagicMock(models_dir=tmp_path / "models"))
+
+        promoted = await service.promote_checkpoint(source.id, "pct-50-epoch-3-step-150.ckpt")
+
+        metrics_path = tmp_path / "models" / str(promoted.id) / "version_0" / "metrics.csv"
+        assert metrics_path.read_text().splitlines() == [
+            "epoch,step,train/loss,val/loss",
+            "0,0,2.5,",
+            "1,100,1.5,",
+            "2,150,1.0,",
+            "2,150,,0.9",
+        ]
+
+    @pytest.mark.anyio
+    async def test_promote_checkpoint_omits_metrics_when_step_is_unknown(self, tmp_path, monkeypatch) -> None:
+        source_dir = tmp_path / "models" / "source"
+        (source_dir / "checkpoints").mkdir(parents=True)
+        (source_dir / "checkpoints" / "custom.ckpt").write_bytes(b"weights")
+        (source_dir / "version_0").mkdir()
+        (source_dir / "version_0" / "hparams.yaml").write_text("lr: 0.001\n")
+        (source_dir / "version_0" / "metrics.csv").write_text("epoch,step,train/loss\n0,10,1.0\n")
+
+        source = _make_model()
+        source.path = str(source_dir)
+        service = ModelService(AsyncMock())
+        service.repo = MagicMock()
+        service.repo.get_by_id = AsyncMock(return_value=source)
+        service.repo.save = AsyncMock(side_effect=lambda m: m)
+        monkeypatch.setattr("services.model_service.get_settings", lambda: MagicMock(models_dir=tmp_path / "models"))
+
+        promoted = await service.promote_checkpoint(source.id, "custom.ckpt")
+
+        promoted_dir = tmp_path / "models" / str(promoted.id)
+        assert (promoted_dir / "model.ckpt").read_bytes() == b"weights"
+        assert (promoted_dir / "version_0" / "hparams.yaml").is_file()
+        assert not (promoted_dir / "version_0" / "metrics.csv").exists()
+
+    @pytest.mark.anyio
+    async def test_promote_checkpoint_offloads_copy_and_cleans_up_on_cancellation(self, tmp_path, monkeypatch) -> None:
+        import asyncio
+        import threading
+
+        import services.model_service as model_service_module
+
+        source_dir = tmp_path / "models" / "source"
+        (source_dir / "checkpoints").mkdir(parents=True)
+        (source_dir / "checkpoints" / "step-10-epoch-1.ckpt").write_bytes(b"weights")
+
+        source = _make_model()
+        source.path = str(source_dir)
+        service = ModelService(AsyncMock())
+        service.repo = MagicMock()
+        service.repo.get_by_id = AsyncMock(return_value=source)
+        monkeypatch.setattr("services.model_service.get_settings", lambda: MagicMock(models_dir=tmp_path / "models"))
+
+        # Verify file copies execute on a worker thread and cleanup runs when repo.save is cancelled.
+        loop_thread = threading.get_ident()
+        copy_threads: list[int] = []
+        original_copy = model_service_module._copy_promoted_files
+
+        def _recording_copy(*args, **kwargs):
+            copy_threads.append(threading.get_ident())
+            return original_copy(*args, **kwargs)
+
+        monkeypatch.setattr(model_service_module, "_copy_promoted_files", _recording_copy)
+        service.repo.save = AsyncMock(side_effect=asyncio.CancelledError)
+
+        with pytest.raises(asyncio.CancelledError):
+            await service.promote_checkpoint(source.id, "step-10-epoch-1.ckpt")
+
+        assert copy_threads == [copy_threads[0]]
+        assert copy_threads[0] != loop_thread
+        assert [p.name for p in (tmp_path / "models").iterdir()] == ["source"]
+
+        # Verify cancelling mid-copy aborts the worker thread and cleans up target_dir.
+        loop = asyncio.get_running_loop()
+        copy_started = asyncio.Event()
+        worker_done = asyncio.Event()
+        original_chunk_copy = model_service_module._copy_file_cancellable
+
+        def _blocking_copy(src, dst, cancel_event):
+            loop.call_soon_threadsafe(copy_started.set)
+            assert cancel_event.wait(timeout=5.0)
+            original_chunk_copy(src, dst, cancel_event)
+
+        def _notifying_copy(*args, **kwargs):
+            try:
+                return original_copy(*args, **kwargs)
+            finally:
+                loop.call_soon_threadsafe(worker_done.set)
+
+        monkeypatch.setattr(model_service_module, "_copy_promoted_files", _notifying_copy)
+        monkeypatch.setattr(model_service_module, "_copy_file_cancellable", _blocking_copy)
+        service.repo.save = AsyncMock(side_effect=lambda m: m)
+
+        task = asyncio.create_task(service.promote_checkpoint(source.id, "step-10-epoch-1.ckpt"))
+        await asyncio.wait_for(copy_started.wait(), timeout=5.0)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        await asyncio.wait_for(worker_done.wait(), timeout=5.0)
+        assert [p.name for p in (tmp_path / "models").iterdir()] == ["source"]
+
+    @pytest.mark.anyio
+    async def test_delete_checkpoint_removes_file_and_prunes_empty_directory(self, tmp_path) -> None:
+        from exceptions import ResourceNotFoundError
+
+        ckpts = tmp_path / "checkpoints"
+        ckpts.mkdir()
+        (ckpts / "epoch-2-step-100.ckpt").write_bytes(b"weights")
+
+        source = _make_model()
+        source.path = str(tmp_path)
+
+        service = ModelService(AsyncMock())
+        service.repo = MagicMock()
+        service.repo.get_by_id = AsyncMock(return_value=source)
+
+        await service.delete_checkpoint(source.id, "epoch-2-step-100.ckpt")
+
+        assert not ckpts.exists()
+        with pytest.raises(ResourceNotFoundError):
+            await service.delete_checkpoint(source.id, "epoch-2-step-100.ckpt")
+
+    def test_get_training_summary_includes_extra_checkpoints_only_when_non_empty(self) -> None:
+        empty_summary = ModelService.get_training_summary(_make_train_job())
+        assert empty_summary is not None
+        assert empty_summary.extra_checkpoints is None
+
+        configured_summary = ModelService.get_training_summary(
+            _make_train_job(extra_checkpoints={"percentages": [50, 75], "epochs": [2], "steps": []})
+        )
+        assert configured_summary is not None
+        assert configured_summary.extra_checkpoints is not None
+        assert configured_summary.extra_checkpoints.percentages == [50, 75]
+        assert configured_summary.extra_checkpoints.epochs == [2]

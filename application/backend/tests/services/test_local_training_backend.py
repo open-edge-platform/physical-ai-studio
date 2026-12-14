@@ -159,6 +159,17 @@ class TestBuildSpec:
 
         assert spec.augment_images is augment_images
 
+    def test_extra_checkpoints_are_forwarded(self, tmp_path):
+        spec = build_spec(
+            _context(tmp_path, _payload(extra_checkpoints={"percentages": [50, 75], "epochs": [2], "steps": [100]}))
+        )
+
+        assert (spec.extra_checkpoints.percentages, spec.extra_checkpoints.epochs, spec.extra_checkpoints.steps) == (
+            [50, 75],
+            [2],
+            [100],
+        )
+
     def test_lora_fields_are_forwarded(self, tmp_path):
         payload = _payload(
             policy="pi05",

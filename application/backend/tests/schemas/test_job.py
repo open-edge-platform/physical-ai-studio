@@ -204,6 +204,32 @@ class TestTrainingOptions:
     def test_image_augmentation_can_be_enabled(self) -> None:
         assert LocalTrainJobPayload(**_base_kwargs(), augment_images=True).augment_images is True
 
+    def test_extra_checkpoints_default_empty(self) -> None:
+        extra = LocalTrainJobPayload(**_base_kwargs()).extra_checkpoints
+        assert extra.is_empty
+        assert (extra.percentages, extra.epochs, extra.steps) == ([], [], [])
+
+    def test_extra_checkpoints_deduplicate_and_sort(self) -> None:
+        extra = LocalTrainJobPayload(
+            **_base_kwargs(),
+            extra_checkpoints={"percentages": [75, 50, 50], "epochs": [4, 2, 2], "steps": [1000, 500]},
+        ).extra_checkpoints
+        assert not extra.is_empty
+        assert (extra.percentages, extra.epochs, extra.steps) == ([50, 75], [2, 4], [500, 1000])
+
+    @pytest.mark.parametrize(
+        "bad",
+        [
+            {"percentages": [0]},
+            {"percentages": [100]},
+            {"epochs": [0]},
+            {"steps": [-5]},
+        ],
+    )
+    def test_extra_checkpoints_reject_out_of_range_values(self, bad: dict[str, list[int]]) -> None:
+        with pytest.raises(ValidationError):
+            LocalTrainJobPayload(**_base_kwargs(), extra_checkpoints=bad)
+
 
 class TestSavedPayload:
     def test_removed_policy_and_branch_specific_fields_remain_readable(self) -> None:

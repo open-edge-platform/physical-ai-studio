@@ -28,6 +28,7 @@ const basePayload = {
     snapflow_enabled: false,
     snapflow_distill_epochs: 3,
     augment_images: false,
+    extra_checkpoints: { percentages: [], epochs: [], steps: [] },
 };
 
 type BaseKeys = keyof typeof basePayload;

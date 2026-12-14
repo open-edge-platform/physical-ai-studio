@@ -12,7 +12,7 @@ from schemas.dataset_import_job import DatasetImportJobPayload
 from schemas.hardware import DeviceType
 from schemas.model_export import VariantId, VariantOperation
 from schemas.remote_trainer import ModalGpu
-from training.job import PEFT_POLICIES, SNAPFLOW_POLICIES
+from training.job import PEFT_POLICIES, SNAPFLOW_POLICIES, ExtraCheckpoints
 
 ModalCallId = Annotated[str, Field(pattern=r"^fc-[a-zA-Z0-9]+$", max_length=128)]
 RemoteJobId = UUID | ModalCallId
@@ -214,6 +214,10 @@ class TrainJobPayloadBase(BaseModel):
     augment_images: bool = Field(
         default=False,
         description="Apply the default image augmentation pipeline to training images",
+    )
+    extra_checkpoints: ExtraCheckpoints = Field(
+        default_factory=ExtraCheckpoints,
+        description="Optional intermediate weight-only checkpoints saved during training",
     )
     lora_enabled: bool = Field(
         default=False,
