@@ -1,3 +1,8 @@
+---
+sidebar_position: 2
+sidebar_label: Getting Started
+---
+
 # Getting Started
 
 Learn PhysicalAI through hands-on tutorials. Each guide builds on the previous one.

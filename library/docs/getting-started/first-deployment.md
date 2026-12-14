@@ -1,3 +1,7 @@
+---
+sidebar_position: 4
+---
+
 # First Deployment
 
 Export your trained policy and run inference in production.
