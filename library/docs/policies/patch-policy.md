@@ -5,6 +5,11 @@ sidebar_label: PatchPolicy
 
 # PatchPolicy
 
+[![GitHub](https://img.shields.io/badge/GitHub-Source-181717?logo=github)](https://github.com/open-edge-platform/physical-ai-studio/tree/main/library/src/physicalai/policies/patch_policy)
+[![Install](https://img.shields.io/badge/Extra-physicalai--train[patch__policy]-blue)](#installation)
+[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://github.com/open-edge-platform/physical-ai-studio/blob/main/LICENSE)
+[![Paper](https://img.shields.io/badge/arXiv-2607.18236-b31b1b?logo=arxiv)](https://arxiv.org/abs/2607.18236)
+
 Patch Policy (`PatchPolicy`) uses image patches from a pretrained vision encoder
 to predict a short sequence of robot actions. It supports diffusion and Behavior
 Transformer (VQ-BeT) action heads; the default encoder is DINOv2 and the default
@@ -24,6 +29,16 @@ have shape `[batch, history, channels, height, width]` with pixels in `[0, 1]`.
 | Default action head   | `behavior_transformer` (or `diffusion`)                                     |
 | Extra                 | `physicalai-train[patch_policy]`                                            |
 | Export backends       | Torch, OpenVINO                                                             |
+
+## Architecture
+
+![PatchPolicy architecture diagram](../assets/policies/patch-policy-architecture.svg)
+
+## Installation
+
+```bash
+uv add 'physicalai-train[patch_policy]'
+```
 
 ## Quick Start
 

@@ -5,6 +5,11 @@ sidebar_label: SmolVLA
 
 # SmolVLA
 
+[![GitHub](https://img.shields.io/badge/GitHub-Source-181717?logo=github)](https://github.com/open-edge-platform/physical-ai-studio/tree/main/library/src/physicalai/policies/smolvla)
+[![Install](https://img.shields.io/badge/Extra-physicalai--train[smolvla]-blue)](#installation)
+[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://github.com/open-edge-platform/physical-ai-studio/blob/main/LICENSE)
+[![Hugging Face](https://img.shields.io/badge/Hugging_Face-lerobot%2Fsmolvla__base-FFD21E?logo=huggingface&logoColor=black)](https://huggingface.co/lerobot/smolvla_base)
+
 SmolVLA is a lightweight flow-matching Vision-Language-Action policy wrapped as
 a Lightning module. It supports fine-tuning from the released checkpoint
 (`lerobot/smolvla_base`) or training from random initialization when
@@ -20,6 +25,18 @@ a Lightning module. It supports fine-tuning from the released checkpoint
 | VLM backbone          | `HuggingFaceTB/SmolVLM2-500M-Video-Instruct`                          |
 | Extra                 | `physicalai-train[smolvla]`                                           |
 | Export backends       | Torch, OpenVINO, ExecuTorch                                           |
+
+## Architecture
+
+![SmolVLA architecture diagram](../assets/policies/smolvla-architecture.svg)
+
+## Installation
+
+Install with the `smolvla` extra:
+
+```bash
+uv add 'physicalai-train[smolvla]'
+```
 
 ## Quick Start
 
@@ -85,7 +102,7 @@ SmolVLA uses dual-path initialization: a lazy path where the model is built in
 
 `n_action_steps` must not exceed `chunk_size`.
 
-## SnapFlow and Real-Time Chunking
+### SnapFlow and Real-Time Chunking
 
 SmolVLA includes the `SnapFlowPolicyMixin` and `RTCPolicyMixin`. SnapFlow
 configuration is inherited from `SnapFlowConfigMixin`
