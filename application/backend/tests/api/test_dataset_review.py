@@ -181,3 +181,22 @@ def test_real_task_edit_preserves_review_and_delete_invalidates_reindexed_episod
     remaining = client.get(f"{url}/review").json()
     assert [ep["episode_index"] for ep in remaining] == [0, 1]
     assert not any(ep["reviewed"] for ep in remaining)
+
+
+def test_flags_non_finite_ignores_shared_task_waits_and_quantized_dither(dataset):
+    root = Path(dataset.path)
+    # Four peers share a 3 s interior wait (like waiting on a conveyor); a fifth waits 8 s.
+    shared_wait = np.concatenate([np.linspace(0, 50, 15), np.full(30, 50.0), np.linspace(50, 100, 15)])
+    long_wait = np.concatenate([np.linspace(0, 50, 15), np.full(80, 50.0), np.linspace(50, 100, 15)])
+    # Leading idle with 1-tick quantized dither (0.02° on a 100° range) should still be flagged as leading idle.
+    dither_lead = np.concatenate([np.tile([0.0, 0.02], 15), np.linspace(0, 100, 30)])
+    bad_nan = shared_wait.copy()
+    bad_nan[12] = np.nan
+    _record(root, ["conveyor"] * 5 + ["dither", "broken"], [shared_wait] * 4 + [long_wait, dither_lead, bad_nan])
+
+    reviews = TestClient(app).get(f"/api/dataset/{dataset.id}/review").json()
+    for i in range(4):
+        assert all("Idle during" not in r["message"] for r in reviews[i]["reasons"])
+    assert any("Idle during" in r["message"] for r in reviews[4]["reasons"])
+    assert any("Leading idle" in r["message"] for r in reviews[5]["reasons"])
+    assert reviews[6]["reasons"] == [{"message": "Non-finite sensor or action value", "frame": 12}]

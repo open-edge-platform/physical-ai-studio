@@ -1,15 +1,17 @@
 """Write approved frame ranges through LeRobot's v3 writer, which rebuilds indices, video offsets and stats."""
 
+from collections.abc import Generator
+from contextlib import ExitStack, closing
 from io import BytesIO
 from pathlib import Path
 from typing import Any
 
+import av
 import numpy as np
 import pyarrow.parquet as pq
 from lerobot.datasets.io_utils import load_episodes, load_info, load_tasks, write_info
 from lerobot.datasets.lerobot_dataset import LeRobotDataset
 from lerobot.datasets.utils import DatasetInfo
-from lerobot.datasets.video_utils import decode_video_frames_pyav
 from lerobot.utils.constants import DEFAULT_FEATURES
 from PIL import Image
 
@@ -39,6 +41,35 @@ def _feature_value(feature: dict, value: Any) -> Any:
     return np.atleast_1d(array) if feature["shape"] == (1,) else array
 
 
+def _decode_video_frames(path: Path, timestamps: list[float], tolerance_s: float) -> Generator[np.ndarray]:
+    """Open the shard once, seek to the first kept frame, and yield RGB arrays in timestamp order."""
+    if not timestamps:
+        return
+    with av.open(str(path)) as container:
+        stream = container.streams.video[0]
+        if stream.time_base is None:
+            raise ValueError(f"Video stream in {path} has no time base")
+        container.seek(
+            max(0, round(timestamps[0] / stream.time_base) - 1), backward=True, any_frame=False, stream=stream
+        )
+        decoded = (
+            (float(frame.pts * stream.time_base), frame) for frame in container.decode(stream) if frame.pts is not None
+        )
+        previous: tuple[float, av.VideoFrame] | None = None
+        current = next(decoded, None)
+        for target in timestamps:
+            while current is not None and current[0] < target:
+                previous = current
+                current = next(decoded, None)
+            candidates = [item for item in (previous, current) if item is not None]
+            if not candidates:
+                raise ValueError(f"No video frames decoded from {path}")
+            best_ts, best_frame = min(candidates, key=lambda item: abs(item[0] - target))
+            if abs(best_ts - target) >= tolerance_s:
+                raise ValueError(f"No video frame within {tolerance_s}s of {target}s in {path}")
+            yield best_frame.to_ndarray(format="rgb24")
+
+
 def _copy_episode(
     writer: LeRobotDataset, root: Path, info: DatasetInfo, episode: dict, kept: tuple[int, int], tasks: dict[int, str]
 ) -> None:
@@ -58,23 +89,26 @@ def _copy_episode(
         if info.video_path is not None
     }
     features = {k: v for k, v in info.features.items() if k not in DEFAULT_FEATURES and k not in video_paths}
-    for batch in data.to_batches(max_chunksize=8):
-        rows = batch.to_pylist()
-        videos = {
-            key: decode_video_frames_pyav(
-                path,
-                [episode[f"videos/{key}/from_timestamp"] + row["timestamp"] for row in rows],
-                tolerance_s=0.49 / info.fps,
-                return_uint8=True,
+    timestamps = data["timestamp"].to_pylist()
+    tolerance_s = 0.49 / info.fps
+    with ExitStack() as stack:
+        video_streams = {
+            key: stack.enter_context(
+                closing(
+                    _decode_video_frames(
+                        video_path,
+                        [episode[f"videos/{key}/from_timestamp"] + ts for ts in timestamps],
+                        tolerance_s,
+                    )
+                )
             )
-            .permute(0, 2, 3, 1)
-            .numpy()
-            for key, path in video_paths.items()
+            for key, video_path in video_paths.items()
         }
-        for i, row in enumerate(rows):
-            frame = {key: _feature_value(feature, row[key]) for key, feature in features.items()}
-            frame.update({key: images[i] for key, images in videos.items()})
-            writer.add_frame({**frame, "task": tasks[row["task_index"]]})
+        for batch in data.to_batches(max_chunksize=64):
+            for row in batch.to_pylist():
+                frame = {key: _feature_value(feature, row[key]) for key, feature in features.items()}
+                frame.update({key: next(stream) for key, stream in video_streams.items()})
+                writer.add_frame({**frame, "task": tasks[row["task_index"]]})
     writer.save_episode(parallel_encoding=False)
 
 

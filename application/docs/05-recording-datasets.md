@@ -75,7 +75,7 @@ Episodes can be replayed in the UI and a graph of the joint states is shown to h
 
 ### Review unusual episodes and trim idle edges
 
-Open **Needs review** to focus on episodes with a reason to check, rather than replaying every take. Select a reason to jump to the relevant point and compare the action trace with the camera footage. An unusual episode is not necessarily a bad one: choose **Keep original** if the wait, hold, or recovery is part of the task.
+Open **Needs review** to focus on episodes with a reason to check, rather than replaying every take. Select a reason to jump to the relevant point and compare the action trace with the camera footage. An unusual episode is not necessarily a bad one: leave it untrimmed if the wait, hold, or recovery is part of the task.
 
 For an episode with idle time at the beginning or end, inspect the suggested kept range. Drag either boundary and preview the retained motion, including the first approach and the final grasp or release. Apply only the range you want to keep. Suggestions do not remove pauses in the middle or discard motionless episodes.
 

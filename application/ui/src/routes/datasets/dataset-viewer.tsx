@@ -4,21 +4,24 @@ import {
     ActionButton,
     AlertDialog,
     Button,
-    Checkbox,
     Content,
+    DialogContainer,
     DialogTrigger,
     Flex,
     Heading,
     IllustratedMessage,
     Loading,
     Text,
+    ToggleButton,
     View,
 } from '@geti-ui/ui';
-import { Add, Delete, SortUpDown } from '@geti-ui/ui/icons';
+import { Add, Delete, Filter, SortUpDown } from '@geti-ui/ui/icons';
 import { keepPreviousData } from '@tanstack/react-query';
 import { Group, Panel, Separator, useDefaultLayout } from 'react-resizable-panels';
+import { useNavigate } from 'react-router';
 
 import { $api } from '../../api/client';
+import { CleanedCopyDialog } from '../../features/datasets/cleaned-copy-dialog';
 import { needsReview, useEpisodeReviews } from '../../features/datasets/episodes/use-episode-review';
 import { useDeleteEpisodeQuery } from '../../features/datasets/episodes/use-episodes';
 import { ThumbnailCameraMenu } from '../../features/datasets/thumbnail-camera/thumbnail-camera-menu';
@@ -38,14 +41,17 @@ import classes from './dataset-viewer.module.css';
 export const DatasetViewer = () => {
     const { dataset, episodes, selectedEpisodes, setSelectedEpisodes } = useDataset();
     const { project_id } = useProjectId();
+    const navigate = useNavigate();
 
     const { deleteEpisodes, isPending } = useDeleteEpisodeQuery(dataset.id!);
     const [activeEpisodeIndex, setActiveEpisodeIndex] = useActiveEpisode();
     const [sortOrder, setSortOrder] = useState<'newest' | 'oldest'>('newest');
     const [reviewOnly, setReviewOnly] = useState(false);
+    const [showCleanDialog, setShowCleanDialog] = useState(false);
     const [frameSeek, setFrameSeek] = useState<{ datasetId: string; episodeIndex: number; frame: number }>();
     const reviews = useEpisodeReviews(dataset.id!, episodes.length);
     const reviewsByIndex = new Map(reviews.data?.map((row) => [row.episode_index, row] as const));
+    const trimmedCount = reviews.data?.filter((row) => row.kept_range !== null).length ?? 0;
     const sortedEpisodes = useMemo(
         () =>
             [...episodes].sort((a, b) =>
@@ -54,7 +60,8 @@ export const DatasetViewer = () => {
         [episodes, sortOrder]
     );
     const flagged = sortedEpisodes.filter((episode) => needsReview(reviewsByIndex.get(episode.episode_index)));
-    const selectedForDelete = reviewOnly
+    const filteringReview = reviewOnly && Boolean(reviews.data);
+    const selectedForDelete = filteringReview
         ? selectedEpisodes.filter((index) => needsReview(reviewsByIndex.get(index)))
         : selectedEpisodes;
     const next =
@@ -218,7 +225,22 @@ export const DatasetViewer = () => {
                                 </DialogTrigger>
                             </Flex>
                         )}
-                        <Flex alignItems='center'>
+                        <Flex alignItems='center' gap='size-50'>
+                            <ToggleButton
+                                isEmphasized
+                                isQuiet={!reviewOnly}
+                                isSelected={reviewOnly}
+                                isDisabled={!reviews.data && !reviewOnly}
+                                onChange={(value) => {
+                                    setReviewOnly(value);
+                                    setSelectedEpisodes([]);
+                                }}
+                            >
+                                <Flex alignItems='center' gap='size-75' marginX='size-50'>
+                                    <Filter />
+                                    <Text>{reviews.data ? `Needs review (${flagged.length})` : 'Needs review'}</Text>
+                                </Flex>
+                            </ToggleButton>
                             <ThumbnailCameraMenu
                                 cameras={cameras}
                                 selectedKey={thumbnailCamera}
@@ -241,16 +263,26 @@ export const DatasetViewer = () => {
                             </InlineAlert>
                         </View>
                     )}
-                    <Checkbox
-                        isSelected={reviewOnly}
-                        isDisabled={!reviews.data}
-                        onChange={(value) => {
-                            setReviewOnly(value);
-                            setSelectedEpisodes([]);
-                        }}
-                    >
-                        {reviews.data ? `Needs review (${flagged.length})` : 'Needs review'}
-                    </Checkbox>
+                    {trimmedCount > 0 && (
+                        <Flex marginBottom='size-100'>
+                            <ActionButton onPress={() => setShowCleanDialog(true)}>
+                                Create cleaned copy ({trimmedCount} trimmed)
+                            </ActionButton>
+                        </Flex>
+                    )}
+                    <DialogContainer onDismiss={() => setShowCleanDialog(false)}>
+                        {showCleanDialog && (
+                            <CleanedCopyDialog
+                                dataset={dataset}
+                                onDone={(created) => {
+                                    setShowCleanDialog(false);
+                                    if (created?.id) {
+                                        navigate(paths.project.datasets.show({ project_id, dataset_id: created.id }));
+                                    }
+                                }}
+                            />
+                        )}
+                    </DialogContainer>
                     {reviews.isLoading && <div role='status'>Checking episodes for review…</div>}
                     {reviews.isError && (
                         <InlineAlert variant='warning'>
@@ -258,9 +290,9 @@ export const DatasetViewer = () => {
                             <ActionButton onPress={() => void reviews.refetch()}>Retry</ActionButton>
                         </InlineAlert>
                     )}
-                    {reviewOnly && reviews.isSuccess && !flagged.length && <Text>No episodes need review.</Text>}
+                    {filteringReview && !flagged.length && <Text>No episodes need review.</Text>}
                     <EpisodeList
-                        episodes={reviewOnly ? flagged : sortedEpisodes}
+                        episodes={filteringReview ? flagged : sortedEpisodes}
                         reviews={reviewsByIndex}
                         onSelectReason={selectEpisode}
                         onSelect={selectEpisode}

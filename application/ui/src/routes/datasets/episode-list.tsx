@@ -1,4 +1,4 @@
-import { ActionButton, Checkbox, Flex, Size, View, type Selection } from '@geti-ui/ui';
+import { ActionButton, Checkbox, Flex, Size, Tooltip, TooltipTrigger, View, type Selection } from '@geti-ui/ui';
 import { clsx } from 'clsx';
 
 import { fetchClient } from '../../api/client';
@@ -19,6 +19,18 @@ interface EpisodeListProps {
     thumbnailCamera?: string;
     isThumbnailCameraLoading?: boolean;
 }
+
+const shortReasonLabel = (message: string): string => {
+    if (message.startsWith('Leading idle')) return 'Idle start';
+    if (message.startsWith('Trailing idle')) return 'Idle end';
+    if (message.startsWith('Idle during')) return 'Paused';
+    if (message.startsWith('No sustained motion')) return 'No motion';
+    if (message.startsWith('Unusually long')) return 'Too long';
+    if (message.startsWith('Unusually short')) return 'Too short';
+    if (message.startsWith('Non-finite')) return 'Bad value';
+    if (message.includes(' jump:')) return 'Jump';
+    return message;
+};
 
 const episodeGridLayoutOptions = {
     minItemSize: new Size(200, 180),
@@ -93,6 +105,10 @@ export const EpisodeList = ({
                                       fps: episode.fps,
                                   };
 
+                        const review = reviews.get(episode.episode_index);
+                        const primaryReason = review?.reasons[0];
+                        const reasonCount = review?.reasons.length ?? 0;
+
                         return (
                             <View
                                 UNSAFE_className={clsx(classes.episodeItem, {
@@ -106,29 +122,44 @@ export const EpisodeList = ({
                                     isLoading={isThumbnailCameraLoading}
                                     video={previewVideo}
                                 />
-                                <div className={classes.reasons}>
-                                    {reviews.get(episode.episode_index)?.reasons.map((reason) => (
-                                        <ActionButton
-                                            key={`${reason.frame}:${reason.message}`}
-                                            aria-label={
-                                                `${reason.message}, frame ${reason.frame}, ` +
-                                                `episode ${episode.episode_index + 1}`
-                                            }
-                                            onPress={() => onSelectReason(episode.episode_index, reason.frame)}
-                                        >
-                                            <span className={classes.reasonLabel}>
-                                                {reason.message} · frame {reason.frame}
-                                            </span>
-                                        </ActionButton>
-                                    ))}
-                                </div>
                                 <Flex
                                     alignItems={'center'}
                                     justifyContent={'space-between'}
                                     height='size-400'
                                     width='100%'
                                 >
-                                    <EpisodeTag episode={episode} variant='small' />
+                                    <Flex alignItems='center' gap='size-75'>
+                                        <EpisodeTag episode={episode} variant='small' />
+                                        {review?.reviewed ? (
+                                            <span className={classes.statusBadge}>
+                                                {review.kept_range ? 'Trimmed' : 'Reviewed'}
+                                            </span>
+                                        ) : (
+                                            primaryReason && (
+                                                <TooltipTrigger delay={250}>
+                                                    <ActionButton
+                                                        isQuiet
+                                                        UNSAFE_className={classes.reviewFlagButton}
+                                                        aria-label={
+                                                            `${primaryReason.message}, frame ${primaryReason.frame}, ` +
+                                                            `episode ${episode.episode_index + 1}`
+                                                        }
+                                                        onPress={() =>
+                                                            onSelectReason(episode.episode_index, primaryReason.frame)
+                                                        }
+                                                    >
+                                                        <span className={classes.reviewFlagLabel}>
+                                                            {shortReasonLabel(primaryReason.message)}
+                                                            {reasonCount > 1 ? ` +${reasonCount - 1}` : ''}
+                                                        </span>
+                                                    </ActionButton>
+                                                    <Tooltip>
+                                                        {review.reasons.map((r) => r.message).join(' · ')}
+                                                    </Tooltip>
+                                                </TooltipTrigger>
+                                            )
+                                        )}
+                                    </Flex>
 
                                     <Checkbox
                                         isEmphasized

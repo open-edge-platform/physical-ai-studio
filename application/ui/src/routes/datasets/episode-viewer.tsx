@@ -49,7 +49,7 @@ const LiveEpisodeChart = ({ episode, player }: LiveEpisodeChartProps) => {
             }, 1000 / 60);
             return () => clearInterval(interval);
         }
-    }, [player.timeRef, player.state, player.isPlaying]);
+    }, [player]);
 
     const onSeek = (newTime: number) => {
         player.seek(newTime);

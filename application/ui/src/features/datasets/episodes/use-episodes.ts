@@ -18,6 +18,13 @@ export const useDeleteEpisodeQuery = (dataset_id: string) => {
         onSuccess: (data) => {
             const query_key = getEpisodesQueryKey(dataset_id);
             queryClient.setQueryData(query_key, data);
+            void queryClient.invalidateQueries({
+                predicate: (query) =>
+                    query.queryKey[0] === 'get' &&
+                    query.queryKey[1] === '/api/dataset/{dataset_id}/episodes/{episode_index}' &&
+                    (query.queryKey[2] as { params?: { path?: { dataset_id?: string } } } | undefined)?.params?.path
+                        ?.dataset_id === dataset_id,
+            });
         },
     });
 

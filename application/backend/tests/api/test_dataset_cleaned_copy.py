@@ -19,7 +19,7 @@ from runtime_session.dataset import editing
 from runtime_session.registry import RuntimeSessionRegistry
 from schemas import Dataset
 from schemas.dataset_review import KeptFrameRange
-from services.dataset_review import save_episode_review
+from services.dataset_review import get_kept_frame_ranges, save_episode_review
 from settings import Settings
 from tests.lerobot_datasets import FEATURES
 
@@ -67,6 +67,7 @@ def dataset(recorded, tmp_path, monkeypatch):
     service = AsyncMock()
     service.get_dataset_by_id.return_value = dataset
     service.create_dataset.side_effect = lambda new: new
+    service.has_active_training_job.return_value = False
     app.dependency_overrides[get_dataset_service] = lambda: service
     app.dependency_overrides[get_runtime_session_registry] = RuntimeSessionRegistry
     yield dataset, service
@@ -163,3 +164,32 @@ def test_copy_without_reviews_or_with_one_kept_frame(dataset, trim, lengths):
     assert response.status_code == 201, response.text
     copy = Dataset.model_validate(response.json())
     assert list(load_episodes(Path(copy.path))["length"]) == lengths
+
+
+def test_replace_in_place_overwrites_source_and_clears_reviews(dataset):
+    source, service = dataset
+    root = Path(source.path)
+    save_episode_review(source, 1, KeptFrameRange(start=1, end=3))
+
+    response = TestClient(app).post(f"{_url(source)}?replace=true")
+    assert response.status_code == 201, response.text
+    updated = Dataset.model_validate(response.json())
+    assert updated.id == source.id
+    service.create_dataset.assert_not_awaited()
+    assert list(load_episodes(root)["length"]) == [4, 2]
+    assert not get_kept_frame_ranges(source)
+    assert list(root.parent.iterdir()) == [root]
+
+
+def test_replace_in_place_refused_while_training_job_is_active(dataset):
+    source, service = dataset
+    root = Path(source.path)
+    save_episode_review(source, 1, KeptFrameRange(start=1, end=3))
+    before = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
+    service.has_active_training_job.return_value = True
+
+    response = TestClient(app).post(f"{_url(source)}?replace=true")
+    assert response.status_code == 409
+    assert "training job" in response.json()["message"].lower()
+    assert get_kept_frame_ranges(source) == {1: (1, 3)}
+    assert {p: p.read_bytes() for p in root.rglob("*") if p.is_file()} == before

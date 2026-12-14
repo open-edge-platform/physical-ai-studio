@@ -34,25 +34,28 @@
     padding-right: var(--spectrum-global-dimension-size-50);
 }
 
-.reasons {
-    position: absolute;
-    inset: var(--spectrum-global-dimension-size-100) var(--spectrum-global-dimension-size-100) auto;
-    max-height: 55%;
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    overflow-y: auto;
-}
-
-.reasons button {
-    max-width: 100%;
-    height: auto;
-    text-align: start;
-    flex-shrink: 0;
-}
-
-.reasonLabel {
+.reviewFlagButton {
     min-width: 0;
-    white-space: normal;
-    overflow-wrap: anywhere;
+    height: auto;
+    padding: 1px var(--spectrum-global-dimension-size-75);
+    border-radius: var(--spectrum-global-dimension-size-50);
+    background-color: rgba(230, 134, 25, 0.16);
+    color: var(--spectrum-global-color-orange-700);
+    font-size: var(--spectrum-global-dimension-font-size-75);
+    font-weight: 500;
+}
+
+.reviewFlagButton:hover {
+    background-color: rgba(230, 134, 25, 0.28);
+}
+
+.reviewFlagLabel {
+    white-space: nowrap;
+}
+
+.statusBadge {
+    padding: 1px var(--spectrum-global-dimension-size-75);
+    border-radius: var(--spectrum-global-dimension-size-50);
+    background-color: var(--spectrum-global-color-gray-100);
+    font-size: var(--spectrum-global-dimension-font-size-75);
 }

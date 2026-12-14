@@ -1,4 +1,4 @@
-import { ReactNode } from 'react';
+import { ReactNode, useState } from 'react';
 
 import * as getiUi from '@geti-ui/ui' with { rstest: 'importActual' };
 import { rs } from '@rstest/core';
@@ -67,15 +67,21 @@ const setupReview = () => {
             return HttpResponse.json(review);
         })
     );
-    const { container } = render(
-        <DatasetProvider dataset_id='dataset-1'>
-            <DatasetViewer />
-        </DatasetProvider>,
-        {
-            route: '/projects/project-1/datasets/dataset-1/episodes/2',
-            path: '/projects/:project_id/datasets/:dataset_id/episodes/:episode_index',
-        }
-    );
+    const SwitchableViewer = () => {
+        const [datasetId, setDatasetId] = useState('dataset-1');
+        return (
+            <>
+                <button onClick={() => setDatasetId('dataset-2')}>Switch dataset</button>
+                <DatasetProvider dataset_id={datasetId}>
+                    <DatasetViewer />
+                </DatasetProvider>
+            </>
+        );
+    };
+    const { container } = render(<SwitchableViewer />, {
+        route: '/projects/project-1/datasets/dataset-1/episodes/2',
+        path: '/projects/:project_id/datasets/:dataset_id/episodes/:episode_index',
+    });
     return {
         user: userEvent.setup(),
         saves,
@@ -87,7 +93,7 @@ describe('DatasetViewer episode review', () => {
     it('filters flagged episodes, opens the reason frame on both cameras, and keeps or skips explicitly', async () => {
         const { user, saves, cameraTimes } = setupReview();
         await screen.findByRole('img', { name: 'Camera frame of 2' });
-        await user.click(await screen.findByRole('checkbox', { name: 'Needs review (2)' }));
+        await user.click(await screen.findByRole('button', { name: 'Needs review (2)' }));
         expect(screen.queryByRole('img', { name: 'Camera frame of 2' })).not.toBeInTheDocument();
         await user.click(screen.getByRole('button', { name: 'Idle start, frame 2, episode 1' }));
         await screen.findByText('Task 0');
@@ -96,20 +102,22 @@ describe('DatasetViewer episode review', () => {
         await user.click(screen.getByRole('button', { name: 'Review next' }));
         await screen.findByText('Task 1');
         expect(saves).toEqual([]);
-        await user.click(screen.getByRole('button', { name: 'Keep original' }));
-        await screen.findByRole('checkbox', { name: 'Needs review (1)' });
-        expect(saves).toEqual([{ kept_range: null }]);
-        expect(screen.queryByRole('button', { name: 'Idle start, frame 2, episode 2' })).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'Keep original' })).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'Undo trim' })).not.toBeInTheDocument();
     });
 
     it('seeks as each handle changes, previews only the draft and saves or resets on demand', async () => {
         const { user, saves, cameraTimes } = setupReview();
         await user.click(await screen.findByRole('button', { name: 'Idle start, frame 2, episode 1' }));
         await screen.findByText('Task 0');
+        expect(await screen.findByText('Suggested trim')).toBeVisible();
         const [start, end] = screen.getAllByRole('slider');
         act(() => start.focus());
         await user.keyboard('{ArrowRight}');
         await waitFor(() => expect(cameraTimes()).toEqual([3.3, 7.3]));
+        expect(screen.getByText('Unsaved trim')).toBeVisible();
+        await user.click(screen.getByRole('button', { name: 'Frame 2: Idle start' }));
+        await waitFor(() => expect(cameraTimes()).toEqual([3.2, 7.2]));
         act(() => end.focus());
         await user.keyboard('{ArrowLeft}');
         await waitFor(() => expect(cameraTimes()).toEqual([3.7, 7.7]));
@@ -119,10 +127,77 @@ describe('DatasetViewer episode review', () => {
         expect(cameraTimes()).toEqual([3.7, 7.7]);
         expect(saves).toEqual([]);
         await user.click(screen.getByRole('button', { name: 'Apply trim' }));
+        expect(await screen.findByText('Approved trim')).toBeVisible();
+        expect(screen.getByRole('button', { name: 'Apply trim' })).toBeDisabled();
+        expect(screen.getByRole('button', { name: 'Create cleaned copy (1 trimmed)' })).toBeVisible();
+        expect(screen.getByText('Trimmed')).toBeVisible();
         await user.click(await screen.findByRole('button', { name: 'Undo trim' }));
-        await screen.findByRole('button', { name: 'Keep original' });
+        await waitFor(() => expect(screen.queryByRole('button', { name: 'Undo trim' })).not.toBeInTheDocument());
         expect(saves).toEqual([{ kept_range: { start: 3, end: 8 } }, { kept_range: null }]);
         expect(start).toHaveValue('0');
         expect(end).toHaveValue('10');
+    });
+
+    it('keeps episodes visible and allows unchecking Needs review when another dataset review fails', async () => {
+        const { user } = setupReview();
+        await user.click(await screen.findByRole('button', { name: 'Needs review (2)' }));
+        server.use(
+            http.get('/api/dataset/{dataset_id}', ({ params }) =>
+                HttpResponse.json(getMockedDataset({ id: params.dataset_id }))
+            ),
+            http.get('/api/dataset/{dataset_id}/review', () =>
+                HttpResponse.json({ message: 'Dataset is busy' } as never, { status: 409 })
+            )
+        );
+        await user.click(screen.getByRole('button', { name: 'Switch dataset' }));
+        expect(await screen.findByText(/Could not load episode reviews/i)).toBeVisible();
+        expect(await screen.findByRole('img', { name: 'Camera frame of 2' })).toBeVisible();
+        const filterButton = screen.getByRole('button', { name: 'Needs review' });
+        expect(filterButton).toBeEnabled();
+        expect(filterButton).toHaveAttribute('aria-pressed', 'true');
+        await user.click(filterButton);
+        expect(filterButton).toHaveAttribute('aria-pressed', 'false');
+        expect(filterButton).toBeDisabled();
+    });
+
+    it('deletes the reviewed episode after confirmation and reloads the renumbered episode', async () => {
+        const { user } = setupReview();
+        const deleted: number[][] = [];
+        let renumbered = false;
+        server.use(
+            http.get('/api/dataset/{dataset_id}/episodes/{episode_index}', ({ params }) => {
+                const index = Number(params.episode_index);
+                const taskNumber = renumbered ? index + 1 : index;
+                return HttpResponse.json(
+                    getMockedEpisodeDetail({
+                        ...getMockedEpisode({ episode_index: index, length: 10, fps: 10 }),
+                        tasks: [`Task ${taskNumber}`],
+                        videos: {
+                            top: getMockedEpisodeVideo({ start: 3 }),
+                            wrist: getMockedEpisodeVideo({ start: 7 }),
+                        },
+                    })
+                );
+            }),
+            http.delete('/api/dataset/{dataset_id}/episodes', async ({ request }) => {
+                deleted.push(await request.json());
+                renumbered = true;
+                return HttpResponse.json(
+                    [0, 1].map((episode_index) =>
+                        getMockedEpisodeDetail({
+                            ...getMockedEpisode({ episode_index, length: 10, fps: 10 }),
+                            tasks: [`Task ${episode_index + 1}`],
+                        })
+                    )
+                );
+            })
+        );
+        await user.click(await screen.findByRole('button', { name: 'Idle start, frame 2, episode 1' }));
+        await screen.findByText('Task 0');
+        await user.click(screen.getByRole('button', { name: 'Delete episode' }));
+        expect(await screen.findByText(/renumbers them and clears the review decisions/i)).toBeVisible();
+        await user.click(screen.getByRole('button', { name: 'Delete' }));
+        await waitFor(() => expect(deleted).toEqual([[0]]));
+        expect(await screen.findByText('Task 1')).toBeVisible();
     });
 });

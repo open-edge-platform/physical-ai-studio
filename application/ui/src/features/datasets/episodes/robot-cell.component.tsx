@@ -13,10 +13,11 @@ const InnerCell = ({ robotId }: { robotId: string }) => {
     const [frameIndex, setFrameIndex] = useState<number>(0);
 
     useEffect(() => {
-        if (player.isPlaying || player.isSeeking) {
-            const interval = setInterval(() => {
-                setFrameIndex(Math.floor(player.timeRef.current * episode.fps));
-            }, 1000 / 60);
+        const updateFrame = () =>
+            setFrameIndex(Math.min(episode.length - 1, Math.max(0, Math.floor(player.timeRef.current * episode.fps))));
+        updateFrame();
+        if (player.isPlaying) {
+            const interval = setInterval(updateFrame, 1000 / 60);
             return () => clearInterval(interval);
         }
     }, [player, episode]);

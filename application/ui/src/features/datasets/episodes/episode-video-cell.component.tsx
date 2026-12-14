@@ -14,30 +14,35 @@ type EpisodeVideoProps = {
 
 const EpisodeVideo = ({ url, player, episodeVideo }: EpisodeVideoProps) => {
     const videoRef = useRef<HTMLVideoElement>(null);
+    const pendingTimeRef = useRef<number | null>(null);
+
+    const flushPendingSeek = (video: HTMLVideoElement) => {
+        const pending = pendingTimeRef.current;
+        if (pending === null || video.seeking) return;
+        pendingTimeRef.current = null;
+        video.currentTime = pending;
+    };
 
     useEffect(() => {
         const video = videoRef.current;
         const start = episodeVideo?.start;
         if (!video || start === undefined || !Number.isFinite(start)) return;
 
-        video.currentTime = player.timeRef.current + start;
+        const targetTime = player.timeRef.current + start;
         if (player.isPlaying) {
+            pendingTimeRef.current = null;
+            video.currentTime = targetTime;
             video.play();
-        } else {
-            video.pause();
+            return;
         }
-    }, [player, episodeVideo?.start, videoRef]);
 
-    useEffect(() => {
-        const video = videoRef.current;
-        const start = episodeVideo?.start;
-
-        if (video && player.isSeeking && start !== undefined && Number.isFinite(start)) {
-            const interval = setInterval(() => {
-                video.currentTime = player.timeRef.current + start;
-            }, 1000 / 60);
-            return () => clearInterval(interval);
+        video.pause();
+        if (video.readyState >= HTMLMediaElement.HAVE_METADATA && video.seeking) {
+            pendingTimeRef.current = targetTime;
+            return;
         }
+        pendingTimeRef.current = video.readyState < HTMLMediaElement.HAVE_METADATA ? targetTime : null;
+        video.currentTime = targetTime;
     }, [player, episodeVideo?.start]);
 
     const { containerRef, width, height } = useFittedMediaSize(
@@ -48,7 +53,17 @@ const EpisodeVideo = ({ url, player, episodeVideo }: EpisodeVideoProps) => {
     /* eslint-disable jsx-a11y/media-has-caption */
     return (
         <div ref={containerRef} style={{ height: '100%', width: '100%' }}>
-            {url !== undefined && <video ref={videoRef} src={url} preload='metadata' width={width} height={height} />}
+            {url !== undefined && (
+                <video
+                    ref={videoRef}
+                    src={url}
+                    preload='metadata'
+                    width={width}
+                    height={height}
+                    onLoadedMetadata={(event) => flushPendingSeek(event.currentTarget)}
+                    onSeeked={(event) => flushPendingSeek(event.currentTarget)}
+                />
+            )}
         </div>
     );
 };

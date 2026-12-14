@@ -5,16 +5,15 @@ import { SchemaEpisode } from '../../../api/openapi-spec';
 export enum PlayState {
     Paused,
     Playing,
-    Seeking,
 }
 
 export interface Player {
     timeRef: RefObject<number>;
     duration: number;
     state: PlayState;
+    seekTick: number;
     isPlaying: boolean;
     isPaused: boolean;
-    isSeeking: boolean;
     play: () => void;
     preview: (start: number, end: number) => void;
     pause: () => void;
@@ -28,6 +27,7 @@ export interface FrameSeek {
 
 export const usePlayer = (episode: SchemaEpisode, frameSeek?: FrameSeek): Player => {
     const [state, setState] = useState<PlayState>(PlayState.Paused);
+    const [seekTick, setSeekTick] = useState(0);
     const [previewRange, setPreviewRange] = useState<{ start: number; end: number } | null>(null);
     const timeRef = useRef(0);
     const duration = episode.length / episode.fps;
@@ -61,19 +61,15 @@ export const usePlayer = (episode: SchemaEpisode, frameSeek?: FrameSeek): Player
 
     const seek = (newTime: number) => {
         setTimeSynced(newTime);
-        setState(PlayState.Seeking);
+        setState(PlayState.Paused);
+        setSeekTick((tick) => tick + 1);
     };
 
     useEffect(() => {
         setTimeSynced(frameSeek ? Math.max(0, Math.min(episode.length - 1, frameSeek.frame)) / episode.fps : 0);
-        setState(PlayState.Seeking);
+        setState(PlayState.Paused);
+        setSeekTick((tick) => tick + 1);
     }, [episode.episode_index, episode.fps, episode.length, frameSeek]);
-
-    useEffect(() => {
-        if (state !== PlayState.Seeking) return;
-        const handle = requestAnimationFrame(() => setState(PlayState.Paused));
-        return () => cancelAnimationFrame(handle);
-    }, [state]);
 
     useEffect(() => {
         if (state === PlayState.Playing) {
@@ -95,11 +91,11 @@ export const usePlayer = (episode: SchemaEpisode, frameSeek?: FrameSeek): Player
 
     return {
         isPlaying: state === PlayState.Playing,
-        isSeeking: state === PlayState.Seeking,
         isPaused: state === PlayState.Paused,
         timeRef,
         duration,
         state,
+        seekTick,
         play,
         preview,
         pause,
