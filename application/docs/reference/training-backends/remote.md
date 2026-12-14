@@ -1,3 +1,7 @@
+---
+sidebar_position: 2
+---
+
 # Self-hosted remote training
 
 Run training on a trusted compute host while keeping recording and hardware management on the Studio host. The implementation supports managed SSH targets and a dedicated remote trainer service.

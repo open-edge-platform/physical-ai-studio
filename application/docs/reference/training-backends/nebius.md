@@ -1,3 +1,7 @@
+---
+sidebar_position: 7
+---
+
 # Nebius
 
 Nebius can provide compute for remote training, but a GPU host and a native Studio provider adapter are different integrations. No Nebius registration or setup contract is documented in this repository's Studio documentation.

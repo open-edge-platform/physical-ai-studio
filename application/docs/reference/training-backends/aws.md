@@ -1,3 +1,7 @@
+---
+sidebar_position: 3
+---
+
 # AWS targets
 
 Studio documents two different AWS workflows. Do not treat their cost and cleanup behavior as equivalent.

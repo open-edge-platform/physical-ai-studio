@@ -1,3 +1,7 @@
+---
+sidebar_position: 4
+---
+
 # AWS EC2 over SSH
 
 Use an EC2 GPU instance as a persistent SSH-connected training host. This uses Studio's self-hosted trainer workflow, not the one-off [AWS Batch provider](aws-batch.md).
