@@ -25,12 +25,19 @@ from physicalai.inference.manifest import ObservationHistorySpec
 
 from runtime_session.bus import Bus, publish_status, until_serving
 from schemas.model_export import VariantId
-from schemas.runtime_session import CommandDone, SessionModel
+from schemas.runtime_session import (
+    AttentionSnapshot,
+    CommandDone,
+    IntrospectionCapabilities,
+    SessionModel,
+    VisionMapOptions,
+)
 from services.model_service import ModelService
 from workers import model_worker as model_rpc
 from workers.model_worker import ActionChunk, InferRequest, ModelWorker
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
 
     from runtime_session.store import FeatureSpec, Store
@@ -106,6 +113,9 @@ class ProcessModel:
     that dies is reported ``failed``.
     """
 
+    on_attention: Callable[[AttentionSnapshot], None] | None = None
+    vision_map_options: VisionMapOptions | None = None
+
     def __init__(
         self, model: Model, session_id: str, store: Store, *, backend: str, device: str, variant: VariantId = "original"
     ) -> None:
@@ -128,9 +138,13 @@ class ProcessModel:
             store_name=store.name,
             spec=store.spec,
             images=self.inputs.images,
+            policy_name=model.policy,
             observation_history=self.inputs.observation_history,
             history_prefix=self._history_prefix,
         )
+        self.introspection = IntrospectionCapabilities()
+        self.on_attention: Callable[[AttentionSnapshot], None] | None = None
+        self.vision_map_options: VisionMapOptions | None = None
         self._session_id = session_id
         self._bus: Bus | None = None
         self._stack: AsyncExitStack | None = None
@@ -144,6 +158,8 @@ class ProcessModel:
             device=self.device,
             tasks=list(self.inputs.tasks),
             variant=self.variant,
+            introspection=self.introspection,
+            vision_maps=self.vision_map_options,
         )
 
     @property
@@ -164,6 +180,9 @@ class ProcessModel:
             try:
                 await stack.enter_async_context(self._worker)
                 await until_serving(bus, model_rpc.READY, model_rpc.Empty(), CommandDone, within=_READY_S)
+                self.introspection = await bus.request(
+                    model_rpc.CAPABILITIES, model_rpc.Empty(), IntrospectionCapabilities, timeout=_READY_S
+                )
             except Exception as error:
                 publish_status(bus, COMPONENT, "failed", str(error))
                 raise
@@ -193,9 +212,13 @@ class ProcessModel:
         if self.inputs.observation_history is not None:
             return self._predict_history(observation, task[0] if task else None)
         request = InferRequest(
-            state=np.asarray(observation[model_rpc.STATE])[0].tolist(), task=task[0] if task else None
+            state=np.asarray(observation[model_rpc.STATE])[0].tolist(),
+            task=task[0] if task else None,
+            vision_maps=self.vision_map_options,
         )
         chunk = self._loaded_bus().request_sync(model_rpc.INFER, request, ActionChunk, timeout=_INFER_S)
+        if chunk.attention is not None and (sink := self.on_attention) is not None:
+            sink(chunk.attention)
         return np.asarray(chunk.actions, dtype=np.float32)
 
     def _predict_history(self, observation: dict[str, Any], task: str | None) -> np.ndarray:
@@ -210,7 +233,11 @@ class ProcessModel:
             or any(frame.shape != (1, self.inputs.state_size) for frame in state)
         ):
             raise ValueError("Invalid observation history state selection")
-        request = InferRequest(state=[frame[0].tolist() for frame in state], task=task)
+        request = InferRequest(
+            state=[frame[0].tolist() for frame in state],
+            task=task,
+            vision_maps=self.vision_map_options,
+        )
         layout, size = model_rpc.history_image_layout(self._spec, self.inputs.images, steps)
         block = None
         try:
@@ -232,6 +259,8 @@ class ProcessModel:
                         raise ValueError(f"Invalid observation history image selection for {camera!r}")
                     np.ndarray(shape, np.uint8, block.buf, offset)[...] = window
             chunk = self._loaded_bus().request_sync(model_rpc.INFER, request, ActionChunk, timeout=_INFER_S)
+            if chunk.attention is not None and (sink := self.on_attention) is not None:
+                sink(chunk.attention)
             return np.asarray(chunk.actions, dtype=np.float32)
         finally:
             if block is not None:

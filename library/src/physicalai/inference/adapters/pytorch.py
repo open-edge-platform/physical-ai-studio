@@ -208,6 +208,11 @@ class TorchAdapter(RuntimeAdapter):
         return tensor.numpy()
 
     @property
+    def policy(self) -> Policy | None:
+        """Loaded PyTorch policy module, or ``None`` before :meth:`load`."""
+        return self._policy
+
+    @property
     def input_names(self) -> list[str]:
         """Model input names.
 
