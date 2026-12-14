@@ -18,6 +18,7 @@ model:
     # fp32 master weights for the trainable backbone, like upstream's DeepSpeed bf16 (~+2 bytes/param).
     backbone_trainable_params_fp32: true
     state_dropout_prob: 0.3        # 0.3-0.5 for ~150 demos (GR1 used 0.5)
+    color_jitter: [0.3, 0.4, 0.5, 0.08]  # upstream (brightness, contrast, saturation, hue); null disables
 
 data:
   class_path: physicalai.data.lerobot.LeRobotDataModule

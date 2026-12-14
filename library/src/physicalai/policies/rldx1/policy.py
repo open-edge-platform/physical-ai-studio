@@ -167,6 +167,10 @@ class Rldx1(Rldx1ExportMixin, Policy):
             (default) keeps the checkpoint's setting. ``True`` on a checkpoint without one
             (e.g. ``RLWRLD/RLDX-1.1-PT``) adds a freshly initialized motion block, as
             upstream's ``video`` fine-tune variant does. Needs ``video_length > 1``.
+        color_jitter: Train-time ``(brightness, contrast, saturation, hue)`` color jitter,
+            drawn once per sample and shared by all its views and frames. Default
+            ``(0.3, 0.4, 0.5, 0.08)`` matches every released RLDX-1 / 1.1 config; ``None``
+            disables it. Validation and inference never jitter.
         clip_outliers: Clip normalized state/action to ``[-1, 1]`` at train and
             inference (upstream default ``True``). Set ``False`` (Pi05-style, no
             clip) for wide-range action spaces where ``QUANTILES`` bounds would
@@ -231,6 +235,7 @@ class Rldx1(Rldx1ExportMixin, Policy):
         use_motion: bool | None = None,
         # Image geometry
         image_min_area: int | None = None,
+        color_jitter: tuple[float, float, float, float] | None = (0.3, 0.4, 0.5, 0.08),
         # Normalization
         clip_outliers: bool = True,
         # Export
@@ -290,6 +295,7 @@ class Rldx1(Rldx1ExportMixin, Policy):
                 use_motion=use_motion,
                 # Image geometry
                 image_min_area=image_min_area,
+                color_jitter=color_jitter,
                 # Normalization
                 clip_outliers=clip_outliers,
                 # Export
@@ -337,6 +343,7 @@ class Rldx1(Rldx1ExportMixin, Policy):
                 **motion_overrides(checkpoint_has_motion=False, use_motion=use_motion),
                 # Image geometry
                 image_min_area=image_min_area,
+                color_jitter=color_jitter,
                 # Normalization
                 clip_outliers=clip_outliers,
                 compress_to_fp16=compress_to_fp16,
@@ -425,6 +432,7 @@ class Rldx1(Rldx1ExportMixin, Policy):
         use_motion: bool | None,  # noqa: FBT001
         # Image geometry
         image_min_area: int | None,
+        color_jitter: tuple[float, float, float, float] | None,
         # Normalization
         clip_outliers: bool,  # noqa: FBT001
         # Export
@@ -504,6 +512,7 @@ class Rldx1(Rldx1ExportMixin, Policy):
         hf_config["clip_outliers"] = clip_outliers
         hf_config["compress_to_fp16"] = compress_to_fp16
         hf_config["image_min_area"] = image_min_area
+        hf_config["color_jitter"] = color_jitter
         # The checkpoint's horizon is trained in; n_action_steps only limits how many steps are executed.
         checkpoint_horizon = hf_config.get("action_horizon")
         if checkpoint_horizon is None or action_horizon > checkpoint_horizon:
@@ -607,6 +616,7 @@ class Rldx1(Rldx1ExportMixin, Policy):
             image_max_area=config.image_max_area,
             image_min_area=config.image_min_area or 0,  # type: ignore[arg-type]
             image_resize_m=config.image_resize_m,
+            color_jitter=config.color_jitter,
             embodiment_id=int(config.embodiment_id),  # type: ignore[arg-type]
             max_token_len=config.tokenizer_max_length,
         )
@@ -672,6 +682,7 @@ class Rldx1(Rldx1ExportMixin, Policy):
             image_max_area=config.image_max_area,
             image_min_area=config.image_min_area or 0,  # type: ignore[arg-type]
             image_resize_m=config.image_resize_m,
+            color_jitter=config.color_jitter,
             embodiment_id=int(config.embodiment_id),  # type: ignore[arg-type]
             max_token_len=config.tokenizer_max_length,
         )

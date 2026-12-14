@@ -193,6 +193,9 @@ class Rldx1Config(Config):
     image_max_area: int = 65536  # 256 * 256 by default
     image_resize_m: int = 32
     image_min_area: int | None = None
+    # Train-time (brightness, contrast, saturation, hue) jitter shared by all views/frames of a
+    # sample; upstream's only image augmentation in every released config. None disables it.
+    color_jitter: tuple[float, float, float, float] | None = (0.3, 0.4, 0.5, 0.08)
     formalize_language: bool = True
     apply_sincos_state_encoding: bool = False  # Global flag to enable per-embodiment sin/cos encoding
     use_percentiles: bool = True

@@ -31,7 +31,8 @@ VTC video: each camera view can carry ``num_frames`` temporal frames per step
 frame-major / view-inner into the Qwen conversation, matching upstream
 ``_get_vlm_inputs``; ``num_frames`` is reported per sample. The same
 deterministic geometry (:mod:`augmentations`) is used at train and eval time;
-there is no train-time image augmentation.
+in train mode an optional color jitter, shared by all views and frames of a
+sample, follows it (upstream's only train-time image augmentation).
 
 Scope (v1): absolute actions, no relative actions / motion / memory / physics
 streams.
@@ -52,7 +53,7 @@ from physicalai.data.observation import ACTION, IMAGES, STATE, TASK, Observation
 from physicalai.policies.utils import in_episode_bound
 from physicalai.policies.utils.normalization import FeatureNormalizeTransform
 
-from .augmentations import AspectAreaResizeAndCrop
+from .augmentations import AspectAreaResizeAndCrop, SharedColorJitter
 from .constants import ACTION_DIM_MASK, ATTENTION_MASK, EMBODIMENT_ID, IMAGE_GRID_THW, INPUT_IDS, PIXEL_VALUES
 from .preprocessing import (
     build_qwen_conversation,
@@ -175,6 +176,10 @@ class Rldx1Preprocessor(nn.Module):
             tiler's own floor untouched. Set to e.g. ``65536`` (256x256) to lift
             tiny frames such as 96x96 PushT into a richer visual token sequence.
         image_resize_m: Alignment multiple for resized/cropped dimensions.
+        color_jitter: Train-time ``(brightness, contrast, saturation, hue)``
+            jitter strengths, drawn once per sample and shared by all its views
+            and frames; applied only in train mode. ``None`` (default) disables
+            it. Upstream RLDX trains with ``(0.3, 0.4, 0.5, 0.08)``.
         default_task: Fallback instruction when an observation has no task.
         embodiment_id: Per-embodiment projector slot in the MSAT action head.
             Default 0 (general_embodiment) for a fresh new-robot fine-tune; set
@@ -204,6 +209,7 @@ class Rldx1Preprocessor(nn.Module):
         image_max_area: int = 65536,
         image_min_area: int | None = None,
         image_resize_m: int = 32,
+        color_jitter: tuple[float, float, float, float] | None = None,
         default_task: str = DEFAULT_TASK,
         embodiment_id: int = DEFAULT_EMBODIMENT_ID,
         max_token_len: int = 1024,
@@ -227,13 +233,14 @@ class Rldx1Preprocessor(nn.Module):
         self.embodiment_id = embodiment_id
         self.max_token_len = max_token_len
 
-        # Deterministic image geometry, shared by train and eval (no stochastic
-        # augmentation).
+        # Deterministic image geometry, shared by train and eval.
         self._image_transform = AspectAreaResizeAndCrop(
             target_area=image_max_area,
             m_alignment=image_resize_m,
             min_area=image_min_area,
         )
+        self.color_jitter = None if color_jitter is None else tuple(color_jitter)
+        self._color_jitter = None if color_jitter is None else SharedColorJitter(*color_jitter)
 
         # PAS-native state/action normalizer (Stage 1). An nn.Module submodule so
         # its min/max/q01/q99 buffers move with `.to(device)` and export cleanly.
@@ -293,21 +300,20 @@ class Rldx1Preprocessor(nn.Module):
         return processor.tokenizer
 
     # -- image geometry ------------------------------------------------------ #
-    def _transform_frames(self, frames: list[np.ndarray]) -> list[Image.Image]:
-        """Resize a sample's frames into PIL images via the torchvision geometry.
+    def _transform_frames(self, frames: list[np.ndarray]) -> list[torch.Tensor]:
+        """Resize a sample's frames with the torchvision geometry.
 
         Args:
             frames: ``(H, W, 3)`` uint8 frames for one view of one sample.
 
         Returns:
-            List of resized/cropped PIL images, one per input frame.
+            List of resized/cropped ``(3, H, W)`` uint8 tensors, one per input frame.
         """
-        pil_frames = []
-        for frame in frames:
-            tensor = torch.from_numpy(frame).permute(2, 0, 1)
-            transformed = self._image_transform(tensor)
-            pil_frames.append(Image.fromarray(np.ascontiguousarray(transformed.permute(1, 2, 0).numpy())))
-        return pil_frames
+        return [self._image_transform(torch.from_numpy(frame).permute(2, 0, 1)) for frame in frames]
+
+    @staticmethod
+    def _to_pil(image: torch.Tensor) -> Image.Image:
+        return Image.fromarray(np.ascontiguousarray(image.permute(1, 2, 0).numpy()))
 
     # -- native forward ---------------------------------------------------- #
     def _normalize_pad_state_action(
@@ -382,7 +388,8 @@ class Rldx1Preprocessor(nn.Module):
         """Build one Qwen conversation per sample and report the frame count.
 
         Each view can carry ``num_frames`` temporal frames (the VTC video
-        window). Frames are resized then flattened frame-major / view-inner --
+        window). Frames are resized, color-jittered in train mode (one draw per
+        sample), then flattened frame-major / view-inner --
         ``[t0v0, t0v1, ..., t1v0, ...]`` -- matching upstream ``_get_vlm_inputs``.
 
         Returns:
@@ -391,11 +398,15 @@ class Rldx1Preprocessor(nn.Module):
         """
         conversations: list[list[dict[str, Any]]] = []
         num_frames = 1
+        jitter = self._color_jitter if self.training else None
         for index in range(batch_size):
-            per_view_frames: list[list[Image.Image]] = []
-            for view in view_keys:
-                frames = self._frames_for_view(batch_dict[view], index)
-                per_view_frames.append(self._transform_frames(frames))
+            per_view: list[list[torch.Tensor]] = [
+                self._transform_frames(self._frames_for_view(batch_dict[view], index)) for view in view_keys
+            ]
+            if jitter is not None:
+                jittered = iter(jitter([frame for frames in per_view for frame in frames]))
+                per_view = [[next(jittered) for _ in frames] for frames in per_view]
+            per_view_frames = [[self._to_pil(frame) for frame in frames] for frames in per_view]
 
             num_frames = len(per_view_frames[0])
             # Frame-major, view-inner ordering (upstream: for t: for view).
@@ -437,9 +448,9 @@ class Rldx1Preprocessor(nn.Module):
         """Preprocess an observation batch into RLDX ``inputs``.
 
         Runs the PAS-native pipeline: state/action normalization + padding,
-        torchvision image geometry, and Qwen3-VL tokenization (see
-        ``preprocessing.py``). Supports the v1 configuration only: absolute
-        actions, single observation step, deterministic image geometry.
+        torchvision image geometry (plus the shared color jitter in train mode),
+        and Qwen3-VL tokenization (see ``preprocessing.py``). Supports the v1
+        configuration only: absolute actions, single observation step.
 
         Args:
             batch: Input as :class:`Observation` or a flat dict with keys
@@ -700,6 +711,7 @@ def make_rldx1_transforms(
     image_max_area: int = 65536,
     image_min_area: int = 50176,
     image_resize_m: int = 32,
+    color_jitter: tuple[float, float, float, float] | None = None,
     embodiment_id: int = DEFAULT_EMBODIMENT_ID,
     max_token_len: int = 1024,
 ) -> tuple[Rldx1Preprocessor, Rldx1Postprocessor]:
@@ -725,6 +737,8 @@ def make_rldx1_transforms(
             preserving). ``None`` (default) leaves the tiler's floor untouched;
             e.g. ``65536`` lifts 96x96 PushT frames to 256x256.
         image_resize_m: Alignment multiple for resized/cropped dimensions.
+        color_jitter: Train-time ``(brightness, contrast, saturation, hue)``
+            jitter strengths shared per sample; ``None`` disables it.
         embodiment_id: Per-embodiment projector slot in the MSAT action head
             (default 0 = general_embodiment for a fresh new-robot fine-tune).
         max_token_len: Fixed tokenized-prompt length baked into the OpenVINO
@@ -745,6 +759,7 @@ def make_rldx1_transforms(
         image_max_area=image_max_area,
         image_min_area=image_min_area,
         image_resize_m=image_resize_m,
+        color_jitter=color_jitter,
         embodiment_id=embodiment_id,
         max_token_len=max_token_len,
         stats=stats,

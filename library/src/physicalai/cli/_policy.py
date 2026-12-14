@@ -52,7 +52,8 @@ def load_policy(policy_path: str, ckpt_path: str | None, device: str = "auto") -
 
     device = get_available_device()
     if ckpt_path:
-        policy = policy_class.load_from_checkpoint(ckpt_path)
+        # Without map_location the tensors land on the saving device and the model is copied there twice.
+        policy = policy_class.load_from_checkpoint(ckpt_path, map_location="cpu")
     else:
         logger.warning("No checkpoint provided - using randomly initialized policy")
         policy = policy_class()

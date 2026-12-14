@@ -373,6 +373,62 @@ def test_aspect_area_resize_crop_min_area_floor() -> None:
     assert out.shape[1:] == (224, 224)
 
 
+_UPSTREAM_JITTER = (0.3, 0.4, 0.5, 0.08)
+
+
+def test_shared_color_jitter_one_draw_for_all_images() -> None:
+    """Every image of a call gets the same draw; the draw changes the pixels."""
+    from physicalai.policies.rldx1.augmentations import SharedColorJitter
+
+    jitter = SharedColorJitter(*_UPSTREAM_JITTER)
+    image = torch.from_numpy(np.random.default_rng(0).integers(0, 256, size=(3, 32, 48), dtype=np.uint8))
+
+    torch.manual_seed(1)
+    first, second = jitter([image, image.clone()])
+
+    assert first.dtype == torch.uint8
+    assert first.shape == image.shape
+    assert torch.equal(first, second)
+    assert not torch.equal(first, image)
+
+
+def test_shared_color_jitter_rejects_bad_strengths() -> None:
+    """Hue above 0.5 and negative strengths are rejected."""
+    from physicalai.policies.rldx1.augmentations import SharedColorJitter
+
+    with pytest.raises(ValueError, match="hue"):
+        SharedColorJitter(0.3, 0.4, 0.5, 0.6)
+    with pytest.raises(ValueError, match="brightness"):
+        SharedColorJitter(-0.1, 0.4, 0.5, 0.08)
+
+
+def _conversation_images(preprocessor: object, batch: dict[str, torch.Tensor]) -> list[np.ndarray]:
+    conversations, _ = preprocessor._build_conversations(batch, sorted(batch), ["task"], 1)  # noqa: SLF001
+    return [np.asarray(block["image"]) for block in conversations[0][0]["content"] if block["type"] == "image"]
+
+
+def test_preprocessor_color_jitter_train_only_and_shared() -> None:
+    """Jitter applies in train mode only, with one draw shared by all views and frames."""
+    from physicalai.policies.rldx1.preprocessor import Rldx1Preprocessor
+
+    frame = torch.from_numpy(np.random.default_rng(0).integers(0, 256, size=(3, 64, 64), dtype=np.uint8))
+    clip = frame.expand(2, -1, -1, -1).unsqueeze(0)  # (B=1, T=2, C, H, W)
+    batch = {"observation.images.front": clip, "observation.images.wrist": clip.clone()}
+
+    plain = _conversation_images(Rldx1Preprocessor(), batch)
+    pre = Rldx1Preprocessor(color_jitter=_UPSTREAM_JITTER)
+
+    pre.eval()
+    assert all(np.array_equal(a, b) for a, b in zip(_conversation_images(pre, batch), plain, strict=True))
+
+    pre.train()
+    torch.manual_seed(0)
+    jittered = _conversation_images(pre, batch)
+    assert len(jittered) == 4  # noqa: PLR2004
+    assert all(np.array_equal(image, jittered[0]) for image in jittered)
+    assert not np.array_equal(jittered[0], plain[0])
+
+
 # ---------------------------------------------------------------------------- #
 # Stage 4: VLM tokenization                                                    #
 # ---------------------------------------------------------------------------- #
