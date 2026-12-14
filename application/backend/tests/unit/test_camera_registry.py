@@ -1,18 +1,13 @@
-"""Registry construction preserves the existing camera recipes and ownership."""
+"""Registry construction preserves the existing camera recipes."""
 
-from dataclasses import replace
 from types import SimpleNamespace
-from unittest.mock import Mock
-from uuid import uuid4
 
 import pytest
 from physicalai.config import Config, export_config, instantiate
 
-from cameras.catalog import CameraCatalogDefinition, CameraClaimPolicy, CatalogCamera
+from cameras.catalog import CameraCatalogDefinition, CatalogCamera
 from cameras.registry import CameraCatalogRegistry
-from exceptions import CameraExclusiveUseError
 from schemas.project_camera import CameraAdapter, USBCameraPayload
-from services.camera_claims import CameraClaim, CameraClaimRegistry
 
 
 def camera(driver="usb_camera", fingerprint=None, payload=None):
@@ -67,16 +62,12 @@ class FakeCamera:
         self.width = width
 
 
-@pytest.mark.parametrize("in_event_loop", [False, True])
-async def test_builder_receives_typed_payload_and_sync_bridge_works(in_event_loop):
-    import asyncio
-
+def test_builder_receives_typed_payload():
     registry = CameraCatalogRegistry()
     received = []
 
-    async def build(descriptor, factory):
+    def build(descriptor):
         received.append(descriptor)
-        assert factory is registry
         return FakeCamera(descriptor.payload.width)
 
     registry.register_camera(
@@ -90,10 +81,7 @@ async def test_builder_receives_typed_payload_and_sync_bridge_works(in_event_loo
     row = SimpleNamespace(
         driver="custom", fingerprint={"id": "custom"}, payload=USBCameraPayload(width=640, height=480, fps=30)
     )
-    if in_event_loop:
-        result = registry.build_camera_config(row)
-    else:
-        result = await asyncio.to_thread(registry.build_camera_config, row)
+    result = registry.build_camera_config(row)
     assert instantiate(result).width == 640
     assert received == [CatalogCamera(type="custom", fingerprint=row.fingerprint, payload=row.payload)]
 
@@ -108,26 +96,19 @@ def test_builder_errors_propagate():
         registry.build_camera_config(camera().model_copy(update={"driver": "unknown"}))
 
 
-def test_exclusive_policy_applies_to_current_session_claims(monkeypatch):
-    from runtime_session.session import RuntimeSession
-
+def test_unsupported_driver_lists_only_registered_builders():
     registry = CameraCatalogRegistry()
-    definition = registry.get_definition("usb_camera")
-    registry._definitions["usb_camera"] = replace(definition, claim_policy=CameraClaimPolicy.EXCLUSIVE)
-    monkeypatch.setattr("runtime_session.session.get_camera_catalog_registry", lambda: registry)
-    claims = CameraClaimRegistry()
-    row = camera()
-    claims.claim([CameraClaim(row.fingerprint, (640, 480, 30), "other", uuid4(), "Other")])
-    sessions = Mock()
-    session = RuntimeSession(
-        project_id=uuid4(),
-        project_name="Test",
-        registry=sessions,
-        camera_claims=claims,
-        robot_factory=Mock(),
-        resolve=Mock(),
+    registry.register_camera(
+        CameraCatalogDefinition(
+            type="custom",
+            display_name="Custom",
+            camera_payload=USBCameraPayload,
+            camera_builder=lambda descriptor: FakeCamera(descriptor.payload.width),
+        )
     )
-    description = SimpleNamespace(cameras={"cam": row}, robot_names={}, simulation_owner=None)
-    with pytest.raises(CameraExclusiveUseError), session._claim(description):
-        pytest.fail("Exclusive camera was shared")
-    sessions.release_robots.assert_called_once_with(session)
+    registry.register_camera(
+        CameraCatalogDefinition(type="schema_only", display_name="Schema only", camera_payload=USBCameraPayload)
+    )
+
+    with pytest.raises(ValueError, match=r"expected one of \['basler', 'custom', 'ipcam', 'realsense', 'usb_camera'\]"):
+        registry.build_camera_config(camera().model_copy(update={"driver": "unknown"}))

@@ -3,24 +3,15 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Protocol
 
 from pydantic import BaseModel
 
 if TYPE_CHECKING:
     import builtins
-    from collections.abc import Awaitable, Callable
+    from collections.abc import Callable
 
     from physicalai.capture import Camera
-
-
-class CameraClaimPolicy(StrEnum):
-    """Ownership of a camera's physical source."""
-
-    SHARED_MATCHING_SETTINGS = "shared_matching_settings"
-    EXCLUSIVE = "exclusive"
-    SHARED_SOURCE_MULTI_VIEW = "shared_source_multi_view"
 
 
 @dataclass(frozen=True)
@@ -49,10 +40,6 @@ class CatalogCamera[PayloadT: BaseModel]:
     payload: PayloadT
 
 
-class CatalogCameraFactory(Protocol):
-    """Reserved for application services needed by camera builders."""
-
-
 class CameraProbe[PayloadT: BaseModel](Protocol):
     """Hardware queries; implementations keep blocking SDK work off the event loop."""
 
@@ -73,13 +60,12 @@ class CameraProbe[PayloadT: BaseModel](Protocol):
 class CameraCatalogDefinition[PayloadT: BaseModel]:
     """A registered camera type and its construction/schema contract.
 
-    Builders return unconnected, export-config-decorated Runtime cameras. Studio
-    wraps their recipes in SharedCamera and owns connection and claim lifetimes.
+    Builders synchronously construct unconnected, export-config-decorated Runtime
+    cameras without probing hardware. Studio owns connection and claim lifetimes.
     """
 
     type: str
     display_name: str
     camera_payload: builtins.type[PayloadT]
-    camera_builder: Callable[[CatalogCamera[PayloadT], CatalogCameraFactory], Awaitable[Camera]] | None = None
+    camera_builder: Callable[[CatalogCamera[PayloadT]], Camera] | None = None
     probe: CameraProbe[PayloadT] | None = None
-    claim_policy: CameraClaimPolicy = CameraClaimPolicy.SHARED_MATCHING_SETTINGS

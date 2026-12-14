@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
-from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache, partial
 from typing import TYPE_CHECKING, Any, cast
 
@@ -15,13 +13,10 @@ from schemas.project_camera import BaslerCameraPayload, IPCameraPayload, Realsen
 if TYPE_CHECKING:
     from physicalai.capture import Camera as PhysicalAICamera
 
-    from cameras.catalog import CatalogCameraFactory
     from schemas.project_camera import Camera
 
 
-async def _build_builtin(
-    camera: CatalogCamera[Any], _factory: CatalogCameraFactory, *, class_path: str
-) -> PhysicalAICamera:
+def _build_builtin(camera: CatalogCamera[Any], *, class_path: str) -> PhysicalAICamera:
     # Keep the existing constructor arguments until the per-camera catalogs move.
     fields = {"width", "height", "fps", "url"} if camera.type == "ipcam" else {"width", "height", "fps"}
     kwargs = {key: value for key, value in camera.payload.model_dump().items() if key in fields and value is not None}
@@ -76,11 +71,12 @@ class CameraCatalogRegistry:
         definition = self.get_definition(driver)
         return definition is not None and definition.camera_builder is not None
 
-    async def build_camera(self, camera: Camera) -> PhysicalAICamera:
+    def build_camera(self, camera: Camera) -> PhysicalAICamera:
         """Validate and construct a camera without connecting it."""
         definition = self.get_definition(camera.driver)
         if definition is None or definition.camera_builder is None:
-            raise ValueError(f"Unsupported camera driver {camera.driver!r}")
+            supported = sorted(candidate.type for candidate in self.list_definitions() if self.supports(candidate.type))
+            raise ValueError(f"Unsupported camera driver {camera.driver!r}; expected one of {supported}")
         if not camera.fingerprint:
             raise ValueError("Camera must be reselected")
         descriptor = CatalogCamera(
@@ -88,20 +84,11 @@ class CameraCatalogRegistry:
             fingerprint=camera.fingerprint,
             payload=definition.camera_payload.model_validate(camera.payload.model_dump()),
         )
-        return await definition.camera_builder(descriptor, self)
+        return definition.camera_builder(descriptor)
 
     def build_camera_config(self, camera: Camera) -> Config:
-        """Bridge synchronous workers/exports to async builders in one place."""
-
-        def build() -> Config:
-            return Config.from_instance(asyncio.run(self.build_camera(camera)))
-
-        try:
-            asyncio.get_running_loop()
-        except RuntimeError:
-            return build()
-        with ThreadPoolExecutor(max_workers=1) as executor:
-            return executor.submit(build).result()
+        """Return the unconnected camera's construction recipe."""
+        return Config.from_instance(self.build_camera(camera))
 
 
 @lru_cache

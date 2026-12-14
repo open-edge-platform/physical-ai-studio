@@ -1,7 +1,7 @@
 """Factory for building camera instances from backend camera configs.
 
-Maps backend driver names to physicalai.capture Config recipes and
-filters per-driver kwargs so that only constructor-safe parameters reach the camera.
+Uses registered camera builders for Runtime Config recipes and keeps Studio's
+shared-camera connection options separate from driver construction.
 """
 
 from __future__ import annotations
@@ -9,7 +9,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from loguru import logger
-from physicalai.capture import CameraType, ColorMode, SharedCamera
+from physicalai.capture import ColorMode, SharedCamera
 
 from cameras.registry import get_camera_catalog_registry
 from utils.v4l2_frame_interval import fix_zero_frame_intervals
@@ -19,20 +19,11 @@ if TYPE_CHECKING:
 
     from schemas.project_camera import Camera
 
-MIGRATED_DRIVERS: frozenset[str] = frozenset({"usb_camera", "realsense", "basler", "ipcam"})
-
 DRIVER_KEY_MAP: dict[str, str] = {
     "uvc": "usb_camera",
     "realsense": "realsense",
     "basler": "basler",
     "ipcam": "ipcam",
-}
-
-_DRIVER_TO_CAMERA_TYPE: dict[str, CameraType] = {
-    "usb_camera": CameraType.UVC,
-    "realsense": CameraType.REALSENSE,
-    "basler": CameraType.BASLER,
-    "ipcam": CameraType.IP,
 }
 
 
@@ -44,15 +35,6 @@ def build_camera_config(config: Camera) -> Config:
 def is_migrated(driver: str) -> bool:
     """Return True if *driver* is supported by physicalai.capture."""
     return get_camera_catalog_registry().supports(driver)
-
-
-def driver_to_camera_type(driver: str) -> CameraType:
-    """Convert a backend driver name to a CameraType enum value."""
-    try:
-        return _DRIVER_TO_CAMERA_TYPE[driver]
-    except KeyError:
-        msg = f"unsupported driver {driver!r}; expected one of {sorted(MIGRATED_DRIVERS)}"
-        raise ValueError(msg) from None
 
 
 def build_shared_camera(
@@ -83,10 +65,6 @@ def build_shared_camera(
     Returns:
         A configured (but not yet connected) SharedCamera instance.
     """
-    if not is_migrated(config.driver):
-        msg = f"unsupported driver {config.driver!r}; expected one of {sorted(MIGRATED_DRIVERS)}"
-        raise ValueError(msg)
-
     if config.driver == "usb_camera":
         # A replugged UVC camera may report a 1/0 frame interval, which fails the open.
         fix_zero_frame_intervals()
