@@ -1,3 +1,8 @@
+---
+sidebar_position: 1
+sidebar_label: Record a Dataset
+---
+
 # How to record a dataset for imitation learning
 
 A goal-oriented guide for recording demonstration datasets that actually train
@@ -184,7 +189,7 @@ physicalai fit --config configs/physicalai/pi05/aloha/default.yaml --trainer.max
 physicalai fit --config configs/physicalai/act/pusht/default.yaml --trainer.max_steps 40000
 ```
 
-See [CLI Training](../training/cli.md) for the full set of override flags
+See [CLI Training](cli.md) for the full set of override flags
 (batch size, precision, devices, callbacks).
 
 ### Training from the Studio GUI

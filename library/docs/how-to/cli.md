@@ -1,3 +1,8 @@
+---
+sidebar_position: 2
+sidebar_label: Train via CLI
+---
+
 # CLI Guide
 
 Train policies using the shared `physicalai` command and studio's jsonargparse subcommands.

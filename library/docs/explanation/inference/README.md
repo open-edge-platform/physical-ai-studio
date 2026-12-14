@@ -336,4 +336,4 @@ Common errors: `ImportError` (backend not installed), `ValueError`
 
 - [Export Design](../export/README.md) - How models are exported
 - [Policy Design](../policy/README.md) - Policy architecture
-- [Export & Inference Guide](../../how-to/export/export_inference.md) - Usage examples
+- [Export & Inference Guide](../../how-to/export-inference.md) - Usage examples

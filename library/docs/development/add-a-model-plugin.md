@@ -1,3 +1,8 @@
+---
+sidebar_position: 2
+sidebar_label: Add a Model Plugin
+---
+
 # Add a Model Plugin
 
 A model plugin lets an `Engine` orchestrate an external framework or model repository inside its own locked
@@ -20,7 +25,7 @@ physicalai.inference (Pure atomic runtime — ZERO isolate, ZERO workers: Infere
 ```
 
 The LeRobot plugin (`plugins/policies/lerobot`) is a complete example. See
-[Native Framework Engines](../../explanation/policy/engine-and-frameworks.md) for the concepts.
+[Native Framework Engines](../explanation/policy/engine-and-frameworks.md) for the concepts.
 
 ## Plugin Directory Layout
 

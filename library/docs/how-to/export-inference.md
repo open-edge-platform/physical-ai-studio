@@ -1,3 +1,8 @@
+---
+sidebar_position: 6
+sidebar_label: Export & Inference
+---
+
 # Export & Inference Guide
 
 Export trained policies and deploy them to production.
@@ -191,6 +196,6 @@ print(f"{(time.time()-start)/1000*1000:.2f}ms per action")
 
 ## See Also
 
-- [Inference Design](../../explanation/inference/README.md) - Architecture details
-- [Export Design](../../explanation/export/README.md) - Export system design
-- [CLI Guide](../training/cli.md) - Training via command line
+- [Inference Design](../explanation/inference/README.md) - Architecture details
+- [Export Design](../explanation/export/README.md) - Export system design
+- [CLI Guide](cli.md) - Training via command line
