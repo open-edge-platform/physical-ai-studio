@@ -3627,8 +3627,9 @@ requires-dist = [
     { name = "physicalai-train", marker = "extra == 'train'", editable = "." },
     { name = "pytest", marker = "extra == 'tests'", specifier = ">=9.0.3" },
     { name = "safetensors", specifier = ">=0.4.5" },
+    { name = "tokenizers", marker = "extra == 'vla'", specifier = ">=0.20" },
 ]
-provides-extras = ["native", "train", "tests"]
+provides-extras = ["native", "train", "vla", "tests"]
 
 [[package]]
 name = "physicalai-train"

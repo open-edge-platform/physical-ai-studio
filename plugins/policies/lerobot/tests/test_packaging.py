@@ -10,6 +10,8 @@ Export, load, actions and reset with a real checkpoint are covered by
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -349,3 +351,126 @@ def test_peft_validation_rejects_symlinks_invalid_json_and_missing_weights(tmp_p
     (bad_json / "adapter_config.json").write_text("{not json", encoding="utf-8")
     with pytest.raises(ValueError, match="not valid JSON"):
         validate_peft_adapter_config(bad_json)
+
+
+def test_native_manifest_populates_features_and_effective_chunk_size(tmp_path: Path) -> None:
+    def _export_cfg(name: str, cfg: dict[str, Any]) -> dict[str, Any]:
+        d = tmp_path / name / "pretrained_model"
+        _write_native_checkpoint(d, policy=str(cfg["type"]))
+        (d / "config.json").write_text(json.dumps(cfg), encoding="utf-8")
+        return json.loads((LeRobotEngine.export(d, tmp_path / f"pkg_{name}") / "manifest.json").read_text("utf-8"))
+
+    act_m = _export_cfg(
+        "act",
+        {
+            "type": "act",
+            "n_obs_steps": 1,
+            "chunk_size": 100,
+            "n_action_steps": 50,
+            "input_features": {
+                "observation.image": {"type": "VISUAL", "shape": [3, 96, 96]},
+                "observation.state": {"type": "STATE", "shape": [2]},
+            },
+            "output_features": {"action": {"type": "ACTION", "shape": [2]}},
+        },
+    )
+    assert [f["init_args"] for f in act_m["model"]["input_features"]] == [
+        {"ftype": "VISUAL", "shape": [3, 96, 96], "name": "images", "dtype": "float32"},
+        {"ftype": "STATE", "shape": [2], "name": "state", "dtype": "float32"},
+    ]
+    assert act_m["model"]["output_features"][0]["init_args"]["shape"] == [50, 2]
+    assert "chunk_size" not in act_m["model"]
+
+    # Multi-camera preserves declared training camera order.
+    vla_m = _export_cfg(
+        "vla",
+        {
+            "type": "smolvla",
+            "n_obs_steps": 1,
+            "chunk_size": 50,
+            "n_action_steps": 25,
+            "input_features": {
+                "observation.images.zebra": {"type": "VISUAL", "shape": [3, 64, 64]},
+                "observation.images.alpha": {"type": "VISUAL", "shape": [3, 64, 64]},
+                "observation.state": {"type": "STATE", "shape": [8]},
+            },
+            "output_features": {"action": {"type": "ACTION", "shape": [7]}},
+        },
+    )
+    assert [f["init_args"]["name"] for f in vla_m["model"]["input_features"]] == [
+        "images.zebra",
+        "images.alpha",
+        "state",
+    ]
+    assert vla_m["model"]["output_features"][0]["init_args"]["shape"] == [25, 7]
+
+    # Temporal-ensemble, history (n_obs_steps > 1), and 1-step policies declare [1, action_dim].
+    base_io = {
+        "input_features": {"observation.state": {"type": "STATE", "shape": [2]}},
+        "output_features": {"action": {"type": "ACTION", "shape": [2]}},
+    }
+    for name, overrides in (
+        (
+            "te",
+            {"type": "act", "n_obs_steps": 1, "chunk_size": 100, "n_action_steps": 1, "temporal_ensemble_coeff": 0.01},
+        ),
+        ("hist", {"type": "diffusion", "n_obs_steps": 2, "horizon": 16, "n_action_steps": 8}),
+        ("one", {"type": "tdmpc", "n_obs_steps": 1, "n_action_steps": 1}),
+    ):
+        assert _export_cfg(name, {**overrides, **base_io})["model"]["output_features"][0]["init_args"]["shape"] == [
+            1,
+            2,
+        ]
+
+
+def test_packaging_stays_free_of_torch_lerobot_and_training_modules(tmp_path: Path) -> None:
+    import numpy as np
+    from safetensors.numpy import save_file as save_safetensors
+
+    native_dir = tmp_path / "native" / "pretrained_model"
+    _write_native_checkpoint(native_dir, policy="act")
+    cfg = {
+        "type": "act",
+        "n_obs_steps": 1,
+        "chunk_size": 10,
+        "n_action_steps": 4,
+        "input_features": {
+            "observation.image": {"type": "VISUAL", "shape": [3, 32, 32]},
+            "observation.state": {"type": "STATE", "shape": [2]},
+        },
+        "output_features": {"action": {"type": "ACTION", "shape": [2]}},
+    }
+    (native_dir / "config.json").write_text(json.dumps(cfg), encoding="utf-8")
+    bundle_dir = tmp_path / "bundle"
+    bundle_dir.mkdir()
+    exp = {
+        "format_version": 1,
+        "backend": "openvino",
+        "runtime": "openvino",
+        "runtime_imports": ["openvino"],
+        "programs": {},
+        "runs": [],
+        "action_scale": [1.0, 1.0],
+        "tolerance": 1e-4,
+        "test_case": "test.safetensors",
+    }
+    (bundle_dir / "export.json").write_text(json.dumps(exp), encoding="utf-8")
+    tensors: dict[str, np.ndarray] = {
+        "observation.image": np.zeros((32, 32, 3), dtype=np.uint8),
+        "observation.state": np.zeros((2,), dtype=np.float32),
+        "action": np.zeros((4, 2), dtype=np.float32),
+    }
+    save_safetensors(tensors, str(bundle_dir / "test.safetensors"))
+    script = (
+        "import sys; from pathlib import Path; "
+        "from physicalai_lerobot_policy_plugin.engine.packaging import "
+        "package_lerobot_checkpoint, package_lerobot_bundle; "
+        f"package_lerobot_checkpoint(Path({str(native_dir)!r}), Path({str(tmp_path / 'out_n')!r})); "
+        f"package_lerobot_bundle(Path({str(bundle_dir)!r}), Path({str(tmp_path / 'out_b')!r}), "
+        "policy_name='act', export_backend='openvino'); "
+        "forbidden = ('torch', 'lerobot', 'lightning', 'physicalai.policies', 'physicalai.train'); "
+        "bad = [m for m in sys.modules if any(m == f or m.startswith(f + '.') for f in forbidden)]; "
+        "assert not bad, bad"
+    )
+    res = subprocess.run([sys.executable, "-P", "-c", script], capture_output=True, text=True, check=False)
+    assert res.returncode == 0, res.stderr + res.stdout

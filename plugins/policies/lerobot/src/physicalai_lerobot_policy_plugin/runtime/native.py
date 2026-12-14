@@ -23,6 +23,10 @@ from physicalai_lerobot_policy_plugin.validation import (
     validate_processor_configs,
 )
 
+from .bundle import resolve_visual_observations
+
+_ACTION_RANK_2 = 2
+_CHUNK_NDIM = 3
 _IMAGE_RANK_2 = 2
 _IMAGE_RANK_3 = 3
 _IMAGE_RANK_4 = 4
@@ -43,6 +47,10 @@ class LeRobotRuntimeAdapter(RuntimeAdapter):
         self._policy: object | None = None
         self._preprocessor: object | None = None
         self._postprocessor: object | None = None
+        self._expected_visual_keys: tuple[str, ...] = ()
+        self._n_action_steps: int | None = None
+        self._supports_chunk_predict: bool = False
+        self._warned_single_camera_aliases: set[tuple[str, str]] = set()
 
     def default_device(self) -> str:  # ruff: ignore[no-self-use]
         """Select the native LeRobot default device.
@@ -101,42 +109,69 @@ class LeRobotRuntimeAdapter(RuntimeAdapter):
         self._policy = policy
         self._preprocessor = preprocessor
         self._postprocessor = postprocessor
+        self._expected_visual_keys = _expected_visual_keys(config)
+        self._n_action_steps = _positive_int(getattr(config, "n_action_steps", None))
+        self._warned_single_camera_aliases = set()
+        self._supports_chunk_predict = _supports_stateless_chunk_predict(
+            policy,
+            config,
+            postprocessor,
+            device=self.device,
+        )
 
     def predict(self, inputs: dict[str, Any]) -> dict[str, np.ndarray]:
-        """Run LeRobot preprocessing, stateful action selection, and postprocessing.
+        """Run LeRobot preprocessing, chunk or step prediction, and postprocessing.
 
         Args:
             inputs: Runtime observation mapping with state, image, and task values.
 
         Returns:
-            Runtime action output as a NumPy array.
+            Runtime action output as a contiguous NumPy array shaped ``(B, steps, action_dim)``.
 
         Raises:
             RuntimeError: If the model has not been loaded.
-            TypeError: If LeRobot's action selector does not return a tensor.
+            TypeError: If LeRobot's policy or postprocessor does not return a tensor.
         """
         if self._policy is None or self._preprocessor is None or self._postprocessor is None:
             msg = "LeRobot model not loaded. Call load() first."
             raise RuntimeError(msg)
 
-        batch = _to_lerobot_batch(inputs, self.device)
-        preprocess = self._preprocessor
-        select_action = getattr(self._policy, "select_action", None)
-        postprocess = self._postprocessor
-        if not callable(preprocess) or not callable(select_action) or not callable(postprocess):
-            msg = "LeRobot policy and processor pipelines must be callable."
-            raise TypeError(msg)
-        with torch.inference_mode():
-            processed = preprocess(batch)
-            action = select_action(processed)
-            action = postprocess(action)
+        batch = _to_lerobot_batch(
+            inputs,
+            self.device,
+            expected_visual_keys=self._expected_visual_keys,
+            warned_aliases=self._warned_single_camera_aliases,
+        )
+        action = self._forward_policy(batch)
         if not isinstance(action, torch.Tensor):
-            msg = f"LeRobot select_action() must return a tensor, got {type(action).__name__}."
+            msg = f"LeRobot action pipeline must return a tensor, got {type(action).__name__}."
             raise TypeError(msg)
         action = action.detach().to("cpu")
         if action.dtype == torch.bfloat16:
             action = action.to(torch.float32)
-        return {"action": action.numpy()}
+        arr = action.numpy()
+        if not self._supports_chunk_predict:
+            arr = arr[None, None, :] if arr.ndim == 1 else (arr[:, None, :] if arr.ndim == _ACTION_RANK_2 else arr)
+        return {"action": np.ascontiguousarray(arr)}
+
+    def _forward_policy(self, batch: dict[str, object]) -> object:
+        preprocess, postprocess = self._preprocessor, self._postprocessor
+        method_name = "predict_action_chunk" if self._supports_chunk_predict else "select_action"
+        predict_fn = getattr(self._policy, method_name, None)
+        if not callable(preprocess) or not callable(postprocess) or not callable(predict_fn):
+            msg = f"LeRobot policy and processor pipelines must be callable ({method_name})."
+            raise TypeError(msg)
+        with torch.inference_mode():
+            action = predict_fn(preprocess(batch))
+            if not isinstance(action, torch.Tensor) and hasattr(action, "action"):
+                action = action.action
+            if self._supports_chunk_predict:
+                if not isinstance(action, torch.Tensor):
+                    msg = f"LeRobot predict_action_chunk() must return a tensor, got {type(action).__name__}."
+                    raise TypeError(msg)
+                if self._n_action_steps is not None:
+                    action = action[:, : self._n_action_steps, :]
+            return postprocess(action)
 
     def reset(self) -> None:
         """Reset policy queues/history and LeRobot processor state."""
@@ -266,40 +301,90 @@ def _config_policy_type(config_path: Path) -> object:
     return config.get("type")
 
 
-def _to_lerobot_batch(inputs: Mapping[str, object], device: str) -> dict[str, object]:
-    """Convert Runtime observations to LeRobot's native observation keys.
+def _positive_int(value: object) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
 
-    Args:
-        inputs: Structured Runtime observation mapping.
-        device: Target device for tensor inputs.
+
+def _expected_visual_keys(config: object) -> tuple[str, ...]:
+    if isinstance(image_features := getattr(config, "image_features", None), Mapping):
+        return tuple(str(k) for k in image_features)
+    if isinstance(input_features := getattr(config, "input_features", None), Mapping):
+        return tuple(
+            str(k)
+            for k, feat in input_features.items()
+            if str(k) == "observation.image"
+            or str(k).startswith("observation.images.")
+            or str(getattr(feat, "type", "")).upper().endswith("VISUAL")
+        )
+    return ()
+
+
+def _action_dim(config: object) -> int:
+    feat = getattr(config, "action_feature", None)
+    if feat is None and isinstance(outputs := getattr(config, "output_features", None), Mapping):
+        feat = outputs.get("action")
+    shape = getattr(feat, "shape", None)
+    return int(shape[-1]) if isinstance(shape, (list, tuple)) and shape and _positive_int(shape[-1]) else 1
+
+
+def _postprocessor_supports_3d(postprocessor: object, *, config: object, device: str) -> bool:
+    if not callable(postprocessor):
+        return False
+    probe = torch.zeros((1, 2, _action_dim(config)), dtype=torch.float32, device=device)
+    try:
+        with torch.inference_mode():
+            result = postprocessor(probe)
+    except Exception:  # ruff: ignore[blind-except]
+        return False
+    finally:
+        if callable(reset := getattr(postprocessor, "reset", None)):
+            reset()
+    return isinstance(result, torch.Tensor) and result.ndim == _CHUNK_NDIM and tuple(result.shape[:2]) == (1, 2)
+
+
+def _supports_stateless_chunk_predict(policy: object, config: object, postprocessor: object, *, device: str) -> bool:
+    if not callable(getattr(policy, "predict_action_chunk", None)):
+        return False
+    n_act = _positive_int(getattr(config, "n_action_steps", None))
+    if callable(chunk_spec_fn := getattr(policy, "chunk_inference_spec", None)):
+        try:
+            spec = chunk_spec_fn()
+        except (NotImplementedError, ValueError):
+            return False
+        exec_steps = getattr(spec, "execution_steps", n_act)
+        if not isinstance(exec_steps, int) or exec_steps <= 1:
+            return False
+    else:
+        n_obs = _positive_int(getattr(config, "n_obs_steps", 1))
+        if n_obs != 1 or getattr(config, "temporal_ensemble_coeff", None) is not None or n_act is None or n_act <= 1:
+            return False
+    return _postprocessor_supports_3d(postprocessor, config=config, device=device)
+
+
+def _to_lerobot_batch(
+    inputs: Mapping[str, object],
+    device: str,
+    *,
+    expected_visual_keys: Sequence[str] | None = None,
+    warned_aliases: set[tuple[str, str]] | None = None,
+) -> dict[str, object]:
+    """Convert Runtime observations to LeRobot's native observation keys.
 
     Returns:
         LeRobot batch mapping with batched tensors and native key names.
-
-    Raises:
-        TypeError: If a camera name is not a string.
     """
     batch: dict[str, object] = {}
     for key, value in inputs.items():
-        if key == "images" and isinstance(value, Mapping):
-            for camera_name, image in value.items():
-                if not isinstance(camera_name, str):
-                    msg = "LeRobot camera names must be strings."
-                    raise TypeError(msg)
-                name = f"observation.images.{camera_name}"
-                batch[name] = _to_device_tensor(image, device, image_key=name)
-        elif key.startswith("images."):
-            name = f"observation.images.{key.removeprefix('images.')}"
-            batch[name] = _to_device_tensor(value, device, image_key=name)
-        elif key == "state":
+        if key == "state":
             batch["observation.state"] = _to_device_tensor(value, device)
-        elif key == "image":
-            batch["observation.image"] = _to_device_tensor(value, device, image_key="observation.image")
         elif key == "task":
             batch[key] = _task_batch(value)
-        elif key.startswith("observation."):
-            image_key = key if key.startswith("observation.image") else None
-            batch[key] = _to_device_tensor(value, device, image_key=image_key)
+        elif (
+            key.startswith("observation.") and key != "observation.image" and not key.startswith("observation.images.")
+        ):
+            batch[key] = _to_device_tensor(value, device)
+    for name, image in resolve_visual_observations(inputs, expected_visual_keys, warned_aliases=warned_aliases).items():
+        batch[name] = _to_device_tensor(image, device, image_key=name)
     return batch
 
 

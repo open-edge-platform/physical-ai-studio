@@ -1,0 +1,45 @@
+# Topology C: Offboard `physicalai inference serve` + thin Zenoh robot client (`physicalai[transport,so101]`).
+# Server: physicalai inference serve --name lerobot-so101 --export-dir ./exports/lerobot_ov --device GPU
+# Client: physicalai run --config plugins/policies/lerobot/configs/runtime_remote_client.yaml --run.duration_s=60
+
+runtime:
+  robot:
+    class_path: physicalai.robot.SO101
+    init_args:
+      port: /dev/ttyACM0 # CHANGE_ME
+      calibration: ./robot_calibration.json # CHANGE_ME
+  action_source:
+    class_path: physicalai.runtime.PolicySource
+    init_args:
+      model:
+        class_path: physicalai.inference.RemoteInferenceModel
+        init_args:
+          name: lerobot-so101 # CHANGE_ME
+          host: 127.0.0.1 # Loopback via SSH tunnel, or trusted LAN/Tailscale IP
+          request_timeout_s: 2.0
+          image_codec: jpeg # "jpeg" (low bandwidth) or "raw" (lossless parity)
+          jpeg_quality: 90
+      execution:
+        class_path: physicalai.runtime.AsyncExecution
+        init_args: { request_threshold: 0.5 }
+      action_queue:
+        class_path: physicalai.runtime.ChunkedActionQueue
+        init_args:
+          smoother:
+            class_path: physicalai.runtime.LerpSmoother
+            init_args: { duration_frames: 5 }
+      task: "pick up the red cube" # CHANGE_ME (omit for task-free policies)
+  cameras:
+    top:
+      class_path: physicalai.capture.UVCCamera
+      init_args: { device: /dev/video0, width: 640, height: 480, fps: 30 } # CHANGE_ME
+  fps: 30.0
+  interpolator:
+    class_path: physicalai.runtime.LinearInterpolator
+    init_args: { multiplier: 1 }
+  callbacks:
+    - class_path: physicalai.runtime.ConsoleCallback
+      init_args: { throttle_steps: 30 }
+
+run:
+  duration_s: 60.0

@@ -28,6 +28,7 @@ train = [
     "lerobot[training]>=0.7,<0.8",
     "diffusers>=0.38.0",
 ]
+vla = ["tokenizers>=0.20"]
 tests = ["pytest>=9.0.3"]
 
 [project.entry-points."physicalai.engines"]

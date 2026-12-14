@@ -111,7 +111,10 @@ class _TaskEncoder:
             if importlib.util.find_spec("tokenizers") is None:
                 msg = (
                     f"Task {task!r} was not pre-tokenized in known_tasks.json, and the optional "
-                    "'tokenizers' package is not installed."
+                    "'tokenizers' package is not installed. Install it with "
+                    "`uv add 'physicalai-lerobot-policy-plugin[vla]'` "
+                    "(or `pip install 'physicalai-lerobot-policy-plugin[vla]'` / `'tokenizers>=0.20'`) "
+                    "to tokenize unseen prompts at runtime, or re-export with --task."
                 )
                 raise ValueError(msg)
             known, known_ids = next(iter(self._ids.items()))

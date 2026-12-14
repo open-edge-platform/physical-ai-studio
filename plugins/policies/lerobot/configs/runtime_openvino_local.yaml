@@ -1,0 +1,41 @@
+# Topology A: On-device Tier-3 OpenVINO (.lerobot-bundle) local execution (zero torch/lerobot/isolate).
+# Export: pai export --engine lerobot --ckpt_path runs/my_policy --backend openvino --output_dir exports/lerobot_ov
+# Run:    physicalai run --config plugins/policies/lerobot/configs/runtime_openvino_local.yaml --run.duration_s=60
+
+runtime:
+  robot:
+    class_path: physicalai.robot.SO101
+    init_args:
+      port: /dev/ttyACM0 # CHANGE_ME
+      calibration: ./robot_calibration.json # CHANGE_ME
+  action_source:
+    class_path: physicalai.runtime.PolicySource
+    init_args:
+      model:
+        class_path: physicalai.inference.InferenceModel
+        init_args:
+          export_dir: ./exports/lerobot_ov # CHANGE_ME
+          backend: lerobot_bundle
+          device: CPU # CPU | GPU | NPU | AUTO
+      execution:
+        class_path: physicalai.runtime.SyncExecution
+      action_queue:
+        class_path: physicalai.runtime.ChunkedActionQueue
+        init_args:
+          smoother:
+            class_path: physicalai.runtime.ReplaceSmoother
+      task: "pick up the red cube" # CHANGE_ME (omit for task-free policies)
+  cameras:
+    top:
+      class_path: physicalai.capture.UVCCamera
+      init_args: { device: /dev/video0, width: 640, height: 480, fps: 30 } # CHANGE_ME
+  fps: 30.0
+  interpolator:
+    class_path: physicalai.runtime.LinearInterpolator
+    init_args: { multiplier: 1 }
+  callbacks:
+    - class_path: physicalai.runtime.ConsoleCallback
+      init_args: { throttle_steps: 30 }
+
+run:
+  duration_s: 60.0

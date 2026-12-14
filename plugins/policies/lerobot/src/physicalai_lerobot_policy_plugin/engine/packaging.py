@@ -19,12 +19,22 @@ from physicalai_lerobot_policy_plugin.validation import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Mapping, Sequence
 
     from physicalai.engine import Run
+    from physicalai.inference.manifest import ComponentSpec
 
 logger = logging.getLogger(__name__)
 _ACTION_CHUNK_TRIMMER = "physicalai.inference.postprocessors.ActionChunkTrimmer"
+_ACTION_CHUNK_RANK = 2
+_SAFETENSORS_DTYPES = {
+    "F32": "float32",
+    "F16": "float16",
+    "BF16": "float32",
+    "U8": "uint8",
+    "I64": "int64",
+    "BOOL": "bool",
+}
 
 
 def package_lerobot_checkpoint(
@@ -317,6 +327,146 @@ def _read_json_object(path: Path) -> dict[str, object]:
     return value
 
 
+def _positive_int(value: object) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
+
+
+def _positive_shape(raw: object, label: str) -> tuple[int, ...]:
+    if not isinstance(raw, (list, tuple)) or any(_positive_int(d) is None for d in raw):
+        msg = f"Expected positive integer shape for {label}, got {raw!r}."
+        raise ValueError(msg)
+    return tuple(raw)
+
+
+def _feature_spec(ftype: str, shape: Sequence[int], name: str, dtype: str) -> ComponentSpec:
+    from physicalai.inference.data.features import (  # ruff: ignore[import-outside-top-level]
+        InferenceFeature,
+        InferenceFeatureDtype,
+        InferenceFeatureType,
+    )
+    from physicalai.inference.manifest import ComponentSpec  # ruff: ignore[import-outside-top-level]
+
+    return ComponentSpec.from_class(
+        InferenceFeature,
+        ftype=InferenceFeatureType(ftype),
+        shape=tuple(shape),
+        name=name,
+        dtype=InferenceFeatureDtype(dtype),
+    )
+
+
+def _map_feature(key: str, feature_type: object = None) -> tuple[str, str] | None:
+    if key == "observation.state" or feature_type == "STATE":
+        return "STATE", ("state" if key == "observation.state" else key)
+    if key == "observation.environment_state":
+        return "STATE", key
+    if key == "observation.image":
+        return "VISUAL", "images"
+    if key.startswith("observation.images."):
+        return "VISUAL", f"images.{key.removeprefix('observation.images.')}"
+    return ("VISUAL", key) if feature_type == "VISUAL" else None
+
+
+def _native_manifest_features(native_dir: Path) -> tuple[list[ComponentSpec], list[ComponentSpec]]:
+    cfg = _read_json_object(native_dir / "config.json")
+    n_obs, n_act, chunk = (
+        cfg.get("n_obs_steps", 1),
+        _positive_int(cfg.get("n_action_steps")),
+        _positive_int(cfg.get("chunk_size")),
+    )
+    single_obs = isinstance(n_obs, int) and not isinstance(n_obs, bool) and n_obs <= 1
+    stateless = single_obs and cfg.get("temporal_ensemble_coeff") is None and n_act is not None and n_act > 1
+    eff_chunk = (min(n_act, chunk) if chunk else n_act) if (stateless and n_act is not None) else 1
+    raw_in, raw_out = cfg.get("input_features") or {}, cfg.get("output_features") or {}
+    if not isinstance(raw_in, dict) or not isinstance(raw_out, dict):
+        msg = "LeRobot config.json 'input_features' and 'output_features' must be JSON objects."
+        raise TypeError(msg)
+    inputs = [
+        _feature_spec(m[0], _positive_shape(spec.get("shape"), str(k)), m[1], "float32")
+        for k, spec in raw_in.items()
+        if isinstance(spec, dict) and (m := _map_feature(str(k), spec.get("type"))) is not None
+    ]
+    act = raw_out.get("action") or next(
+        (s for s in raw_out.values() if isinstance(s, dict) and s.get("type") == "ACTION"),
+        None,
+    )
+    outputs = (
+        [_feature_spec("ACTION", (eff_chunk, *_positive_shape(act.get("shape"), "action")), "action", "float32")]
+        if isinstance(act, dict)
+        else []
+    )
+    return inputs, outputs
+
+
+def _bundle_observation_order(bundle_dir: Path, manifest: Mapping[str, object], names: Sequence[str]) -> list[str]:
+    ordered: list[str] = []
+    valid = set(names) - {"action", "noise"}
+    candidates: list[object] = []
+    policy_cfg = bundle_dir / "policy_config.json"
+    if policy_cfg.is_file() and not policy_cfg.is_symlink():
+        raw_in = _read_json_object(policy_cfg).get("input_features")
+        if isinstance(raw_in, dict):
+            candidates.extend(raw_in)
+    first_runs = manifest.get("first_runs")
+    for chunk in [*(first_runs if isinstance(first_runs, list) else ()), manifest.get("runs")]:
+        for run in chunk if isinstance(chunk, list) else ():
+            run_in = run.get("inputs") if isinstance(run, dict) else None
+            candidates.extend(
+                k
+                for k in (run_in if isinstance(run_in, list) else ())
+                if isinstance(k, str) and k.startswith("observation.")
+            )
+    candidates.extend(names)
+    for key in candidates:
+        if isinstance(key, str) and key in valid and key not in ordered:
+            ordered.append(key)
+    return ordered
+
+
+def _bundle_manifest_features(
+    bundle_dir: Path,
+    *,
+    n_action_steps: int | None,
+) -> tuple[list[ComponentSpec], list[ComponentSpec]]:
+    from physicalai.inference.utils import contained_path  # ruff: ignore[import-outside-top-level]
+    from safetensors import safe_open  # ruff: ignore[import-outside-top-level]
+
+    manifest = _read_json_object(bundle_dir / "export.json")
+    test_case = manifest.get("test_case", "test.safetensors")
+    if not isinstance(test_case, str) or not test_case:
+        msg = "LeRobot bundle export.json has an invalid 'test_case' path."
+        raise ValueError(msg)
+    with safe_open(contained_path(bundle_dir, test_case, kind="file", allow_symlinks=False), framework="numpy") as f:
+        names = f.keys()
+        tensors = {k: (tuple(s.get_shape()), s.get_dtype()) for k in names for s in (f.get_slice(k),)}
+    action_entry = tensors.get("action")
+    if action_entry is None or len(action_entry[0]) != _ACTION_CHUNK_RANK or any(d <= 0 for d in action_entry[0]):
+        msg = f"LeRobot bundle {test_case} must contain a 2-D positive 'action' tensor."
+        raise ValueError(msg)
+    chunk_len, action_dim = action_entry[0]
+    has_ticks = bool(manifest.get("history") or manifest.get("carry") or manifest.get("first_runs"))
+    eff_chunk = 1 if manifest.get("history") else (min(chunk_len, n_action_steps) if n_action_steps else chunk_len)
+    inputs: list[ComponentSpec] = []
+    for name in _bundle_observation_order(bundle_dir, manifest, names):
+        raw_shape, dtype_code = tensors[name]
+        dtype_name = _SAFETENSORS_DTYPES.get(dtype_code)
+        if (has_ticks and not raw_shape) or dtype_name is None:
+            msg = f"Invalid bundle observation {name!r}: shape={raw_shape!r}, dtype={dtype_code!r}."
+            raise ValueError(msg)
+        mapped = _map_feature(name) or ("COMMON", name)
+        inputs.append(
+            _feature_spec(
+                mapped[0],
+                _positive_shape(raw_shape[1:] if has_ticks else raw_shape, name),
+                mapped[1],
+                dtype_name,
+            ),
+        )
+    if manifest.get("task_tokens") is not None:
+        inputs.append(_feature_spec("LANGUAGE", (), "task", "string"))
+    return inputs, [_feature_spec("ACTION", (eff_chunk, action_dim), "action", "float32")]
+
+
 def _write_native_manifest(package_root: Path, policy_name: str, artifact_name: str) -> None:
     """Write Runtime's manifest schema for a native ``.lerobot`` checkpoint package."""
     from physicalai.inference.manifest import (  # ruff: ignore[import-outside-top-level]
@@ -327,9 +477,14 @@ def _write_native_manifest(package_root: Path, policy_name: str, artifact_name: 
         PolicySpec,
     )
 
+    input_features, output_features = _native_manifest_features(package_root / artifact_name / "pretrained_model")
     manifest = Manifest(
         policy=PolicySpec(name=policy_name, source=PolicySource()),
-        model=ModelSpec(artifacts={"lerobot": artifact_name}),
+        model=ModelSpec(
+            artifacts={"lerobot": artifact_name},
+            input_features=input_features,
+            output_features=output_features,
+        ),
         metadata=MetadataSpec(created_by="physicalai-lerobot-policy-plugin"),
     )
     manifest.save(package_root / "manifest.json")
@@ -353,6 +508,10 @@ def _write_bundle_manifest(
         PolicySpec,
     )
 
+    input_features, output_features = _bundle_manifest_features(
+        package_root / artifact_name,
+        n_action_steps=n_action_steps,
+    )
     postprocessors = (
         [ComponentSpec(class_path=_ACTION_CHUNK_TRIMMER, init_args={"n_action_steps": n_action_steps})]
         if n_action_steps is not None
@@ -362,6 +521,8 @@ def _write_bundle_manifest(
         policy=PolicySpec(name=policy_name, source=PolicySource()),
         model=ModelSpec(
             artifacts={"lerobot_bundle": artifact_name},
+            input_features=input_features,
+            output_features=output_features,
             postprocessors=postprocessors,
         ),
         metadata=MetadataSpec(created_by="physicalai-lerobot-policy-plugin"),

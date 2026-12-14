@@ -14,6 +14,7 @@ Dispatches exported bundles to either:
 from __future__ import annotations
 
 import json
+import logging
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -23,14 +24,16 @@ from typing import TYPE_CHECKING, Any, Protocol
 import numpy as np
 from physicalai.inference.adapters.base import RuntimeAdapter
 from physicalai.inference.adapters.registry import adapter_registry
-from physicalai.inference.utils import contained_path
+from physicalai.inference.utils import contained_path, extract_images
 
 if TYPE_CHECKING:
     from physicalai import isolate
 
+logger = logging.getLogger(__name__)
 _FORMAT_VERSION = 1
 _MANIFEST_FILE = "export.json"
 _IMAGE_RANK = 3
+_MULTI_CAMERA_MIN = 2
 
 _ALLOWED_RUNTIME_IMPORTS: dict[str, frozenset[str]] = {
     "openvino": frozenset({"openvino", "physicalai_lerobot_policy_plugin.enablements.openvino.runtime"}),
@@ -290,6 +293,7 @@ def _resolve_export_environment(metadata: Mapping[str, Any]) -> isolate.Environm
         The verified :class:`physicalai.isolate.Environment`.
     """
     from physicalai import isolate  # ruff: ignore[import-outside-top-level]
+
     from physicalai_lerobot_policy_plugin.envs import EXPORT_ENV  # ruff: ignore[import-outside-top-level]
 
     record = metadata.get("environment")
@@ -415,6 +419,7 @@ class LeRobotBundleAdapter(RuntimeAdapter):
         self._offline = offline
         self._executor: _BundleExecutor | None = None
         self._bundle_runtime: str | None = None
+        self._warned_single_camera_aliases: set[tuple[str, str]] = set()
 
     def default_device(self) -> str:  # ruff: ignore[no-self-use]
         """Default to portable OpenVINO CPU; callers may select ``GPU``, ``NPU``, or ``AUTO``.
@@ -462,6 +467,7 @@ class LeRobotBundleAdapter(RuntimeAdapter):
             self._executor.close()
         self._executor = executor
         self._bundle_runtime = manifest.runtime
+        self._warned_single_camera_aliases = set()
 
     def predict(self, inputs: dict[str, Any]) -> dict[str, np.ndarray]:
         """Run one forward prediction step on *inputs* and return batched ``{"action": ...}``.
@@ -476,7 +482,12 @@ class LeRobotBundleAdapter(RuntimeAdapter):
             msg = "LeRobot bundle not loaded. Call load() first."
             raise RuntimeError(msg)
 
-        frame, task = _to_bundle_frame(inputs, self._executor.frame_shapes, self._executor.frame_dtypes)
+        frame, task = _to_bundle_frame(
+            inputs,
+            self._executor.frame_shapes,
+            self._executor.frame_dtypes,
+            warned_aliases=self._warned_single_camera_aliases,
+        )
         if self._executor.has_history:
             action = self._executor.get_action(frame, task=task)
             return {"action": np.ascontiguousarray(action)[None, None, :]}
@@ -591,10 +602,63 @@ def _extract_task(value: object) -> str | None:
     return None
 
 
+def resolve_visual_observations(
+    inputs: Mapping[str, object],
+    expected_visual_keys: Sequence[str] | None,
+    *,
+    warned_aliases: set[tuple[str, str]] | None = None,
+) -> dict[str, object]:
+    """Collect visual observations via :func:`extract_images` and resolve onto *expected_visual_keys*.
+
+    Returns:
+        Mapping from canonical LeRobot visual keys to raw observation values.
+
+    Raises:
+        KeyError: If a required visual key is missing or bare ``"images"`` is ambiguous.
+        TypeError: If ``inputs["images"]`` is a mapping with a non-string camera name.
+    """
+    nested = inputs.get("images")
+    if isinstance(nested, Mapping) and any(not isinstance(cam, str) for cam in nested):
+        msg = "LeRobot camera names must be strings."
+        raise TypeError(msg)
+    raw: dict[str, object] = {f"observation.images.{cam}": img for cam, img in extract_images(inputs).items()}
+    if (single := inputs.get("observation.image", inputs.get("image"))) is not None:
+        raw["observation.image"] = single
+    bare = nested if nested is not None and not isinstance(nested, Mapping) else None
+    if expected_visual_keys is None:
+        return {"observation.image": bare, **raw} if bare is not None and "observation.image" not in raw else raw
+    if bare is not None:
+        if len(expected_visual_keys) != 1:
+            msg = f"Single bare 'images' observation cannot map unambiguously to {list(expected_visual_keys)!r}."
+            raise KeyError(msg)
+        raw.setdefault(expected_visual_keys[0], bare)
+    if len(expected_visual_keys) == 1:
+        sole = expected_visual_keys[0]
+        if sole in raw:
+            return {sole: raw[sole]}
+        if len(raw) == 1:
+            ((actual, value),) = raw.items()
+            if warned_aliases is None or (actual, sole) not in warned_aliases:
+                logger.info("Aliasing single visual observation %r to expected key %r.", actual, sole)
+                if warned_aliases is not None:
+                    warned_aliases.add((actual, sole))
+            return {sole: value}
+        msg = f"Expected visual observation {sole!r} not found in inputs (available: {sorted(raw)})."
+        raise KeyError(msg)
+    if len(expected_visual_keys) >= _MULTI_CAMERA_MIN:
+        if missing := [k for k in expected_visual_keys if k not in raw]:
+            msg = f"Expected visual observation(s) {missing!r} not found in inputs (available: {sorted(raw)})."
+            raise KeyError(msg)
+        return {k: raw[k] for k in expected_visual_keys}
+    return raw
+
+
 def _to_bundle_frame(
     inputs: Mapping[str, object],
     frame_shapes: Mapping[str, tuple[int, ...]],
     frame_dtypes: Mapping[str, np.dtype[Any]],
+    *,
+    warned_aliases: set[tuple[str, str]] | None = None,
 ) -> tuple[dict[str, np.ndarray], str | None]:
     """Map Runtime observations to the exact keys, shapes, and dtypes expected by the bundle.
 
@@ -602,28 +666,21 @@ def _to_bundle_frame(
         Tuple of ``(coerced_frame, optional_task_prompt)``.
 
     Raises:
-        KeyError: If a required bundle observation key is missing from *inputs*.
-        TypeError: If a camera name in ``inputs["images"]`` is not a string.
+        KeyError: If a required bundle observation key is missing or ambiguous.
     """
     raw: dict[str, object] = {}
     task: str | None = None
     for key, value in inputs.items():
-        if key == "images" and isinstance(value, Mapping):
-            for camera_name, image in value.items():
-                if not isinstance(camera_name, str):
-                    msg = "LeRobot camera names must be strings."
-                    raise TypeError(msg)
-                raw[f"observation.images.{camera_name}"] = image
-        elif key.startswith("images."):
-            raw[f"observation.images.{key.removeprefix('images.')}"] = value
-        elif key == "state":
+        if key == "state":
             raw["observation.state"] = value
-        elif key == "image":
-            raw["observation.image"] = value
         elif key == "task":
             task = _extract_task(value)
-        elif key.startswith("observation."):
+        elif (
+            key.startswith("observation.") and key != "observation.image" and not key.startswith("observation.images.")
+        ):
             raw[key] = value
+    expected_visual_keys = [k for k in frame_shapes if k == "observation.image" or k.startswith("observation.images.")]
+    raw.update(resolve_visual_observations(inputs, expected_visual_keys, warned_aliases=warned_aliases))
 
     frame: dict[str, np.ndarray] = {}
     for name, expected_shape in frame_shapes.items():
@@ -681,4 +738,5 @@ __all__ = [
     "ProgramFiles",
     "ProgramRun",
     "TaskTokensSpec",
+    "resolve_visual_observations",
 ]

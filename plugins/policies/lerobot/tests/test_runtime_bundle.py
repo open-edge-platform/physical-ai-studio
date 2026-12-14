@@ -613,3 +613,207 @@ def test_task_encoder_ignores_poisoned_pythonpath_in_bundle_dir(
     with pytest.raises(RuntimeError) as exc_info:
         enc.ids("unseen task")
     assert "POISONED_TOKENIZERS_IMPORTED" not in str(exc_info.value)
+
+
+def _write_visual_ov_bundle(
+    bundle_dir: Path,
+    *,
+    visual_keys: tuple[str, ...] = ("observation.image",),
+    chunk_len: int = 4,
+    state_dim: int = 2,
+    action_dim: int = 2,
+    with_history: bool = False,
+    task: str | None = None,
+    with_task_tokens: bool = False,
+) -> Path:
+    bundle_dir.mkdir(parents=True, exist_ok=True)
+    tick = [2] if with_history else []
+    c64 = lambda v: opset.constant(np.array(v, np.int64))  # noqa: E731
+    state = opset.parameter([*tick, state_dim], np.float32, name="observation.state")
+    acc = opset.slice(state, c64([0]), c64([action_dim]), c64([1]), c64([-1])) if state_dim > action_dim else state
+    params: dict[str, Any] = {"observation.state": state}
+    inputs, test_tensors = [], {}
+    for key in visual_keys:
+        img = opset.parameter([*tick, 8, 8, 3], np.uint8, name=key)
+        params[key] = img
+        inputs.append(key)
+        axes = c64(list(range(len(tick) + 3)))
+        zero = opset.multiply(
+            opset.reduce_sum(opset.convert(img, np.float32), axes, keep_dims=False),
+            opset.constant(np.array(0.0, np.float32)),
+        )
+        acc = opset.add(acc, zero)
+        test_tensors[key] = np.zeros((*tick, 8, 8, 3), dtype=np.uint8)
+    inputs.append("observation.state")
+
+    if with_history:
+        last = opset.slice(acc, c64([1, 0]), c64([2, action_dim]), c64([1, 1]), c64([0, 1]))
+        action_out = opset.broadcast(last, c64([chunk_len, action_dim]))
+        state_val = np.tile(np.arange(1, state_dim + 1, dtype=np.float32), (2, 1))
+        expected = np.tile(state_val[-1, :action_dim], (chunk_len, 1))
+    else:
+        action_out = opset.broadcast(opset.reshape(acc, c64([1, action_dim]), False), c64([chunk_len, action_dim]))
+        state_val = np.arange(1, state_dim + 1, dtype=np.float32)
+        expected = np.tile(state_val[:action_dim], (chunk_len, 1))
+
+    test_tensors["observation.state"], test_tensors["action"] = state_val, expected.astype(np.float32)
+    ov.save_model(
+        ov.Model([action_out], [params[k] for k in inputs], "v"), str(bundle_dir / "model.xml"), compress_to_fp16=False
+    )
+    save_safetensors(test_tensors, str(bundle_dir / "test.safetensors"))
+
+    manifest: dict[str, Any] = {
+        "format_version": 1,
+        "backend": "openvino",
+        "runtime": "openvino",
+        "runtime_imports": ["openvino", "physicalai_lerobot_policy_plugin.enablements.openvino.runtime"],
+        "programs": {"model": {"file": "model.xml", "data": "model.bin"}},
+        "runs": [{"name": "model", "program": "model", "inputs": inputs, "outputs": ["action"]}],
+        "action_scale": [1.0] * action_dim,
+        "tolerance": 1e-4,
+        "test_case": "test.safetensors",
+    }
+    if with_history:
+        manifest["history"] = dict.fromkeys((*visual_keys, "observation.state"), 2)
+    if task is not None:
+        manifest["task"] = task
+    if with_task_tokens:
+        (bundle_dir / "tokenizer.json").write_text("{}", encoding="utf-8")
+        (bundle_dir / "known_tasks.json").write_text('{"pick": [1]}', encoding="utf-8")
+        save_safetensors({"e": np.zeros((4, 2), dtype=np.float32)}, str(bundle_dir / "embeddings.safetensors"))
+        manifest["task_tokens"] = {
+            "prompt_ops": [],
+            "tokenizer": "tokenizer.json",
+            "embeddings": "embeddings.safetensors",
+            "known_tasks": "known_tasks.json",
+            "max_tokens": 4,
+        }
+    (bundle_dir / "export.json").write_text(json.dumps(manifest), encoding="utf-8")
+    return bundle_dir
+
+
+def test_bundle_manifest_features_camera_order_ticks_and_chunk_size(tmp_path: Path) -> None:
+    from physicalai.inference.model import InferenceModel
+
+    pusht_pkg = package_lerobot_bundle(
+        _write_visual_ov_bundle(tmp_path / "pusht", chunk_len=6),
+        tmp_path / "pkg_pusht",
+        policy_name="act",
+        export_backend="openvino",
+        n_action_steps=4,
+    )
+    manifest = json.loads((pusht_pkg / "manifest.json").read_text(encoding="utf-8"))
+    assert [f["init_args"] for f in manifest["model"]["input_features"]] == [
+        {"ftype": "VISUAL", "shape": [8, 8, 3], "name": "images", "dtype": "uint8"},
+        {"ftype": "STATE", "shape": [2], "name": "state", "dtype": "float32"},
+    ]
+    assert manifest["model"]["output_features"][0]["init_args"]["shape"] == [4, 2]
+    model = InferenceModel(pusht_pkg, device="cpu")
+    assert model.chunk_size == 4
+    assert model.predict_action_chunk({
+        "images": np.zeros((1, 8, 8, 3), np.uint8),
+        "state": np.array([[1.0, 2.0]], np.float32),
+    }).shape == (4, 2)
+
+    vla_pkg = package_lerobot_bundle(
+        _write_visual_ov_bundle(
+            tmp_path / "vla",
+            visual_keys=("observation.images.zebra", "observation.images.alpha"),
+            chunk_len=5,
+            state_dim=4,
+            action_dim=4,
+            task="pick",
+            with_task_tokens=True,
+        ),
+        tmp_path / "pkg_vla",
+        policy_name="smolvla",
+        export_backend="openvino",
+    )
+    vla_manifest = json.loads((vla_pkg / "manifest.json").read_text(encoding="utf-8"))
+    assert [f["init_args"]["name"] for f in vla_manifest["model"]["input_features"]] == [
+        "images.zebra",
+        "images.alpha",
+        "state",
+        "task",
+    ]
+    vla_model = InferenceModel(vla_pkg, device="cpu", task="pick")
+    ordered = vla_model._order_cameras({
+        "images.alpha": np.zeros((1, 8, 8, 3), np.uint8),
+        "images.zebra": np.zeros((1, 8, 8, 3), np.uint8),
+        "state": np.zeros((1, 4), np.float32),
+    })
+    assert [k for k in ordered if k.startswith("images.")] == ["images.zebra", "images.alpha"]
+
+    hist_pkg = package_lerobot_bundle(
+        _write_visual_ov_bundle(tmp_path / "hist", chunk_len=8, with_history=True),
+        tmp_path / "pkg_hist",
+        policy_name="diffusion",
+        export_backend="openvino",
+    )
+    hist_model = InferenceModel(hist_pkg, device="cpu")
+    assert hist_model.chunk_size == 1
+    assert hist_model.predict_action_chunk({
+        "images": np.zeros((1, 8, 8, 3), np.uint8),
+        "state": np.array([[1.0, 2.0]], np.float32),
+    }).shape == (1, 2)
+
+
+def test_bundle_single_camera_routing_and_multicam_strictness(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    from physicalai.inference.model import InferenceModel
+
+    pkg = package_lerobot_bundle(
+        _write_visual_ov_bundle(tmp_path / "pusht", chunk_len=3),
+        tmp_path / "pkg_pusht",
+        policy_name="act",
+        export_backend="openvino",
+    )
+    model = InferenceModel(pkg, device="cpu")
+    hwc, chw, state = (
+        np.zeros((1, 8, 8, 3), np.uint8),
+        np.zeros((1, 3, 8, 8), np.float32),
+        np.array([[1.0, 2.0]], np.float32),
+    )
+
+    with pytest.raises(ValueError, match=r"has 7 values.*trained on 2"):
+        model.predict_action_chunk({"images": hwc, "state": np.zeros((1, 7), np.float32)})
+    assert model.predict_action_chunk({"images": hwc, "state": state}).shape == (3, 2)
+    with caplog.at_level("INFO"):
+        assert model.predict_action_chunk({"images": {"top": chw}, "state": state, "task": ["Push"]}).shape == (3, 2)
+        assert model.predict_action_chunk({"images": {"top": chw}, "state": state, "task": ["Push"]}).shape == (3, 2)
+    assert sum("Aliasing single visual observation" in r.getMessage() for r in caplog.records) == 1
+    with pytest.raises(KeyError, match="Expected visual observation"):
+        model.predict_action_chunk({"images": {"top": chw, "wrist": chw}, "state": state})
+
+    two_pkg = package_lerobot_bundle(
+        _write_visual_ov_bundle(
+            tmp_path / "two", visual_keys=("observation.images.image", "observation.images.image2"), chunk_len=3
+        ),
+        tmp_path / "pkg_two",
+        policy_name="act",
+        export_backend="openvino",
+    )
+    two_model = InferenceModel(two_pkg, device="cpu")
+    assert two_model.predict_action_chunk({"images": {"image": hwc, "image2": hwc}, "state": state}).shape == (3, 2)
+    with pytest.raises(KeyError, match="cannot map unambiguously"):
+        two_model.predict_action_chunk({"images": hwc, "state": state})
+    with pytest.raises(KeyError, match="Expected visual observation"):
+        two_model.predict_action_chunk({"images": {"image": hwc, "top": hwc}, "state": state})
+
+
+def test_task_encoder_missing_tokenizers_raises_actionable_install_hint(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import importlib.util
+
+    from physicalai_lerobot_policy_plugin.runtime.bundle import TaskTokensSpec
+    from physicalai_lerobot_policy_plugin.runtime.openvino import _TaskEncoder
+
+    bundle = tmp_path / "no_tok"
+    bundle.mkdir()
+    (bundle / "tokenizer.json").write_text("{}", encoding="utf-8")
+    (bundle / "known_tasks.json").write_text('{"known": [1]}', encoding="utf-8")
+    save_safetensors({"e": np.zeros((4, 2), dtype=np.float32)}, str(bundle / "embeddings.safetensors"))
+    enc = _TaskEncoder(bundle, TaskTokensSpec((), "tokenizer.json", "embeddings.safetensors", "known_tasks.json", 4))
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: None if name == "tokenizers" else object())
+    with pytest.raises(ValueError, match=r"physicalai-lerobot-policy-plugin\[vla\].*tokenizers>=0\.20.*--task"):
+        enc.ids("unseen task")
