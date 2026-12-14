@@ -24,7 +24,7 @@ policies using jsonargparse parsers registered into the shared `physicalai` host
 
 ## Quick Links
 
-- [Configuration Examples](../../../../configs/) - Example YAML configurations
+- [Configuration Examples](https://github.com/open-edge-platform/physical-ai-studio/tree/main/library/configs) - Example YAML configurations
 - [Configuration (Runtime)](https://github.com/openvinotoolkit/physicalai/blob/main/docs/explanation/configuration.md) — `physicalai.config`
 
 ## Example Usage

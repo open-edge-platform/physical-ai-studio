@@ -20,5 +20,5 @@ Detailed design documentation for each module (for contributors and advanced use
 
 ## See Also
 
-- [Getting Started](../getting-started/) - Learn by doing
-- [How-To Guides](../how-to/) - Solve specific problems
+- [Getting Started](../getting-started/README.md) - Learn by doing
+- [How-To Guides](../how-to/README.md) - Solve specific problems

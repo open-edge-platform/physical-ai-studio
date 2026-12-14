@@ -19,6 +19,6 @@ Policy evaluation and benchmarking infrastructure.
 
 ## Related
 
-- [Gyms](../gyms/overview.md) - Environment wrappers
-- [Eval](../eval/rollout_metric.md) - Rollout metrics
+- [Gyms](../gyms/README.md) - Environment wrappers
+- [Eval](../eval/README.md) - Rollout metrics
 - [CLI](../cli/overview.md) - Command-line interface

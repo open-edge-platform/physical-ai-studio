@@ -79,7 +79,7 @@ experiments/lightning_logs/version_0/
 tensorboard --logdir experiments/lightning_logs
 ```
 
-Open http://localhost:<port> in your browser.
+Open `http://localhost:<port>` in your browser.
 
 ## What's Happening?
 
