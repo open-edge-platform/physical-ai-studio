@@ -2,10 +2,13 @@
 
 from typing import Annotated, Any, Literal, get_args
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from training.budget import DEFAULT_MAX_EPOCHS
 
 BatchSize = Annotated[int, Field(ge=1, le=256)]
 EpochCount = Annotated[int, Field(ge=1, le=10_000)]
+StepCount = Annotated[int, Field(ge=1, le=100_000)]
 NumWorkers = Annotated[int, Field(ge=0, le=16)] | Literal["auto"]
 Precision = Literal["32-true", "bf16-mixed", "bf16-true"]
 
@@ -34,7 +37,15 @@ class SnapflowDefaults(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True, json_schema_serialization_defaults_required=True)
 
-    distill_epochs: EpochCount = Field(default=3, description="Additional training epochs.")
+    distill_epochs: EpochCount | None = Field(default=3, description="Additional training epochs.")
+    distill_steps: StepCount | None = Field(default=None, description="Additional optimizer updates.")
+
+    @model_validator(mode="after")
+    def validate_limit(self) -> "SnapflowDefaults":
+        """Require exactly one distillation unit in a recipe."""
+        if (self.distill_epochs is None) == (self.distill_steps is None):
+            raise ValueError("Specify exactly one distillation limit.")
+        return self
 
 
 class PolicyTrainingDefaults(BaseModel):
@@ -43,7 +54,8 @@ class PolicyTrainingDefaults(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, json_schema_serialization_defaults_required=True)
 
     batch_size: BatchSize = Field(default=8, description="Samples per training step.")
-    max_epochs: EpochCount = Field(default=5, description="Dataset passes.")
+    max_epochs: EpochCount | None = Field(default=DEFAULT_MAX_EPOCHS, description="Dataset passes; null uses steps.")
+    max_steps: StepCount | None = Field(default=None, description="Optimizer updates; null uses epochs.")
     num_workers: NumWorkers = Field(default="auto", description="DataLoader workers (0-16); auto uses available CPUs.")
     precision: Precision | None = Field(
         default=None,
@@ -57,6 +69,17 @@ class PolicyTrainingDefaults(BaseModel):
     snapflow: SnapflowDefaults | None = Field(
         default=None, description="Distillation settings; null disables SnapFlow."
     )
+
+    @model_validator(mode="after")
+    def validate_budget(self) -> "PolicyTrainingDefaults":
+        """Require the teacher and distillation to use the same unit."""
+        if (self.max_epochs is None) == (self.max_steps is None):
+            raise ValueError("Specify exactly one training limit.")
+        if self.snapflow is not None:
+            budget = self.snapflow.distill_epochs if self.max_epochs is not None else self.snapflow.distill_steps
+            if budget is None:
+                raise ValueError("SnapFlow distillation must use the same unit as the training limit.")
+        return self
 
 
 def _model_class(annotation: Any) -> type[BaseModel] | None:
