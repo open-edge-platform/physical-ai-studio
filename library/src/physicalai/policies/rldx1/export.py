@@ -309,6 +309,8 @@ class Rldx1ExportMixin(ExportablePolicyMixin):
         extra_args["torch"] = TorchExportParameters(
             preprocessors_specs=[ComponentSpec(type="to_float_tensor")],
             postprocessors_specs=[],
+            # Without it the policy's own VTC buffer is seeded once and then reuses the first frame.
+            callbacks_specs=callback_specs,
         )
 
         return extra_args

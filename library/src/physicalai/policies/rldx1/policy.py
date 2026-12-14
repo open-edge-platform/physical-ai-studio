@@ -840,6 +840,9 @@ class Rldx1(Rldx1ExportMixin, Policy):
         model_input = self._vtc_buffer.prepare(batch)
         preprocessed = self._preprocessor(model_input)
         preprocessed = {k: v.to(self.device) if isinstance(v, torch.Tensor) else v for k, v in preprocessed.items()}
+        # Trainer-free only: the XPU fast paths re-stride backbone weights the optimizer may hold.
+        if self._trainer is None:
+            self.model.prepare_xpu_inference()
         actions = self.model.get_action(preprocessed)
         return self._postprocessor(actions)
 

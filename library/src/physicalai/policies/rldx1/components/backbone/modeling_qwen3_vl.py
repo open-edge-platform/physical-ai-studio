@@ -199,6 +199,7 @@ class Qwen3VLVisionAttention(nn.Module):
         cu_seqlens: torch.Tensor,
         rotary_pos_emb: Optional[torch.Tensor] = None,
         position_embeddings: Optional[tuple[torch.Tensor, torch.Tensor]] = None,
+        project: bool = True,
         **kwargs,
     ) -> torch.Tensor:
         seq_length = hidden_states.shape[0]
@@ -279,8 +280,7 @@ class Qwen3VLVisionAttention(nn.Module):
                 attn_output = torch.cat(attn_outputs, dim=1)
 
         attn_output = attn_output.reshape(seq_length, -1).contiguous()
-        attn_output = self.proj(attn_output)
-        return attn_output
+        return self.proj(attn_output) if project else attn_output
 
 
 class Qwen3VLVisionBlock(GradientCheckpointingLayer):

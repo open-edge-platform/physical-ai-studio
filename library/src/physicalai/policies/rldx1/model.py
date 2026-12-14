@@ -21,6 +21,7 @@ from physicalai.policies.rldx1.components.action_model.msat import MSAT
 from physicalai.policies.rldx1.components.action_model.physics import init_physics_params_near_zero
 from physicalai.policies.rldx1.components.action_model.physics_head import NoOpPhysicsHead, PhysicsHead
 from physicalai.policies.rldx1.components.backbone.adapter import VTCQwen3VLBackbone
+from physicalai.policies.rldx1.components.backbone.xpu_inference import prepare_xpu_inference
 
 from .constants import ACTION_DIM_MASK, ACTION_PRED, BACKBONE_FEATURES, NOISE
 
@@ -961,6 +962,14 @@ class Rldx1Model(Model):
         self._chunk_size = action_horizon
         self._video_length = video_length
         self._video_stride = video_stride
+        self._xpu_inference_ready = False
+
+    def prepare_xpu_inference(self) -> None:
+        """Install inference-only XPU backbone fast paths once; no-op off XPU."""
+        if self._xpu_inference_ready or self.device.type != "xpu":
+            return
+        prepare_xpu_inference(self.backbone)
+        self._xpu_inference_ready = True
 
     def _get_backbone_hidden_size(self) -> int:
         """Return the backbone LLM hidden size.
