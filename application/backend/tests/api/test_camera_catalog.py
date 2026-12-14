@@ -1,14 +1,14 @@
 """Schema-driven camera APIs without external camera packages or hardware."""
 
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from fastapi.testclient import TestClient
+from physicalai_studio_plugin import CameraCatalogDefinition, CameraDeviceInfo, CameraFormat
 from pydantic import ValidationError
 
 from api.project_camera import _validate_catalog_camera
-from cameras.catalog import CameraCatalogDefinition, CameraDeviceInfo, CameraFormat
 from cameras.registry import CameraCatalogRegistry, get_camera_catalog_registry
 from main import app
 from repositories.mappers.project_camera_mapper import ProjectCameraMapper
@@ -23,12 +23,15 @@ def catalog(monkeypatch):
             type="custom",
             display_name="Custom",
             camera_payload=USBCameraPayload,
-            camera_builder=AsyncMock(),
+            camera_builder=Mock(),
             probe=SimpleNamespace(
                 discover=AsyncMock(return_value=[CameraDeviceInfo({"id": "custom"}, "Custom Camera")]),
                 query_formats=AsyncMock(return_value=[CameraFormat(640, 480, 30), CameraFormat(640, 480, 15)]),
             ),
         )
+    )
+    registry.register_camera(
+        CameraCatalogDefinition(type="no_payload", display_name="No payload", camera_builder=Mock())
     )
     app.dependency_overrides[get_camera_catalog_registry] = lambda: registry
     monkeypatch.setattr("api.project_camera.get_camera_catalog_registry", lambda: registry)
@@ -41,6 +44,8 @@ def test_catalog_lists_types_and_schemas_without_constructing_cameras(catalog):
     entries = client.get("/api/cameras/catalog").json()
     assert next(entry for entry in entries if entry["type"] == "custom")["configurable"]
     assert not next(entry for entry in entries if entry["type"] == "genicam")["configurable"]
+    assert not next(entry for entry in entries if entry["type"] == "no_payload")["configurable"]
+    assert client.get("/api/cameras/catalog/no_payload/schema").status_code == 404
     schema = client.get("/api/cameras/catalog/custom/schema")
     assert schema.status_code == 200
     assert schema.json()["properties"]["width"]["minimum"] == 160
@@ -52,6 +57,7 @@ def test_builtin_layouts_expose_only_the_previous_form_controls(catalog):
     for driver in ("usb_camera", "realsense", "basler"):
         schema = client.get(f"/api/cameras/catalog/{driver}/schema").json()
         assert [control["kind"] for control in schema["x-physicalai-ui"]] == ["camera_device", "stream_profile"]
+        assert schema["x-physicalai-ui"][1]["bind"] == {"width": "width", "height": "height", "fps": "fps"}
         assert {"width", "height", "fps"} <= schema["properties"].keys()
 
     ip_schema = client.get("/api/cameras/catalog/ipcam/schema").json()

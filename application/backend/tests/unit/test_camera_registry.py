@@ -5,8 +5,9 @@ from unittest.mock import Mock
 
 import pytest
 from physicalai.config import Config, export_config, instantiate
+from physicalai_studio_plugin import CameraCatalogDefinition, CameraFormat
+from pydantic import BaseModel, ConfigDict
 
-from cameras.catalog import CameraCatalogDefinition, CatalogCamera
 from cameras.registry import CameraCatalogRegistry
 from schemas.project_camera import CameraAdapter, USBCameraPayload
 
@@ -85,7 +86,7 @@ def test_builder_receives_typed_payload():
     )
     result = registry.build_camera_config(row)
     assert instantiate(result).width == 640
-    assert received == [CatalogCamera(type="custom", fingerprint=row.fingerprint, payload=row.payload)]
+    assert received == [SimpleNamespace(type="custom", fingerprint=row.fingerprint, payload=row.payload)]
 
 
 def test_builder_errors_propagate():
@@ -120,8 +121,6 @@ async def test_catalog_probe_keeps_usb_discovery_off_loop(monkeypatch):
 
 
 async def test_basler_probe_preserves_existing_profile_choices():
-    from cameras.catalog import CameraFormat
-
     probe = CameraCatalogRegistry().get_definition("basler").probe
     assert await probe.query_formats({"serial": "test"}) == [
         CameraFormat(640, 480, 30),
@@ -143,6 +142,21 @@ def test_unsupported_driver_lists_only_registered_builders():
     registry.register_camera(
         CameraCatalogDefinition(type="schema_only", display_name="Schema only", camera_payload=USBCameraPayload)
     )
+    registry.register_camera(
+        CameraCatalogDefinition(type="no_payload", display_name="No payload", camera_builder=Mock())
+    )
 
     with pytest.raises(ValueError, match=r"expected one of \['basler', 'custom', 'ipcam', 'realsense', 'usb_camera'\]"):
         registry.build_camera_config(camera().model_copy(update={"driver": "unknown"}))
+
+
+def test_registration_rejects_invalid_sdk_layout():
+    class InvalidPayload(BaseModel):
+        model_config = ConfigDict(json_schema_extra={"x-physicalai-ui": [{"kind": "field", "name": "missing"}]})
+
+    registry = CameraCatalogRegistry()
+    with pytest.raises(ValueError, match="must reference an existing payload field"):
+        registry.register_camera(
+            CameraCatalogDefinition(type="invalid", display_name="Invalid", camera_payload=InvalidPayload)
+        )
+    assert registry.get_definition("invalid") is None

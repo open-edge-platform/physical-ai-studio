@@ -3,9 +3,9 @@
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException
+from physicalai_studio_plugin import CameraCatalogDefinition
 from pydantic import BaseModel
 
-from cameras.catalog import CameraCatalogDefinition
 from cameras.registry import CameraCatalogRegistry, get_camera_catalog_registry
 from schemas.camera import Camera, CameraProfile, SupportedCameraFormat
 
@@ -34,7 +34,7 @@ async def list_catalog(registry: RegistryDep) -> list[CameraCatalogEntry]:
         CameraCatalogEntry(
             type=d.type,
             display_name=d.display_name,
-            configurable=d.camera_builder is not None,
+            configurable=d.camera_builder is not None and d.camera_payload is not None,
             discoverable=d.probe is not None,
         )
         for d in registry.list_definitions()
@@ -44,7 +44,10 @@ async def list_catalog(registry: RegistryDep) -> list[CameraCatalogEntry]:
 @router.get("/{camera_type}/schema")
 async def get_schema(camera_type: str, registry: RegistryDep) -> dict[str, Any]:
     """Return the payload's authoritative Pydantic JSON schema."""
-    return _definition(registry, camera_type).camera_payload.model_json_schema()
+    payload = _definition(registry, camera_type).camera_payload
+    if payload is None:
+        raise HTTPException(status_code=404, detail="Camera type has no payload schema")
+    return payload.model_json_schema()
 
 
 @router.get("/{camera_type}/discover")

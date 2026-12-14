@@ -2,24 +2,28 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
+from physicalai_studio_plugin import CameraCatalogDefinition, camera_payload_ui
 from pydantic import BaseModel, ConfigDict, Field
-
-from cameras.catalog import CameraCatalogDefinition, CatalogCamera, CatalogRegistry
 
 if TYPE_CHECKING:
     from physicalai.capture import Camera
+    from physicalai_studio_plugin import CameraCatalogRegistry, CatalogCamera
+    from pydantic import JsonValue
 
 
 class IPCameraPayload(BaseModel):
     """Configuration for IPCameraCapture."""
 
     model_config = ConfigDict(
-        json_schema_extra={
-            "x-physicalai-ui": [{"kind": "field", "name": "url", "fingerprint_key": "url"}],
-            "x-physicalai-form-defaults": {"width": 640, "height": 480, "fps": 30, "url": ""},
-        }
+        json_schema_extra=cast(
+            "dict[str, JsonValue]",
+            camera_payload_ui(
+                [{"kind": "field", "name": "url", "fingerprint_key": "url"}],
+                form_defaults={"width": 640, "height": 480, "fps": 30, "url": ""},
+            ),
+        )
     )
 
     url: str = Field(..., title="Stream URL", description="RTSP or HTTP stream URL")
@@ -36,7 +40,7 @@ def build_camera(camera: CatalogCamera[IPCameraPayload]) -> Camera:
     return IPCamera(url=payload.url, width=payload.width, height=payload.height, fps=payload.fps)
 
 
-def register_physicalai_studio_plugin(registry: CatalogRegistry) -> None:
+def register_physicalai_studio_plugin(registry: CameraCatalogRegistry) -> None:
     """Register manual streams, including resolved simulation streams."""
     registry.register_camera(
         CameraCatalogDefinition(

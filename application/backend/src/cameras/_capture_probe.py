@@ -8,7 +8,7 @@ from functools import cache
 from importlib import import_module
 from typing import TYPE_CHECKING, Any
 
-from cameras.catalog import CameraDeviceInfo, CameraFormat
+from physicalai_studio_plugin import CameraDeviceInfo, CameraFormat
 
 if TYPE_CHECKING:
     from pydantic import BaseModel

@@ -2,22 +2,35 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING, cast
+
+from physicalai_studio_plugin import CameraCatalogDefinition, camera_payload_ui
 from pydantic import BaseModel, ConfigDict, Field
 
-from cameras.catalog import HARDWARE_CAMERA_UI, CameraCatalogDefinition, CatalogRegistry
+if TYPE_CHECKING:
+    from physicalai_studio_plugin import CameraCatalogRegistry
+    from pydantic import JsonValue
 
 
 class GenicamCameraPayload(BaseModel):
     """Configuration for GenicamCapture."""
 
     model_config = ConfigDict(
-        json_schema_extra={
-            "x-physicalai-ui": [
-                HARDWARE_CAMERA_UI[0],
-                {"kind": "stream_profile", "fps_fallback": "first", "resolution_optional": True},
-            ],
-            "x-physicalai-form-defaults": {"fps": 30},
-        }
+        json_schema_extra=cast(
+            "dict[str, JsonValue]",
+            camera_payload_ui(
+                [
+                    {"kind": "camera_device"},
+                    {
+                        "kind": "stream_profile",
+                        "bind": {"width": "width", "height": "height", "fps": "fps"},
+                        "fps_fallback": "first",
+                        "resolution_optional": True,
+                    },
+                ],
+                form_defaults={"fps": 30},
+            ),
+        )
     )
 
     serial_number: str | None = Field(None, description="Camera serial number")
@@ -31,7 +44,7 @@ class GenicamCameraPayload(BaseModel):
     y: int | None = Field(None, ge=0, description="Vertical offset in pixels")
 
 
-def register_physicalai_studio_plugin(registry: CatalogRegistry) -> None:
+def register_physicalai_studio_plugin(registry: CameraCatalogRegistry) -> None:
     """Register schema metadata only; do not introduce GenICam hardware support."""
     registry.register_camera(
         CameraCatalogDefinition(

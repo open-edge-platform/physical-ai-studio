@@ -2,25 +2,37 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
+from physicalai_studio_plugin import CameraCatalogDefinition, camera_payload_ui
 from pydantic import BaseModel, ConfigDict, Field
 
 from cameras._capture_probe import CaptureProbe, serial_from_fingerprint
-from cameras.catalog import HARDWARE_CAMERA_UI, CameraCatalogDefinition, CatalogCamera, CatalogRegistry
 
 if TYPE_CHECKING:
     from physicalai.capture import Camera
+    from physicalai_studio_plugin import CameraCatalogRegistry, CatalogCamera
+    from pydantic import JsonValue
 
 
 class BaslerCameraPayload(BaseModel):
     """Configuration for BaslerCapture."""
 
     model_config = ConfigDict(
-        json_schema_extra={
-            "x-physicalai-ui": [HARDWARE_CAMERA_UI[0], {"kind": "stream_profile", "fps_fallback": "first"}],
-            "x-physicalai-form-defaults": {"fps": 30},
-        }
+        json_schema_extra=cast(
+            "dict[str, JsonValue]",
+            camera_payload_ui(
+                [
+                    {"kind": "camera_device"},
+                    {
+                        "kind": "stream_profile",
+                        "bind": {"width": "width", "height": "height", "fps": "fps"},
+                        "fps_fallback": "first",
+                    },
+                ],
+                form_defaults={"fps": 30},
+            ),
+        )
     )
 
     serial_number: str | None = Field(None, description="Camera serial number")
@@ -45,7 +57,7 @@ def build_camera(camera: CatalogCamera[BaslerCameraPayload]) -> Camera:
     )
 
 
-def register_physicalai_studio_plugin(registry: CatalogRegistry) -> None:
+def register_physicalai_studio_plugin(registry: CameraCatalogRegistry) -> None:
     """Register Basler, preserving the legacy profile choices until Runtime can query them."""
     registry.register_camera(
         CameraCatalogDefinition(

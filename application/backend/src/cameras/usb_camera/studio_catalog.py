@@ -2,21 +2,33 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
+from physicalai_studio_plugin import CameraCatalogDefinition, camera_payload_ui
 from pydantic import BaseModel, ConfigDict, Field
 
 from cameras._capture_probe import CaptureProbe
-from cameras.catalog import HARDWARE_CAMERA_UI, CameraCatalogDefinition, CatalogCamera, CatalogRegistry
 
 if TYPE_CHECKING:
     from physicalai.capture import Camera
+    from physicalai_studio_plugin import CameraCatalogRegistry, CatalogCamera
+    from pydantic import JsonValue
 
 
 class USBCameraPayload(BaseModel):
     """Configuration for WebcamCaptureNokhwa."""
 
-    model_config = ConfigDict(json_schema_extra={"x-physicalai-ui": HARDWARE_CAMERA_UI})
+    model_config = ConfigDict(
+        json_schema_extra=cast(
+            "dict[str, JsonValue]",
+            camera_payload_ui(
+                [
+                    {"kind": "camera_device"},
+                    {"kind": "stream_profile", "bind": {"width": "width", "height": "height", "fps": "fps"}},
+                ]
+            ),
+        )
+    )
 
     width: int = Field(..., ge=160, le=4096, description="Frame width in pixels")
     height: int = Field(..., ge=120, le=2160, description="Frame height in pixels")
@@ -30,10 +42,12 @@ def build_camera(camera: CatalogCamera[USBCameraPayload]) -> Camera:
     from physicalai.capture import UVCCamera
 
     payload = camera.payload
-    return UVCCamera(device=camera.fingerprint, width=payload.width, height=payload.height, fps=payload.fps)
+    # Runtime UVC discovery emits flat string/integer fingerprints.
+    fingerprint = cast("dict[str, int | str]", camera.fingerprint)
+    return UVCCamera(device=fingerprint, width=payload.width, height=payload.height, fps=payload.fps)
 
 
-def register_physicalai_studio_plugin(registry: CatalogRegistry) -> None:
+def register_physicalai_studio_plugin(registry: CameraCatalogRegistry) -> None:
     """Register the persisted USB camera type."""
     registry.register_camera(
         CameraCatalogDefinition(

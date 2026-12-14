@@ -19,7 +19,11 @@ def _validate_catalog_camera(camera: Camera) -> Camera:
     if camera.driver == "simulation":
         return camera
     definition = get_camera_catalog_registry().get_definition(camera.driver)
-    if definition is None or (isinstance(camera, DynamicCamera) and definition.camera_builder is None):
+    if (
+        definition is None
+        or definition.camera_payload is None
+        or (isinstance(camera, DynamicCamera) and definition.camera_builder is None)
+    ):
         raise HTTPException(status_code=422, detail=f"Camera type {camera.driver!r} is unavailable")
     payload = definition.camera_payload.model_validate(camera_payload(camera))
     return (
