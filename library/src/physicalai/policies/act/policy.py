@@ -120,6 +120,7 @@ class ACT(ExportablePolicyMixin, Policy):
     """
 
     skip_pretrained_on_checkpoint_load = True
+    policy_config_class = ACTConfig
 
     def __init__(  # noqa: PLR0913
         self,
