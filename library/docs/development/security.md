@@ -1,3 +1,7 @@
+---
+sidebar_position: 1
+---
+
 # Library Security Rules
 
 These rules apply when writing, editing, or reviewing code under `library/` (`physicalai-train`).

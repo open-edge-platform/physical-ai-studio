@@ -1,12 +1,17 @@
+---
+sidebar_position: 5
+sidebar_label: Distributed Training (XPU)
+---
+
 # Multi-GPU training on Intel XPU
 
 ## Why XPU needs its own DDP setup
 
 Lightning's `DDPStrategy` opens a CUDA stream when wrapping the model. The
-[`XPUDDPStrategy`](../../../src/physicalai/devices/xpu/strategy.py) replaces
+[`XPUDDPStrategy`](../../src/physicalai/devices/xpu/strategy.py) replaces
 that stream with an XPU stream and uses Intel's `xccl` backend (oneCCL) for
 collective communication. `physicalai.train` registers this as `xpu_ddp` and
-registers [`XPUAccelerator`](../../../src/physicalai/devices/xpu/accelerator.py)
+registers [`XPUAccelerator`](../../src/physicalai/devices/xpu/accelerator.py)
 as `xpu`.
 
 ## Configuring and running
@@ -42,7 +47,7 @@ can differ between hosts. For a distributed hang, retry with
 No extra CCL environment variables are required when the standard launch works.
 If XCCL initialization or PCIe communication hangs, retry with the known
 host-staging/TCP settings collected in
-[`library/scripts/intel_env_combo.sh`](../../../scripts/intel_env_combo.sh):
+[`library/scripts/intel_env_combo.sh`](../../scripts/intel_env_combo.sh):
 
 ```bash
 source library/scripts/intel_env_combo.sh

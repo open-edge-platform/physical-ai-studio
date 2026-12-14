@@ -1,3 +1,8 @@
+---
+sidebar_position: 2
+sidebar_label: Train via CLI
+---
+
 # CLI Guide
 
 Train policies using the shared `physicalai` command and studio's jsonargparse subcommands.
@@ -192,7 +197,7 @@ physicalai fit \
 ```
 
 For multi-XPU launch requirements and oneCCL environment settings, see
-[Distributed Training (XPU)](distributed_xpu.md).
+[Distributed Training (XPU)](distributed-xpu.md).
 
 ### Multi-GPU Training
 

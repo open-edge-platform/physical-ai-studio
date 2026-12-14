@@ -121,7 +121,7 @@ Worker handlers are plain Python functions or classes with zero `physicalai` imp
 - `visible_devices(device)` returns the `CUDA_VISIBLE_DEVICES` setting for `cuda:N` relative to the caller's own mask.
 - Runtime's `InferenceModel` and `RuntimeAdapter` stay pure, atomic, and in-process (zero `isolate` dependency); `Engine` orchestrates isolated environments for training, export, and any Day-1 native evaluation before a standalone OpenVINO/ONNX export exists.
 
-[Add a Model Plugin](../../how-to/engine/add-a-model-plugin.md) lists the pieces a new plugin writes.
+[Add a Model Plugin](../../development/add-a-model-plugin.md) lists the pieces a new plugin writes.
 
 Environments are cached by source and sync profile under `~/.cache/physicalai/isolate/<key>` (`PHYSICALAI_ISOLATE_CACHE` overrides it), a cache Studio shares with Runtime. `Environment.prepare()` records `env.*` labels on every named environment it prepares, so `engine list` and `engine prune` manage those environments while leaving unlabeled environments untouched. A bundled project's lock must be current (`uv sync --locked`); an upstream Git project's lock is installed as is (`uv sync --frozen`). The worker verifies its framework version during the `hello` handshake before importing any handler code.
 
