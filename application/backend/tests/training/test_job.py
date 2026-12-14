@@ -35,6 +35,7 @@ from training.job import (
     PEFT_POLICIES,
     PRETRAINED_BASE_CHECKPOINTS,
     SNAPFLOW_CHECKPOINT_NAME,
+    _build_validation_cadence_callback,
     _load_policy_from_checkpoint,
     build_policy,
     resolve_checkpoint,
@@ -421,6 +422,18 @@ class TestRunTrainingJob:
         assert (kwargs["max_epochs"], kwargs["max_steps"]) == (-1, 1500)
         assert kwargs["check_val_every_n_epoch"] is None
         assert kwargs["val_check_interval"] == 1000
+
+    @pytest.mark.parametrize(
+        ("batches", "expected"),
+        [(25000, 25000), (30, 30), (float("inf"), 1000)],
+    )
+    def test_step_validation_uses_epoch_length(self, batches: float, expected: int) -> None:
+        callback = _build_validation_cadence_callback(TrainingJobSpec(policy="act", max_steps=2000))
+        trainer = SimpleNamespace(num_training_batches=batches, global_step=0)
+
+        callback.on_train_start(trainer, None)
+
+        assert trainer.val_check_batch == expected
 
     def test_hf_token_is_set_during_the_run_and_cleared_after(self, tmp_path: Path, monkeypatch) -> None:
         """The token is scoped to this run: visible while training, gone once it returns."""

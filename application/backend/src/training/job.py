@@ -61,7 +61,7 @@ reaches its phase boundary. Preferred over :data:`CHECKPOINT_NAME` by export,
 resume, and download whenever it exists; see :func:`resolve_checkpoint`."""
 
 _DEFAULT_STEP_VAL_CHECK_INTERVAL = 1000
-"""Default step cadence for cross-epoch validation during step-limited runs."""
+"""Fallback validation cadence when the training epoch length is unknown."""
 
 SNAPFLOW_POLICIES = frozenset({"pi05", "smolvla"})
 """Policies that implement ``enable_snapflow()`` and can be distilled.
@@ -455,16 +455,12 @@ def run_training_job(
         if cadence_callback is not None:
             callbacks.append(cadence_callback)
 
-        # Step-limited runs can end before the first epoch. Validate across epoch
-        # boundaries, and at least once before a short teacher finishes. Studio
-        # uses one optimizer update per batch; Lightning's interval counts batches.
+        # Lightning requires an integer interval for cross-epoch validation.
+        # Start with the fallback until the fit loop knows the actual epoch length.
         validation: dict[str, Any] = (
             {
                 "check_val_every_n_epoch": None,
-                "val_check_interval": min(
-                    _DEFAULT_STEP_VAL_CHECK_INTERVAL,
-                    spec.snapflow_start_step or spec.max_steps,
-                ),
+                "val_check_interval": min(_DEFAULT_STEP_VAL_CHECK_INTERVAL, spec.max_steps),
             }
             if spec.max_steps is not None
             else {"check_val_every_n_epoch": 1}
@@ -521,35 +517,29 @@ def _build_snapflow_callback(spec: TrainingJobSpec) -> Any:
 
 
 def _build_validation_cadence_callback(spec: TrainingJobSpec) -> Any:
-    """Restore normal validation cadence after a short SnapFlow teacher phase.
-
-    A short teacher budget lowers ``val_check_interval`` so the teacher is
-    validated before distillation starts. Once that boundary passes, restore
-    the normal cadence so distillation does not become validation-bound.
-    """
-    if spec.max_steps is None or spec.snapflow_start_step is None:
-        return None
-
-    target_interval = min(_DEFAULT_STEP_VAL_CHECK_INTERVAL, spec.max_steps)
-    if spec.snapflow_start_step >= target_interval:
+    """Validate step-budgeted runs once per epoch and at the end of each phase."""
+    max_steps = spec.max_steps
+    if max_steps is None:
         return None
 
     from lightning.pytorch.callbacks import Callback
 
-    start_step = spec.snapflow_start_step
+    boundary_steps = {max_steps}
+    if spec.snapflow_start_step is not None:
+        boundary_steps.add(spec.snapflow_start_step)
 
-    class _RestoreValidationCadenceCallback(Callback):
+    class _StepValidationCadenceCallback(Callback):
         def __init__(self) -> None:
-            self._restored = False
+            self._epoch_interval = _DEFAULT_STEP_VAL_CHECK_INTERVAL
 
-        def _maybe_restore(self, trainer: Any) -> None:
-            if not self._restored and trainer.global_step >= start_step:
-                trainer.val_check_batch = target_interval
-                self._restored = True
-
-        def on_validation_end(self, trainer: Any, pl_module: Any) -> None:
+        def on_train_start(self, trainer: Any, pl_module: Any) -> None:
             del pl_module
-            self._maybe_restore(trainer)
+            # Lightning has set up the final loader (including any batch-size
+            # tuning and sampler). Studio uses one optimizer update per batch.
+            batches = trainer.num_training_batches
+            if isinstance(batches, int) and batches > 0:
+                self._epoch_interval = batches
+            trainer.val_check_batch = self._epoch_interval
 
         def on_train_batch_end(
             self,
@@ -560,10 +550,12 @@ def _build_validation_cadence_callback(spec: TrainingJobSpec) -> Any:
             batch_idx: int,
         ) -> None:
             del pl_module, outputs, batch, batch_idx
-            if trainer.global_step > start_step:
-                self._maybe_restore(trainer)
+            # Lightning checks for validation after this hook. Use that single
+            # check to cover a phase boundary, before SnapFlow switches on the
+            # next batch. Restore the epoch cadence even if validation is disabled.
+            trainer.val_check_batch = 1 if trainer.global_step in boundary_steps else self._epoch_interval
 
-    return _RestoreValidationCadenceCallback()
+    return _StepValidationCadenceCallback()
 
 
 def _load_policy_from_checkpoint(spec: TrainingJobSpec, checkpoint: Path) -> Policy:
