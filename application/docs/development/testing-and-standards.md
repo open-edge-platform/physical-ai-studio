@@ -1,3 +1,7 @@
+---
+sidebar_position: 3
+---
+
 # Testing and standards
 
 Repository-wide standards and the test suites that guard Studio behavior. The canonical documents live in `docs/development/` at the repository root:

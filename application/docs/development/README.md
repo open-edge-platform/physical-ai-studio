@@ -1,5 +1,6 @@
 ---
-sidebar_position: 50
+sidebar_position: 7
+sidebar_label: Development
 ---
 
 # Development

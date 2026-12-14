@@ -1,3 +1,7 @@
+---
+sidebar_position: 4
+---
+
 # Storage and data privacy
 
 Studio is **local-first**: the backend host stores project state, datasets, and model artifacts. The browser is a client, not the canonical data store. Container deployments need persistent storage mounts.

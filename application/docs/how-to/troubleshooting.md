@@ -1,3 +1,7 @@
+---
+sidebar_position: 9
+---
+
 # Troubleshooting
 
 Diagnose the boundary that failed before restarting unrelated components. Record Studio, plugin, Training, and Runtime versions, the selected backend and device, job identity, configuration, and a minimal redacted log excerpt. Do not include tokens or sensitive dataset content.

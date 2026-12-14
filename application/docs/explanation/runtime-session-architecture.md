@@ -1,3 +1,7 @@
+---
+sidebar_position: 5
+---
+
 # Runtime Session Architecture
 
 Studio drives a physical robot in a few ways: previewing it, teleoperating it by hand, recording a dataset and running a trained policy. All of them run in one **runtime session**. The session belongs to a websocket, holds what that page has loaded (an environment, a dataset, a model) and runs one **control** that decides what the follower does.

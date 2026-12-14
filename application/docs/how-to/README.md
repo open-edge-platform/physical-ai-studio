@@ -1,5 +1,6 @@
 ---
-sidebar_position: 20
+sidebar_position: 3
+sidebar_label: How-To Guides
 ---
 
 # How-to guides

@@ -1,3 +1,7 @@
+---
+sidebar_position: 6
+---
+
 # Updating Studio
 
 Use this guide after pulling new changes, so the UI and backend stay in sync.

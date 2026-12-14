@@ -1,3 +1,7 @@
+---
+sidebar_position: 1
+---
+
 # Environments
 
 In Physical AI Studio, an environment combines:
