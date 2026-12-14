@@ -25,7 +25,10 @@ ENVS_ROOT = resources.files(__package__)
 LEROBOT_EXPORT_UPSTREAM_REV = "4e618de14b4a22e87a18d93f8ffe79bfa6efd6bc"
 LEROBOT_EXPORT_UPSTREAM_REF = f"https://github.com/shoumikhin/lerobot@{LEROBOT_EXPORT_UPSTREAM_REV}"
 
-WORKER_FILE = PLUGIN_ROOT / "worker.py"
+WORKER_DIR = PLUGIN_ROOT / "worker"
+TRAIN_WORKER = WORKER_DIR / "train.py"
+EXPORT_WORKER = WORKER_DIR / "export.py"
+BUNDLE_WORKER = WORKER_DIR / "bundle.py"
 OPENVINO_ENABLEMENT_DIR = PLUGIN_ROOT / "enablements" / "openvino"
 
 _TRAINING_ACCELERATOR_EXTRAS = {"cpu": "cpu", "cuda": "cu132", "xpu": "xpu"}
@@ -51,13 +54,16 @@ EXPORT_ENV = Environment(
 )
 
 __all__ = [
+    "BUNDLE_WORKER",
     "ENVS_ROOT",
     "EXPORT_ENV",
+    "EXPORT_WORKER",
     "LEROBOT_EXPORT_UPSTREAM_REF",
     "LEROBOT_EXPORT_UPSTREAM_REV",
     "OPENVINO_ENABLEMENT_DIR",
     "PLUGIN_DISTRIBUTION",
     "PLUGIN_ROOT",
     "TRAIN_ENV",
-    "WORKER_FILE",
+    "TRAIN_WORKER",
+    "WORKER_DIR",
 ]

@@ -201,7 +201,7 @@ def test_export_routing_options_kwargs_and_errors(monkeypatch: pytest.MonkeyPatc
     xvla_pkg = Engine.create("lerobot").export(
         _make_ckpt(tmp_path / "xvla", "xvla"), tmp_path / "out_et", backend="executorch_openvino", task="stack"
     )
-    assert calls[-1]["openvino_enablement_dir"] is None
+    assert calls[-1]["openvino_enablement_dir"] is not None
     meta = _read_package_metadata(xvla_pkg / "xvla.lerobot-bundle")
     assert meta["policy"] == "xvla" and meta["export_backend"] == "executorch_openvino"
     assert meta["environment"] == isolate.environment_record(EXPORT_ENV, "cpu")
@@ -463,7 +463,7 @@ def test_isolated_bundle_executor_uses_isolate_worker_over_pai1(
         ]),
         encoding="utf-8",
     )
-    monkeypatch.setattr(envs_module, "WORKER_FILE", fake_worker)
+    monkeypatch.setattr(envs_module, "BUNDLE_WORKER", fake_worker)
 
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -509,7 +509,7 @@ def test_packaging_rejects_non_integer_n_action_steps_and_overflow_action_scale(
 def test_history_bundle_applies_n_action_steps_inside_executors(tmp_path: Path) -> None:
     from collections import deque
 
-    from physicalai_lerobot_policy_plugin import worker as worker_mod
+    from physicalai_lerobot_policy_plugin.worker.bundle import BundlePolicy
 
     # 1. Tier 3 OpenVINOBundleExecutor trims chunk of length 2 to n_action_steps=1 and updates history every tick.
     bundle_dir = _write_ov_bundle(tmp_path / "hist_bundle", with_history=True)
@@ -537,7 +537,7 @@ def test_history_bundle_applies_n_action_steps_inside_executors(tmp_path: Path) 
         adapter.close()
 
     # 2. Tier 2 BundlePolicy trims BundleEngine._actions to n_action_steps while keeping per-tick get_action().
-    policy = worker_mod.BundlePolicy()
+    policy = BundlePolicy()
     plans = 0
 
     class _FakeBundleEngine:
