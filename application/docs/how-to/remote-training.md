@@ -1,12 +1,12 @@
-# Remote Training
+# Remote training
 
 Remote training executes a training job on a GPU-equipped trainer host. Studio uploads a dataset snapshot, monitors the job, and downloads the model artifacts when training finishes.
 
-Use remote training when the Studio backend host does not meet the policy's GPU requirements or when training must run on dedicated infrastructure.
+Use remote training when the Studio backend host does not meet the policy's GPU requirements or when training must run on dedicated infrastructure. Compare the [training backends](../reference/training-backends/README.md) before choosing a target.
 
 ## Modal
 
-Select **Modal Provider** in **Settings → Training Targets** to train on an on-demand GPU function without SSH or an AWS account. Configure Modal credentials on the Studio backend, then enter a target name and choose **Deploy and connect** to create a new app and storage Volume automatically. Existing saved targets remain editable. Studio forwards its configured Hugging Face token through a Modal runtime Secret, with deployment secrets as a fallback. See [Modal setup and operations](../modal/README.md) for cloud costs, GPU selection, credential handling, advanced manual deployment, and storage cleanup.
+Select **Modal Provider** in **Settings → Training Targets** to train on an on-demand GPU function without SSH or an AWS account. Configure Modal credentials on the Studio backend, then enter a target name and choose **Deploy and connect** to create a new app and storage Volume automatically. Existing saved targets remain editable. Studio forwards its configured Hugging Face token through a Modal runtime Secret, with deployment secrets as a fallback. See [Modal setup and operations](https://github.com/open-edge-platform/physical-ai-studio/blob/main/application/modal/README.md) for cloud costs, GPU selection, credential handling, advanced manual deployment, and storage cleanup.
 
 Modal jobs support progress, live metrics, cancellation, and reattachment after a Studio restart. Each execution uses one GPU with a maximum duration of 24 hours; checkpoint continuation and remote base-model resume are not supported. GPU and persistent Volume storage incur Modal charges.
 
@@ -30,8 +30,11 @@ trainer ALL=(ALL) NOPASSWD: ALL
 
 Verify the file has permissions `0440` (`sudo chmod 0440 /etc/sudoers.d/physicalai-trainer` if needed), then log in as that SSH user and check `sudo -n true` succeeds without a prompt before selecting setup in Studio. If it fails, ask the host administrator to check the sudoers policy. Do not put the rule on the Studio backend host: installation runs on the trainer host.
 
-> [!WARNING]
-> `NOPASSWD: ALL` grants unrestricted root access to that SSH user. Use only a trusted, dedicated account on a host you administer; consult your administrator before enabling it. Docker group membership, which Studio may also add, is root-equivalent. If you cannot grant this access, have an administrator prepare Docker and GPU support manually instead of selecting automatic setup.
+:::warning
+
+`NOPASSWD: ALL` grants unrestricted root access to that SSH user. Use only a trusted, dedicated account on a host you administer; consult your administrator before enabling it. Docker group membership, which Studio may also add, is root-equivalent. If you cannot grant this access, have an administrator prepare Docker and GPU support manually instead of selecting automatic setup.
+
+:::
 
 ## AWS
 
@@ -39,8 +42,11 @@ Studio can create a GPU-backed remote trainer in your AWS account and connect to
 
 For cloud-based remote training, the Hugging Face token may be exposed in logs depending on your cloud provider settings. We recommend using short-lived tokens scoped to the access required for training.
 
-> [!WARNING]
-> Delete the CloudFormation stack when you finish training to terminate the EC2 instance and avoid additional AWS charges.
+:::warning
+
+Delete the CloudFormation stack when you finish training to terminate the EC2 instance and avoid additional AWS charges.
+
+:::
 
 ### Prerequisites
 
@@ -89,7 +95,7 @@ Open the completed stack's **Outputs** tab, then return to the **Add training ta
 4. Set **Key path** to the private key file corresponding to the public key passed to CloudFormation. The path is resolved on the Studio backend host.
 5. Select **Add training target**.
 
-Studio automatically assigns an available local loopback port for each SSH trainer. After adding the trainer, return to [Training Policies](./06-training-policies.md) to create and start a model training job.
+Studio automatically assigns an available local loopback port for each SSH trainer. After adding the trainer, return to [Training](training.md) to create and start a model training job.
 
 ### Remove an EC2 trainer
 
@@ -114,15 +120,18 @@ The supplied stack scales compute to zero when idle. Keep it deployed for future
 
 A robot identity gives the robot its own machine identity so Studio can authenticate with external services such as AWS.
 
-> [!NOTE]
-> Using host AWS credentials (`~/.aws` profiles) is intended for development only and is not recommended in production. To use a host profile during development, skip to [Register the training target](#register-the-training-target).
+:::note
+
+Using host AWS credentials (`~/.aws` profiles) is intended for development only and is not recommended in production. To use a host profile during development, skip to [Register the training target](#register-the-training-target).
+
+:::
 
 Before provisioning, ensure:
 
 - the administrator machine has AWS CLI v2 authenticated for the stack's account, `curl`, and `ssh`/`scp`;
 - the Studio host has `snapd`, `sudo` access, and outbound HTTPS (443) connectivity to AWS IoT endpoints.
 
-From the administrator machine, run [`provision-robot.sh`](../cloudformation/provision-robot.sh) with the `StackIdentifier` output from the stack:
+From the administrator machine, run [`provision-robot.sh`](https://github.com/open-edge-platform/physical-ai-studio/blob/main/application/cloudformation/provision-robot.sh) with the `StackIdentifier` output from the stack:
 
 ```bash
 application/cloudformation/provision-robot.sh \
@@ -131,14 +140,17 @@ application/cloudformation/provision-robot.sh \
   --ssh <user>@<studio-host>
 ```
 
-The script creates an AWS IoT thing and active X.509 certificate, delivers the bundle to the robot/Studio host over SSH, installs the `aws-iot-greengrass` snap, and writes `/var/snap/aws-iot-greengrass/common/greengrass/v2/config.yaml` (override with `GREENGRASS_CONFIG_PATH` if stored at a custom path). When this configuration file is present on the Studio backend host, Studio exchanges the device certificate for temporary AWS credentials automatically.
+The script creates an AWS IoT thing and active X.509 certificate, delivers the bundle to the robot or Studio host over SSH, installs the `aws-iot-greengrass` snap, and writes `/var/snap/aws-iot-greengrass/common/greengrass/v2/config.yaml` (override with `GREENGRASS_CONFIG_PATH` if stored at a custom path). When this configuration file is present on the Studio backend host, Studio exchanges the device certificate for temporary AWS credentials automatically.
 
 For Docker deployments, add a read-only bind mount of `/var/snap/aws-iot-greengrass/common/greengrass/v2` at the same path inside the Studio container, ensure the backend container user can read the configuration and certificate files, and recreate the container. `GREENGRASS_CONFIG_PATH` must point to a path inside the container; setting it alone does not expose host files.
 
 Without SSH access from the administrator machine, omit `--ssh` to write the bundle to `./robot-bundles/<thing-name>`, copy that directory to the Studio host, and run `sudo ./install-greengrass-snap.sh <bundle-dir>` there.
 
-> [!WARNING]
-> A copy of the private key (`private.pem.key`) remains in the local bundle directory on the administrator machine. Delete the local bundle directory once installation completes.
+:::warning
+
+A copy of the private key (`private.pem.key`) remains in the local bundle directory on the administrator machine. Delete the local bundle directory once installation completes.
+
+:::
 
 To prevent a robot from obtaining new temporary AWS credentials without removing its installation, deactivate its certificate using the certificate ID printed during provisioning. Credentials already issued remain valid until they expire (up to `RobotCredentialDurationSeconds`, which can be 12 hours); certificate deactivation alone does not immediately revoke existing role sessions:
 
@@ -146,7 +158,7 @@ To prevent a robot from obtaining new temporary AWS credentials without removing
 aws iot update-certificate --region <region> --certificate-id <certificate-id> --new-status INACTIVE
 ```
 
-To remove a robot identity and uninstall the Greengrass snap completely, run [`deprovision-robot.sh`](../cloudformation/deprovision-robot.sh) from the administrator machine. Deprovision all robots before deleting the CloudFormation stack so no certificates remain attached to the stack's IoT policy:
+To remove a robot identity and uninstall the Greengrass snap completely, run [`deprovision-robot.sh`](https://github.com/open-edge-platform/physical-ai-studio/blob/main/application/cloudformation/deprovision-robot.sh) from the administrator machine. Deprovision all robots before deleting the CloudFormation stack so no certificates remain attached to the stack's IoT policy:
 
 ```bash
 application/cloudformation/deprovision-robot.sh \
@@ -169,8 +181,11 @@ Editing a target uses the same dialog prefilled with the saved stack ID (and pro
 
 ### Host AWS profiles (development only)
 
-> [!WARNING]
-> Authenticating with a named AWS profile on the Studio backend host is for development only and is not recommended in production. For production deployments, [provision a robot identity](#provision-robot-identity) instead.
+:::warning
+
+Authenticating with a named AWS profile on the Studio backend host is for development only and is not recommended in production. For production deployments, [provision a robot identity](#provision-robot-identity) instead.
+
+:::
 
 When no robot certificate is configured on the host, Studio lists named profiles from `~/.aws` on the backend host. Configure and authenticate a profile with permission to assume the stack's Studio role (for example, using `aws login` or `aws configure --profile studio`), then verify it:
 
@@ -194,7 +209,7 @@ Select **AWS Provider** in the training dialog and choose a policy. Studio selec
 
 Studio uploads the dataset snapshot to S3, submits the Batch job, streams logs and live metrics while it runs, and downloads the trained model when it finishes. Canceling a job in Studio terminates the AWS Batch job.
 
-## Security Model and Known Limitations
+## Security model and known limitations
 
 ### Plaintext training credentials in AWS Batch job overrides
 
@@ -229,3 +244,9 @@ If the robot is offline, run `deprovision-robot.sh` without `--ssh` to remove th
 `deprovision-robot.sh` checks `aws iot list-principal-things` right after detaching the certificate from the thing. If AWS IoT Core has not yet propagated the detachment, the check can still return the thing being removed and skip deleting the certificate.
 
 If the script outputs `Certificate <cert-id> is still used by other things; detached from <thing-name> only` for a certificate that belongs only to that robot, deactivate, detach, and delete the certificate manually.
+
+## Next
+
+- Create and start a job in [Training](training.md).
+- Review target boundaries in [Training backends](../reference/training-backends/README.md).
+- Understand what leaves the host in [Storage and data privacy](../explanation/storage.md).
