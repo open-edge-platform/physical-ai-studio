@@ -38,6 +38,7 @@ _REMOTE_CODE_POLICIES = frozenset({"fineart_vla", "gaussian_actor", "groot", "pi
 _SUPPORTED_REWARD_MODEL_TYPES: frozenset[str] = frozenset()
 _CHECK_DEVICE_ENV = "PHYSICALAI_LEROBOT_OV_CHECK_DEVICE"
 _ENABLEMENT_OV_PACKAGE = "physicalai_lerobot_policy_plugin.enablements.openvino"
+# TODO(samet-akcay): #1578 (CVS-201816) drop ET-OV patch once OV fixes GroupNorm.  # ruff: ignore[line-contains-todo]
 _ET_OV_PATCH_PACKAGE = "_physicalai_lerobot_ov_groupnorm_patch"
 _PATCH_MARKER = "physicalai_groupnorm_patched"
 

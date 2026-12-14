@@ -5,8 +5,8 @@
 
 Decomposes ``aten.native_group_norm.default`` and ``aten.group_norm.default`` into
 primitive PyTorch FX operations (``reshape -> mean -> sub/mul/add/rsqrt -> optional
-affine``) so OpenVINO lowering avoids ``GroupNormalization`` CPU plugin rewrite
-crashes on dynamic preprocessing graphs. Keeps zero top-level ``torch`` or
+affine``) so OpenVINO CPU compilation avoids the Snippets ``GroupNormalization``
+residual graph SIGSEGV (``CVS-201816``). Keeps zero top-level ``torch`` or
 ``lerobot`` imports so isolated workers and tests stay lightweight.
 """
 
@@ -26,6 +26,7 @@ _GROUP_NORM_BIAS_IDX = 3
 _GROUP_NORM_EPS_IDX = 4
 
 
+# TODO(samet-akcay): #1578 (CVS-201816) remove once OV CPU Snippets fixes GroupNorm.  # ruff: ignore[line-contains-todo]
 def decompose_group_norm(program: Any) -> bool:  # ruff: ignore[any-type]
     """Decompose GroupNorm FX nodes into primitive ops before OpenVINO lowering.
 
