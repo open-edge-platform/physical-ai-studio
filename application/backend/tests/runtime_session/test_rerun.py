@@ -18,12 +18,19 @@ from physicalai.runtime.callbacks.gpu_stats import GpuDeviceStats, GpuStatsSampl
 from physicalai.runtime.callbacks.system_monitor import SystemStats, SystemStatsSample
 from physicalai.runtime.events import InferenceEvent, MetricsEvent, TickEvent
 
-from runtime_session.controls.model import ModelControl, _Observation
+from runtime_session.controls.model import ModelControl, _Observation, _RTCQueue
 from runtime_session.rerun import _BACKGROUND_SERVERS, RerunObserver, _listening, _Prediction
 from runtime_session.rerun import _background_server as background_server
 from runtime_session.session import RuntimeSession
 from runtime_session.store import STATE, FeatureSpec, ImageSpec, Store
-from schemas.runtime_session import ExecutionConfig, ModelControlConfig, SessionState, StateMessage, TeleopControlConfig
+from schemas.runtime_session import (
+    AsyncExecutionConfig,
+    ModelControlConfig,
+    SessionState,
+    StateMessage,
+    SyncExecutionConfig,
+    TeleopControlConfig,
+)
 from settings import RerunSettings
 
 from .fixtures import make_environment
@@ -291,7 +298,8 @@ async def test_model_control_emits_predictions_ticks_and_queue_depth(
 ) -> None:
     observer = callback_observer
     store.write(STATE, [1, 2], timestamp=time.monotonic())
-    config = ModelControlConfig(hz=100, grace_s=0, execution=ExecutionConfig(mode=mode))
+    execution = AsyncExecutionConfig() if mode == "async" else SyncExecutionConfig()
+    config = ModelControlConfig(hz=100, grace_s=0, execution=execution)
     async with ModelControl(store, _FarModel(), config, observer=observer):  # type: ignore[arg-type]
         async with asyncio.timeout(5):
             while not any(isinstance(item, _Prediction) for item in observer._events):  # noqa: ASYNC110
@@ -305,6 +313,27 @@ async def test_model_control_emits_predictions_ticks_and_queue_depth(
     assert "inference/latency_ms" in _paths(log)
     assert "queue/remaining" in _paths(log)
     assert "robot/actions" in _paths(log)
+
+
+def test_rtc_predictions_trim_actions_dropped_on_merge(callback_observer) -> None:
+    events = callback_observer.control_events(20, 0)
+    queue = _RTCQueue()
+    events.dropped_from = queue.dropped_from
+
+    first = np.arange(20, dtype=np.float32).reshape(10, 2)
+    queue.merge(first, first, action_index_before_inference=None)
+    events.emit_inference(InferenceEvent("callback", time.time(), 0.01, 0, first))
+
+    # Simulate 3 actions played before a refill merges.
+    for _ in range(3):
+        queue.pop()
+    refill = np.arange(100, 120, dtype=np.float32).reshape(10, 2)
+    queue.merge(refill, refill, action_index_before_inference=0)
+    events.emit_inference(InferenceEvent("callback", time.time(), 0.01, 0, refill))
+
+    plotted = [item.event.chunk for item in callback_observer._events if isinstance(item, _Prediction)]
+    np.testing.assert_array_equal(plotted[0], first)
+    np.testing.assert_array_equal(plotted[1], refill[3:])
 
 
 @pytest.mark.parametrize("grace_remaining", [0, 0.5])

@@ -7,12 +7,76 @@ from loguru import logger
 from packaging.requirements import Requirement
 from pydantic import BaseModel
 
-from training.policy_training_configuration import PolicyTrainingConfiguration, PolicyTrainingDefaults
+from training.policy_training_configuration import PolicyCameraSlot, PolicyTrainingConfiguration, PolicyTrainingDefaults
 
 POLICY_TRAINING_CONFIGURATIONS: dict[str, PolicyTrainingConfiguration] = {}
 """Per-policy recipe overrides. Empty means every policy uses the shared defaults."""
 
 DEFAULT_POLICY_TRAINING_CONFIGURATION = PolicyTrainingConfiguration.from_defaults(PolicyTrainingDefaults())
+
+POLICY_CAMERA_SLOTS: dict[str, list[PolicyCameraSlot]] = {
+    "smolvla": [
+        PolicyCameraSlot(
+            id="camera1",
+            name="Overview",
+            description=(
+                "The scene view: a fixed camera that sees the workspace and the robot in it. "
+                "SmolVLA is pretrained with this view in its first camera slot, so mapping a wrist "
+                "camera here means the policy sees something quite different from what it was trained on."
+            ),
+            is_required=True,
+        ),
+        PolicyCameraSlot(
+            id="camera2",
+            name="Gripper",
+            description=(
+                "The wrist or gripper view: a camera mounted on the arm that sees what the gripper is "
+                "about to grasp. Leave it empty when the robot has no wrist camera — the slot is then skipped."
+            ),
+            is_required=False,
+        ),
+        PolicyCameraSlot(
+            id="camera3",
+            name="Extra",
+            description=(
+                "A third view — a second scene angle or a second wrist camera. Leave it empty when the "
+                "setup has only two cameras."
+            ),
+            is_required=False,
+        ),
+    ],
+}
+
+
+def get_policy_training_configuration(policy: str) -> PolicyTrainingConfiguration:
+    """Return the defaults and camera metadata without importing the policy."""
+    configuration = POLICY_TRAINING_CONFIGURATIONS.get(policy, DEFAULT_POLICY_TRAINING_CONFIGURATION)
+    return configuration.model_copy(update={"camera_slots": POLICY_CAMERA_SLOTS.get(policy, [])})
+
+
+# Hub dependencies are lazy and configuration-dependent. Inspect each policy's
+# from_pretrained/hf_hub_download/Auto* calls when changing its default repositories.
+HUGGINGFACE_REQUIREMENTS = {
+    "molmoact2": (("allenai/MolmoAct2", False),),
+    "pi05": (("lerobot/pi05_base", True), ("google/paligemma-3b-pt-224", True)),
+    "smolvla": (("lerobot/smolvla_base", False),),
+    "rldx1": (("RLWRLD/RLDX-1-PT", False),),
+    "xr0": (("XiaomiRobotics/Xiaomi-Robotics-0-Pretrain", False), ("Qwen/Qwen3-VL-4B-Instruct", False)),
+}
+
+# These describe the provisioned AWS image, not locally installed capabilities.
+AWS_POLICY_INSTANCE_TYPES = {
+    "act": "g4dn.2xlarge",
+    "pi05": "g6e.2xlarge",
+    "smolvla": "g4dn.2xlarge",
+    "molmoact2": "g7e.8xlarge",
+}
+AWS_POLICY_EXPORT_BACKENDS = {
+    "act": ["torch", "openvino", "onnx", "executorch"],
+    "pi05": ["torch", "openvino"],
+    "smolvla": ["torch", "openvino"],
+    "molmoact2": ["torch", "openvino"],
+}
 
 
 class AvailablePolicy(BaseModel):

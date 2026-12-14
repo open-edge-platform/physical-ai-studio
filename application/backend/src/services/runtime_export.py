@@ -16,7 +16,7 @@ from physicalai_studio_plugin import shared_robot_name
 
 from robots.features import sanitize_camera_name
 from robots.robot_client_factory import RobotClientFactory
-from schemas.runtime_session import ExecutionConfig
+from schemas.runtime_session import ExecutionConfig, RTCExecutionConfig, SyncExecutionConfig
 from utils.camera_factory import build_camera_config, is_migrated
 
 if TYPE_CHECKING:
@@ -84,7 +84,12 @@ def policy_source_fragment(
     Omit ``policy_name`` so the manifest is read. Omit ``duration_frames`` so
     ``LerpSmoother`` keeps its upstream default of 5.
     """
-    execution = execution or ExecutionConfig()
+    execution = execution or SyncExecutionConfig()
+    request_threshold = (
+        SyncExecutionConfig().request_threshold
+        if isinstance(execution, RTCExecutionConfig)
+        else execution.request_threshold
+    )
     init_args: dict[str, Any] = {
         "model": Config(
             "physicalai.inference.InferenceModel",
@@ -92,7 +97,7 @@ def policy_source_fragment(
         ).to_dict(),
         "execution": Config(
             "physicalai.runtime.AsyncExecution" if execution.mode == "async" else "physicalai.runtime.SyncExecution",
-            {"request_threshold": execution.request_threshold},
+            {"request_threshold": request_threshold},
         ).to_dict(),
         "action_queue": Config(
             "physicalai.runtime.ChunkedActionQueue",
