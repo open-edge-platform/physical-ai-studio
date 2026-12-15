@@ -40,7 +40,7 @@ If proxy values are present in `.env` but missing from `docker compose ... confi
 docker compose up -d --force-recreate
 ```
 
-See [Remote training](remote-training.md) and the [training backend reference](../reference/training-backends/README.md). Remote jobs transfer dataset snapshots and may receive model-download credentials; use only approved deployment boundaries.
+See [Remote training](remote-training/README.md) and the [training backend reference](../reference/training-backends/README.md). Remote jobs transfer dataset snapshots and may receive model-download credentials; use only approved deployment boundaries.
 
 ## Model execution
 

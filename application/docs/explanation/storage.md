@@ -27,6 +27,6 @@ Dataset export is portability, not a full backup of application state or model m
 
 ## Credentials and network exposure
 
-Use scoped tokens and keep configuration files out of version control. A remote job may receive model-download credentials. Restrict Studio and trainer access to trusted hosts and use encrypted remote connections. See [Remote training](../how-to/remote-training.md) and the [training backend reference](../reference/training-backends/README.md).
+Use scoped tokens and keep configuration files out of version control. A remote job may receive model-download credentials. Restrict Studio and trainer access to trusted hosts and use encrypted remote connections. See [Remote training](../how-to/remote-training/README.md) and the [training backend reference](../reference/training-backends/README.md).
 
 Deleting a local target or losing connectivity does not guarantee removal of remote datasets, artifacts, certificates, or paid resources. Verify cleanup through the provider or trainer administrator.

@@ -18,7 +18,7 @@ Goal-oriented guides for specific tasks in an existing Studio workflow. Each gui
 
 - [Record, review, import, and export datasets](datasets.md).
 - [Train and manage models](training.md).
-- [Train on a remote or cloud target](remote-training.md).
+- [Train on a remote or cloud target](remote-training/README.md).
 
 ## Run and operate
 

@@ -42,7 +42,7 @@ Documentation follows the [Diátaxis framework](https://diataxis.fr/). Start at 
 | [Virtual USB Ports](./docs/how-to/virtual-usb-ports.md) (optional)        | Connect to robot serial devices over TCP using `socat` virtual ports.             |
 | [Datasets](./docs/how-to/datasets.md)                                     | Record, review, import, and export demonstration datasets.                        |
 | [Training](./docs/how-to/training.md)                                     | Train model policies from recorded datasets.                                      |
-| [Remote Training](./docs/how-to/remote-training.md) (optional)            | Configure and use trainers on self-managed infrastructure or AWS.                 |
+| [Remote Training](./docs/how-to/remote-training/README.md) (optional)            | Configure and use trainers on self-managed infrastructure or AWS.                 |
 | [Deployment](./docs/how-to/deployment.md)                                 | Run trained policies in Studio or deploy them externally.                         |
 
 ## Components

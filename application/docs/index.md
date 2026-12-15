@@ -30,7 +30,7 @@ Follow this path from a fresh install to a policy running on hardware:
 | Install or update Studio                         | [Installation](getting-started/installation.md), [Updating Studio](how-to/updating.md)    |
 | Configure robots, cameras, and environments      | [Environments](how-to/environments.md)                                                   |
 | Record, review, import, or export datasets       | [Datasets](how-to/datasets.md)                                                           |
-| Train a policy locally or remotely               | [Training](how-to/training.md), [Remote training](how-to/remote-training.md)              |
+| Train a policy locally or remotely               | [Training](how-to/training.md), [Remote training](how-to/remote-training/README.md)              |
 | Run a policy or export it for deployment         | [Deployment](how-to/deployment.md)                                                       |
 | Connect a robot over a virtual serial port       | [Virtual USB ports](how-to/virtual-usb-ports.md)                                          |
 | Back up an installation                          | [Backup](how-to/backup.md)                                                               |

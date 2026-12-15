@@ -14,7 +14,7 @@ The AWS Provider target submits one-off policy training jobs to AWS Batch in you
 4. Wait for creation and copy the `StackIdentifier` output.
 5. Register the target, configure authentication, and validate the connection.
 
-The production guidance uses a provisioned robot identity to obtain temporary AWS credentials. Host AWS profiles are documented for development only. Follow the exact IAM and certificate steps in [Remote training](../../how-to/remote-training.md#provision-robot-identity) and review its known security limitations before deployment.
+The production guidance uses a provisioned robot identity to obtain temporary AWS credentials. Host AWS profiles are documented for development only. Follow the exact IAM and certificate steps in [Remote training](../../how-to/remote-training/aws-batch.md#provision-robot-identity) and review its known security limitations before deployment.
 
 ## Train and retrieve
 

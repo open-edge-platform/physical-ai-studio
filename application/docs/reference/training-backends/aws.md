@@ -31,7 +31,7 @@ Use the dedicated [AWS Batch setup page](aws-batch.md) for this provider's regis
 2. In **Settings > Training Targets**, select **AWS Provider**.
 3. Deploy the supplied Batch stack or use an existing compatible deployment.
 4. Copy its `StackIdentifier` output and register the target.
-5. Configure authentication following the [provisioning steps](../../how-to/remote-training.md#provision-robot-identity), then validate the connection.
+5. Configure authentication following the [provisioning steps](../../how-to/remote-training/aws-batch.md#provision-robot-identity), then validate the connection.
 6. Select the target in a training job and monitor logs and metrics.
 
 Studio uploads a dataset snapshot to S3, submits the job, and retrieves the trained model. Canceling a job terminates its Batch job; check provider state when connectivity is interrupted.
@@ -50,4 +50,4 @@ Removing an EC2 target from Studio removes its registration, not its AWS resourc
 
 :::
 
-Use the [remote training guide](../../how-to/remote-training.md) for exact templates, identity provisioning, quotas, and deprovisioning. Do not replace it with generic AWS credentials instructions.
+Use the [remote training guide](../../how-to/remote-training/README.md) for exact templates, identity provisioning, quotas, and deprovisioning. Do not replace it with generic AWS credentials instructions.
