@@ -283,7 +283,7 @@ class SmolVLA(SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolicyMixin, Policy
                 n_action_steps=n_action_steps,
                 max_state_dim=max_state_dim,
                 max_action_dim=max_action_dim,
-                resize_imgs_with_padding=tuple(resize_imgs_with_padding),
+                resize_imgs_with_padding=(*resize_imgs_with_padding,),
                 vlm_model_name=vlm_model_name,
                 add_image_special_tokens=add_image_special_tokens,
                 attention_mode=attention_mode,
