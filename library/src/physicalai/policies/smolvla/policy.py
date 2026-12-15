@@ -504,7 +504,7 @@ class SmolVLA(SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolicyMixin, Policy
         """Copy resolved config values onto policy members used by construction and training."""
         self._set_config_members({field.name: getattr(config, field.name) for field in fields(SmolVLAConfig)})
         self._n_action_steps = config.n_action_steps
-        self._action_queue = deque(maxlen=config.n_action_steps)
+        self._action_queue: deque[torch.Tensor] = deque(maxlen=config.n_action_steps)
 
     def configure_model(self) -> None:
         """Materialize the model and processors once from the resolved config.
