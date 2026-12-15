@@ -191,7 +191,7 @@ export const TrainModelDialog = ({ close, defaultMaxEpochs }: TrainModelDialogPr
     const modalGpu = selectedModalGpu ?? DEFAULT_MODAL_GPU;
     const selectedTarget = trainingTargetOptions.find((option) => option.id === targetId) ?? null;
     const isRemoteTarget = selectedTarget?.kind === 'trainer';
-    const isJepaSupported = selectedPolicy === 'vla_jepa' && baseModel === undefined;
+    const isJepaSupported = selectedPolicy === 'vla_jepa';
     const isLoraSupported = supportsLora(selectedPolicy);
     const isLoraRequested = isLoraSupported && loraEnabled;
     const isSnapflowSupported = supportsSnapflow(selectedPolicy);
@@ -642,14 +642,6 @@ export const TrainModelDialog = ({ close, defaultMaxEpochs }: TrainModelDialogPr
                                 onSnapflowEnabledChange={setSnapflowEnabled}
                             />
                         )}
-
-                        {activeStep === 'training-parameters' &&
-                            baseModel !== undefined &&
-                            selectedPolicy === 'vla_jepa' && (
-                                <Text>
-                                    Continuing training keeps the JEPA or action-only mode saved in the checkpoint.
-                                </Text>
-                            )}
 
                         {activeStep === 'export' && (
                             <ExportStep policyName={selectedPolicyName} selection={exportSelection} />

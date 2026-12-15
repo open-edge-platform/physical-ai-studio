@@ -940,27 +940,6 @@ describe('TrainModelDialog', () => {
         expect(submitted).not.toHaveProperty('enable_world_model');
     });
 
-    it('preserves the saved VLA-JEPA mode when continuing training', async () => {
-        const user = userEvent.setup();
-        mockProjectWithRemoteTrainer();
-        let submitted: Record<string, unknown> | undefined;
-        server.use(
-            http.post('/api/jobs:train', async ({ request }) => {
-                submitted = (await request.json()) as Record<string, unknown>;
-                return HttpResponse.json({}, { status: 201 });
-            })
-        );
-        renderDialog({ baseModel: { ...baseModel, policy: 'vla_jepa' } });
-        await waitFor(() => expect(screen.getByRole('button', { name: 'Next' })).toBeEnabled());
-        await user.click(screen.getByRole('button', { name: 'Next' }));
-        expect(await screen.findByText(/keeps the JEPA or action-only mode saved/i)).toBeInTheDocument();
-        expect(screen.queryByRole('checkbox', { name: 'JEPA-assisted fine-tuning' })).not.toBeInTheDocument();
-        await goToLastStep(user);
-        await user.click(screen.getByRole('button', { name: 'Train' }));
-        await waitFor(() => expect(submitted).toBeDefined());
-        expect(submitted).not.toHaveProperty('enable_world_model');
-    });
-
     it('blocks Pi0.5 training when the token lacks gated-model access', async () => {
         const user = userEvent.setup();
         mockProjectWithRemoteTrainer();

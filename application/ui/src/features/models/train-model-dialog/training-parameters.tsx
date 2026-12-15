@@ -381,8 +381,13 @@ export const TrainingParameters = ({
                             <Heading>JEPA-assisted fine-tuning</Heading>
                             <Content>
                                 <Text>
-                                    {help['enable_world_model'] ??
-                                        'Train the policy and world predictor with action and future-video feature losses. The V-JEPA2 target encoder stays frozen. Disable for action-only fine-tuning, which uses less training memory.'}
+                                    {help['enable_world_model'] ?? (
+                                        <>
+                                            Train the policy and world predictor with action and future-video feature
+                                            losses. The V-JEPA2 target encoder stays frozen. Disable for action-only
+                                            fine-tuning, which uses less training memory.
+                                        </>
+                                    )}
                                 </Text>
                             </Content>
                         </ContextualHelp>
