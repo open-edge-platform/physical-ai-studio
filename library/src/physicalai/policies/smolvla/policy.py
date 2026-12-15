@@ -329,58 +329,6 @@ class SmolVLA(SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolicyMixin, Policy
         # True while features come from a pretrained artifact rather than the dataset or the caller.
         self._provisional_features = False
 
-<<<<<<< HEAD
-        overrides: dict[str, Any] = {
-            "dtype": dtype,
-            "tokenizer_max_length": tokenizer_max_length,
-            "pad_language_to": pad_language_to,
-            "use_random_input_noise": use_random_input_noise,
-            "image_key_reorder_map": dict(image_key_reorder_map or {}),
-            "num_cameras": num_cameras,
-            "snapflow_enabled": snapflow_enabled,
-            "snapflow_alpha": snapflow_alpha,
-            "snapflow_lambda": snapflow_lambda,
-            "snapflow_num_inference_steps": snapflow_num_inference_steps,
-            "num_steps": num_steps,
-            "use_cache": use_cache,
-        }
-        if pretrained_name_or_path is not None:
-            self.config, self._weights_file = self._from_hf(
-                pretrained_name_or_path,
-                revision=pretrained_revision,
-                overrides=overrides,
-            )
-            self._provisional_features = bool(self.config.input_features)
-        else:
-            self.config = SmolVLAConfig(
-                **overrides,
-                n_obs_steps=n_obs_steps,
-                chunk_size=chunk_size,
-                n_action_steps=n_action_steps,
-                max_state_dim=max_state_dim,
-                max_action_dim=max_action_dim,
-                resize_imgs_with_padding=(*resize_imgs_with_padding,),
-                vlm_model_name=vlm_model_name,
-                add_image_special_tokens=add_image_special_tokens,
-                attention_mode=attention_mode,
-                prefix_length=prefix_length,
-                num_expert_layers=num_expert_layers,
-                num_vlm_layers=num_vlm_layers,
-                self_attn_every_n_layers=self_attn_every_n_layers,
-                expert_width_multiplier=expert_width_multiplier,
-                min_period=min_period,
-                max_period=max_period,
-            )
-        if input_features is not None or output_features is not None:
-            self.config = replace(
-                self.config,
-                input_features=list(self.config.input_features if input_features is None else input_features),
-                output_features=list(self.config.output_features if output_features is None else output_features),
-            )
-            self._provisional_features = False
-
-=======
->>>>>>> vs/ref/new_policy_design_svla
         self.save_hyperparameters(*_RECIPE_HPARAMS, *_RUNTIME_FIELDS)
 
         self.model: SmolVLAModel | None = None
