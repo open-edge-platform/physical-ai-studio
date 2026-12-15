@@ -52,7 +52,8 @@ data:
   class_path: physicalai.data.lerobot.LeRobotDataModule
   init_args:
     # Convert the SO101 LeRobot dataset into PhysicalAI Observation/Action objects.
-    repo_id: Daankrol/pick-and-place-multi-obj
+    repo_id: physicalai-studio/pick-and-place-multi-obj
+    revision: 9f8dfe8d39fd7b06cb379f58d8e94a81045b81eb
     train_batch_size: 16
     val_batch_size: 16
     # Hold out 10% of episodes reproducibly for validation-loss evaluation.

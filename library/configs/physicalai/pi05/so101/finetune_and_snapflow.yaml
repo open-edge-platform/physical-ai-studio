@@ -81,10 +81,10 @@ data:
   init_args:
     # Example SO-101 pick-and-place dataset. Swap in your own recorded dataset;
     # the phase budgets below are epoch-based, so they carry over unchanged.
-    repo_id: "Daankrol/pick-and-place-multi-obj"
+    repo_id: "physicalai-studio/pick-and-place-multi-obj"
     train_batch_size: 16 # change this depending on your GPU memory
     data_format: "physicalai"
-    revision: "main"
+    revision: "9f8dfe8d39fd7b06cb379f58d8e94a81045b81eb"
     val_split: 0.1
     val_split_seed: 42
     val_batch_size: 16
