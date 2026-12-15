@@ -7,7 +7,7 @@ run inference, or download a package. Removing a format leaves the checkpoint in
 
 All checkpoints from a run share one model ID, dataset provenance, and training history.
 `training-manifest.json` lists the checkpoints and identifies the default with `default_checkpoint_id`.
-New runs use `final` as the default, even when the user requests no extra checkpoints.
+New runs name checkpoints by optimizer step. `final` is a role, not a directory name.
 
 Use **model format** in UI labels and workflow descriptions, including original and INT8 packages.
 API fields, query parameters, manifest metadata, and storage paths retain the technical name `variant`
@@ -16,19 +16,21 @@ for compatibility. A package is identified by **model ID, checkpoint ID, backend
 ```text
 <model>/training-manifest.json
 <model>/version_0/metrics.csv
-<model>/checkpoints/pct-50-epoch-3-step-150/model.ckpt
-<model>/checkpoints/pct-50-epoch-3-step-150/exports/torch/manifest.json
-<model>/checkpoints/teacher/model.ckpt               # SnapFlow phase 1 only
-<model>/checkpoints/final/model.ckpt
-<model>/checkpoints/final/exports/openvino/manifest.json
-<model>/checkpoints/final/exports/openvino/variants/int8/manifest.json
+<model>/checkpoints/step-10000/model.ckpt
+<model>/checkpoints/step-10000/exports/torch/manifest.json
+<model>/checkpoints/step-15000/model.ckpt             # 50% of a 30,000-step run
+<model>/checkpoints/step-15000/exports/openvino/manifest.json
+<model>/checkpoints/step-15000/exports/openvino/variants/int8/manifest.json
+<model>/checkpoints/step-30000/model.ckpt             # default for this run
 ```
 
 `extra_checkpoints` accepts up to 20 percentages (1 through 99), 50 one-based epochs and
 50 one-based optimizer steps. Studio calculates percentage targets after batch-size tuning.
 Triggers that land on the same optimizer step produce one weight-only milestone.
-For SnapFlow runs that reach distillation, `final` holds the distilled weights. Without the
-teacher checkpoint, the training loader refuses to resume from those weights.
+If SnapFlow starts at step 20,000 and ends at 25,000, `step-20000` holds the original weights.
+The default `step-25000-snapflow` has `method: snapflow` and `parent_checkpoint_id: step-20000`.
+A milestone at the transition shares the original checkpoint. Deleting the original leaves the
+distilled weights usable for inference, but the training loader refuses to resume from them.
 
 Use `training.manifest` to resolve checkpoint paths. Only a missing manifest selects the legacy
 layout: `model.ckpt` and `exports/` at the model root, with `snapflow-model.ckpt` preferred

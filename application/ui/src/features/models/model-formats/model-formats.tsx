@@ -188,6 +188,8 @@ const ModelFormatsContents = ({ model }: { model: SchemaModel }) => {
                                     <Item key={checkpoint.id} textValue={checkpoint.label}>
                                         <Text>{checkpoint.label}</Text>
                                         <Text slot='description'>
+                                            {checkpoint.parent_checkpoint_id &&
+                                                `SnapFlow from ${checkpoint.parent_checkpoint_id} · `}
                                             {`${formatFileSize(checkpoint.size_bytes)} · ${exportSummary}`}
                                         </Text>
                                     </Item>

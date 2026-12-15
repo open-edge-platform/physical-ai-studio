@@ -507,28 +507,29 @@ describe('ModelFormats', () => {
         const deletedCheckpoints: string[] = [];
         let checkpoints = [
             {
-                id: 'pct-50-epoch-3-step-150',
+                id: 'step-150',
                 label: '50% (epoch 3, step 150)',
                 kind: 'milestone' as const,
                 is_default: false,
                 epoch: 3,
                 step: 150,
                 percentage: 50,
-                snapflow: false,
+                method: 'original' as const,
                 size_bytes: 50 * 1024 ** 2,
                 created_at: '2026-04-01T12:00:00Z',
                 exports: [],
                 available_actions: [{ backend: 'torch' as const, operation: 'export' as const }],
             },
             {
-                id: 'final',
-                label: 'Final (epoch 6, step 300)',
+                id: 'step-300-snapflow',
+                label: 'Final (SnapFlow) (epoch 6, step 300)',
                 kind: 'final' as const,
                 is_default: true,
                 epoch: 6,
                 step: 300,
                 percentage: null,
-                snapflow: false,
+                method: 'snapflow' as const,
+                parent_checkpoint_id: 'step-150',
                 size_bytes: 60 * 1024 ** 2,
                 created_at: '2026-04-01T12:10:00Z',
                 exports: [getMockedBackendExportDetail({ type: 'openvino' })],
@@ -541,7 +542,7 @@ describe('ModelFormats', () => {
                 HttpResponse.json(
                     getMockedModelDetail({
                         exports: [getMockedBackendExportDetail({ type: 'openvino' })],
-                        default_checkpoint_id: 'final',
+                        default_checkpoint_id: 'step-300-snapflow',
                         checkpoints,
                     })
                 )
@@ -583,19 +584,17 @@ describe('ModelFormats', () => {
         expect(screen.queryByRole('region', { name: 'OpenVINO model format' })).not.toBeInTheDocument();
         expect(screen.getByRole('button', { name: 'Delete checkpoint' })).toBeEnabled();
 
-        // Exporting sends checkpoint_id=pct-50-epoch-3-step-150.
+        // Exports follow the selection, not the model default.
         await user.click(screen.getByRole('button', { name: 'Add model format' }));
         await user.click(screen.getByRole('button', { name: 'Export model' }));
-        await waitFor(() =>
-            expect(exportRequests).toEqual([{ backend: 'torch', checkpointId: 'pct-50-epoch-3-step-150' }])
-        );
+        await waitFor(() => expect(exportRequests).toEqual([{ backend: 'torch', checkpointId: 'step-150' }]));
 
         // Deleting the non-default checkpoint requires confirmation, then returns to the default checkpoint.
         await user.click(screen.getByRole('button', { name: 'Delete checkpoint' }));
         expect(deletedCheckpoints).toEqual([]);
         const confirmDialog = await screen.findByRole('dialog', { name: 'Delete checkpoint' });
         await user.click(within(confirmDialog).getByRole('button', { name: 'Delete' }));
-        await waitFor(() => expect(deletedCheckpoints).toEqual(['pct-50-epoch-3-step-150']));
+        await waitFor(() => expect(deletedCheckpoints).toEqual(['step-150']));
         expect(await screen.findByRole('region', { name: 'OpenVINO model format' })).toBeInTheDocument();
     });
 });

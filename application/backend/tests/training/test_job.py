@@ -43,16 +43,16 @@ from training.job import (
 from training.manifest import (
     CHECKPOINT_NAME,
     CHECKPOINTS_DIRNAME,
-    FINAL_CHECKPOINT_ID,
     SNAPFLOW_CHECKPOINT_NAME,
     SNAPFLOW_CHECKPOINT_PREFIX,
-    TEACHER_CHECKPOINT_ID,
     TRAINING_MANIFEST_NAME,
     load_training_manifest,
     resolve_resume_checkpoint,
 )
 
 JOB = "training.job"
+FINAL_CHECKPOINT_ID = "step-80"
+TEACHER_CHECKPOINT_ID = "step-50"
 
 
 class TestTrainingJobSpec:
@@ -340,6 +340,7 @@ def _run(
         for callback in trainer_class.call_args.kwargs["callbacks"]:
             if type(callback).__name__ == "SnapFlowPhaseCallback":
                 callback._activated = True
+                callback._activated_at_step = 50
         if write_distilled_checkpoint:
             (cache_dir / SNAPFLOW_CHECKPOINT_NAME).write_text("distilled")
 
@@ -361,6 +362,7 @@ def _run(
         loader_patch,
         patch("physicalai.train.trainer.Trainer") as trainer_class,
     ):
+        trainer_class.return_value.global_step = 80
         trainer_class.return_value.fit.side_effect = fake_fit
         trainer_class.return_value.save_checkpoint.side_effect = fake_save_checkpoint
         run_training_job(
@@ -415,7 +417,7 @@ class TestRunTrainingJob:
                 should_keep_checkpoints=lambda: True,
             )
 
-        assert (output_dir / CHECKPOINTS_DIRNAME / FINAL_CHECKPOINT_ID / CHECKPOINT_NAME).read_text() == "weights"
+        assert (output_dir / CHECKPOINTS_DIRNAME / "step-1" / CHECKPOINT_NAME).read_text() == "weights"
         assert (output_dir / TRAINING_MANIFEST_NAME).is_file()
         assert (output_dir / "version_0" / "metrics.csv").read_text() == csv
         export.assert_called_once()
@@ -678,14 +680,15 @@ class TestRunTrainingJob:
         checkpoints_dir = tmp_path / CHECKPOINTS_DIRNAME
         dirs = sorted(path.name for path in checkpoints_dir.iterdir() if path.is_dir())
         assert dirs == [
-            "epoch-1-step-2",
-            "pct-50-epoch-2-step-4",
-            "pct-75-epoch-3-step-6",
-            "step-1-epoch-1",
+            "step-1",
+            "step-2",
+            "step-4",
+            "step-6",
         ]
+        assert [entry.percentage for entry in callback.entries] == [None, None, 50, 75]
         for checkpoint_id in dirs:
             assert (checkpoints_dir / checkpoint_id / CHECKPOINT_NAME).is_file()
-        sample = torch.load(checkpoints_dir / "pct-50-epoch-2-step-4" / CHECKPOINT_NAME, weights_only=False)
+        sample = torch.load(checkpoints_dir / "step-4" / CHECKPOINT_NAME, weights_only=False)
         assert "state_dict" in sample
         assert "optimizer_states" not in sample
         assert sorted(entry.id for entry in callback.entries) == dirs
@@ -747,10 +750,7 @@ class TestRunTrainingJob:
 
         checkpoints_dir = tmp_path / CHECKPOINTS_DIRNAME
         dirs = sorted(path.name for path in checkpoints_dir.iterdir() if path.is_dir())
-        assert dirs == [
-            "pct-50-epoch-2-step-4",
-            "pct-75-epoch-3-step-6",
-        ]
+        assert dirs == ["step-4", "step-6"]
         for checkpoint_id in dirs:
             assert (checkpoints_dir / checkpoint_id / CHECKPOINT_NAME).is_file()
 
@@ -964,13 +964,46 @@ class TestSnapFlowDistillation:
         assert callback.restore_best_teacher is False
 
     def test_both_checkpoints_are_kept_side_by_side(self, tmp_path: Path) -> None:
-        """A distilled model keeps its teacher under checkpoints/teacher/ and distilled under checkpoints/final/."""
+        """The distilled default references the original weights at the phase boundary."""
         _run(SNAPFLOW_SPEC, tmp_path, reach_snapflow_phase=True)
 
         checkpoints = tmp_path / "model" / CHECKPOINTS_DIRNAME
         assert (checkpoints / TEACHER_CHECKPOINT_ID / CHECKPOINT_NAME).read_text() == "flow-matching"
-        assert (checkpoints / FINAL_CHECKPOINT_ID / CHECKPOINT_NAME).read_text() == "distilled"
+        assert (checkpoints / "step-80-snapflow" / CHECKPOINT_NAME).read_text() == "distilled"
+        manifest = load_training_manifest(tmp_path / "model")
+        assert manifest is not None and manifest.default_checkpoint_id == "step-80-snapflow"
+        child = manifest.get_checkpoint(manifest.default_checkpoint_id)
+        assert child and child.parent_checkpoint_id == "step-50" and child.method == "snapflow"
         assert resolve_resume_checkpoint(tmp_path / "model") == (checkpoints / TEACHER_CHECKPOINT_ID / CHECKPOINT_NAME)
+
+    def test_snapflow_boundary_and_final_share_coincident_milestones(self, tmp_path: Path) -> None:
+        from training.job import _finalize_checkpoints
+
+        spec = TrainingJobSpec(
+            policy="pi05",
+            max_epochs=8,
+            snapflow_start_epoch=5,
+            extra_checkpoints=ExtraCheckpoints(percentages=[50], steps=[60, 80]),
+        )
+        callback = _build_milestone_callback(spec, tmp_path)
+        assert callback is not None
+        trainer = MagicMock(estimated_stepping_batches=80, max_epochs=8)
+        callback.on_train_start(trainer, MagicMock())
+        for step, epoch in [(40, 4), (60, 6), (80, 7)]:
+            trainer.global_step, trainer.current_epoch = step, epoch
+            callback.on_train_batch_end(trainer, MagicMock(), None, None, 0)
+        (tmp_path / CHECKPOINT_NAME).write_text("original")
+        (tmp_path / SNAPFLOW_CHECKPOINT_NAME).write_text("distilled")
+        phase = MagicMock(start_epoch=5)
+        phase.state_dict.return_value = {"activated": True, "activated_at_step": 40}
+        _finalize_checkpoints(trainer, tmp_path, snapflow_callback=phase, milestone_callback=callback)
+        manifest = load_training_manifest(tmp_path)
+        assert manifest and manifest.default_checkpoint_id == "step-80-snapflow"
+        assert [(c.id, c.percentage, c.parent_checkpoint_id) for c in manifest.checkpoints] == [
+            ("step-40", 50, None),
+            ("step-60-snapflow", None, "step-40"),
+            ("step-80-snapflow", None, "step-40"),
+        ]
 
     def test_resume_rejects_distilled_checkpoint_after_teacher_deletion(self, tmp_path: Path) -> None:
         from training.manifest import write_training_manifest
@@ -998,7 +1031,7 @@ class TestSnapFlowDistillation:
         )
         checkpoints = tmp_path / "model" / CHECKPOINTS_DIRNAME
         assert (checkpoints / TEACHER_CHECKPOINT_ID / CHECKPOINT_NAME).read_text() == "flow-matching"
-        assert (checkpoints / FINAL_CHECKPOINT_ID / CHECKPOINT_NAME).is_file()
+        assert (checkpoints / "step-80-snapflow" / CHECKPOINT_NAME).is_file()
 
     def test_a_run_that_never_reached_the_boundary_ships_only_the_flow_matching_checkpoint(
         self, tmp_path: Path
@@ -1026,9 +1059,7 @@ class TestSnapFlowDistillation:
             )
 
         reload.assert_called_once()
-        assert (
-            reload.call_args.args[1] == tmp_path / "model" / CHECKPOINTS_DIRNAME / FINAL_CHECKPOINT_ID / CHECKPOINT_NAME
-        )
+        assert reload.call_args.args[1] == tmp_path / "model/checkpoints/step-80-snapflow/model.ckpt"
 
     def test_a_flow_matching_run_reloads_the_selected_checkpoint_for_export(self, tmp_path: Path) -> None:
         policy = _ExportablePolicy([ExportBackend.OPENVINO])

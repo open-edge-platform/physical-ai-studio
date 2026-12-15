@@ -42,16 +42,15 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, m
 
 from training.manifest import (
     CHECKPOINT_NAME,
-    FINAL_CHECKPOINT_ID,
     SNAPFLOW_CHECKPOINT_NAME,
     SNAPFLOW_CHECKPOINT_PREFIX,
-    TEACHER_CHECKPOINT_ID,
     TrainingCheckpointEntry,
     TrainingManifest,
     checkpoint_path,
     format_final_checkpoint_label,
     resolve_checkpoint_dir,
     resolve_checkpoint_file,
+    step_checkpoint_id,
     write_training_manifest,
 )
 
@@ -394,7 +393,7 @@ def run_training_job(
     """Train one policy end to end: fit, checkpoint, and export.
 
     On success ``output_dir`` holds the run manifest, Lightning CSV logs and
-    checkpoint directories. Exports live under ``checkpoints/final/exports/``.
+    checkpoint directories. Exports live under ``checkpoints/<id>/exports/``.
     The final checkpoint is the last completed epoch,
     written by the ``ModelCheckpoint`` callback during ``fit``; this function
     only saves a checkpoint of its own as a fallback when the callback did
@@ -605,55 +604,63 @@ def _finalize_checkpoints(
     :data:`CHECKPOINT_NAME` is always ensured (see
     :func:`_ensure_checkpoint_exists`). When the run reached the SnapFlow
     phase, :data:`SNAPFLOW_CHECKPOINT_NAME` is ensured too in case phase 2
-    stopped before finishing an epoch; phase 1 is then stored under
-    ``checkpoints/teacher/`` and phase 2 under ``checkpoints/final/``.
+    stopped before finishing an epoch. Distilled weights reference the
+    original weights at the phase boundary.
     """
     _ensure_checkpoint_exists(trainer, cache_dir)
 
-    snapflow_activated = snapflow_callback is not None and bool(snapflow_callback.state_dict().get("activated"))
+    state = snapflow_callback.state_dict() if snapflow_callback is not None else {}
+    snapflow_activated = bool(state.get("activated"))
     snapflow_checkpoint = cache_dir / SNAPFLOW_CHECKPOINT_NAME
     if snapflow_activated and not snapflow_checkpoint.is_file():
         logger.warning("SnapFlow phase saved no checkpoint; saving final distilled weights instead")
         trainer.save_checkpoint(snapflow_checkpoint)
 
     raw_epoch = getattr(trainer, "current_epoch", None)
-    raw_step = getattr(trainer, "global_step", None)
     final_epoch = (
         raw_epoch if isinstance(raw_epoch, int) and not isinstance(raw_epoch, bool) and raw_epoch > 0 else None
     )
-    final_step = raw_step if isinstance(raw_step, int) and not isinstance(raw_step, bool) and raw_step > 0 else None
+    final_step = int(trainer.global_step)
     now = datetime.now(UTC)
-
-    entries = list(milestone_callback.entries) if milestone_callback else []
-    distilled = snapflow_checkpoint.is_file()
-    if distilled:
-        _move_checkpoint_to_tree(cache_dir / CHECKPOINT_NAME, cache_dir, TEACHER_CHECKPOINT_ID)
-        entries.append(
+    entries = {entry.id: entry for entry in milestone_callback.entries} if milestone_callback else {}
+    parent_id = None
+    if snapflow_activated:
+        boundary = state["activated_at_step"]
+        parent_id = step_checkpoint_id(boundary)
+        _move_checkpoint_to_tree(cache_dir / CHECKPOINT_NAME, cache_dir, parent_id)
+        entries.setdefault(
+            parent_id,
             TrainingCheckpointEntry(
-                id=TEACHER_CHECKPOINT_ID,
-                label="Teacher",
+                id=parent_id,
+                label=f"Original (epoch {snapflow_callback.start_epoch}, step {boundary})",
                 kind="teacher",
-                snapflow=False,
+                epoch=snapflow_callback.start_epoch,
+                step=boundary,
                 created_at=now,
-            )
+            ),
         )
-    final = snapflow_checkpoint if distilled else cache_dir / CHECKPOINT_NAME
-    _move_checkpoint_to_tree(final, cache_dir, FINAL_CHECKPOINT_ID)
-    entries.append(
-        TrainingCheckpointEntry(
-            id=FINAL_CHECKPOINT_ID,
-            label=format_final_checkpoint_label(final_epoch, final_step, snapflow=distilled),
-            kind="final",
-            epoch=final_epoch,
-            step=final_step,
-            snapflow=distilled,
-            created_at=now,
-        )
-    )
+        for entry in entries.values():
+            if entry.method == "snapflow":
+                entry.parent_checkpoint_id = parent_id
 
+    # A requested milestone at the final step shares its ID and keeps its percentage.
+    final_id = step_checkpoint_id(final_step, snapflow=snapflow_activated)
+    final = snapflow_checkpoint if snapflow_activated else cache_dir / CHECKPOINT_NAME
+    _move_checkpoint_to_tree(final, cache_dir, final_id)
+    milestone = entries.get(final_id)
+    entries[final_id] = TrainingCheckpointEntry(
+        id=final_id,
+        label=format_final_checkpoint_label(final_epoch, final_step, snapflow=snapflow_activated),
+        kind="final",
+        epoch=final_epoch,
+        step=final_step,
+        percentage=milestone.percentage if milestone else None,
+        method="snapflow" if snapflow_activated else "original",
+        parent_checkpoint_id=parent_id,
+        created_at=now,
+    )
     write_training_manifest(
-        cache_dir,
-        TrainingManifest(default_checkpoint_id=FINAL_CHECKPOINT_ID, checkpoints=entries),
+        cache_dir, TrainingManifest(default_checkpoint_id=final_id, checkpoints=list(entries.values()))
     )
 
 

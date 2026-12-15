@@ -240,7 +240,7 @@ def inspect_model_files(
         elif not exports_only and "model.ckpt" not in files:
             result.warnings.append("Deployment-only model: no model.ckpt is available to resume training.")
         has_snapflow = "snapflow-model.ckpt" in files or (
-            training_manifest is not None and any(entry.snapflow for entry in training_manifest.checkpoints)
+            training_manifest is not None and any(entry.method == "snapflow" for entry in training_manifest.checkpoints)
         )
         if has_snapflow:
             result.warnings.append(

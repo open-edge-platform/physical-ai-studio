@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 
 from lightning.pytorch.callbacks import Callback
 
-from training.manifest import CHECKPOINT_NAME, SNAPFLOW_CHECKPOINT_PREFIX, TrainingCheckpointEntry, checkpoint_path
+from training.manifest import CHECKPOINT_NAME, TrainingCheckpointEntry, checkpoint_path, step_checkpoint_id
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -71,14 +71,13 @@ class MilestoneCheckpointCallback(Callback):
             return
         epoch = trainer.current_epoch + 1
         if percentage is not None:
-            stem = f"pct-{percentage}-epoch-{epoch}-step-{step}"
             label = f"{percentage}% (epoch {epoch}, step {step})"
         elif epoch_end:
-            stem, label = f"epoch-{epoch}-step-{step}", f"Epoch {epoch} (step {step})"
+            label = f"Epoch {epoch} (step {step})"
         else:
-            stem, label = f"step-{step}-epoch-{epoch}", f"Step {step} (epoch {epoch})"
+            label = f"Step {step} (epoch {epoch})"
         snapflow = self._snapflow_start is not None and trainer.current_epoch >= self._snapflow_start
-        checkpoint_id = SNAPFLOW_CHECKPOINT_PREFIX + stem if snapflow else stem
+        checkpoint_id = step_checkpoint_id(step, snapflow=snapflow)
         directory = self._root / checkpoint_path(checkpoint_id)
         directory.mkdir(parents=True, exist_ok=True)
         trainer.save_checkpoint(directory / CHECKPOINT_NAME, weights_only=True)
@@ -89,7 +88,7 @@ class MilestoneCheckpointCallback(Callback):
                 epoch=epoch,
                 step=step,
                 percentage=percentage,
-                snapflow=snapflow,
+                method="snapflow" if snapflow else "original",
                 created_at=datetime.now(UTC),
             )
         )

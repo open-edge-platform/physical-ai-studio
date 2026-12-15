@@ -22,13 +22,17 @@ CHECKPOINT_NAME = "model.ckpt"
 SNAPFLOW_CHECKPOINT_PREFIX = "snapflow-"
 SNAPFLOW_CHECKPOINT_NAME = f"{SNAPFLOW_CHECKPOINT_PREFIX}{CHECKPOINT_NAME}"
 
-FINAL_CHECKPOINT_ID = "final"
-TEACHER_CHECKPOINT_ID = "teacher"
 LEGACY_CHECKPOINT_ID = "default"
 
 CHECKPOINT_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 
 CheckpointKind = Literal["final", "teacher", "milestone"]
+CheckpointMethod = Literal["original", "snapflow"]
+
+
+def step_checkpoint_id(step: int, *, snapflow: bool = False) -> str:
+    """Identify weights by optimizer step, independent of what triggered the save."""
+    return f"step-{step}-snapflow" if snapflow else f"step-{step}"
 
 
 def validate_checkpoint_id(checkpoint_id: str) -> str:
@@ -75,8 +79,21 @@ class TrainingCheckpointEntry(BaseModel):
     epoch: int | None = None
     step: int | None = None
     percentage: int | None = None
-    snapflow: bool = False
+    method: CheckpointMethod = "original"
+    parent_checkpoint_id: str | None = None
     created_at: datetime
+
+    @model_validator(mode="before")
+    @classmethod
+    def _legacy_method(cls, data: object) -> object:
+        if isinstance(data, dict) and data.get("snapflow") and "method" not in data:
+            return {**data, "method": "snapflow"}
+        return data
+
+    @field_validator("parent_checkpoint_id")
+    @classmethod
+    def _validate_parent(cls, value: str | None) -> str | None:
+        return validate_checkpoint_id(value) if value is not None else None
 
     def resolve(self, root: Path) -> ResolvedCheckpoint:
         """Resolve this entry without rereading the run manifest."""
@@ -94,7 +111,7 @@ class TrainingManifest(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     schema_version: Literal[1] = 1
-    default_checkpoint_id: str = FINAL_CHECKPOINT_ID
+    default_checkpoint_id: str = "final"  # Older manifests used a fixed directory name.
     checkpoints: list[TrainingCheckpointEntry] = Field(default_factory=list)
 
     @field_validator("default_checkpoint_id")
@@ -107,7 +124,14 @@ class TrainingManifest(BaseModel):
         ids = [entry.id for entry in self.checkpoints]
         if len(ids) != len(set(ids)):
             raise ValueError("Duplicate checkpoint ids in training manifest")
-        if self.get_checkpoint(self.default_checkpoint_id) is None:
+        by_id = {entry.id: entry for entry in self.checkpoints}
+        for entry in self.checkpoints:
+            if entry.parent_checkpoint_id is not None:
+                # A deleted parent remains identifiable, but its weights are no longer available.
+                parent = by_id.get(entry.parent_checkpoint_id)
+                if entry.method != "snapflow" or (parent is not None and parent.method != "original"):
+                    raise ValueError("Only SnapFlow checkpoints can reference an original checkpoint")
+        if self.default_checkpoint_id not in by_id:
             raise ValueError(f"Default checkpoint {self.default_checkpoint_id!r} is missing from checkpoints")
         return self
 
@@ -198,7 +222,9 @@ def resolve_resume_checkpoint(model_dir: Path | str) -> Path:
     manifest = load_training_manifest(root)
     if manifest is None:
         return resolve_within(root, Path(CHECKPOINT_NAME))
-    entry = manifest.get_checkpoint(TEACHER_CHECKPOINT_ID) or manifest.get_checkpoint(manifest.default_checkpoint_id)
-    if entry is None or entry.snapflow:
+    entry = manifest.get_checkpoint(manifest.default_checkpoint_id)
+    if entry is not None and entry.method == "snapflow":
+        entry = manifest.get_checkpoint(entry.parent_checkpoint_id or "teacher")
+    if entry is None or entry.method == "snapflow":
         raise ValueError("Cannot resume a distilled model without its non-SnapFlow teacher checkpoint")
     return entry.resolve(root).weights

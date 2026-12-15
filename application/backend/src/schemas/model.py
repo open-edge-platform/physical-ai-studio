@@ -10,7 +10,7 @@ from schemas.base import BaseIDModel, Field, UTCDatetime
 from schemas.job import ExportBackend
 from schemas.model_export import ExportPackage, VariantId, VariantInfo, VariantOperation
 from training.job import ExtraCheckpoints
-from training.manifest import CheckpointKind, resolve_model_checkpoint
+from training.manifest import CheckpointKind, CheckpointMethod, resolve_model_checkpoint
 
 LORA_PROPERTY = "lora_enabled"
 DORA_PROPERTY = "lora_use_dora"
@@ -243,7 +243,8 @@ class ModelCheckpointDetail(BaseModel):
     epoch: int | None = None
     step: int | None = None
     percentage: int | None = None
-    snapflow: bool = False
+    method: CheckpointMethod = "original"
+    parent_checkpoint_id: str | None = None
     size_bytes: int
     created_at: UTCDatetime
     exports: list[BackendExportDetail] = Field(default_factory=list)
