@@ -15,7 +15,7 @@ from pydantic import SecretStr
 
 from schemas.job import RemoteTrainJobPayload, TrainJobPayloadAdapter
 from schemas.remote_trainer import AwsBatchConnection, RemoteTrainer
-from services.aws_batch import POLICY_INSTANCE_TYPES, aws_batch_connection_from_url, aws_batch_trainer_url
+from services.aws_batch import aws_batch_connection_from_url, aws_batch_trainer_url
 from services.remote_trainer_service import RemoteTrainerService
 from services.training_backends import get_training_backend
 from services.training_backends.aws_batch import AwsBatchTrainingBackend
@@ -23,6 +23,7 @@ from services.training_backends.base import TrainingCanceledError, TrainingConte
 from services.training_targets.remote import RemoteTrainingTargetHandler
 from trainer.batch.status import BatchJobStatus
 from training import TrainingJobSpec
+from training.policy_catalog import AWS_POLICY_INSTANCE_TYPES
 
 MODULE = "services.training_backends.aws_batch"
 
@@ -140,16 +141,19 @@ async def test_catalog_excludes_policies_without_a_provisioned_target(connection
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "policy,queue", [("act", "small"), ("smolvla", "small"), ("pi05", "medium"), ("molmoact2", "large")]
+    ("policy", "queue", "steps"),
+    [("act", "small", None), ("smolvla", "small", 100), ("pi05", "medium", None), ("molmoact2", "large", None)],
 )
-async def test_submit_routes_by_policy_and_ingests_artifact(context, aws, monkeypatch, tmp_path, policy, queue) -> None:
+async def test_submit_routes_by_policy_and_ingests_artifact(
+    context, aws, monkeypatch, tmp_path, policy, queue, steps
+) -> None:
     batch, s3 = aws
     context.payload.policy = policy
     context.model.policy = policy
     archive = tmp_path / "dataset.zip"
     archive.write_bytes(b"dataset")
     monkeypatch.setattr(f"{MODULE}.DatasetDownloadService.create_dataset_archive", lambda self, path: archive)
-    monkeypatch.setattr(f"{MODULE}.build_spec", lambda context: TrainingJobSpec(policy=policy))
+    monkeypatch.setattr(f"{MODULE}.build_spec", lambda context: TrainingJobSpec(policy=policy, max_steps=steps))
     monkeypatch.setattr(
         f"{MODULE}.get_settings",
         lambda: MagicMock(
@@ -170,6 +174,10 @@ async def test_submit_routes_by_policy_and_ingests_artifact(context, aws, monkey
     assert submitted["parameters"] == {"job_prefix": f"jobs/{context.job.id}"}
     assert submitted["containerOverrides"]["environment"] == [{"name": "HF_TOKEN", "value": "test-token"}]
     assert b"test-token" not in s3.put_object.call_args.kwargs["Body"]
+    spec = yaml.safe_load(s3.put_object.call_args.kwargs["Body"])
+    assert spec.get("max_steps") == steps
+    assert spec.get("max_epochs") == (5 if steps is None else None)
+    assert "snapflow_start_step" not in spec
     assert (context.output_dir / "model.ckpt").read_text() == "trained"
     context.on_remote_job_id.assert_awaited_once()
 
@@ -316,7 +324,7 @@ def test_policy_routes_match_existing_cloudformation_mapping() -> None:
     ]
     assert {
         label.split("-", 1)[0].lower().replace(".", ""): value["InstanceType"] for label, value in mapping.items()
-    } == POLICY_INSTANCE_TYPES
+    } == AWS_POLICY_INSTANCE_TYPES
 
 
 @pytest.mark.asyncio

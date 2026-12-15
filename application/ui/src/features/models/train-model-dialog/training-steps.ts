@@ -14,3 +14,13 @@ export const getEstimatedTrainingSteps = (
 
     return Math.floor(expectedTrainingSamples / batchSize) * epochs;
 };
+
+export const getEstimatedTrainingEpochs = (
+    episodeLengths: readonly number[],
+    batchSize: number,
+    steps: number,
+    valSplit = 0.1
+): number | undefined => {
+    const stepsPerEpoch = getEstimatedTrainingSteps(episodeLengths, batchSize, 1, valSplit);
+    return stepsPerEpoch !== undefined && stepsPerEpoch > 0 ? steps / stepsPerEpoch : undefined;
+};

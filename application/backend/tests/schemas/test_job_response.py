@@ -6,7 +6,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from schemas.base_job import JobStatus
-from schemas.job import ModelExportJob, ModelExportJobPayload, RemoteTrainJobPayload, TrainJob
+from schemas.job import LocalTrainJobPayload, ModelExportJob, ModelExportJobPayload, RemoteTrainJobPayload, TrainJob
 from schemas.job_response import JobResponse, job_response
 from schemas.remote_trainer import ModalGpu
 from services.aws_auth_service import authentication_issue, operational_authentication_issue
@@ -75,3 +75,29 @@ def test_issue_identity_is_shared_across_observers_and_distinct_between_profiles
     assert first is not None and repeated is not None and other is not None
     assert operational_authentication_issue(first).id == operational_authentication_issue(repeated).id
     assert operational_authentication_issue(first).id != operational_authentication_issue(other).id
+
+
+@pytest.mark.parametrize("remote", [False, True])
+@pytest.mark.parametrize("keep_checkpoints_requested", [False, True])
+def test_train_job_response_surfaces_keep_checkpoints_requested(remote: bool, keep_checkpoints_requested: bool) -> None:
+    payload = (
+        RemoteTrainJobPayload(
+            project_id=uuid4(),
+            dataset_id=uuid4(),
+            remote_trainer_id=uuid4(),
+            policy="act",
+            model_name="model",
+            keep_checkpoints_requested=keep_checkpoints_requested,
+        )
+        if remote
+        else LocalTrainJobPayload(
+            project_id=uuid4(),
+            dataset_id=uuid4(),
+            policy="act",
+            model_name="model",
+            keep_checkpoints_requested=keep_checkpoints_requested,
+        )
+    )
+    job = TrainJob(project_id=payload.project_id, status=JobStatus.RUNNING, payload=payload)
+    snapshot = job_response(job).model_dump(mode="json")
+    assert snapshot["payload"]["keep_checkpoints_requested"] is keep_checkpoints_requested

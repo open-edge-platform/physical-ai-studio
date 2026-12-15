@@ -9,13 +9,15 @@ from fastapi.testclient import TestClient
 from pydantic import Field, ValidationError
 
 from main import app
-from schemas.job import LocalTrainJobPayload
+from schemas.job import LocalTrainJobPayload, LocalTrainJobRequest
+from training.budget import TrainingBudget
 from training.policy_catalog import POLICY_TRAINING_CONFIGURATIONS
 from training.policy_training_configuration import (
     BatchSize,
     LoraDefaults,
     PolicyTrainingConfiguration,
     PolicyTrainingDefaults,
+    SnapflowDefaults,
 )
 
 
@@ -29,11 +31,36 @@ def test_no_policy_has_a_recipe_yet() -> None:
     assert POLICY_TRAINING_CONFIGURATIONS == {}
 
 
-@pytest.mark.parametrize("policy", ["act", "pi05", "unknown-policy"])
+@pytest.mark.parametrize(
+    ("limits", "error"),
+    [
+        ({"max_epochs": 5, "max_steps": 100}, "exactly one"),
+        ({"max_epochs": -1, "max_steps": 100}, "greater than or equal"),
+        ({"max_epochs": None, "max_steps": 100, "snapflow": SnapflowDefaults()}, "same unit"),
+    ],
+)
+def test_recipe_requires_one_matching_budget(limits: dict, error: str) -> None:
+    with pytest.raises(ValidationError, match=error):
+        PolicyTrainingDefaults(**limits)
+
+
+@pytest.mark.parametrize("policy", ["act", "pi05", "smolvla", "unknown-policy"])
 def test_every_policy_uses_the_shared_defaults(policy: str) -> None:
     configuration = _default_configuration(policy)
     assert configuration.defaults == PolicyTrainingDefaults()
     assert configuration.help == {}
+
+
+def test_smolvla_camera_slots_are_ordered_and_documented() -> None:
+    slots = _default_configuration("smolvla").camera_slots
+    assert [(slot.id, slot.name, slot.is_required) for slot in slots] == [
+        ("camera1", "Overview", True),
+        ("camera2", "Gripper", False),
+        ("camera3", "Extra", False),
+    ]
+    assert all(slot.description for slot in slots)
+    assert not _default_configuration("act").camera_slots
+    assert not _default_configuration("unknown-policy").camera_slots
 
 
 def test_defaults_are_valid_persistable_payloads() -> None:
@@ -55,8 +82,29 @@ def test_defaults_are_valid_persistable_payloads() -> None:
         lora_use_dora=lora.use_dora,
         snapflow_enabled=defaults.snapflow is not None,
         snapflow_distill_epochs=defaults.snapflow.distill_epochs if defaults.snapflow else 3,
+        snapflow_distill_steps=defaults.snapflow.distill_steps if defaults.snapflow else None,
     )
     assert LocalTrainJobPayload.model_validate_json(payload.model_dump_json()) == payload
+
+
+def test_step_budgeted_defaults_are_valid_persistable_payloads() -> None:
+    defaults = PolicyTrainingDefaults(
+        max_epochs=None, max_steps=250, snapflow=SnapflowDefaults(distill_epochs=None, distill_steps=50)
+    )
+    values = defaults.model_dump(exclude={"validation", "lora", "snapflow", "precision"})
+    request = LocalTrainJobRequest(
+        project_id=uuid4(),
+        dataset_id=uuid4(),
+        policy="pi05",
+        model_name="pi05",
+        **values,
+        val_split=defaults.validation.split,
+        snapflow_enabled=True,
+        snapflow_distill_epochs=None,
+        snapflow_distill_steps=defaults.snapflow.distill_steps,
+    )
+    payload = LocalTrainJobPayload.model_validate_json(request.model_dump_json())
+    assert payload.budget == TrainingBudget("steps", 250, 50)
 
 
 def test_lookup_does_not_load_policy_dependencies() -> None:
