@@ -44,6 +44,7 @@ from training.budget import TrainingBudget
 if TYPE_CHECKING:
     from lightning.pytorch import LightningModule
     from lightning.pytorch import Trainer as LightningTrainer
+    from physicalai.data import LeRobotDataModule
     from physicalai.policies.base import Policy
     from physicalai.train.callbacks import ReportFn, StopFn
 
@@ -406,6 +407,20 @@ def _finish_wandb(loggers: list[Any], *, exit_code: int) -> None:
         logger.warning("Failed to finalize Weights & Biases run; continuing anyway", exc_info=True)
 
 
+def _fit_and_finish_wandb(
+    trainer: LightningTrainer, policy: Policy, datamodule: LeRobotDataModule, loggers: list[Any]
+) -> None:
+    from physicalai.train.callbacks import TrainingInterruptedError
+
+    exit_code = 1
+    try:
+        with contextlib.suppress(TrainingInterruptedError):
+            trainer.fit(model=policy, datamodule=datamodule)
+        exit_code = 0
+    finally:
+        _finish_wandb(loggers, exit_code=exit_code)
+
+
 def run_training_job(
     spec: TrainingJobSpec,
     *,
@@ -459,7 +474,7 @@ def run_training_job(
     """
     from lightning.pytorch.callbacks import Callback, ModelCheckpoint
     from physicalai.data import LeRobotDataModule
-    from physicalai.train.callbacks import ProgressReportingCallback, TrainingInterruptedError
+    from physicalai.train.callbacks import ProgressReportingCallback
     from physicalai.train.trainer import Trainer
     from physicalai.transforms import DefaultImageAugmentations
 
@@ -553,13 +568,7 @@ def run_training_job(
         )
 
         report_progress(0, "Training model", {})
-        exit_code = 1
-        try:
-            with contextlib.suppress(TrainingInterruptedError):
-                trainer.fit(model=policy, datamodule=datamodule)
-            exit_code = 0
-        finally:
-            _finish_wandb(loggers, exit_code=exit_code)
+        _fit_and_finish_wandb(trainer, policy, datamodule, loggers)
         if should_stop():
             logger.info("Training canceled; skipping checkpoint and export")
             return
