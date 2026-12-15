@@ -174,6 +174,7 @@ export const TrainModelDialog = ({ close, defaultMaxEpochs }: TrainModelDialogPr
     const [precisionTouched, setPrecisionTouched] = useState(false);
     const [compileModel, setCompileModel] = useState<boolean>(false);
     const [valSplit, setValSplit] = useState(0.1);
+    const [enableWorldModel, setEnableWorldModel] = useState(true);
     const [loraEnabled, setLoraEnabled] = useState<boolean>(false);
     const [loraRank, setLoraRank] = useState<number>(32);
     const [loraAlpha, setLoraAlpha] = useState<number | null>(null);
@@ -190,6 +191,7 @@ export const TrainModelDialog = ({ close, defaultMaxEpochs }: TrainModelDialogPr
     const modalGpu = selectedModalGpu ?? DEFAULT_MODAL_GPU;
     const selectedTarget = trainingTargetOptions.find((option) => option.id === targetId) ?? null;
     const isRemoteTarget = selectedTarget?.kind === 'trainer';
+    const isJepaSupported = selectedPolicy === 'vla_jepa';
     const isLoraSupported = supportsLora(selectedPolicy);
     const isLoraRequested = isLoraSupported && loraEnabled;
     const isSnapflowSupported = supportsSnapflow(selectedPolicy);
@@ -473,6 +475,7 @@ export const TrainModelDialog = ({ close, defaultMaxEpochs }: TrainModelDialogPr
                 snapflow_distill_epochs: limitUnit === 'epochs' ? distillLimit : null,
                 snapflow_distill_steps: limitUnit === 'steps' && isSnapflowRequested ? distillLimit : null,
                 augment_images: augmentImages,
+                ...(isJepaSupported ? { enable_world_model: enableWorldModel } : {}),
                 val_split: valSplit,
                 ...(submissionDevice ? { device: { type: submissionDevice.type, index: submissionDevice.index } } : {}),
             } as const;
@@ -620,6 +623,9 @@ export const TrainModelDialog = ({ close, defaultMaxEpochs }: TrainModelDialogPr
                                 isAutoScaleBatchDisabled={deviceType !== 'cuda'}
                                 deviceType={deviceType}
                                 recommendedPrecision={policyConfiguration?.defaults.precision}
+                                isJepaSupported={isJepaSupported}
+                                enableWorldModel={enableWorldModel}
+                                onEnableWorldModelChange={setEnableWorldModel}
                                 isLoraSupported={isLoraSupported}
                                 loraEnabled={loraEnabled}
                                 onLoraEnabledChange={setLoraEnabled}

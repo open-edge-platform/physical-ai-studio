@@ -111,9 +111,13 @@ def build_spec(context: TrainingContext) -> TrainingJobSpec:
     device = payload.device
     budget = payload.budget
     is_epoch_budget = budget.unit == "epochs"
+    policy = (context.base_model or context.model).policy
+    world_model = payload.enable_world_model
+    if world_model is None and policy.lower() == "vla_jepa" and context.base_model is None:
+        world_model = True
     return TrainingJobSpec(
         # A resumed run's architecture is dictated by the base model's checkpoint.
-        policy=(context.base_model or context.model).policy,
+        policy=policy,
         max_epochs=budget.total if is_epoch_budget else None,
         max_steps=None if is_epoch_budget else budget.total,
         batch_size=payload.batch_size,
@@ -122,6 +126,7 @@ def build_spec(context: TrainingContext) -> TrainingJobSpec:
         precision=str(payload.precision),
         compile_model=payload.compile_model,
         augment_images=payload.augment_images,
+        enable_world_model=world_model,
         auto_scale_batch_size=payload.auto_scale_batch_size,
         lora_enabled=payload.lora_enabled,
         lora_rank=payload.lora_rank,

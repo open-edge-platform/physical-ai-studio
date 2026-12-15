@@ -146,6 +146,13 @@ xr0 = [
     "Pillow>=13.0.0,<13.1.0",
 ]
 
+# VLA-JEPA (native Qwen3-VL backbone and flow-matching DiT)
+vla_jepa = [
+    "transformers>=5.22.0,<5.23.0",
+    "safetensors>=0.4.3,<1.0.0",
+    "diffusers>=0.38.0",
+]
+
 # ExecuTorch runtime for edge/mobile deployment.
 # ExecuTorch 1.6 requires Torch 2.15.
 executorch = ["executorch>=1.6.0,<1.7", "torch>=2.15,<2.16"]
@@ -163,6 +170,7 @@ policies = [
     "physicalai-train[rldx1]",
     "physicalai-train[xr0]",
     "physicalai-train[cosmos3]",
+    "physicalai-train[vla_jepa]",
 ]
 
 # All optional dependencies except hardware (torch) variant.
