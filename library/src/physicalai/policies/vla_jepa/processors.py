@@ -84,8 +84,8 @@ class VLAJEPAPreprocessor(nn.Module):
         self.config = config
         tokenizer = PreTrainedTokenizerFast(
             tokenizer_object=Tokenizer.from_str(config.tokenizer_json),
-            eos_token="<|im_end|>",  # noqa: S106 - tokenizer vocabulary, not a credential.
-            pad_token="<|endoftext|>",  # noqa: S106 - tokenizer vocabulary, not a credential.
+            eos_token="<|im_end|>",  # noqa: S106 # nosec B106 - tokenizer vocabulary, not a credential.
+            pad_token="<|endoftext|>",  # noqa: S106 # nosec B106 - tokenizer vocabulary, not a credential.
             padding_side="left",
         )
         # Transformers' generic processor stub does not describe multimodal keyword arguments.

@@ -9,7 +9,7 @@ import json
 import re
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, TypeVar, cast
 
 from huggingface_hub import snapshot_download
 from safetensors.torch import load_file
@@ -40,7 +40,11 @@ def _read_json(path: Path) -> dict[str, Any]:
     return value
 
 
-def _setting[T](data: dict[str, Any], name: str, default: T) -> T:
+# TypeVar instead of PEP 695 so Bandit (Python 3.10) can parse this module.
+T = TypeVar("T")
+
+
+def _setting(data: dict[str, Any], name: str, default: T) -> T:  # noqa: UP047
     value = data.get(name, default)
     if type(value) is not type(default):
         msg = f"Invalid checkpoint setting {name!r}: expected {type(default).__name__}."
