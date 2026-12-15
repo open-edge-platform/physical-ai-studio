@@ -1277,6 +1277,7 @@ class TestNoiseInput:
 # ============================================================================ #
 
 _TINY_VOCAB = 64
+_LONG_HORIZON = 100
 _TINY_ARGS: dict[str, Any] = {
     "num_vlm_layers": 2,
     "num_expert_layers": -1,
@@ -1444,6 +1445,26 @@ class TestSmolVLAConfigLifecycle:
             restored = SmolVLA.load_from_checkpoint(tmp_path / "policy.ckpt")
 
         assert restored.config == policy.config
+        torch.testing.assert_close(_predict(restored, _tiny_obs()), expected)
+
+    def test_checkpoint_round_trip_restores_horizon_above_default(self, tmp_path: Path) -> None:
+        """Restore an action horizon that exceeds the default constructor chunk size."""
+        inputs, outputs = _tiny_features()
+        policy = SmolVLA(
+            pretrained_name_or_path=None,
+            input_features=inputs,
+            output_features=outputs,
+            **{**_TINY_ARGS, "chunk_size": _LONG_HORIZON, "n_action_steps": _LONG_HORIZON},
+        )
+        expected = _predict(policy, _tiny_obs())
+        checkpoint = _save(policy, tmp_path / "long_horizon.ckpt")
+        assert "chunk_size" not in checkpoint["hyper_parameters"]
+
+        with patch("physicalai.policies.smolvla.policy.hf_hub_download", side_effect=AssertionError("network")):
+            restored = SmolVLA.load_from_checkpoint(tmp_path / "long_horizon.ckpt")
+
+        assert restored.config.chunk_size == _LONG_HORIZON
+        assert restored.config.n_action_steps == _LONG_HORIZON
         torch.testing.assert_close(_predict(restored, _tiny_obs()), expected)
 
     def test_runtime_overrides_apply_on_checkpoint_load(self, policy: SmolVLA, tmp_path: Path) -> None:

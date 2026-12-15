@@ -16,7 +16,7 @@ from collections import deque
 from collections.abc import Mapping
 from dataclasses import fields, replace
 from pathlib import Path
-from typing import IO, TYPE_CHECKING, Any, Literal
+from typing import IO, TYPE_CHECKING, Any, Literal, cast
 
 import torch
 from huggingface_hub import hf_hub_download
@@ -358,6 +358,8 @@ class SmolVLA(SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolicyMixin, Policy
         Returns:
             The policy reconstructed from the checkpoint's saved config and tensors.
         """
+        if chunk_size := _checkpoint_chunk_size(checkpoint_path):
+            kwargs["chunk_size"] = chunk_size
         kwargs.update(input_features=None, output_features=None)
         return super().load_from_checkpoint(checkpoint_path, *args, **kwargs)
 
@@ -1091,6 +1093,60 @@ class SmolVLA(SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolicyMixin, Policy
 def _action_dim(config: SmolVLAConfig) -> int:
     """Return the unpadded action width of a resolved config."""
     return int(config.output_features[0].shape[-1])  # type: ignore[index]
+
+
+def _checkpoint_chunk_size(checkpoint_path: str | Path | IO[bytes]) -> int | None:
+    """Read the checkpoint-owned chunk size without materializing its tensors.
+
+    Returns:
+        The saved chunk size, or ``None`` when the checkpoint has no recoverable value.
+    """
+    checkpoint = _load_checkpoint_metadata(checkpoint_path)
+    if not isinstance(checkpoint, Mapping):
+        return None
+    checkpoint_data = cast("Mapping[str, object]", checkpoint)
+
+    if chunk_size := _positive_chunk_size(checkpoint_data.get("policy_config")):
+        return chunk_size
+
+    hparams = checkpoint_data.get("hyper_parameters")
+    if not isinstance(hparams, Mapping):
+        return None
+    hparams_data = cast("Mapping[str, object]", hparams)
+    return _positive_chunk_size(hparams_data.get("config")) or _positive_chunk_size(hparams_data)
+
+
+def _load_checkpoint_metadata(checkpoint_path: str | Path | IO[bytes]) -> object:
+    """Load checkpoint metadata with tensor storage mapped away from CPU memory.
+
+    Returns:
+        The loaded checkpoint object.
+    """
+    if isinstance(checkpoint_path, (str, Path)) and "://" in str(checkpoint_path):
+        from fsspec.core import url_to_fs  # noqa: PLC0415
+
+        filesystem, path = url_to_fs(str(checkpoint_path))
+        with filesystem.open(path, "rb") as checkpoint_file:
+            return torch.load(checkpoint_file, map_location="meta", weights_only=True)
+
+    file_object = checkpoint_path if not isinstance(checkpoint_path, (str, Path)) else None
+    try:
+        position = file_object.tell() if file_object is not None else None
+    except (OSError, ValueError):
+        position = None
+    try:
+        return torch.load(checkpoint_path, map_location="meta", weights_only=True)
+    finally:
+        if position is not None and file_object is not None:
+            file_object.seek(position)
+
+
+def _positive_chunk_size(source: object) -> int | None:
+    """Return a positive integer chunk size from a mapping."""
+    if not isinstance(source, Mapping):
+        return None
+    value = cast("Mapping[str, object]", source).get("chunk_size")
+    return value if type(value) is int and value > 0 else None
 
 
 def _mean_std(feature: Feature) -> dict[str, Any]:
