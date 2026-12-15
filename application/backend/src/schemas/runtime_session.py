@@ -120,6 +120,7 @@ class LoadModelCommand(BaseModel):
     """One of the model's ``available_backends``."""
     device: str = "auto"
     variant: VariantId = "original"
+    checkpoint_id: str | None = None
 
 
 class UnloadModelCommand(BaseModel):
@@ -303,6 +304,7 @@ class SessionModel(BaseModel):
     tasks: list[str] = []
     """The tasks the model takes, when it only knows a fixed set; empty if it takes any text."""
     variant: VariantId = "original"
+    checkpoint_id: str | None = None
 
 
 AutopilotRecordingPhase = Literal[

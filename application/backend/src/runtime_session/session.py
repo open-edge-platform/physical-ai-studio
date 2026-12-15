@@ -314,7 +314,11 @@ class RuntimeSession:
 
     async def _load_model_command(self, command: LoadModelCommand) -> None:
         await self.load_model(
-            await self._resolve.model(command.model_id), command.backend, command.device, command.variant
+            await self._resolve.model(command.model_id),
+            command.backend,
+            command.device,
+            command.variant,
+            checkpoint_id=command.checkpoint_id,
         )
 
     @property
@@ -483,7 +487,15 @@ class RuntimeSession:
         """Hold the lock. Load ``model`` again on a new store; a failure is reported, not raised."""
         try:
             await self._model.load(
-                self._leased_model(self._process_model(model.model, model.backend, model.device, model.variant))
+                self._leased_model(
+                    self._process_model(
+                        model.model,
+                        model.backend,
+                        model.device,
+                        model.variant,
+                        checkpoint_id=model.checkpoint_id,
+                    )
+                )
             )
         except Exception as error:
             logger.opt(exception=error).error("Session {} could not load model {!r} again", self.id, model.model.name)
@@ -968,7 +980,15 @@ class RuntimeSession:
         # The store is there with any environment, even one that failed to connect.
         return Recording(dataset, self.id, cast("Store", self._store), robot_type, fps)
 
-    async def load_model(self, model: Model, backend: str, device: str, variant: VariantId = "original") -> None:
+    async def load_model(
+        self,
+        model: Model,
+        backend: str,
+        device: str,
+        variant: VariantId = "original",
+        *,
+        checkpoint_id: str | None = None,
+    ) -> None:
         """Load one of ``model``'s exports in its own process, replacing a loaded model.
 
         Raises:
@@ -976,22 +996,45 @@ class RuntimeSession:
             ValueError: The model has no such export, or does not fit the environment.
             WorkerStartupError: The model could not be loaded.
         """
+        from pathlib import Path
+
+        from training.manifest import resolve_checkpoint_id
+
+        resolved_checkpoint_id = resolve_checkpoint_id(Path(model.path), checkpoint_id)
         async with self._lock:
             environment = self._environment.require("Load an environment first.")
-            with self._registry.reading_model_export(model.id, backend, variant):
-                candidate = self._process_model(model, backend, device, variant)
+            with self._registry.reading_model_export(model.id, backend, variant, checkpoint_id=resolved_checkpoint_id):
+                candidate = self._process_model(model, backend, device, variant, checkpoint_id=resolved_checkpoint_id)
                 await self._unload_model(environment.environment)
                 await self._model.load(self._leased_model(candidate))
             logger.info("Session {} loaded model {!r} ({}, {})", self.id, model.name, backend, device)
         self._emit(StateMessage(data=self.state()))
 
-    def _process_model(self, model: Model, backend: str, device: str, variant: VariantId = "original") -> ProcessModel:
+    def _process_model(
+        self,
+        model: Model,
+        backend: str,
+        device: str,
+        variant: VariantId = "original",
+        *,
+        checkpoint_id: str | None = None,
+    ) -> ProcessModel:
         # The store is there with any environment, even one that failed to connect.
-        return ProcessModel(model, self.id, cast("Store", self._store), backend=backend, device=device, variant=variant)
+        return ProcessModel(
+            model,
+            self.id,
+            cast("Store", self._store),
+            backend=backend,
+            device=device,
+            variant=variant,
+            checkpoint_id=checkpoint_id,
+        )
 
     @asynccontextmanager
     async def _leased_model(self, model: ProcessModel) -> AsyncIterator[ProcessModel]:
-        with self._registry.reading_model_export(model.model.id, model.backend, model.variant):
+        with self._registry.reading_model_export(
+            model.model.id, model.backend, model.variant, checkpoint_id=model.checkpoint_id
+        ):
             async with model:
                 yield model
 

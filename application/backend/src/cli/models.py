@@ -104,10 +104,12 @@ def _export_requested_backends(policy: "Policy", model_dir: Path, requested: lis
     from physicalai.export import ExportablePolicyMixin
 
     from training.job import EXPORTS_DIRNAME, _backend_name, _release_memory
+    from training.manifest import resolve_checkpoint_dir
 
     if not isinstance(policy, ExportablePolicyMixin):
         raise click.ClickException(f"Policy does not support export backends: {', '.join(requested)}")
 
+    checkpoint_dir = resolve_checkpoint_dir(model_dir)
     supported = {_backend_name(backend): backend for backend in policy.get_supported_export_backends()}
     failures: dict[str, str] = {}
     for name in dict.fromkeys(requested):
@@ -118,7 +120,7 @@ def _export_requested_backends(policy: "Policy", model_dir: Path, requested: lis
 
         try:
             click.echo(f"Exporting to {name} format")
-            policy.export(model_dir / EXPORTS_DIRNAME / name, backend=supported[name])
+            policy.export(checkpoint_dir / EXPORTS_DIRNAME / name, backend=supported[name])
         except ImportError as exc:
             failures[name] = f"optional dependency missing ({exc})"
         except Exception as exc:

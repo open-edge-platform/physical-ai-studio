@@ -55,6 +55,7 @@ export const InferenceBackendLogo = ({
 export const BackendCard = ({
     backendType,
     model,
+    checkpointId,
     variant,
     variantId = variant?.id ?? 'original',
     isExporting = false,
@@ -65,6 +66,7 @@ export const BackendCard = ({
 }: {
     backendType: SchemaModelExportAction['backend'];
     model: SchemaModel;
+    checkpointId?: string;
     variant?: SchemaExportVariantDetail;
     variantId?: SchemaExportVariantDetail['id'];
     isExporting?: boolean;
@@ -80,7 +82,10 @@ export const BackendCard = ({
     const size = megabytes >= 1024 ? `${(megabytes / 1024).toFixed(1)} GB` : `${megabytes.toFixed(1)} MB`;
     const weights = variant?.weight_compression === 'int8_sym' ? 'INT8 symmetric' : 'FP16';
     const downloadUrl = fetchClient.PATH('/api/models/{model_id}/exports/{backend}/download', {
-        params: { path: { model_id: model.id!, backend: backendType }, query: { variant: variantId } },
+        params: {
+            path: { model_id: model.id!, backend: backendType },
+            query: checkpointId ? { variant: variantId, checkpoint_id: checkpointId } : { variant: variantId },
+        },
     });
     return (
         <section
@@ -154,7 +159,12 @@ export const BackendCard = ({
                                         </Button>
                                     )}
                                     {variant && (
-                                        <RunModelFormat model={model} backend={backendType} formatId={variantId} />
+                                        <RunModelFormat
+                                            model={model}
+                                            backend={backendType}
+                                            formatId={variantId}
+                                            checkpointId={checkpointId}
+                                        />
                                     )}
                                 </Flex>
                             </View>
@@ -168,6 +178,7 @@ export const BackendCard = ({
                         model={model}
                         backend={backendType}
                         variant={variantId}
+                        checkpointId={checkpointId}
                         close={() => setDialog(null)}
                     />
                 )}
@@ -176,6 +187,7 @@ export const BackendCard = ({
                         model={model}
                         backend={backendType}
                         variant={variant}
+                        checkpointId={checkpointId}
                         close={() => setDialog(null)}
                     />
                 )}

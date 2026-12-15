@@ -37,16 +37,25 @@ class ExportPackage:
     variant: VariantId = "original"
 
     @classmethod
-    def for_model(cls, model_path: Path, backend: str, variant: VariantId = "original") -> Self:
-        """Resolve a package location, rejecting unknown names and symbolic links."""
+    def for_model(
+        cls,
+        model_path: Path,
+        backend: str,
+        variant: VariantId = "original",
+        *,
+        checkpoint_id: str | None = None,
+    ) -> Self:
+        """Resolve a package location for a model checkpoint, rejecting unknown names and symbolic links."""
         from schemas.job import ExportBackend
+        from training.manifest import resolve_checkpoint_dir
 
         if backend not in ExportBackend or variant not in VARIANT_IDS:
             raise ValueError("Unknown export backend or variant")
+        checkpoint_dir = resolve_checkpoint_dir(model_path, checkpoint_id)
         relative = Path("exports") / backend
         if variant != "original":
             relative = relative / "variants" / variant
-        return cls(FileTree(model_path.absolute()).resolve(relative), backend, variant)
+        return cls(FileTree(checkpoint_dir.absolute()).resolve(relative), backend, variant)
 
     @cached_property
     def files(self) -> tuple[Path, ...]:

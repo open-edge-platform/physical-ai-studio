@@ -23,6 +23,7 @@ from cli.hf.schemas import (
     ModelDetails,
     ResourceKind,
 )
+from training.manifest import TrainingManifest
 from utils.model_manifest import EXPORT_BACKENDS as BACKENDS
 from utils.model_manifest import manifest_artifact, manifest_policy
 
@@ -87,12 +88,18 @@ def _model_root(files: set[str], subfolder: str | None) -> str:
     for name in files:
         if name == "studio.json" or name.endswith("/studio.json"):
             candidates.add(name.removesuffix("studio.json").rstrip("/"))
+        if name == "training-manifest.json" or name.endswith("/training-manifest.json"):
+            candidates.add(name.removesuffix("training-manifest.json").rstrip("/"))
         for backend in BACKENDS:
             suffix = f"{backend}/manifest.json"
             if name == suffix or name.endswith(f"/{suffix}"):
                 parent = name.removesuffix(suffix).rstrip("/")
                 if parent == "exports" or parent.endswith("/exports"):
                     parent = parent.removesuffix("exports").rstrip("/")
+                # Checkpoint-oriented layout nests exports under checkpoints/<id>/exports/.
+                parts = PurePosixPath(parent).parts if parent else ()
+                if len(parts) >= 2 and parts[-2] == "checkpoints":
+                    parent = "/".join(parts[:-2])
                 candidates.add(parent)
     return _one_root(candidates, "model")
 
@@ -169,13 +176,13 @@ def _set_payload(result: Inspection, inventory: _Inventory, metadata: AssetMetad
 
 
 def _model_manifests(
-    inventory: _Inventory, exports_only: bool, errors: list[str]
+    inventory: _Inventory, exports_prefix: str, errors: list[str]
 ) -> tuple[dict[str, JsonObject], set[str]]:
     files = set(inventory.sizes)
     backends: dict[str, JsonObject] = {}
     policies: set[str] = set()
     for backend in BACKENDS:
-        directory = backend if exports_only else f"exports/{backend}"
+        directory = f"{exports_prefix}{backend}"
         manifest_name = f"{directory}/manifest.json"
         if manifest_name not in files:
             continue
@@ -220,11 +227,27 @@ def inspect_model_files(
         files = set(inventory.sizes)
         metadata = _metadata(inventory.read, files, "model", result.errors)
         result.studio = metadata
-        exports_only = not any(f"exports/{backend}/manifest.json" in files for backend in BACKENDS)
-        backends, policies = _model_manifests(inventory, exports_only, result.errors)
-        if not exports_only and "model.ckpt" not in files:
+        has_training_manifest = "training-manifest.json" in files
+        training_manifest: TrainingManifest | None = None
+        if has_training_manifest:
+            manifest_data = inventory.read("training-manifest.json")
+            training_manifest = TrainingManifest.model_validate(manifest_data)
+            exports_only = False
+            exports_prefix = f"checkpoints/{training_manifest.default_checkpoint_id}/exports/"
+        else:
+            exports_only = not any(f"exports/{backend}/manifest.json" in files for backend in BACKENDS)
+            exports_prefix = "" if exports_only else "exports/"
+        backends, policies = _model_manifests(inventory, exports_prefix, result.errors)
+        if training_manifest is not None:
+            default_id = training_manifest.default_checkpoint_id
+            if f"checkpoints/{default_id}/model.ckpt" not in files:
+                result.warnings.append(f"Deployment-only model: no checkpoints/{default_id}/model.ckpt is available.")
+        elif not exports_only and "model.ckpt" not in files:
             result.warnings.append("Deployment-only model: no model.ckpt is available to resume training.")
-        if "snapflow-model.ckpt" in files:
+        has_snapflow = "snapflow-model.ckpt" in files or (
+            training_manifest is not None and any(entry.snapflow for entry in training_manifest.checkpoints)
+        )
+        if has_snapflow:
             result.warnings.append(
                 "SnapFlow checkpoint is present; original logger hparams may describe the base phase."
             )
@@ -237,12 +260,24 @@ def inspect_model_files(
             checkpoints=sorted(name for name in files if name.endswith(".ckpt")),
         )
         result.required_import_options = ["project_id", "dataset_id"]
-        prefixes = tuple(f"{backend}/" for backend in BACKENDS) if exports_only else ("exports/",)
+        if exports_only:
+            prefixes: tuple[str, ...] = tuple(f"{backend}/" for backend in BACKENDS)
+        elif has_training_manifest:
+            prefixes = ("checkpoints/",)
+        else:
+            prefixes = ("exports/",)
         payload = {
             name
             for name in files
             if name.startswith(prefixes)
-            or name in {"model.ckpt", "snapflow-model.ckpt", "version_0/hparams.yaml", "version_0/metrics.csv"}
+            or name
+            in {
+                "training-manifest.json",
+                "model.ckpt",
+                "snapflow-model.ckpt",
+                "version_0/hparams.yaml",
+                "version_0/metrics.csv",
+            }
         }
         _set_payload(result, inventory, metadata, payload)
     except ValueError as exc:

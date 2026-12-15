@@ -29,7 +29,7 @@ from api.dependencies import (
 )
 from api.robot_simulation import resolve_export_cameras
 from api.utils import safe_archive_name
-from exceptions import ResourceNotFoundError, ResourceType
+from exceptions import InvalidResourceError, ResourceNotFoundError, ResourceType
 from internal_datasets.utils import get_internal_read_dataset
 from robots.robot_client_factory import RobotClientFactory
 from runtime_session.registry import RuntimeSessionRegistry
@@ -48,6 +48,7 @@ from services.runtime_export import (
     runtime_config_change_me,
     runtime_export_readme,
 )
+from training.manifest import resolve_checkpoint_id, validate_checkpoint_id
 
 router = APIRouter(prefix="/api/models", tags=["Models"])
 
@@ -59,12 +60,14 @@ async def _runtime_recipe_texts(  # noqa: PLR0913 - the download endpoint's depe
     backend: ExportBackend,
     device: str,
     task: str | None,
+    checkpoint_id: str | None,
     environment_service: EnvironmentService,
     robot_client_factory: RobotClientFactory,
     request: Request,
 ) -> tuple[str, str]:
     """Build runtime.yaml and README for a model download that includes a recipe."""
-    if backend.value not in model.available_backends:
+    available_backends = {name for name, _ in model.export_packages(checkpoint_id)}
+    if backend.value not in available_backends:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Backend '{backend.value}' is not available for this model.",
@@ -127,43 +130,65 @@ async def get_model_by_id(
         training_summary=training_summary,
         hparams=hparams,
         available_actions=ModelService.get_export_actions(model),
-        checkpoints=model_service.get_checkpoints(model),
+        default_checkpoint_id=ModelService.get_default_checkpoint_id(model),
+        checkpoints=ModelService.get_checkpoints(model),
     )
 
 
-@router.post("/{model_id}/checkpoints/{filename}/promote", status_code=status.HTTP_201_CREATED)
-async def promote_model_checkpoint(
+async def _resolve_model_checkpoint_id(
+    session: AsyncSessionDep,
     model_id: UUID,
-    filename: str,
-    model_service: Annotated[ModelService, Depends(get_model_service)],
-) -> Model:
-    """Create a standalone model from one of this model's saved milestone checkpoints."""
-    return await model_service.promote_checkpoint(model_id, filename)
+    checkpoint_id: str | None,
+) -> str | None:
+    model = await ModelService(session).get_model_by_id(model_id)
+    try:
+        return resolve_checkpoint_id(Path(model.path), checkpoint_id)
+    except ValueError as exc:
+        raise InvalidResourceError("Model", str(exc)) from exc
 
 
-@router.delete("/{model_id}/checkpoints/{filename}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete("/{model_id}/checkpoints/{checkpoint_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_model_checkpoint(
     model_id: UUID,
-    filename: str,
-    model_service: Annotated[ModelService, Depends(get_model_service)],
+    checkpoint_id: str,
+    session: AsyncSessionDep,
+    registry: Annotated[RuntimeSessionRegistry, Depends(get_runtime_session_registry)],
 ) -> None:
-    """Delete one saved milestone checkpoint without affecting the main model or its exports."""
-    await model_service.delete_checkpoint(model_id, filename)
+    """Delete one non-default checkpoint directory (weights and exports) from a model."""
+    try:
+        validated_checkpoint_id = validate_checkpoint_id(checkpoint_id)
+    except ValueError as exc:
+        raise InvalidResourceError("Model", str(exc)) from exc
+    with registry.deleting_model_export(model_id, checkpoint_id=validated_checkpoint_id):
+        await ModelService(session).delete_checkpoint(model_id, validated_checkpoint_id)
 
 
 @router.post("/{model_id}/optimize", status_code=status.HTTP_202_ACCEPTED, response_model=JobResponse)
-async def optimize_model(model_id: UUID, session: AsyncSessionDep) -> ModelExportJob:
+async def optimize_model(
+    model_id: UUID,
+    session: AsyncSessionDep,
+    checkpoint_id: str | None = None,
+) -> ModelExportJob:
     """Queue symmetric INT8 weight compression of the original OpenVINO export."""
     return await ModelExportService(session).submit(
-        model_id, ModelExportAction(backend="openvino", operation="int8_sym")
+        model_id,
+        ModelExportAction(backend="openvino", operation="int8_sym"),
+        checkpoint_id=checkpoint_id,
     )
 
 
 @router.post("/{model_id}/exports/{backend}", status_code=status.HTTP_202_ACCEPTED, response_model=JobResponse)
-async def export_model_backend(model_id: UUID, backend: ExportBackend, session: AsyncSessionDep) -> ModelExportJob:
+async def export_model_backend(
+    model_id: UUID,
+    backend: ExportBackend,
+    session: AsyncSessionDep,
+    checkpoint_id: str | None = None,
+) -> ModelExportJob:
     """Export the stored checkpoint to a missing supported backend."""
     return await ModelExportService(session).submit(
-        model_id, ModelExportAction.model_validate({"backend": backend.value, "operation": "export"})
+        model_id,
+        ModelExportAction.model_validate({"backend": backend.value, "operation": "export"}),
+        checkpoint_id=checkpoint_id,
     )
 
 
@@ -173,10 +198,12 @@ async def delete_model_backend(
     backend: ExportBackend,
     session: AsyncSessionDep,
     registry: Annotated[RuntimeSessionRegistry, Depends(get_runtime_session_registry)],
+    checkpoint_id: str | None = None,
 ) -> None:
     """Remove a backend and all its variants without removing the checkpoint."""
-    with registry.deleting_model_export(model_id, backend.value):
-        await ModelService(session).delete_export(model_id, backend.value)
+    resolved_checkpoint_id = await _resolve_model_checkpoint_id(session, model_id, checkpoint_id)
+    with registry.deleting_model_export(model_id, backend.value, checkpoint_id=resolved_checkpoint_id):
+        await ModelService(session).delete_export(model_id, backend.value, checkpoint_id=resolved_checkpoint_id)
 
 
 @router.delete("/{model_id}/exports/{backend}/variants/{variant}", status_code=status.HTTP_204_NO_CONTENT)
@@ -186,10 +213,14 @@ async def delete_model_variant(
     variant: VariantId,
     session: AsyncSessionDep,
     registry: Annotated[RuntimeSessionRegistry, Depends(get_runtime_session_registry)],
+    checkpoint_id: str | None = None,
 ) -> None:
     """Remove just one export, preserving the backend's other variants."""
-    with registry.deleting_model_export(model_id, backend.value, variant):
-        await ModelService(session).delete_export(model_id, backend.value, variant)
+    resolved_checkpoint_id = await _resolve_model_checkpoint_id(session, model_id, checkpoint_id)
+    with registry.deleting_model_export(model_id, backend.value, variant, checkpoint_id=resolved_checkpoint_id):
+        await ModelService(session).delete_export(
+            model_id, backend.value, variant, checkpoint_id=resolved_checkpoint_id
+        )
 
 
 class ModelNameUpdate(BaseModel):
@@ -265,6 +296,7 @@ async def download_model_backend(  # noqa: PLR0913
     device: str | None = None,
     task: str | None = None,
     variant: VariantId = "original",
+    checkpoint_id: str | None = None,
 ) -> FileResponse:
     """Download a single backend export as a zip archive.
 
@@ -273,13 +305,18 @@ async def download_model_backend(  # noqa: PLR0913
     ``exports/<backend>/`` so the recipe's ``export_dir`` resolves.
     """
     model = await model_service.get_model_by_id(model_id)
-    if backend.value not in model.available_backends:
+    try:
+        resolved_checkpoint_id = resolve_checkpoint_id(Path(model.path), checkpoint_id)
+    except ValueError as exc:
+        raise InvalidResourceError("Model", str(exc)) from exc
+    available_backends = {name for name, _ in model.export_packages(resolved_checkpoint_id)}
+    if backend.value not in available_backends:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Backend '{backend.value}' is not available for this model.",
         )
 
-    export_dir = ModelService.resolve_export(model, backend.value, variant)
+    export_dir = ModelService.resolve_export(model, backend.value, variant, checkpoint_id=resolved_checkpoint_id)
     if not export_dir.is_dir():
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -311,6 +348,7 @@ async def download_model_backend(  # noqa: PLR0913
             backend=backend,
             device=device,
             task=task,
+            checkpoint_id=resolved_checkpoint_id,
             environment_service=environment_service,
             robot_client_factory=robot_client_factory,
             request=request,

@@ -22,5 +22,6 @@ export const useInferenceParams = () => {
         backend: backend ?? defaultBackend,
         device: searchParams.get('device') ?? undefined,
         variant,
+        checkpoint_id: searchParams.get('checkpoint_id') ?? undefined,
     } as const;
 };

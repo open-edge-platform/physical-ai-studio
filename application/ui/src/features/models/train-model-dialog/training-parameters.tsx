@@ -356,8 +356,8 @@ export const TrainingParameters = ({
                         <Content>
                             <Text>
                                 Saves additional weight-only checkpoints during training alongside the final epoch. Each
-                                checkpoint uses extra disk space and remote transfer time, and can be promoted to a
-                                standalone model from Model Details.
+                                checkpoint uses extra disk space and remote transfer time, and can be exported or run
+                                directly from Model formats after training.
                             </Text>
                         </Content>
                     </ContextualHelp>

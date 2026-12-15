@@ -339,6 +339,84 @@ def test_inspection_rejects_invalid_or_unsupported_manifest_versions(tmp_path, v
     assert report.errors
 
 
+def test_inspection_supports_checkpoint_oriented_models_and_snapflow_warning():
+    export_manifest = json.dumps(
+        {
+            "format": "policy_package",
+            "version": "1.0",
+            "policy": {"name": "smolvla"},
+            "model": {"artifacts": {"torch": "model.pt"}},
+        }
+    ).encode()
+    training_manifest = json.dumps(
+        {
+            "schema_version": 1,
+            "default_checkpoint_id": "final",
+            "checkpoints": [
+                {
+                    "id": "teacher",
+                    "label": "Teacher",
+                    "kind": "teacher",
+                    "snapflow": False,
+                    "created_at": "2026-04-01T12:00:00Z",
+                },
+                {
+                    "id": "final",
+                    "label": "Final (SnapFlow)",
+                    "kind": "final",
+                    "snapflow": True,
+                    "created_at": "2026-04-01T12:10:00Z",
+                },
+            ],
+        }
+    ).encode()
+    files = {
+        "training-manifest.json": training_manifest,
+        "checkpoints/teacher/model.ckpt": b"teacher",
+        "checkpoints/final/model.ckpt": b"distilled",
+        "checkpoints/final/exports/torch/manifest.json": export_manifest,
+        "checkpoints/final/exports/torch/model.pt": b"pt",
+    }
+
+    report = inspection.inspect_model_files(dict.fromkeys(files, 1), lambda name: json.loads(files[name]))
+
+    assert report.importable, report.errors
+    assert report.model is not None
+    assert report.model.policy == "smolvla"
+    assert any("SnapFlow checkpoint is present" in warning for warning in report.warnings)
+    assert "training-manifest.json" in report.files
+    assert "checkpoints/teacher/model.ckpt" in report.files
+
+
+@pytest.mark.parametrize(
+    "bad_manifest",
+    [
+        {"schema_version": 1, "default_checkpoint_id": "a/b", "checkpoints": []},
+        {"schema_version": 1, "default_checkpoint_id": "final", "checkpoints": []},
+    ],
+)
+def test_inspection_rejects_invalid_training_manifest(bad_manifest):
+    export_manifest = json.dumps(
+        {
+            "format": "policy_package",
+            "version": "1.0",
+            "policy": {"name": "act"},
+            "model": {"artifacts": {"torch": "model.pt"}},
+        }
+    ).encode()
+    files = {
+        "training-manifest.json": json.dumps(bad_manifest).encode(),
+        "checkpoints/final/model.ckpt": b"w",
+        "checkpoints/final/exports/torch/manifest.json": export_manifest,
+        "checkpoints/final/exports/torch/model.pt": b"pt",
+    }
+
+    report = inspection.inspect_model_files(dict.fromkeys(files, 1), lambda name: json.loads(files[name]), subfolder="")
+
+    assert not report.importable
+    assert report.errors
+
+
 @pytest.mark.parametrize("bad", ["../model", "/model", "a\\b", "a/../b", "a/*", "C:/model"])
 def test_unsafe_paths(bad):
     with pytest.raises(ValueError, match="Unsafe"):

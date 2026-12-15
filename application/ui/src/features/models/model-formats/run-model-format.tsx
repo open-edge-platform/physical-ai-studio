@@ -11,10 +11,12 @@ export const RunModelFormat = ({
     model,
     backend,
     formatId,
+    checkpointId,
 }: {
     model: SchemaModel;
     backend: SchemaModelExportAction['backend'];
     formatId: ModelFormatId;
+    checkpointId?: string;
 }) => {
     const navigate = useNavigate();
     const runnable = backend === 'openvino' || backend === 'torch';
@@ -45,7 +47,11 @@ export const RunModelFormat = ({
                             model_id: model.id,
                             backend,
                         }),
-                        search: createSearchParams({ device: device.device, variant: formatId }).toString(),
+                        search: createSearchParams(
+                            checkpointId
+                                ? { device: device.device, variant: formatId, checkpoint_id: checkpointId }
+                                : { device: device.device, variant: formatId }
+                        ).toString(),
                     });
                 }}
             >

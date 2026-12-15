@@ -78,7 +78,10 @@ class ModelExportWorker(ProcessWorker[None]):
             source = await ModelService(session).get_model_by_id(job.payload.model_id)
         staging = ModelExportService.staging(job.id)
         destination = ExportPackage.for_model(
-            Path(source.path), job.payload.backend, job.payload.target_variant
+            Path(source.path),
+            job.payload.backend,
+            job.payload.target_variant,
+            checkpoint_id=job.payload.checkpoint_id,
         ).directory
         if self.should_stop() or self.cancel_event.is_set():
             async with get_async_db_session_ctx() as session:
@@ -88,7 +91,7 @@ class ModelExportWorker(ProcessWorker[None]):
         if job.payload.operation == "export":
             ModelExportService.export_checkpoint(source, staging, job)
         else:
-            ModelExportService.compress(source, staging, job.id)
+            ModelExportService.compress(source, staging, job.id, checkpoint_id=job.payload.checkpoint_id)
         # Conversion cannot be interrupted mid-call; never publish after cancellation.
         if self.should_stop() or self.cancel_event.is_set():
             async with get_async_db_session_ctx() as session:
@@ -134,7 +137,13 @@ class ModelExportWorker(ProcessWorker[None]):
                 await ModelExportService(session).cleanup(job)
             await self._finish(job, JobStatus.CANCELED, "Model export canceled")
             return None
-        ModelExportService.publish(source, job.id, job.payload.backend, job.payload.target_variant)
+        ModelExportService.publish(
+            source,
+            job.id,
+            job.payload.backend,
+            job.payload.target_variant,
+            checkpoint_id=job.payload.checkpoint_id,
+        )
         return source, completed
 
     async def _finish(self, job: ModelExportJob, status: JobStatus, message: str) -> None:

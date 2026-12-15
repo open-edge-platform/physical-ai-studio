@@ -28,13 +28,19 @@ const InferenceWorkspace = ({
     model: SchemaModel;
     environment: SchemaEnvironmentDraft | null;
 }) => {
-    const { project_id, backend, device, variant } = useInferenceParams();
+    const { project_id, backend, device, variant, checkpoint_id } = useInferenceParams();
 
     return (
         <RuntimeSessionProvider
             project_id={project_id}
             environment={environment}
-            model={{ model_id: model.id!, backend, device: device ?? 'auto', variant }}
+            model={{
+                model_id: model.id!,
+                backend,
+                device: device ?? 'auto',
+                variant,
+                ...(checkpoint_id !== undefined ? { checkpoint_id } : {}),
+            }}
         >
             <Grid
                 areas={['header', 'content', 'footer']}

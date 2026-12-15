@@ -7,6 +7,7 @@ export const runtimeExportUrl = ({
     device,
     task,
     variant = 'original',
+    checkpointId,
 }: {
     modelId: string;
     environmentId: string;
@@ -14,6 +15,7 @@ export const runtimeExportUrl = ({
     device: string;
     task?: string;
     variant?: SchemaExportVariantDetail['id'];
+    checkpointId?: string;
 }): string => {
     const params = new URLSearchParams({
         environment_id: environmentId,
@@ -23,5 +25,6 @@ export const runtimeExportUrl = ({
         params.set('task', task);
     }
     if (variant !== 'original') params.set('variant', variant);
+    if (checkpointId !== undefined && checkpointId.trim() !== '') params.set('checkpoint_id', checkpointId);
     return `/api/models/${modelId}/exports/${backend}/download?${params.toString()}`;
 };

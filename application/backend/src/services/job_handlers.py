@@ -278,7 +278,13 @@ class ModelExportJobHandler(JobHandler):
                 await ModelExportService(service.session).cleanup(job)
             else:
                 try:
-                    ModelExportService.publish(model, job.id, job.payload.backend, job.payload.target_variant)
+                    ModelExportService.publish(
+                        model,
+                        job.id,
+                        job.payload.backend,
+                        job.payload.target_variant,
+                        checkpoint_id=job.payload.checkpoint_id,
+                    )
                 except (OSError, ValueError, KeyError, TypeError) as exc:
                     logger.exception("Publication failed for export job {}", job.id)
                     await ModelExportService(service.session).cleanup(job)

@@ -13,9 +13,16 @@ interface RuntimeExportDialogProps {
     model: SchemaModel;
     backend: string;
     variant?: ModelFormatId;
+    checkpointId?: string;
 }
 
-export const RuntimeExportDialog = ({ close, model, backend, variant = 'original' }: RuntimeExportDialogProps) => {
+export const RuntimeExportDialog = ({
+    close,
+    model,
+    backend,
+    variant = 'original',
+    checkpointId,
+}: RuntimeExportDialogProps) => {
     const { data: environments = [] } = $api.useQuery('get', '/api/projects/{project_id}/environments', {
         params: { path: { project_id: model.project_id } },
     });
@@ -54,6 +61,7 @@ export const RuntimeExportDialog = ({ close, model, backend, variant = 'original
                   device: selectedDevice,
                   task: selectedTask,
                   variant,
+                  checkpointId,
               })
             : undefined;
 

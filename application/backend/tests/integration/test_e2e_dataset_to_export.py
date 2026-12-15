@@ -30,6 +30,7 @@ from api.dependencies import get_scheduler
 from main import app
 from schemas.base_job import JobStatus
 from schemas.job import LocalTrainJobPayload, TrainJobPayloadAdapter
+from training.manifest import resolve_checkpoint_dir
 
 pytestmark = [pytest.mark.integration, pytest.mark.slow]
 
@@ -234,7 +235,9 @@ def test_dataset_upload_train_export_infer_e2e(
     assert "manifest.json" in archive.namelist()
 
     # --- 6. Load the exported model and run inference on a real observation -------
-    _assert_exported_model_runs_inference(Path(model["path"]) / "exports" / _ONNX_BACKEND, dataset_id)
+    _assert_exported_model_runs_inference(
+        resolve_checkpoint_dir(Path(model["path"])) / "exports" / _ONNX_BACKEND, dataset_id
+    )
 
     # --- 7. Cleanup: deleting the model removes the DB row and files --------------
     response = client.delete(f"/api/models/{model_id}")

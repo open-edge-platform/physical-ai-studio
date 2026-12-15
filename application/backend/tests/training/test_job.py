@@ -44,6 +44,13 @@ from training.job import (
     resolve_checkpoint,
     run_training_job,
 )
+from training.manifest import (
+    FINAL_CHECKPOINT_ID,
+    TEACHER_CHECKPOINT_ID,
+    TRAINING_MANIFEST_NAME,
+    load_training_manifest,
+    resolve_resume_checkpoint,
+)
 
 JOB = "training.job"
 
@@ -408,7 +415,8 @@ class TestRunTrainingJob:
                 should_keep_checkpoints=lambda: True,
             )
 
-        assert (output_dir / CHECKPOINT_NAME).read_text() == "weights"
+        assert (output_dir / CHECKPOINTS_DIRNAME / FINAL_CHECKPOINT_ID / CHECKPOINT_NAME).read_text() == "weights"
+        assert (output_dir / TRAINING_MANIFEST_NAME).is_file()
         assert (output_dir / "version_0" / "metrics.csv").read_text() == csv
         export.assert_called_once()
 
@@ -551,7 +559,11 @@ class TestRunTrainingJob:
         trainer = trainer_class.return_value
         trainer.save_checkpoint.assert_not_called()
         assert (tmp_path / "model").is_dir()
-        assert (tmp_path / "model" / CHECKPOINT_NAME).is_file()
+        assert (tmp_path / "model" / CHECKPOINTS_DIRNAME / FINAL_CHECKPOINT_ID / CHECKPOINT_NAME).is_file()
+        manifest = load_training_manifest(tmp_path / "model")
+        assert manifest is not None
+        assert manifest.default_checkpoint_id == FINAL_CHECKPOINT_ID
+        assert [entry.id for entry in manifest.checkpoints] == [FINAL_CHECKPOINT_ID]
         assert not (tmp_path / "cache" / "job").exists()
 
     def test_a_model_checkpoint_callback_is_configured_to_keep_the_last_epoch(self, tmp_path: Path) -> None:
@@ -664,16 +676,19 @@ class TestRunTrainingJob:
         trainer.fit(_ToyModule(), dataloader)
 
         checkpoints_dir = tmp_path / CHECKPOINTS_DIRNAME
-        files = sorted(path.name for path in checkpoints_dir.iterdir())
-        assert files == [
-            "epoch-1-step-2.ckpt",
-            "pct-50-epoch-2-step-4.ckpt",
-            "pct-75-epoch-3-step-6.ckpt",
-            "step-1-epoch-1.ckpt",
+        dirs = sorted(path.name for path in checkpoints_dir.iterdir() if path.is_dir())
+        assert dirs == [
+            "epoch-1-step-2",
+            "pct-50-epoch-2-step-4",
+            "pct-75-epoch-3-step-6",
+            "step-1-epoch-1",
         ]
-        sample = torch.load(checkpoints_dir / "pct-50-epoch-2-step-4.ckpt", weights_only=False)
+        for checkpoint_id in dirs:
+            assert (checkpoints_dir / checkpoint_id / CHECKPOINT_NAME).is_file()
+        sample = torch.load(checkpoints_dir / "pct-50-epoch-2-step-4" / CHECKPOINT_NAME, weights_only=False)
         assert "state_dict" in sample
         assert "optimizer_states" not in sample
+        assert sorted(entry.id for entry in callback.entries) == dirs
 
     def test_milestone_callback_resolves_percentages_after_batch_size_tuning(self, tmp_path: Path) -> None:
         import lightning
@@ -731,11 +746,13 @@ class TestRunTrainingJob:
         trainer.fit(_ToyModule(), datamodule=datamodule)
 
         checkpoints_dir = tmp_path / CHECKPOINTS_DIRNAME
-        files = sorted(path.name for path in checkpoints_dir.iterdir())
-        assert files == [
-            "pct-50-epoch-2-step-4.ckpt",
-            "pct-75-epoch-3-step-6.ckpt",
+        dirs = sorted(path.name for path in checkpoints_dir.iterdir() if path.is_dir())
+        assert dirs == [
+            "pct-50-epoch-2-step-4",
+            "pct-75-epoch-3-step-6",
         ]
+        for checkpoint_id in dirs:
+            assert (checkpoints_dir / checkpoint_id / CHECKPOINT_NAME).is_file()
 
     def test_missing_checkpoint_from_the_callback_falls_back_to_an_explicit_save(self, tmp_path: Path) -> None:
         """A run with nothing for the callback to monitor (e.g. no validation split) still gets a checkpoint."""
@@ -743,7 +760,7 @@ class TestRunTrainingJob:
 
         trainer = trainer_class.return_value
         trainer.save_checkpoint.assert_called_once_with(tmp_path / "cache" / "job" / CHECKPOINT_NAME)
-        assert (tmp_path / "model" / CHECKPOINT_NAME).is_file()
+        assert (tmp_path / "model" / CHECKPOINTS_DIRNAME / FINAL_CHECKPOINT_ID / CHECKPOINT_NAME).is_file()
 
     def test_completed_run_replaces_an_existing_model_directory(self, tmp_path: Path) -> None:
         """Retraining into the same directory must not merge with the old model."""
@@ -775,7 +792,7 @@ class TestRunTrainingJob:
 
         _run(TrainingJobSpec(policy="act"), tmp_path, policy=policy, report=report)
 
-        exports = tmp_path / "model" / EXPORTS_DIRNAME
+        exports = tmp_path / "model" / CHECKPOINTS_DIRNAME / FINAL_CHECKPOINT_ID / EXPORTS_DIRNAME
         assert policy.exported == [
             (str(exports / "torch"), ExportBackend.TORCH),
             (str(exports / "openvino"), ExportBackend.OPENVINO),
@@ -830,7 +847,9 @@ class TestRunTrainingJob:
             )
 
         reload.assert_called_once()
-        assert reload.call_args.args[1] == tmp_path / "model" / CHECKPOINT_NAME
+        assert (
+            reload.call_args.args[1] == tmp_path / "model" / CHECKPOINTS_DIRNAME / FINAL_CHECKPOINT_ID / CHECKPOINT_NAME
+        )
         assert reload.call_args.args[0].compile_model is False
         assert [backend for _, backend in policy.exported] == [ExportBackend.OPENVINO]
 
@@ -945,11 +964,13 @@ class TestSnapFlowDistillation:
         assert callback.restore_best_teacher is False
 
     def test_both_checkpoints_are_kept_side_by_side(self, tmp_path: Path) -> None:
-        """Neither file is renamed or deleted: a distilled model still ships its teacher."""
+        """A distilled model keeps its teacher under checkpoints/teacher/ and distilled under checkpoints/final/."""
         _run(SNAPFLOW_SPEC, tmp_path, reach_snapflow_phase=True)
 
-        assert (tmp_path / "model" / CHECKPOINT_NAME).read_text() == "flow-matching"
-        assert (tmp_path / "model" / SNAPFLOW_CHECKPOINT_NAME).read_text() == "distilled"
+        checkpoints = tmp_path / "model" / CHECKPOINTS_DIRNAME
+        assert (checkpoints / TEACHER_CHECKPOINT_ID / CHECKPOINT_NAME).read_text() == "flow-matching"
+        assert (checkpoints / FINAL_CHECKPOINT_ID / CHECKPOINT_NAME).read_text() == "distilled"
+        assert resolve_resume_checkpoint(tmp_path / "model") == (checkpoints / TEACHER_CHECKPOINT_ID / CHECKPOINT_NAME)
 
     def test_a_distillation_phase_that_saved_nothing_falls_back_to_the_live_weights(self, tmp_path: Path) -> None:
         """The run did distil, so it must not ship with no distilled checkpoint at all."""
@@ -963,8 +984,9 @@ class TestSnapFlowDistillation:
         trainer_class.return_value.save_checkpoint.assert_called_once_with(
             tmp_path / "cache" / "job" / SNAPFLOW_CHECKPOINT_NAME
         )
-        assert (tmp_path / "model" / CHECKPOINT_NAME).read_text() == "flow-matching"
-        assert (tmp_path / "model" / SNAPFLOW_CHECKPOINT_NAME).is_file()
+        checkpoints = tmp_path / "model" / CHECKPOINTS_DIRNAME
+        assert (checkpoints / TEACHER_CHECKPOINT_ID / CHECKPOINT_NAME).read_text() == "flow-matching"
+        assert (checkpoints / FINAL_CHECKPOINT_ID / CHECKPOINT_NAME).is_file()
 
     def test_a_run_that_never_reached_the_boundary_ships_only_the_flow_matching_checkpoint(
         self, tmp_path: Path
@@ -972,8 +994,9 @@ class TestSnapFlowDistillation:
         """No distillation happened (e.g. max_epochs was lowered on a resume), so nothing is fabricated."""
         _run(SNAPFLOW_SPEC, tmp_path, reach_snapflow_phase=False)
 
-        assert (tmp_path / "model" / CHECKPOINT_NAME).read_text() == "flow-matching"
-        assert not (tmp_path / "model" / SNAPFLOW_CHECKPOINT_NAME).exists()
+        checkpoints = tmp_path / "model" / CHECKPOINTS_DIRNAME
+        assert (checkpoints / FINAL_CHECKPOINT_ID / CHECKPOINT_NAME).read_text() == "flow-matching"
+        assert not (checkpoints / TEACHER_CHECKPOINT_ID).exists()
 
     def test_exports_reload_from_the_distilled_checkpoint(self, tmp_path: Path) -> None:
         """The live end-of-fit policy is the final epoch, not necessarily the best
@@ -991,7 +1014,9 @@ class TestSnapFlowDistillation:
             )
 
         reload.assert_called_once()
-        assert reload.call_args.args[1] == tmp_path / "model" / SNAPFLOW_CHECKPOINT_NAME
+        assert (
+            reload.call_args.args[1] == tmp_path / "model" / CHECKPOINTS_DIRNAME / FINAL_CHECKPOINT_ID / CHECKPOINT_NAME
+        )
 
     def test_a_flow_matching_run_reloads_the_selected_checkpoint_for_export(self, tmp_path: Path) -> None:
         policy = _ExportablePolicy([ExportBackend.OPENVINO])
@@ -1001,7 +1026,9 @@ class TestSnapFlowDistillation:
             _run(TrainingJobSpec(policy="pi05"), tmp_path, policy=policy, checkpoint_loader=reload)
 
         reload.assert_called_once()
-        assert reload.call_args.args[1] == tmp_path / "model" / CHECKPOINT_NAME
+        assert (
+            reload.call_args.args[1] == tmp_path / "model" / CHECKPOINTS_DIRNAME / FINAL_CHECKPOINT_ID / CHECKPOINT_NAME
+        )
         assert [backend for _, backend in policy.exported] == [ExportBackend.OPENVINO]
 
 

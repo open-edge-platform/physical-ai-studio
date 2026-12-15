@@ -325,3 +325,92 @@ async def test_import_model_directory_rejects_unknown_policy(tmp_path, project_i
             dataset_id=dataset_id,
             model_name="imported",
         )
+
+
+@pytest.mark.anyio
+async def test_import_model_directory_accepts_checkpoint_oriented_layout(
+    tmp_path, project_id, dataset_id, settings, dataset, job
+):
+    manifest = json.dumps(
+        {
+            "format": "policy_package",
+            "version": "1.0",
+            "policy": {"name": "act"},
+            "model": {"artifacts": {"torch": "model.pt"}},
+        }
+    )
+    training_manifest = json.dumps(
+        {
+            "schema_version": 1,
+            "default_checkpoint_id": "final",
+            "checkpoints": [
+                {
+                    "id": "final",
+                    "label": "Final",
+                    "kind": "final",
+                    "created_at": "2026-04-01T12:00:00Z",
+                }
+            ],
+        }
+    )
+    source_dir = _create_model_directory(
+        tmp_path,
+        {
+            "training-manifest.json": training_manifest,
+            "checkpoints/final/model.ckpt": "weights",
+            "checkpoints/final/exports/torch/manifest.json": manifest,
+            "checkpoints/final/exports/torch/model.pt": "pt-bytes",
+        },
+    )
+
+    with _mock_services(settings, dataset, job) as service:
+        model = await service.import_model_directory(
+            source_dir=source_dir,
+            project_id=project_id,
+            dataset_id=dataset_id,
+            model_name="imported",
+        )
+
+    assert model.policy == "act"
+    assert model.available_backends == ["torch"]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "bad_manifest",
+    [
+        "{not valid json",
+        json.dumps({"schema_version": 1, "default_checkpoint_id": "final", "checkpoints": []}),
+    ],
+)
+async def test_import_model_directory_rejects_invalid_training_manifest(
+    tmp_path, project_id, dataset_id, settings, dataset, job, bad_manifest
+):
+    manifest = json.dumps(
+        {
+            "format": "policy_package",
+            "version": "1.0",
+            "policy": {"name": "act"},
+            "model": {"artifacts": {"torch": "model.pt"}},
+        }
+    )
+    source_dir = _create_model_directory(
+        tmp_path,
+        {
+            "training-manifest.json": bad_manifest,
+            "checkpoints/final/model.ckpt": "weights",
+            "checkpoints/final/exports/torch/manifest.json": manifest,
+            "checkpoints/final/exports/torch/model.pt": "pt-bytes",
+        },
+    )
+
+    with (
+        _mock_services(settings, dataset, job) as service,
+        pytest.raises(InvalidArchiveError, match=r"Invalid 'training-manifest\.json'"),
+    ):
+        await service.import_model_directory(
+            source_dir=source_dir,
+            project_id=project_id,
+            dataset_id=dataset_id,
+            model_name="imported",
+        )

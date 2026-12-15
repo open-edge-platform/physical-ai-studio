@@ -107,13 +107,23 @@ class ProcessModel:
     """
 
     def __init__(
-        self, model: Model, session_id: str, store: Store, *, backend: str, device: str, variant: VariantId = "original"
+        self,
+        model: Model,
+        session_id: str,
+        store: Store,
+        *,
+        backend: str,
+        device: str,
+        variant: VariantId = "original",
+        checkpoint_id: str | None = None,
     ) -> None:
-        if backend not in model.available_backends:
-            raise ValueError(f"Model {model.name!r} has no {backend} export; it has {model.available_backends}")
-        export_dir = ModelService.resolve_export(model, backend, variant)
+        available_backends = sorted({name for name, _ in model.export_packages(checkpoint_id)})
+        if backend not in available_backends:
+            raise ValueError(f"Model {model.name!r} has no {backend} export; it has {available_backends}")
+        export_dir = ModelService.resolve_export(model, backend, variant, checkpoint_id=checkpoint_id)
         self.export_dir = export_dir
         self.variant = variant
+        self.checkpoint_id = checkpoint_id
         self.model = model
         self.backend = backend
         self.device = device
@@ -144,6 +154,7 @@ class ProcessModel:
             device=self.device,
             tasks=list(self.inputs.tasks),
             variant=self.variant,
+            checkpoint_id=self.checkpoint_id,
         )
 
     @property

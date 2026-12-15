@@ -31,8 +31,8 @@ class RuntimeSessionRegistry:
         self._simulations: dict[str, RuntimeSession] = {}
         """Simulations by the transport name they publish their robot under, and the session driving each."""
         self._watchers: set[asyncio.Queue[None]] = set()
-        self._model_exports: dict[tuple[UUID, str, str], int] = {}
-        self._export_deletions: set[tuple[UUID, str, str | None]] = set()
+        self._model_exports: dict[tuple[UUID, str | None, str, str], int] = {}
+        self._export_deletions: set[tuple[UUID, str | None, str | None, str | None]] = set()
 
     def add(self, session: RuntimeSession) -> None:
         self._sessions[session.id] = session
@@ -66,16 +66,26 @@ class RuntimeSessionRegistry:
         return list(self._sessions.values())
 
     @contextmanager
-    def reading_model_export(self, model_id: UUID, backend: str, variant: str = "original") -> Iterator[None]:
+    def reading_model_export(
+        self,
+        model_id: UUID,
+        backend: str,
+        variant: str = "original",
+        *,
+        checkpoint_id: str | None = None,
+    ) -> Iterator[None]:
         """Keep an export available throughout loading, inference, and teardown."""
         if any(
-            mid == model_id and name == backend and (scope is None or scope == variant)
-            for mid, name, scope in self._export_deletions
+            mid == model_id
+            and ckpt == checkpoint_id
+            and (name is None or name == backend)
+            and (scope is None or scope == variant)
+            for mid, ckpt, name, scope in self._export_deletions
         ):
             raise ResourceInUseError(
                 ResourceType.MODEL, model_id, "This export is being removed. Try loading it again later."
             )
-        key = (model_id, backend, variant)
+        key = (model_id, checkpoint_id, backend, variant)
         self._model_exports[key] = self._model_exports.get(key, 0) + 1
         try:
             yield
@@ -85,15 +95,28 @@ class RuntimeSessionRegistry:
                 del self._model_exports[key]
 
     @contextmanager
-    def deleting_model_export(self, model_id: UUID, backend: str, variant: str | None = None) -> Iterator[None]:
-        """Exclude inference readers and overlapping removals while deleting files."""
+    def deleting_model_export(
+        self,
+        model_id: UUID,
+        backend: str | None = None,
+        variant: str | None = None,
+        *,
+        checkpoint_id: str | None = None,
+    ) -> Iterator[None]:
+        """Exclude inference readers and overlapping removals while deleting export or checkpoint files."""
         readers = any(
-            mid == model_id and name == backend and (variant is None or scope == variant)
-            for mid, name, scope in self._model_exports
+            mid == model_id
+            and ckpt == checkpoint_id
+            and (backend is None or name == backend)
+            and (variant is None or scope == variant)
+            for mid, ckpt, name, scope in self._model_exports
         )
         deleting = any(
-            mid == model_id and name == backend and (variant is None or scope is None or scope == variant)
-            for mid, name, scope in self._export_deletions
+            mid == model_id
+            and ckpt == checkpoint_id
+            and (backend is None or name is None or name == backend)
+            and (variant is None or scope is None or scope == variant)
+            for mid, ckpt, name, scope in self._export_deletions
         )
         if readers or deleting:
             raise ResourceInUseError(
@@ -101,7 +124,7 @@ class RuntimeSessionRegistry:
                 model_id,
                 "This export is in use. Unload the model or wait for the current removal to finish.",
             )
-        key = (model_id, backend, variant)
+        key = (model_id, checkpoint_id, backend, variant)
         self._export_deletions.add(key)
         try:
             yield

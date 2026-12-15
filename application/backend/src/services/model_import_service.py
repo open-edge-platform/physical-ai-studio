@@ -172,19 +172,35 @@ class ModelImportService:
         return [backend, *[f"{backend}/variants/{variant}" for variant in sorted(VARIANT_IDS - {"original"})]]
 
     def _inspect_model(self, reader: ModelReader, *, source_is_exports_dir: bool) -> str:
-        """Validate model structure and infer policy."""
+        """Validate model structure and infer policy (supports both checkpoint-tree and legacy layouts)."""
+        from training.manifest import CHECKPOINT_NAME, CHECKPOINTS_DIRNAME, TRAINING_MANIFEST_NAME, TrainingManifest
+
+        exports_prefix = ""
         if not source_is_exports_dir:
-            for required in _REQUIRED_FILES:
-                if not reader.file_exists(required):
-                    raise InvalidArchiveError(f"Model is missing required file '{required}'")
+            if reader.file_exists(TRAINING_MANIFEST_NAME):
+                manifest_data = reader.read_json(TRAINING_MANIFEST_NAME)
+                if manifest_data is None:
+                    raise InvalidArchiveError(f"Invalid '{TRAINING_MANIFEST_NAME}'")
+                try:
+                    training_manifest = TrainingManifest.model_validate(manifest_data)
+                except ValueError as exc:
+                    raise InvalidArchiveError(f"Invalid '{TRAINING_MANIFEST_NAME}': {exc}") from exc
+                default_id = training_manifest.default_checkpoint_id
+                required_checkpoint = f"{CHECKPOINTS_DIRNAME}/{default_id}/{CHECKPOINT_NAME}"
+                if not reader.file_exists(required_checkpoint):
+                    raise InvalidArchiveError(f"Model is missing required file '{required_checkpoint}'")
+                exports_prefix = f"{CHECKPOINTS_DIRNAME}/{default_id}/exports/"
+            else:
+                for required in _REQUIRED_FILES:
+                    if not reader.file_exists(required):
+                        raise InvalidArchiveError(f"Model is missing required file '{required}'")
+                exports_prefix = "exports/"
 
         packages = (
             (backend, directory) for backend in EXPORT_BACKENDS for directory in self._package_directories(backend)
         )
         for backend, directory in packages:
-            manifest_path = (
-                f"{directory}/manifest.json" if source_is_exports_dir else f"exports/{directory}/manifest.json"
-            )
+            manifest_path = f"{exports_prefix}{directory}/manifest.json"
             if not reader.file_exists(manifest_path):
                 continue
             manifest = self._read_manifest(reader, manifest_path)

@@ -9,11 +9,13 @@ export const RemoveModelFormatDialog = ({
     model,
     backend,
     variant,
+    checkpointId,
     close,
 }: {
     model: SchemaModel;
     backend: SchemaModelExportAction['backend'];
     variant: SchemaExportVariantDetail;
+    checkpointId?: string;
     close: () => void;
 }) => {
     const remove = $api.useMutation('delete', '/api/models/{model_id}/exports/{backend}/variants/{variant}', {
@@ -64,7 +66,12 @@ export const RemoveModelFormatDialog = ({
                     variant='negative'
                     isPending={remove.isPending}
                     onPress={() => {
-                        remove.mutate({ params: { path: { model_id: model.id!, backend, variant: variant.id } } });
+                        remove.mutate({
+                            params: {
+                                path: { model_id: model.id!, backend, variant: variant.id },
+                                query: checkpointId ? { checkpoint_id: checkpointId } : undefined,
+                            },
+                        });
                     }}
                 >
                     Remove model format

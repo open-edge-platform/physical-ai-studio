@@ -26,4 +26,18 @@ describe('runtimeExportUrl', () => {
             })
         ).toBe('/api/models/model-1/exports/openvino/download?environment_id=env-1&device=GPU&task=pick+up+the+cube');
     });
+
+    it('includes checkpoint_id when provided', () => {
+        expect(
+            runtimeExportUrl({
+                modelId: 'model-1',
+                environmentId: 'env-1',
+                backend: 'openvino',
+                device: 'CPU',
+                checkpointId: 'pct-50-epoch-3-step-150',
+            })
+        ).toBe(
+            '/api/models/model-1/exports/openvino/download?environment_id=env-1&device=CPU&checkpoint_id=pct-50-epoch-3-step-150'
+        );
+    });
 });

@@ -310,6 +310,7 @@ export const PartControlsProvider = ({ children }: { children: ReactNode }) => {
                 backend: model.backend,
                 device: model.device,
                 variant: model.variant,
+                ...(model.checkpoint_id ? { checkpoint_id: model.checkpoint_id } : {}),
             });
         }
     };

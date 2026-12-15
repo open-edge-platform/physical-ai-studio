@@ -351,6 +351,9 @@ const ProjectRuntimeSession = ({
             (loaded?.model_id !== toLoad.model_id ||
                 loaded.backend !== toLoad.backend ||
                 (loaded.variant ?? 'original') !== (toLoad.variant ?? 'original') ||
+                (toLoad.checkpoint_id !== undefined
+                    ? (loaded.checkpoint_id ?? null) !== toLoad.checkpoint_id
+                    : loaded.checkpoint_id != null && loaded.checkpoint_id !== 'final') ||
                 loaded.device !== toLoad.device);
         const reload = async () => {
             setLoading('environment');

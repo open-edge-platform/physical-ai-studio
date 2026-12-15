@@ -150,8 +150,8 @@ def _resume_checkpoint(context: TrainingContext) -> Path | None:
     activated, baked into the checkpoint's hparams. Resuming from it would
     silently carry that into a run that never asked for SnapFlow.
     """
-    from training.job import CHECKPOINT_NAME
+    from training.manifest import resolve_resume_checkpoint
 
     if context.base_model is None:
         return None
-    return Path(context.base_model.path) / CHECKPOINT_NAME
+    return resolve_resume_checkpoint(Path(context.base_model.path))

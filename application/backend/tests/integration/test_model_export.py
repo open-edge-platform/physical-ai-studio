@@ -648,3 +648,90 @@ async def test_removal_and_submission_serialize_filesystem_decisions(exports):
     )
     assert (submitted.status_code, removed.status_code) in {(409, 204), (202, 204)}
     assert not exports.target.exists()
+
+
+async def test_checkpoint_scoped_export_download_and_delete(exports):
+    from datetime import UTC, datetime
+
+    from training.manifest import TrainingCheckpointEntry, TrainingManifest, write_training_manifest
+
+    now = datetime.now(UTC)
+    shutil.rmtree(exports.root / "exports")
+    (exports.root / "model.ckpt").unlink()
+    for checkpoint_id in ("pct-50", "final"):
+        ckpt_dir = exports.root / "checkpoints" / checkpoint_id
+        ckpt_dir.mkdir(parents=True)
+        (ckpt_dir / "model.ckpt").write_bytes(f"weights-{checkpoint_id}".encode())
+    write_training_manifest(
+        exports.root,
+        TrainingManifest(
+            default_checkpoint_id="final",
+            checkpoints=[
+                TrainingCheckpointEntry(id="pct-50", label="50%", kind="milestone", step=50, created_at=now),
+                TrainingCheckpointEntry(id="final", label="Final", kind="final", step=100, created_at=now),
+            ],
+        ),
+    )
+
+    response = await exports.client.post(
+        f"/api/models/{exports.source.id}/exports/torch", params={"checkpoint_id": "pct-50"}
+    )
+    assert response.status_code == 202
+    job_id = response.json()["id"]
+    async with exports.sessions() as session:
+        job = await JobService(session).get_job_by_id(job_id)
+    await worker(job).run_loop()
+
+    assert (exports.root / "checkpoints/pct-50/exports/torch/model.pt").is_file()
+    assert not (exports.root / "checkpoints/final/exports/torch").exists()
+    assert (
+        await exports.client.get(
+            f"/api/models/{exports.source.id}/exports/torch/download", params={"checkpoint_id": "pct-50"}
+        )
+    ).status_code == 200
+    assert (await exports.client.get(f"/api/models/{exports.source.id}/exports/torch/download")).status_code == 404
+
+    assert (await exports.client.delete(f"/api/models/{exports.source.id}/checkpoints/unknown")).status_code == 404
+    assert (await exports.client.delete(f"/api/models/{exports.source.id}/checkpoints/final")).status_code == 409
+    with exports.registry.reading_model_export(exports.source.id, "torch", checkpoint_id="pct-50"):
+        assert (await exports.client.delete(f"/api/models/{exports.source.id}/checkpoints/pct-50")).status_code == 409
+    assert (await exports.client.delete(f"/api/models/{exports.source.id}/checkpoints/pct-50")).status_code == 204
+    assert not (exports.root / "checkpoints/pct-50").exists()
+
+
+async def test_checkpoint_scoped_export_recovery_publishes_to_requested_checkpoint(exports):
+    from datetime import UTC, datetime
+
+    from training.manifest import TrainingCheckpointEntry, TrainingManifest, write_training_manifest
+
+    now = datetime.now(UTC)
+    shutil.rmtree(exports.root / "exports")
+    (exports.root / "model.ckpt").unlink()
+    for checkpoint_id in ("pct-50", "final"):
+        ckpt_dir = exports.root / "checkpoints" / checkpoint_id
+        ckpt_dir.mkdir(parents=True)
+        (ckpt_dir / "model.ckpt").write_bytes(f"weights-{checkpoint_id}".encode())
+    write_training_manifest(
+        exports.root,
+        TrainingManifest(
+            default_checkpoint_id="final",
+            checkpoints=[
+                TrainingCheckpointEntry(id="pct-50", label="50%", kind="milestone", step=50, created_at=now),
+                TrainingCheckpointEntry(id="final", label="Final", kind="final", step=100, created_at=now),
+            ],
+        ),
+    )
+
+    async with exports.sessions() as session:
+        job = await ModelExportService(session).submit(
+            exports.source.id,
+            ModelExportAction(backend="torch", operation="export"),
+            checkpoint_id="pct-50",
+        )
+        ModelExportService.export_checkpoint(exports.source, ModelExportService.staging(job.id), job)
+        completed = await JobService(session).update_job_status(job.id, JobStatus.COMPLETED)
+        recovered = await get_job_handler(completed.type).recover(completed, JobService(session))
+
+    assert recovered.status == JobStatus.COMPLETED
+    assert (exports.root / "checkpoints/pct-50/exports/torch/model.pt").is_file()
+    assert not (exports.root / "checkpoints/final/exports/torch").exists()

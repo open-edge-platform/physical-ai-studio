@@ -39,7 +39,7 @@ def test_export_readers_are_reference_counted_and_scoped() -> None:
     model_id = uuid4()
     with registry.reading_model_export(model_id, "openvino", "original"):
         with registry.reading_model_export(model_id, "openvino", "original"):
-            assert registry._model_exports[(model_id, "openvino", "original")] == 2
+            assert registry._model_exports[(model_id, None, "openvino", "original")] == 2
             with pytest.raises(ResourceInUseError), registry.deleting_model_export(model_id, "openvino"):
                 pass
         with pytest.raises(ResourceInUseError), registry.deleting_model_export(model_id, "openvino", "original"):
@@ -65,4 +65,24 @@ def test_deletion_blocks_overlapping_readers_and_removals_and_releases_after_fai
             pass
         raise RuntimeError("failed")
     with registry.reading_model_export(model_id, "openvino", "original"):
+        pass
+
+
+def test_checkpoint_export_leases_are_scoped_per_checkpoint() -> None:
+    registry = RuntimeSessionRegistry()
+    model_id = uuid4()
+    with registry.reading_model_export(model_id, "openvino", "original", checkpoint_id="pct-50"):
+        with pytest.raises(ResourceInUseError), registry.deleting_model_export(model_id, checkpoint_id="pct-50"):
+            pass
+        with (
+            pytest.raises(ResourceInUseError),
+            registry.deleting_model_export(model_id, "openvino", checkpoint_id="pct-50"),
+        ):
+            pass
+        # A different checkpoint on the same model can still be deleted.
+        with registry.deleting_model_export(model_id, checkpoint_id="pct-75"):
+            pass
+        with registry.deleting_model_export(model_id, "openvino", checkpoint_id="final"):
+            pass
+    with registry.deleting_model_export(model_id, checkpoint_id="pct-50"):
         pass

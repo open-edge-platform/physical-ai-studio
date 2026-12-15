@@ -480,6 +480,10 @@ class ModelExportJobPayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     model_id: UUID
+    checkpoint_id: str | None = Field(
+        default=None,
+        description="Checkpoint inside the model's checkpoints/ directory; None targets the default checkpoint",
+    )
     operation: VariantOperation = "export"
     backend: ExportBackend
     cancellation_requested: bool = Field(

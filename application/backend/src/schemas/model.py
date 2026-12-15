@@ -10,6 +10,7 @@ from schemas.base import BaseIDModel, Field, UTCDatetime
 from schemas.job import ExportBackend
 from schemas.model_export import VARIANT_IDS, ExportPackage, VariantId, VariantInfo, VariantOperation
 from training.job import ExtraCheckpoints
+from training.manifest import CheckpointKind, resolve_checkpoint_dir
 
 LORA_PROPERTY = "lora_enabled"
 DORA_PROPERTY = "lora_use_dora"
@@ -32,19 +33,21 @@ class Model(BaseIDModel):
     @computed_field  # type: ignore[prop-decorator]
     @property
     def available_backends(self) -> list[str]:
-        exports_dir = Path(self.path) / "exports"
-        if not exports_dir.is_dir():
-            return []
-
         return sorted({backend for backend, _ in self.export_packages()})
 
-    def export_packages(self) -> dict[tuple[str, VariantId], Path]:
-        """Return complete, published exports only, including variant-only backends."""
+    def export_packages(self, checkpoint_id: str | None = None) -> dict[tuple[str, VariantId], Path]:
+        """Return complete, published exports for a checkpoint (default checkpoint when omitted)."""
+        try:
+            checkpoint_dir = resolve_checkpoint_dir(Path(self.path), checkpoint_id)
+        except (OSError, ValueError):
+            return {}
+        if not (checkpoint_dir / "exports").is_dir():
+            return {}
         packages: dict[tuple[str, VariantId], Path] = {}
         for backend in ExportBackend:
             for variant in VARIANT_IDS:
                 try:
-                    package = ExportPackage.for_model(Path(self.path), backend, variant)
+                    package = ExportPackage.for_model(Path(self.path), backend, variant, checkpoint_id=checkpoint_id)
                     info = package.info
                 except (OSError, ValueError, KeyError, TypeError):
                     continue
@@ -238,19 +241,24 @@ class TrainingSummary(BaseModel):
     extra_checkpoints: ExtraCheckpoints | None = None
 
 
-class ModelCheckpointInfo(BaseModel):
-    filename: str
-    label: str
-    epoch: int | None = None
-    step: int | None = None
-    percentage: int | None = None
-    size_bytes: int
-    created_at: UTCDatetime
-
-
 class ModelExportAction(BaseModel):
     backend: ExportBackend
     operation: VariantOperation = "export"
+
+
+class ModelCheckpointDetail(BaseModel):
+    id: str
+    label: str
+    kind: CheckpointKind = "milestone"
+    is_default: bool = False
+    epoch: int | None = None
+    step: int | None = None
+    percentage: int | None = None
+    snapflow: bool = False
+    size_bytes: int
+    created_at: UTCDatetime
+    exports: list[BackendExportDetail] = Field(default_factory=list)
+    available_actions: list[ModelExportAction] = Field(default_factory=list)
 
 
 class ModelDetailResponse(BaseModel):
@@ -259,4 +267,5 @@ class ModelDetailResponse(BaseModel):
     training_summary: TrainingSummary | None = None
     hparams: dict | None = None
     available_actions: list[ModelExportAction] = Field(default_factory=list)
-    checkpoints: list[ModelCheckpointInfo] = Field(default_factory=list)
+    default_checkpoint_id: str | None = None
+    checkpoints: list[ModelCheckpointDetail] = Field(default_factory=list)
