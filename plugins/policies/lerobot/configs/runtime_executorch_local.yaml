@@ -16,7 +16,7 @@ runtime:
         init_args:
           export_dir: ./exports/lerobot_et # CHANGE_ME (.lerobot-bundle or .lerobot)
           backend: auto
-          device: CPU # CPU for ExecuTorch OpenVINO; cuda | xpu | cpu for native .lerobot
+          device: auto # CPU for ExecuTorch OpenVINO; auto-selects cuda/xpu/cpu for native .lerobot
       execution:
         class_path: physicalai.runtime.SyncExecution
       action_queue:

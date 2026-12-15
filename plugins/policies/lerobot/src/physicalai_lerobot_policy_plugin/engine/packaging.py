@@ -423,6 +423,55 @@ def _bundle_observation_order(bundle_dir: Path, manifest: Mapping[str, object], 
     return ordered
 
 
+def _openvino_action_chunk_length(bundle_dir: Path, manifest: Mapping[str, object]) -> int | None:
+    if manifest.get("runtime") != "openvino":
+        return None
+    programs, runs = manifest.get("programs"), manifest.get("runs")
+    if not isinstance(programs, dict) or not isinstance(runs, list):
+        return None
+    import openvino as ov  # ruff: ignore[import-outside-top-level]
+    from physicalai.inference.utils import contained_path  # ruff: ignore[import-outside-top-level]
+
+    for run in reversed(runs):
+        outputs = run.get("outputs") if isinstance(run, dict) else None
+        prog = programs.get(run.get("program")) if isinstance(run, dict) else None
+        if (
+            isinstance(outputs, list)
+            and "action" in outputs
+            and isinstance(prog, dict)
+            and isinstance(prog.get("file"), str)
+        ):
+            path = contained_path(bundle_dir, prog["file"], kind="file", allow_symlinks=False)
+            pshape = ov.Core().read_model(path).output(outputs.index("action")).get_partial_shape()
+            if pshape.rank.is_static and pshape.rank.get_length() == _ACTION_CHUNK_RANK and pshape[0].is_static:
+                return _positive_int(int(pshape[0].get_length()))
+    return None
+
+
+def _bundle_chunk_length(
+    bundle_dir: Path,
+    manifest: Mapping[str, object],
+    test_action_rows: int,
+    *,
+    n_action_steps: int | None,
+) -> int:
+    if manifest.get("history"):
+        return 1
+    if not manifest.get("first_runs"):
+        chunk_len = test_action_rows
+    elif (ov_chunk := _openvino_action_chunk_length(bundle_dir, manifest)) is not None:
+        chunk_len = ov_chunk
+    else:
+        policy_cfg = bundle_dir / "policy_config.json"
+        chunk_len = 1
+        if policy_cfg.is_file() and not policy_cfg.is_symlink():
+            cfg = _read_json_object(policy_cfg)
+            n_act, chunk = _positive_int(cfg.get("n_action_steps")), _positive_int(cfg.get("chunk_size"))
+            if n_act is not None:
+                chunk_len = min(n_act, chunk) if chunk is not None else n_act
+    return min(chunk_len, n_action_steps) if n_action_steps else chunk_len
+
+
 def _bundle_manifest_features(
     bundle_dir: Path,
     *,
@@ -443,9 +492,9 @@ def _bundle_manifest_features(
     if action_entry is None or len(action_entry[0]) != _ACTION_CHUNK_RANK or any(d <= 0 for d in action_entry[0]):
         msg = f"LeRobot bundle {test_case} must contain a 2-D positive 'action' tensor."
         raise ValueError(msg)
-    chunk_len, action_dim = action_entry[0]
+    test_rows, action_dim = action_entry[0]
     has_ticks = bool(manifest.get("history") or manifest.get("carry") or manifest.get("first_runs"))
-    eff_chunk = 1 if manifest.get("history") else (min(chunk_len, n_action_steps) if n_action_steps else chunk_len)
+    eff_chunk = _bundle_chunk_length(bundle_dir, manifest, test_rows, n_action_steps=n_action_steps)
     inputs: list[ComponentSpec] = []
     for name in _bundle_observation_order(bundle_dir, manifest, names):
         raw_shape, dtype_code = tensors[name]

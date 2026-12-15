@@ -396,6 +396,18 @@ def test_single_camera_routing_and_multicam_strictness(tmp_path: Path, caplog: p
     with pytest.raises(KeyError, match="Expected visual observation"):
         two_model.predict_action_chunk({"images": {"image": hwc, "wrong": hwc}, "state": state})
 
+    # Non-plural direct VISUAL key (e.g. observation.image_left) is forwarded and uint8-scaled;
+    # state-only policies (expected_visual_keys=()) ignore unused bare `images`.
+    direct = _to_lerobot_batch(
+        {"observation.image_left": np.full((8, 8, 3), 255, dtype=np.uint8), "state": state},
+        "cpu",
+        expected_visual_keys=("observation.image_left",),
+    )
+    assert direct["observation.image_left"].shape == (3, 8, 8)
+    assert torch.allclose(direct["observation.image_left"], torch.ones(3, 8, 8))
+    state_only = _to_lerobot_batch({"images": hwc, "state": state}, "cpu", expected_visual_keys=())
+    assert set(state_only) == {"observation.state"}
+
 
 def test_native_adapter_chunking_vs_stateful_and_2d_postprocessor(tmp_path: Path) -> None:
     from types import SimpleNamespace
@@ -471,3 +483,27 @@ def test_native_adapter_chunking_vs_stateful_and_2d_postprocessor(tmp_path: Path
         )
         is False
     )
+
+    # Adapter slices chunks to chunk_inference_spec().execution_steps when shorter than config.n_action_steps.
+    from physicalai_lerobot_policy_plugin.runtime.native import _stateless_chunk_steps
+
+    class _ShortExecPolicy:
+        def chunk_inference_spec(self) -> Any:
+            return SimpleNamespace(execution_steps=3)
+
+        def predict_action_chunk(self, batch: dict[str, object]) -> torch.Tensor:
+            del batch
+            return torch.arange(10, dtype=torch.float32).reshape(1, 5, 2)
+
+    short_cfg = SimpleNamespace(
+        n_obs_steps=1,
+        n_action_steps=5,
+        temporal_ensemble_coeff=None,
+        action_feature=SimpleNamespace(shape=(2,)),
+    )
+    assert _stateless_chunk_steps(_ShortExecPolicy(), short_cfg, lambda x: x, device="cpu") == 3
+    adapter = LeRobotRuntimeAdapter(device="cpu")
+    adapter._policy, adapter._preprocessor, adapter._postprocessor = _ShortExecPolicy(), lambda b: b, lambda a: a
+    adapter._n_action_steps = _stateless_chunk_steps(adapter._policy, short_cfg, adapter._postprocessor, device="cpu")
+    adapter._supports_chunk_predict = adapter._n_action_steps is not None
+    assert adapter.predict({"state": state})["action"].shape == (1, 3, 2)

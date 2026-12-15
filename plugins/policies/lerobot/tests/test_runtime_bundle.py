@@ -799,6 +799,79 @@ def test_bundle_single_camera_routing_and_multicam_strictness(tmp_path: Path, ca
     with pytest.raises(KeyError, match="Expected visual observation"):
         two_model.predict_action_chunk({"images": {"image": hwc, "top": hwc}, "state": state})
 
+    # State-only bundle ignores an unused bare `images` observation when a camera is attached.
+    state_pkg = package_lerobot_bundle(
+        _write_ov_bundle(tmp_path / "state_only"),
+        tmp_path / "pkg_state_only",
+        policy_name="act",
+        export_backend="openvino",
+    )
+    state_model = InferenceModel(state_pkg, device="cpu")
+    assert state_model.predict_action_chunk({
+        "images": hwc,
+        "state": np.array([[1.0, 2.0, 3.0]], np.float32),
+    }).shape == (
+        1,
+        3,
+    )
+
+    # first_runs bundle without history declares steady-state chunk length (2), not full test trace (6).
+    fr_dir = _write_visual_ov_bundle(tmp_path / "first_runs_bundle", chunk_len=2)
+    fr_manifest = json.loads((fr_dir / "export.json").read_text(encoding="utf-8"))
+    fr_manifest["first_runs"] = [fr_manifest["runs"]]
+    (fr_dir / "export.json").write_text(json.dumps(fr_manifest), encoding="utf-8")
+    save_safetensors(
+        {
+            "observation.image": np.zeros((6, 8, 8, 3), dtype=np.uint8),
+            "observation.state": np.tile(np.array([1.0, 2.0], dtype=np.float32), (6, 1)),
+            "action": np.tile(np.array([1.0, 2.0], dtype=np.float32), (6, 1)),
+        },
+        str(fr_dir / "test.safetensors"),
+    )
+    fr_pkg = package_lerobot_bundle(fr_dir, tmp_path / "pkg_fr", policy_name="act", export_backend="openvino")
+    assert json.loads((fr_pkg / "manifest.json").read_text("utf-8"))["model"]["output_features"][0]["init_args"][
+        "shape"
+    ] == [2, 2]
+    assert InferenceModel(fr_pkg, device="cpu").chunk_size == 2
+    fr_trim_pkg = package_lerobot_bundle(
+        fr_dir, tmp_path / "pkg_fr_trim", policy_name="act", export_backend="openvino", n_action_steps=1
+    )
+    assert InferenceModel(fr_trim_pkg, device="cpu").chunk_size == 1
+
+    # Non-OpenVINO first_runs bundle falls back to policy_config.json n_action_steps instead of trace length.
+    et_fr_dir = tmp_path / "et_fr"
+    et_fr_dir.mkdir()
+    (et_fr_dir / "model.pte").write_bytes(b"stub")
+    (et_fr_dir / "policy_config.json").write_text(json.dumps({"n_action_steps": 3, "chunk_size": 5}), encoding="utf-8")
+    (et_fr_dir / "export.json").write_text(
+        json.dumps({
+            "format_version": 1,
+            "backend": "executorch_openvino",
+            "runtime": "executorch",
+            "runtime_imports": ["executorch", "openvino"],
+            "programs": {"model": {"file": "model.pte"}},
+            "first_runs": [[{"name": "m", "program": "model", "inputs": ["observation.state"], "outputs": ["action"]}]],
+            "runs": [{"name": "m", "program": "model", "inputs": ["observation.state"], "outputs": ["action"]}],
+            "action_scale": [1.0, 1.0],
+            "tolerance": 1e-4,
+            "test_case": "test.safetensors",
+        }),
+        encoding="utf-8",
+    )
+    save_safetensors(
+        {
+            "observation.state": np.zeros((9, 2), dtype=np.float32),
+            "action": np.zeros((9, 2), dtype=np.float32),
+        },
+        str(et_fr_dir / "test.safetensors"),
+    )
+    et_fr_pkg = package_lerobot_bundle(
+        et_fr_dir, tmp_path / "pkg_et_fr", policy_name="act", export_backend="executorch_openvino"
+    )
+    assert json.loads((et_fr_pkg / "manifest.json").read_text("utf-8"))["model"]["output_features"][0]["init_args"][
+        "shape"
+    ] == [3, 2]
+
 
 def test_task_encoder_missing_tokenizers_raises_actionable_install_hint(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path

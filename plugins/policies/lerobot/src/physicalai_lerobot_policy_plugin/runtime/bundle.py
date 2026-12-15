@@ -33,7 +33,6 @@ logger = logging.getLogger(__name__)
 _FORMAT_VERSION = 1
 _MANIFEST_FILE = "export.json"
 _IMAGE_RANK = 3
-_MULTI_CAMERA_MIN = 2
 
 _ALLOWED_RUNTIME_IMPORTS: dict[str, frozenset[str]] = {
     "openvino": frozenset({"openvino", "physicalai_lerobot_policy_plugin.enablements.openvino.runtime"}),
@@ -602,6 +601,24 @@ def _extract_task(value: object) -> str | None:
     return None
 
 
+def _collect_visual_inputs(
+    inputs: Mapping[str, object],
+    expected_visual_keys: Sequence[str] | None,
+) -> tuple[dict[str, object], object]:
+    nested = inputs.get("images")
+    if isinstance(nested, Mapping) and any(not isinstance(cam, str) for cam in nested):
+        msg = "LeRobot camera names must be strings."
+        raise TypeError(msg)
+    raw: dict[str, object] = {f"observation.images.{cam}": img for cam, img in extract_images(inputs).items()}
+    if (single := inputs.get("observation.image", inputs.get("image"))) is not None:
+        raw["observation.image"] = single
+    for key in expected_visual_keys or ():
+        if key in inputs and inputs[key] is not None:
+            raw[key] = inputs[key]
+    bare = nested if nested is not None and not isinstance(nested, Mapping) else None
+    return raw, bare
+
+
 def resolve_visual_observations(
     inputs: Mapping[str, object],
     expected_visual_keys: Sequence[str] | None,
@@ -615,16 +632,10 @@ def resolve_visual_observations(
 
     Raises:
         KeyError: If a required visual key is missing or bare ``"images"`` is ambiguous.
-        TypeError: If ``inputs["images"]`` is a mapping with a non-string camera name.
     """
-    nested = inputs.get("images")
-    if isinstance(nested, Mapping) and any(not isinstance(cam, str) for cam in nested):
-        msg = "LeRobot camera names must be strings."
-        raise TypeError(msg)
-    raw: dict[str, object] = {f"observation.images.{cam}": img for cam, img in extract_images(inputs).items()}
-    if (single := inputs.get("observation.image", inputs.get("image"))) is not None:
-        raw["observation.image"] = single
-    bare = nested if nested is not None and not isinstance(nested, Mapping) else None
+    if expected_visual_keys is not None and not expected_visual_keys:
+        return {}
+    raw, bare = _collect_visual_inputs(inputs, expected_visual_keys)
     if expected_visual_keys is None:
         return {"observation.image": bare, **raw} if bare is not None and "observation.image" not in raw else raw
     if bare is not None:
@@ -645,12 +656,10 @@ def resolve_visual_observations(
             return {sole: value}
         msg = f"Expected visual observation {sole!r} not found in inputs (available: {sorted(raw)})."
         raise KeyError(msg)
-    if len(expected_visual_keys) >= _MULTI_CAMERA_MIN:
-        if missing := [k for k in expected_visual_keys if k not in raw]:
-            msg = f"Expected visual observation(s) {missing!r} not found in inputs (available: {sorted(raw)})."
-            raise KeyError(msg)
-        return {k: raw[k] for k in expected_visual_keys}
-    return raw
+    if missing := [k for k in expected_visual_keys if k not in raw]:
+        msg = f"Expected visual observation(s) {missing!r} not found in inputs (available: {sorted(raw)})."
+        raise KeyError(msg)
+    return {k: raw[k] for k in expected_visual_keys}
 
 
 def _to_bundle_frame(

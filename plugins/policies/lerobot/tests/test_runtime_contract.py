@@ -597,13 +597,7 @@ def test_runtime_yaml_templates_instantiate_via_robot_runtime_from_config(
 
     ov_pkg = _ov_pkg(tmp_path / "cfg_ov", chunk_len=4)
     _run_yaml("runtime_openvino_local.yaml", "ov", 200.0, {"export_dir": str(ov_pkg)})
-    _run_yaml(
-        "runtime_executorch_local.yaml",
-        "nat",
-        200.0,
-        {"export_dir": str(real_pkgs["native_1cam"]), "device": "cpu"},
-        32,
-    )
+    _run_yaml("runtime_executorch_local.yaml", "nat", 200.0, {"export_dir": str(real_pkgs["native_1cam"])}, 32)
     if "et_1cam" in real_pkgs:
         _run_yaml("runtime_executorch_local.yaml", "et", 150.0, {"export_dir": str(real_pkgs["et_1cam"])}, 32)
     _require_transport_deps()
