@@ -511,7 +511,7 @@ def test_native_adapter_chunking_vs_stateful_and_2d_postprocessor(tmp_path: Path
         is False
     )
 
-    # Fatal/OOM errors during 3D probe must propagate rather than silently disabling chunking.
+    # Fatal/OOM errors during 3D probe must propagate (both directly and during deferred predict()).
     for exc in (
         MemoryError("host oom"),
         torch.OutOfMemoryError("oom"),
@@ -524,6 +524,72 @@ def test_native_adapter_chunking_vs_stateful_and_2d_postprocessor(tmp_path: Path
                 config=diff_cfg,
                 device="cpu",
             )
+        err_adapter = LeRobotRuntimeAdapter(device="cpu")
+        err_adapter._policy = SimpleNamespace(predict_action_chunk=lambda _b: torch.zeros(1, 3, 2))
+        err_adapter._preprocessor = lambda b: b
+        err_adapter._postprocessor = lambda _a, e=exc: (_ for _ in ()).throw(e)
+        err_adapter._config = SimpleNamespace(action_feature=SimpleNamespace(shape=(2,)))
+        err_adapter._n_action_steps = 3
+        err_adapter._chunk_probe_pending = True
+        with pytest.raises(type(exc)):
+            err_adapter.predict({"state": state})
+
+    # Relative + Absolute paired processors require preprocessor state first; deferred probe allows
+    # load() to succeed and keeps full chunk prediction active once predict() runs preprocessor first.
+    from lerobot.processor.relative_action_processor import (  # ruff: ignore[import-outside-top-level]
+        AbsoluteActionsProcessorStep,
+        RelativeActionsProcessorStep,
+    )
+    from physicalai.engine import Engine  # ruff: ignore[import-outside-top-level]
+
+    rel_dir = tmp_path / "rel_act" / "pretrained_model"
+    rel_policy, rel_pre, rel_post = _create_tiny_act_base(
+        rel_dir, visual_keys=("observation.image",), chunk_size=4, n_action_steps=3
+    )
+    rel_step = RelativeActionsProcessorStep(enabled=True)
+    abs_step = AbsoluteActionsProcessorStep(enabled=True, relative_step=rel_step)
+    rel_pre.steps.insert(2, rel_step)
+    rel_post.steps.insert(1, abs_step)
+    rel_pre.save_pretrained(rel_dir)
+    rel_post.save_pretrained(rel_dir)
+
+    rel_pkg = LeRobotEngine.export(rel_dir, tmp_path / "pkg_rel")
+    rel_model = Engine.load(rel_pkg, device="cpu")
+    assert rel_model.chunk_size == 3
+    rel_adapter = LeRobotRuntimeAdapter(device="cpu")
+    rel_adapter.load(rel_pkg / "act.lerobot")
+
+    rel_img = np.zeros((1, 32, 32, 3), dtype=np.uint8)
+    rel_state_a = np.array([[1.25, -0.75]], dtype=np.float32)
+    rel_state_b = np.array([[10.0, 20.0]], dtype=np.float32)
+    rel_policy.eval()
+    with torch.inference_mode():
+        native_in_a = {
+            "observation.image": torch.zeros((3, 32, 32), dtype=torch.float32),
+            "observation.state": torch.from_numpy(rel_state_a[0]),
+        }
+        expected_a = rel_post(rel_policy.predict_action_chunk(rel_pre(native_in_a))[:, :3, :]).numpy()
+    out_a = rel_model.predict_action_chunk({"images": rel_img, "state": rel_state_a})
+    assert out_a.shape == (3, 2)
+    np.testing.assert_allclose(out_a, expected_a[0], rtol=1e-5, atol=1e-5)
+
+    adapter_out_a = rel_adapter.predict({"images": rel_img, "state": rel_state_a})["action"]
+    assert adapter_out_a.shape == (1, 3, 2)
+    assert rel_adapter._supports_chunk_predict is True
+    np.testing.assert_allclose(adapter_out_a[0], out_a, rtol=1e-5, atol=1e-5)
+
+    rel_adapter.reset()
+    rel_pre.reset()
+    rel_post.reset()
+    with torch.inference_mode():
+        native_in_b = {
+            "observation.image": torch.zeros((3, 32, 32), dtype=torch.float32),
+            "observation.state": torch.from_numpy(rel_state_b[0]),
+        }
+        expected_b = rel_post(rel_policy.predict_action_chunk(rel_pre(native_in_b))[:, :3, :]).numpy()
+    adapter_out_b = rel_adapter.predict({"images": rel_img, "state": rel_state_b})["action"]
+    np.testing.assert_allclose(adapter_out_b[0], expected_b[0], rtol=1e-5, atol=1e-5)
+    assert not np.allclose(adapter_out_b[0], adapter_out_a[0], atol=1.0)
 
     # Diffusion with n_obs_steps=1, n_action_steps=4 (no chunk_size) falls back to select_action()
     # returning (1, 1, 2); manifest chunk_size must match actual output steps (1, not 4).
@@ -573,9 +639,11 @@ def test_native_adapter_chunking_vs_stateful_and_2d_postprocessor(tmp_path: Path
         temporal_ensemble_coeff=None,
         action_feature=SimpleNamespace(shape=(2,)),
     )
-    assert _stateless_chunk_steps(_ShortExecPolicy(), short_cfg, lambda x: x, device="cpu") == 3
+    assert _stateless_chunk_steps(_ShortExecPolicy(), short_cfg) == 3
     adapter = LeRobotRuntimeAdapter(device="cpu")
     adapter._policy, adapter._preprocessor, adapter._postprocessor = _ShortExecPolicy(), lambda b: b, lambda a: a
-    adapter._n_action_steps = _stateless_chunk_steps(adapter._policy, short_cfg, adapter._postprocessor, device="cpu")
-    adapter._supports_chunk_predict = adapter._n_action_steps is not None
+    adapter._config = short_cfg
+    adapter._n_action_steps = _stateless_chunk_steps(adapter._policy, short_cfg)
+    adapter._chunk_probe_pending = adapter._n_action_steps is not None
     assert adapter.predict({"state": state})["action"].shape == (1, 3, 2)
+    assert adapter._supports_chunk_predict is True

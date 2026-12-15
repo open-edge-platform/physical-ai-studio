@@ -47,9 +47,11 @@ class LeRobotRuntimeAdapter(RuntimeAdapter):
         self._policy: object | None = None
         self._preprocessor: object | None = None
         self._postprocessor: object | None = None
+        self._config: object | None = None
         self._expected_visual_keys: tuple[str, ...] = ()
         self._n_action_steps: int | None = None
         self._supports_chunk_predict: bool = False
+        self._chunk_probe_pending: bool = False
         self._warned_single_camera_aliases: set[tuple[str, str]] = set()
 
     def default_device(self) -> str:  # ruff: ignore[no-self-use]
@@ -109,15 +111,12 @@ class LeRobotRuntimeAdapter(RuntimeAdapter):
         self._policy = policy
         self._preprocessor = preprocessor
         self._postprocessor = postprocessor
+        self._config = config
         self._expected_visual_keys = _expected_visual_keys(config)
         self._warned_single_camera_aliases = set()
-        self._n_action_steps = _stateless_chunk_steps(
-            policy,
-            config,
-            postprocessor,
-            device=self.device,
-        )
-        self._supports_chunk_predict = self._n_action_steps is not None
+        self._n_action_steps = _stateless_chunk_steps(policy, config)
+        self._chunk_probe_pending = self._n_action_steps is not None
+        self._supports_chunk_predict = False
 
     def predict(self, inputs: dict[str, Any]) -> dict[str, np.ndarray]:
         """Run LeRobot preprocessing, chunk or step prediction, and postprocessing.
@@ -156,13 +155,27 @@ class LeRobotRuntimeAdapter(RuntimeAdapter):
 
     def _forward_policy(self, batch: dict[str, object]) -> object:
         preprocess, postprocess = self._preprocessor, self._postprocessor
-        method_name = "predict_action_chunk" if self._supports_chunk_predict else "select_action"
-        predict_fn = getattr(self._policy, method_name, None)
-        if not callable(preprocess) or not callable(postprocess) or not callable(predict_fn):
-            msg = f"LeRobot policy and processor pipelines must be callable ({method_name})."
+        if not callable(preprocess) or not callable(postprocess):
+            msg = "LeRobot policy and processor pipelines must be callable."
             raise TypeError(msg)
         with torch.inference_mode():
-            action = predict_fn(preprocess(batch))
+            preprocessed = preprocess(batch)
+            if self._chunk_probe_pending:
+                if not _postprocessor_supports_3d(
+                    postprocess,
+                    config=self._config,
+                    device=self.device,
+                    batch_size=_infer_batch_size(preprocessed),
+                ):
+                    self._n_action_steps = None
+                self._supports_chunk_predict = self._n_action_steps is not None
+                self._chunk_probe_pending = False
+            method_name = "predict_action_chunk" if self._supports_chunk_predict else "select_action"
+            predict_fn = getattr(self._policy, method_name, None)
+            if not callable(predict_fn):
+                msg = f"LeRobot policy and processor pipelines must be callable ({method_name})."
+                raise TypeError(msg)
+            action = predict_fn(preprocessed)
             if not isinstance(action, torch.Tensor) and hasattr(action, "action"):
                 action = action.action
             if self._supports_chunk_predict:
@@ -345,10 +358,24 @@ def _is_shape_runtime_error(exc: RuntimeError) -> bool:
     return any(tok in msg for tok in ("shape", "size", "dimension", "dim", "rank", "broadcast", "expand"))
 
 
-def _postprocessor_supports_3d(postprocessor: object, *, config: object, device: str) -> bool:
+def _infer_batch_size(preprocessed: object) -> int:
+    if isinstance(preprocessed, Mapping):
+        for value in preprocessed.values():
+            if isinstance(value, torch.Tensor) and value.ndim >= 1 and value.shape[0] > 0:
+                return int(value.shape[0])
+    return 1
+
+
+def _postprocessor_supports_3d(
+    postprocessor: object,
+    *,
+    config: object,
+    device: str,
+    batch_size: int = 1,
+) -> bool:
     if not callable(postprocessor):
         return False
-    probe = torch.zeros((1, 2, _action_dim(config)), dtype=torch.float32, device=device)
+    probe = torch.zeros((batch_size, 2, _action_dim(config)), dtype=torch.float32, device=device)
     try:
         with torch.inference_mode():
             result = postprocessor(probe)
@@ -363,10 +390,12 @@ def _postprocessor_supports_3d(postprocessor: object, *, config: object, device:
     finally:
         if callable(reset := getattr(postprocessor, "reset", None)):
             reset()
-    return isinstance(result, torch.Tensor) and result.ndim == _CHUNK_NDIM and tuple(result.shape[:2]) == (1, 2)
+    return (
+        isinstance(result, torch.Tensor) and result.ndim == _CHUNK_NDIM and tuple(result.shape[:2]) == (batch_size, 2)
+    )
 
 
-def _stateless_chunk_steps(policy: object, config: object, postprocessor: object, *, device: str) -> int | None:
+def _stateless_chunk_steps(policy: object, config: object) -> int | None:
     if not callable(getattr(policy, "predict_action_chunk", None)):
         return None
     n_act = _positive_int(getattr(config, "n_action_steps", None))
@@ -376,14 +405,11 @@ def _stateless_chunk_steps(policy: object, config: object, postprocessor: object
         except (NotImplementedError, ValueError):
             return None
         exec_steps = _positive_int(getattr(spec, "execution_steps", n_act))
-        if exec_steps is None or exec_steps <= 1:
-            return None
-    else:
-        n_obs = _positive_int(getattr(config, "n_obs_steps", 1))
-        if n_obs != 1 or getattr(config, "temporal_ensemble_coeff", None) is not None or n_act is None or n_act <= 1:
-            return None
-        exec_steps = n_act
-    return exec_steps if _postprocessor_supports_3d(postprocessor, config=config, device=device) else None
+        return exec_steps if exec_steps is not None and exec_steps > 1 else None
+    n_obs = _positive_int(getattr(config, "n_obs_steps", 1))
+    if n_obs != 1 or getattr(config, "temporal_ensemble_coeff", None) is not None or n_act is None or n_act <= 1:
+        return None
+    return n_act
 
 
 def _to_lerobot_batch(
