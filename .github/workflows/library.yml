@@ -229,7 +229,7 @@ jobs:
         run: |
           unset UV_EXCLUDE_NEWER
           uv run --no-sync pytest tests/regression -m "regression and integration"
-          uv run --no-sync --with eclipse-zenoh --with msgpack pytest -c pyproject.toml ../plugins/policies/lerobot/tests/test_runtime_contract.py
+          uv run --no-sync --with eclipse-zenoh==1.9.0 --with msgpack==1.2.3 pytest -c pyproject.toml ../plugins/policies/lerobot/tests/test_runtime_contract.py
 
   integration-tests-robocasa:
     runs-on: [self-hosted, Linux, X64, gpu]

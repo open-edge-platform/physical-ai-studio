@@ -415,6 +415,7 @@ def test_native_manifest_populates_features_and_effective_chunk_size(tmp_path: P
             {"type": "act", "n_obs_steps": 1, "chunk_size": 100, "n_action_steps": 1, "temporal_ensemble_coeff": 0.01},
         ),
         ("hist", {"type": "diffusion", "n_obs_steps": 2, "horizon": 16, "n_action_steps": 8}),
+        ("diff1", {"type": "diffusion", "n_obs_steps": 1, "horizon": 8, "n_action_steps": 4}),
         ("one", {"type": "tdmpc", "n_obs_steps": 1, "n_action_steps": 1}),
     ):
         assert _export_cfg(name, {**overrides, **base_io})["model"]["output_features"][0]["init_args"]["shape"] == [
@@ -422,7 +423,7 @@ def test_native_manifest_populates_features_and_effective_chunk_size(tmp_path: P
             2,
         ]
 
-    # Empty-camera placeholders are excluded from manifest inputs, and saved postprocessors adjust ACTION width.
+    # Empty-camera placeholders are excluded; postprocessors adjust ACTION width and 3D chunking.
     xvla_dir = tmp_path / "xvla" / "pretrained_model"
     _write_native_checkpoint(xvla_dir, policy="xvla")
     (xvla_dir / "config.json").write_text(
@@ -449,7 +450,7 @@ def test_native_manifest_populates_features_and_effective_chunk_size(tmp_path: P
     )
     xvla_m = json.loads((LeRobotEngine.export(xvla_dir, tmp_path / "pkg_xvla") / "manifest.json").read_text("utf-8"))
     assert [f["init_args"]["name"] for f in xvla_m["model"]["input_features"]] == ["images.top", "state"]
-    assert xvla_m["model"]["output_features"][0]["init_args"]["shape"] == [8, 7]
+    assert xvla_m["model"]["output_features"][0]["init_args"]["shape"] == [1, 7]
 
     for policy, step, shape in (
         ("evo1", {"registry_name": "evo1_action_processor", "config": {"action_dim": 7}}, 7),

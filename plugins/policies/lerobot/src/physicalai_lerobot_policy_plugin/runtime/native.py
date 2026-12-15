@@ -336,6 +336,15 @@ def _action_dim(config: object) -> int:
     return int(shape[-1]) if isinstance(shape, (list, tuple)) and shape and _positive_int(shape[-1]) else 1
 
 
+def _is_shape_runtime_error(exc: RuntimeError) -> bool:
+    if isinstance(exc, torch.OutOfMemoryError):
+        return False
+    msg = str(exc).lower()
+    if "out of memory" in msg or "oom" in msg:
+        return False
+    return any(tok in msg for tok in ("shape", "size", "dimension", "dim", "rank", "broadcast", "expand"))
+
+
 def _postprocessor_supports_3d(postprocessor: object, *, config: object, device: str) -> bool:
     if not callable(postprocessor):
         return False
@@ -343,8 +352,14 @@ def _postprocessor_supports_3d(postprocessor: object, *, config: object, device:
     try:
         with torch.inference_mode():
             result = postprocessor(probe)
-    except Exception:  # ruff: ignore[blind-except]
+    except (MemoryError, torch.OutOfMemoryError):
+        raise
+    except (ValueError, IndexError, TypeError):
         return False
+    except RuntimeError as exc:
+        if _is_shape_runtime_error(exc):
+            return False
+        raise
     finally:
         if callable(reset := getattr(postprocessor, "reset", None)):
             reset()

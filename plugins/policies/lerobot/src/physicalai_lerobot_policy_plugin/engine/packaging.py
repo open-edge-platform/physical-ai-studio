@@ -27,12 +27,22 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 _ACTION_CHUNK_TRIMMER = "physicalai.inference.postprocessors.ActionChunkTrimmer"
 _ACTION_CHUNK_RANK = 2
+# physicalai.inference.data.features.InferenceFeatureDtype supports only
+# float32, float16, uint8, int64, bool, and string; Runtime's bundle adapter
+# casts arrays back to each tensor's exact frame_dtypes at inference time.
 _SAFETENSORS_DTYPES = {
     "F32": "float32",
     "F16": "float16",
     "BF16": "float32",
+    "F64": "float32",
     "U8": "uint8",
     "I64": "int64",
+    "I32": "int64",
+    "I16": "int64",
+    "I8": "int64",
+    "U16": "int64",
+    "U32": "int64",
+    "U64": "int64",
     "BOOL": "bool",
 }
 
@@ -414,30 +424,46 @@ def _step_action_shape(step: dict[str, object], current: tuple[int, ...]) -> tup
     return (width,) if width is not None else None
 
 
-def _postprocessed_action_shape(native_dir: Path, raw_shape: tuple[int, ...]) -> tuple[int, ...]:
+def _postprocess_action_meta(native_dir: Path, raw_shape: tuple[int, ...]) -> tuple[tuple[int, ...], bool]:
     post_path = native_dir / "policy_postprocessor.json"
     if not post_path.is_file() or post_path.is_symlink():
-        return raw_shape
+        return raw_shape, True
     steps = _read_json_object(post_path).get("steps")
     if not isinstance(steps, list):
-        return raw_shape
-    shape = raw_shape
+        return raw_shape, True
+    shape, supports_3d = raw_shape, True
     for step in steps:
-        if isinstance(step, dict) and (updated := _step_action_shape(step, shape)) is not None:
-            shape = updated
-    return shape
+        if isinstance(step, dict):
+            reg, cls = step.get("registry_name"), step.get("class")
+            name = reg if isinstance(reg, str) else (cls.rsplit(".", 1)[-1] if isinstance(cls, str) else "")
+            if name in {"xvla_rotation_6d_to_axis_angle", "XVLARotation6DToAxisAngleProcessorStep"}:
+                supports_3d = False
+            if (updated := _step_action_shape(step, shape)) is not None:
+                shape = updated
+    return shape, supports_3d
+
+
+def _native_chunk_length(cfg: Mapping[str, object], *, supports_3d: bool) -> int:
+    n_act, chunk = _positive_int(cfg.get("n_action_steps")), _positive_int(cfg.get("chunk_size"))
+    if _positive_int(cfg.get("n_obs_steps", 1)) != 1 or n_act is None or n_act <= 1 or chunk is None:
+        return 1
+    has_neg_delta = any(
+        isinstance(idx, list) and any(isinstance(v, int) and not isinstance(v, bool) and v < 0 for v in idx)
+        for k in ("observation_delta_indices", "image_observation_delta_indices", "state_observation_delta_indices")
+        if (idx := cfg.get(k)) is not None
+    )
+    if (
+        not supports_3d
+        or cfg.get("temporal_ensemble_coeff") is not None
+        or bool(cfg.get("use_visual_memory") or cfg.get("use_proprioceptive_memory"))
+        or has_neg_delta
+    ):
+        return 1
+    return min(n_act, chunk)
 
 
 def _native_manifest_features(native_dir: Path) -> tuple[list[ComponentSpec], list[ComponentSpec]]:
     cfg = _read_json_object(native_dir / "config.json")
-    n_obs, n_act, chunk = (
-        cfg.get("n_obs_steps", 1),
-        _positive_int(cfg.get("n_action_steps")),
-        _positive_int(cfg.get("chunk_size")),
-    )
-    single_obs = isinstance(n_obs, int) and not isinstance(n_obs, bool) and n_obs <= 1
-    stateless = single_obs and cfg.get("temporal_ensemble_coeff") is None and n_act is not None and n_act > 1
-    eff_chunk = (min(n_act, chunk) if chunk else n_act) if (stateless and n_act is not None) else 1
     raw_in, raw_out = cfg.get("input_features") or {}, cfg.get("output_features") or {}
     if not isinstance(raw_in, dict) or not isinstance(raw_out, dict):
         msg = "LeRobot config.json 'input_features' and 'output_features' must be JSON objects."
@@ -452,19 +478,11 @@ def _native_manifest_features(native_dir: Path) -> tuple[list[ComponentSpec], li
         (s for s in raw_out.values() if isinstance(s, dict) and s.get("type") == "ACTION"),
         None,
     )
-    outputs = (
-        [
-            _feature_spec(
-                "ACTION",
-                (eff_chunk, *_postprocessed_action_shape(native_dir, _positive_shape(act.get("shape"), "action"))),
-                "action",
-                "float32",
-            ),
-        ]
-        if isinstance(act, dict)
-        else []
-    )
-    return inputs, outputs
+    if not isinstance(act, dict):
+        return inputs, []
+    action_shape, supports_3d = _postprocess_action_meta(native_dir, _positive_shape(act.get("shape"), "action"))
+    eff_chunk = _native_chunk_length(cfg, supports_3d=supports_3d)
+    return inputs, [_feature_spec("ACTION", (eff_chunk, *action_shape), "action", "float32")]
 
 
 def _bundle_policy_input_features(bundle_dir: Path) -> dict[str, dict[str, object]]:

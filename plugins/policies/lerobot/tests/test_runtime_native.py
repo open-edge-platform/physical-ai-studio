@@ -511,6 +511,51 @@ def test_native_adapter_chunking_vs_stateful_and_2d_postprocessor(tmp_path: Path
         is False
     )
 
+    # Fatal/OOM errors during 3D probe must propagate rather than silently disabling chunking.
+    for exc in (
+        MemoryError("host oom"),
+        torch.OutOfMemoryError("oom"),
+        RuntimeError("CUDA out of memory. Tried to allocate 2.00 MiB"),
+        KeyError("missing"),
+    ):
+        with pytest.raises(type(exc)):
+            _postprocessor_supports_3d(
+                lambda _a, e=exc: (_ for _ in ()).throw(e),
+                config=diff_cfg,
+                device="cpu",
+            )
+
+    # Diffusion with n_obs_steps=1, n_action_steps=4 (no chunk_size) falls back to select_action()
+    # returning (1, 1, 2); manifest chunk_size must match actual output steps (1, not 4).
+    diff1_dir = tmp_path / "diff_nobs1" / "pretrained_model"
+    diff1_dir.mkdir(parents=True)
+    diff1_cfg = DiffusionConfig(
+        input_features={
+            "observation.image": PolicyFeature(type=FeatureType.VISUAL, shape=(3, 64, 64)),
+            "observation.state": PolicyFeature(type=FeatureType.STATE, shape=(2,)),
+        },
+        output_features={"action": PolicyFeature(type=FeatureType.ACTION, shape=(2,))},
+        device="cpu",
+        n_obs_steps=1,
+        horizon=8,
+        n_action_steps=4,
+        down_dims=(16, 32),
+        num_train_timesteps=4,
+        num_inference_steps=2,
+        pretrained_backbone_weights=None,
+    )
+    diff1_pre, diff1_post = make_pre_post_processors(policy_cfg=diff1_cfg, dataset_stats=diff_stats)
+    for part in (DiffusionPolicy(diff1_cfg), diff1_pre, diff1_post):
+        part.save_pretrained(diff1_dir)
+    diff1_pkg = LeRobotEngine.export(diff1_dir, tmp_path / "pkg_diff_nobs1")
+    diff1_model = InferenceModel(diff1_pkg, device="cpu")
+    diff1_out = diff1_model.predict_action_chunk({"images": frame, "state": state})
+    assert diff1_model.chunk_size == 1
+    assert diff1_out.shape == (1, 2)
+    diff1_adapter = LeRobotRuntimeAdapter(device="cpu")
+    diff1_adapter.load(diff1_pkg / "diffusion.lerobot")
+    assert diff1_adapter.predict({"images": frame, "state": state})["action"].shape[1] == diff1_model.chunk_size
+
     # Adapter slices chunks to chunk_inference_spec().execution_steps when shorter than config.n_action_steps.
     from physicalai_lerobot_policy_plugin.runtime.native import _stateless_chunk_steps
 

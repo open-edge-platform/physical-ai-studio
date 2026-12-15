@@ -922,6 +922,64 @@ def test_bundle_single_camera_routing_and_multicam_strictness(tmp_path: Path, ca
     with pytest.raises(KeyError, match="cannot map unambiguously"):
         two_custom.predict_action_chunk({"images": hwc, "state": state})
 
+    # Additional safetensors dtypes (F64, I32, I16, I8, U16, U32, U64, BF16) package onto valid
+    # Runtime InferenceFeatureDtype values while runtime coerces to the bundle's exact IR dtypes.
+    from physicalai_lerobot_policy_plugin.engine.packaging import _SAFETENSORS_DTYPES
+
+    for st_code, expected_rt in (("F64", "float32"), ("BF16", "float32"), ("I32", "int64"), ("U16", "int64")):
+        assert _SAFETENSORS_DTYPES[st_code] == expected_rt
+
+    dt_dir = tmp_path / "f64_i32_bundle"
+    dt_dir.mkdir()
+    p_state = opset.parameter([2], np.float64, name="observation.state")
+    p_tok = opset.parameter([2], np.int32, name="observation.tokens")
+    out = opset.add(opset.convert(p_state, np.float32), opset.convert(p_tok, np.float32))
+    ov.save_model(
+        ov.Model([opset.reshape(out, opset.constant(np.array([1, 2], np.int64)), False)], [p_state, p_tok], "dt"),
+        str(dt_dir / "model.xml"),
+        compress_to_fp16=False,
+    )
+    (dt_dir / "export.json").write_text(
+        json.dumps({
+            "format_version": 1,
+            "backend": "openvino",
+            "runtime": "openvino",
+            "runtime_imports": ["openvino"],
+            "programs": {"model": {"file": "model.xml", "data": "model.bin"}},
+            "runs": [
+                {
+                    "name": "m",
+                    "program": "model",
+                    "inputs": ["observation.state", "observation.tokens"],
+                    "outputs": ["action"],
+                }
+            ],
+            "action_scale": [1.0, 1.0],
+            "tolerance": 1e-4,
+            "test_case": "test.safetensors",
+        }),
+        encoding="utf-8",
+    )
+    save_safetensors(
+        {
+            "observation.state": np.array([1.5, -2.5], dtype=np.float64),
+            "observation.tokens": np.array([2, 3], dtype=np.int32),
+            "action": np.array([[3.5, 0.5]], dtype=np.float32),
+        },
+        str(dt_dir / "test.safetensors"),
+    )
+    dt_pkg = package_lerobot_bundle(dt_dir, tmp_path / "pkg_dt", policy_name="act", export_backend="openvino")
+    dt_manifest = json.loads((dt_pkg / "manifest.json").read_text("utf-8"))
+    assert {f["init_args"]["name"]: f["init_args"]["dtype"] for f in dt_manifest["model"]["input_features"]} == {
+        "state": "float32",
+        "observation.tokens": "int64",
+    }
+    dt_out = InferenceModel(dt_pkg, device="cpu").predict_action_chunk({
+        "state": np.array([[1.5, -2.5]], dtype=np.float64),
+        "observation.tokens": np.array([[2, 3]], dtype=np.int32),
+    })
+    np.testing.assert_allclose(dt_out, np.array([[3.5, 0.5]], dtype=np.float32), atol=1e-5)
+
 
 def test_task_encoder_missing_tokenizers_raises_actionable_install_hint(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
