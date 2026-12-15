@@ -1,0 +1,24 @@
+.cell {
+    position: relative;
+    width: 100%;
+    height: 100%;
+}
+
+/* Bottom-right, clear of the reconnect warning along the top. */
+.streamToggle {
+    position: absolute;
+    bottom: var(--spectrum-global-dimension-size-100, 8px);
+    right: var(--spectrum-global-dimension-size-100, 8px);
+}
+
+.streamBadge {
+    position: absolute;
+    bottom: var(--spectrum-global-dimension-size-100, 8px);
+    left: var(--spectrum-global-dimension-size-100, 8px);
+    padding: 2px 8px;
+    border-radius: var(--spectrum-alias-border-radius-medium, 4px);
+    background-color: rgba(0, 0, 0, 0.6);
+    color: #fff;
+    font-size: 12px;
+    pointer-events: none;
+}

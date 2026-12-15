@@ -28,7 +28,7 @@ const DATASET = {
     is_recording: false,
     episodes_recorded: 0,
 };
-const CAMERA = { camera_id: 'camera-1', key: 'front', name: 'Front', width: 640, height: 480 };
+const CAMERA = { camera_id: 'camera-1', key: 'front', name: 'Front', width: 640, height: 480, has_color: true };
 const session: {
     autopilot: boolean;
     cameras: (typeof CAMERA)[];

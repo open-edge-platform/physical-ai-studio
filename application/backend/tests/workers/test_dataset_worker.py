@@ -338,3 +338,84 @@ def test_the_status_names_the_open_episode_and_counts_its_frames(recorder):
     assert (recorder.status().episode_id, recorder.status().frames) == ("e1", 2)
     recorder.save(SaveEpisodeCommand(request_id="r", episode_id="e1"))
     assert (recorder.status().episode_id, recorder.status().frames) == (None, 0)
+
+
+@pytest.mark.parametrize("slots", [("top_depth",), ("top", "top_depth")])
+def test_losing_a_depth_camera_discards_the_episode(slots):
+    from runtime_session.store import ImageSpec as Spec
+
+    specs = {key: Spec.depth(2, 2) if key.endswith("_depth") else Spec(2, 2) for key in slots}
+    store = Store.create(FeatureSpec((), specs), uuid4().hex)
+    try:
+        for key in (STATE, ACTION):
+            store.write(key, [], timestamp=1.0)
+        for key, spec in specs.items():
+            store.write_observation(key, np.zeros(spec.shape, dtype=spec.dtype), timestamp=1.0)
+        recorder = Recorder(MagicMock(), store, publish=MagicMock(), episodes_recorded=0)
+        recorder.start(StartEpisodeCommand(request_id="start", task="pick"))
+        recorder.record_frame()
+
+        # The camera reports under its own key, also when it records only its depth image.
+        recorder.camera_status(StatusMessage(component="environment/top", state="failed", error="unplugged"))
+
+        recorder.mutation.discard_buffer.assert_called_once()
+        assert not recorder.status().is_recording
+    finally:
+        store.unlink()
+
+
+def _depth_camera_recorder():
+    from runtime_session.store import ImageSpec as Spec
+
+    store = Store.create(FeatureSpec((), {"top": Spec(2, 2), "top_depth": Spec.depth(2, 2)}), uuid4().hex)
+    for key in (STATE, ACTION):
+        store.write(key, [], timestamp=1.0)
+    recorder = Recorder(MagicMock(), store, publish=MagicMock(), episodes_recorded=0)
+    recorder.start(StartEpisodeCommand(request_id="start", task="pick"))
+    return recorder, store
+
+
+def _recorded_images(recorder):
+    observation = recorder.mutation.add_frame.call_args.args[0]
+    return observation["top"], observation["top_depth"]
+
+
+def test_color_and_depth_are_recorded_from_one_capture(monkeypatch):
+    # The camera worker wrote capture 2's depth but not yet its color: the recorder waits for the color.
+    recorder, store = _depth_camera_recorder()
+    try:
+        store.write_observation("top", np.full((2, 2, 3), 1, dtype=np.uint8), timestamp=1.0)
+        store.write_observation("top_depth", np.full((2, 2), 2, dtype=np.uint16), timestamp=2.0)
+        read = store.read_observation
+        reads = []
+
+        def read_then_finish_the_capture(key):
+            reads.append(key)
+            if reads.count("top") == 1 and key == "top":
+                sample = read(key)
+                store.write_observation("top", np.full((2, 2, 3), 2, dtype=np.uint8), timestamp=2.0)
+                return sample
+            return read(key)
+
+        monkeypatch.setattr(store, "read_observation", read_then_finish_the_capture)
+        recorder.record_frame()
+
+        color, depth = _recorded_images(recorder)
+        assert color.max() == 2 and depth.max() == 2
+    finally:
+        store.unlink()
+
+
+def test_a_camera_whose_color_never_catches_up_still_records(monkeypatch):
+    monkeypatch.setattr("workers.dataset_worker.PAIR_RETRY_S", 0.0)
+    recorder, store = _depth_camera_recorder()
+    try:
+        store.write_observation("top", np.full((2, 2, 3), 1, dtype=np.uint8), timestamp=1.0)
+        store.write_observation("top_depth", np.full((2, 2), 2, dtype=np.uint16), timestamp=2.0)
+
+        recorder.record_frame()
+
+        recorder.mutation.add_frame.assert_called_once()
+        assert recorder.status().frames == 1
+    finally:
+        store.unlink()

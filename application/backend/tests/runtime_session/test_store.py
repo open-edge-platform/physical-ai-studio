@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import multiprocessing as mp
 import os
+import time
 import uuid
 from multiprocessing import shared_memory
 
@@ -126,6 +127,46 @@ def test_another_process_attaches_and_writes(store: Store) -> None:
     assert np.all(top.value == 5)
 
 
+def test_a_read_during_writes_from_another_process_returns_one_sample_with_its_timestamp() -> None:
+    """A camera's color and depth are paired by timestamp, so the values must be the timestamp's sample."""
+    big = FeatureSpec(JOINTS, {"wrist": ImageSpec(720, 1280)})
+    store = Store.create(big, f"test-{uuid.uuid4().hex}")
+    try:
+        child = mp.get_context("spawn").Process(target=_write_big_numbered_frames, args=(store.name, 1500))
+        child.start()
+        mixed, reads = [], 0
+        while child.is_alive() or reads == 0:
+            sample = store.read_observation("wrist")
+            if sample is None:
+                continue
+            reads += 1
+            low, high, expected = int(sample.value.min()), int(sample.value.max()), int(sample.timestamp) % 256
+            if low != expected or high != expected:
+                mixed.append((sample.timestamp, low, high))
+        child.join(timeout=60)
+        assert child.exitcode == 0
+        assert not mixed, f"{len(mixed)}/{reads} reads mixed samples (timestamp, min, max): {mixed[:5]}"
+        assert reads > 100
+    finally:
+        store.unlink()
+
+
+def _write_big_numbered_frames(name: str, count: int) -> None:
+    store = Store.attach(FeatureSpec(JOINTS, {"wrist": ImageSpec(720, 1280)}), name)
+    for number in range(1, count + 1):
+        store.write_observation("wrist", np.full((720, 1280, 3), number % 256, np.uint8), timestamp=float(number))
+        time.sleep(0.001)  # a camera leaves time between frames; back-to-back writes would starve readers
+    store.close()
+
+
+def test_a_stamp_read_during_a_write_is_the_previous_samples(store: Store) -> None:
+    store.write_observation("top", np.zeros((2, 3, 3), np.uint8), timestamp=7.0)
+    slot = store._images["top"]
+    store._stamps[slot.stamp_index] = -7.0  # a writer is storing the next frame
+
+    assert store.observation_stamp("top") == 7.0
+
+
 def test_attach_refuses_a_block_too_small_for_the_spec(store: Store) -> None:
     bigger = FeatureSpec(JOINTS, {**SPEC.observations, "side": ImageSpec(480, 640)})
     with pytest.raises(ValueError, match="needs"):
@@ -170,3 +211,47 @@ def test_sweep_removes_only_blocks_whose_creator_is_gone(store: Store) -> None:
     assert store.name not in removed
     assert store.name.startswith(f"{BLOCK_PREFIX}{os.getpid()}-")
     Store.attach(SPEC, store.name).close()
+
+
+def test_a_depth_slot_holds_one_uint16_channel() -> None:
+    spec = ImageSpec.depth(height=2, width=3)
+
+    assert spec == ImageSpec(2, 3, channels=1, dtype="uint16")
+    assert spec.is_depth
+    assert spec.shape == (2, 3, 1)
+    assert str(spec) == "2x3x1 depth"
+    assert not ImageSpec(2, 3).is_depth
+    assert str(ImageSpec(2, 3)) == "2x3x3"
+
+
+def test_depth_round_trips_beside_color_and_keeps_millimetres_above_255() -> None:
+    spec = FeatureSpec(JOINTS, {"top": ImageSpec(2, 3), "top_depth": ImageSpec.depth(2, 3), "wrist": ImageSpec(4, 6)})
+    store = Store.create(spec, f"test-{uuid.uuid4().hex}")
+    try:
+        depth = np.array([[0, 300, 1250], [4000, 65535, 7]], dtype=np.uint16)
+        color = np.full((2, 3, 3), 9, dtype=np.uint8)
+        wrist = np.full((4, 6, 3), 4, dtype=np.uint8)
+        # A depth map arrives without its channel axis; the slot adds it.
+        store.write_observation("top_depth", depth, timestamp=2.0)
+        store.write_observation("top", color, timestamp=2.0)
+        store.write_observation("wrist", wrist, timestamp=2.0)
+
+        sample = store.read_observation("top_depth")
+        assert sample is not None
+        assert sample.value.dtype == np.uint16
+        assert sample.value.shape == (2, 3, 1)
+        np.testing.assert_array_equal(sample.value[..., 0], depth)
+        # The 2-byte slot does not overlap its neighbours.
+        np.testing.assert_array_equal(store.read_observation("top").value, color)
+        np.testing.assert_array_equal(store.read_observation("wrist").value, wrist)
+    finally:
+        store.unlink()
+
+
+def test_a_depth_map_of_the_wrong_size_is_refused() -> None:
+    store = Store.create(FeatureSpec(JOINTS, {"top_depth": ImageSpec.depth(2, 3)}), f"test-{uuid.uuid4().hex}")
+    try:
+        with pytest.raises(ValueError, match="Expected shape"):
+            store.write_observation("top_depth", np.zeros((3, 2), dtype=np.uint16), timestamp=1.0)
+    finally:
+        store.unlink()

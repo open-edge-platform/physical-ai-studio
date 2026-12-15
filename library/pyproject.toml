@@ -262,7 +262,8 @@ explicit = false
 # Runtime feat/patch-policy, for Patch Policy preprocessing, temporal resize support, observation history,
 # `physicalai.isolate` with its cache API and external interpreters, and the task_index preprocessor;
 # move to the PyPI release once one includes them.
-physicalai = { git = "https://github.com/openvinotoolkit/physicalai.git", rev = "40400a19386c142d12ad8c255babfb5f2345084c" }
+# Until openvinotoolkit/physicalai#533 is merged: its branch, Runtime main plus aligned RealSense depth.
+physicalai = { git = "https://github.com/phantomeniasll/physicalai.git", rev = "55767224177efd98a18da4259ff7add1d7cfdb48" }
 physicalai-lerobot-policy-plugin = { path = "../plugins/policies/lerobot", editable = true }
 torchcodec = [
     { index = "pytorch-cpu", extra = "cpu" },

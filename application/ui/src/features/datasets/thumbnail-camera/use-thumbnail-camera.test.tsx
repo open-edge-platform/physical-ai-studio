@@ -25,7 +25,7 @@ const mockDatasetCameras = (datasetId: string, videoKeys: string[]) => {
                 ? HttpResponse.json(
                       getMockedEpisodeDetail({
                           videos: Object.fromEntries(
-                              videoKeys.map((key) => [key, { start: 0, end: 3, path: `${key}.mp4` }])
+                              videoKeys.map((key) => [key, { start: 0, end: 3, path: `${key}.mp4`, is_depth: false }])
                           ),
                       })
                   )
