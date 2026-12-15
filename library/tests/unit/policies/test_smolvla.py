@@ -1735,6 +1735,35 @@ class TestSmolVLAConfigLifecycle:
 
 
 class TestPretrainedResolution:
+    @pytest.mark.parametrize(("override", "expected"), [(None, 4), (2, 2)])
+    def test_local_artifact_horizon(self, tmp_path: Path, override: int | None, expected: int) -> None:
+        """Use the artifact horizon unless the caller supplies an override."""
+        (tmp_path / "config.json").write_text('{"chunk_size": 4, "n_action_steps": 4}', encoding="utf-8")
+        kwargs = {} if override is None else {"n_action_steps": override}
+
+        policy = SmolVLA(pretrained_name_or_path=tmp_path, **kwargs)
+
+        assert policy.config.n_action_steps == expected
+        assert policy.n_action_steps == expected
+        assert policy._n_action_steps == expected
+        assert policy._action_queue.maxlen == expected
+        assert policy.hparams["n_action_steps"] == expected
+
+    def test_local_artifact_rejects_excessive_horizon_override(self, tmp_path: Path) -> None:
+        """Validate an explicit horizon against the artifact chunk size."""
+        (tmp_path / "config.json").write_text('{"chunk_size": 4, "n_action_steps": 4}', encoding="utf-8")
+
+        with pytest.raises(ValueError, match="chunk size"):
+            SmolVLA(pretrained_name_or_path=tmp_path, n_action_steps=5)
+
+    def test_random_initialization_default_horizon(self) -> None:
+        """Keep the default execution horizon for random initialization."""
+        policy = SmolVLA(pretrained_name_or_path=None)
+
+        assert policy.n_action_steps == 50
+        assert policy._n_action_steps == 50
+        assert policy.hparams["n_action_steps"] == 50
+
     def test_remote_repo_requires_a_pinned_revision(self) -> None:
         with pytest.raises(ValueError, match="commit SHA"):
             SmolVLA(pretrained_name_or_path="someone/smolvla_finetune")

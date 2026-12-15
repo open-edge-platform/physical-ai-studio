@@ -117,7 +117,8 @@ class SmolVLA(SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolicyMixin, Policy
         dtype : Precision used for model weights. Can be either "bfloat16" or "float32". Default: "bfloat16".
         n_obs_steps: Number of observation steps to use. Default: 1.
         chunk_size: Size of action chunks for prediction. Default: 50.
-        n_action_steps: Number of action steps to execute. Default: 50.
+        n_action_steps: Number of action steps to execute. When omitted, retain the pretrained config value
+            or use 50 for random initialization.
         max_state_dim: Maximum state dimension (shorter vectors are padded). Default: 32.
         max_action_dim: Maximum action dimension (shorter vectors are padded). Default: 32.
         adapt_to_pi_aloha: Optional override for converting joint and gripper values to Pi Aloha runtime space.
@@ -212,7 +213,7 @@ class SmolVLA(SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolicyMixin, Policy
         # Input / output structure.
         n_obs_steps: int = 1,
         chunk_size: int = 50,
-        n_action_steps: int = 50,
+        n_action_steps: int | None = None,
         # Shorter state and action vectors will be padded
         max_state_dim: int = 32,
         max_action_dim: int = 32,
@@ -270,10 +271,11 @@ class SmolVLA(SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolicyMixin, Policy
 
         Store policy settings and materialize the model once its feature contract is known.
         """
-        super().__init__(n_action_steps=n_action_steps)
+        super().__init__(n_action_steps=n_action_steps if n_action_steps is not None else 50)
         self.pretrained_name_or_path = pretrained_name_or_path
         self.pretrained_revision = pretrained_revision
         self._adapt_to_pi_aloha_override = adapt_to_pi_aloha
+        self._n_action_steps_override = n_action_steps
         self._set_config_members(
             {
                 "input_features": input_features,
@@ -281,7 +283,7 @@ class SmolVLA(SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolicyMixin, Policy
                 "dtype": dtype,
                 "n_obs_steps": n_obs_steps,
                 "chunk_size": chunk_size,
-                "n_action_steps": n_action_steps,
+                "n_action_steps": n_action_steps if n_action_steps is not None else 50,
                 "max_state_dim": max_state_dim,
                 "max_action_dim": max_action_dim,
                 "resize_imgs_with_padding": resize_imgs_with_padding,
@@ -437,7 +439,6 @@ class SmolVLA(SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolicyMixin, Policy
                 "use_random_input_noise": self.use_random_input_noise,
                 "image_key_reorder_map": dict(self.image_key_reorder_map),
                 "num_cameras": self.num_cameras,
-                "n_action_steps": self.n_action_steps,
                 "snapflow_enabled": self.snapflow_enabled,
                 "snapflow_alpha": self.snapflow_alpha,
                 "snapflow_lambda": self.snapflow_lambda,
@@ -447,6 +448,8 @@ class SmolVLA(SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolicyMixin, Policy
             }
             if self._adapt_to_pi_aloha_override is not None:
                 overrides["adapt_to_pi_aloha"] = self._adapt_to_pi_aloha_override
+            if self._n_action_steps_override is not None:
+                overrides["n_action_steps"] = self._n_action_steps_override
             config, self._weights_file = self._from_hf(
                 self.pretrained_name_or_path,
                 revision=self.pretrained_revision,
