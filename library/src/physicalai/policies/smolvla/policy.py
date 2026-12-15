@@ -800,7 +800,7 @@ class SmolVLA(SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolicyMixin, Policy
 
         state_dict = checkpoint.get("state_dict")
         if isinstance(state_dict, dict):
-            _migrate_legacy_normalizer_keys(state_dict)
+            _migrate_legacy_normalizer_keys(state_dict, config, checkpoint)
         if isinstance(state_dict, Mapping) and self._preprocessor is not None:
             self._config = _config_with_checkpoint_normalization(config, self._preprocessor, state_dict)
             self._sync_config_settings(self._config)
@@ -1258,22 +1258,86 @@ def _action_dim(config: SmolVLAConfig) -> int:
     return int(config.output_features[0].shape[-1])  # type: ignore[index]
 
 
-def _migrate_legacy_normalizer_keys(state_dict: dict[str, Any]) -> None:
-    """Rename state-normalizer buffers used by checkpoints saved before canonical feature names.
+def _migrate_legacy_normalizer_keys(
+    state_dict: dict[str, Any],
+    config: SmolVLAConfig,
+    checkpoint: Mapping[str, Any],
+) -> None:
+    """Map legacy feature-name normalizer buffers to model batch keys.
 
     Raises:
-        ValueError: If a checkpoint contains both legacy and current versions of a normalizer key.
+        ValueError: If a legacy alias is ambiguous or both key versions exist.
     """
-    legacy_component = "_state_action_normalizer.buffer_observation_state."
-    current_component = "_state_action_normalizer.buffer_state."
+    aliases = _legacy_normalizer_aliases(config, checkpoint)
     for key in tuple(state_dict):
-        if legacy_component not in key:
+        current_key = _migrated_normalizer_key(key, aliases)
+        if current_key is None:
             continue
-        current_key = key.replace(legacy_component, current_component, 1)
         if current_key in state_dict:
             msg = f"Checkpoint contains both legacy and current normalizer keys for {current_key!r}."
             raise ValueError(msg)
         state_dict[current_key] = state_dict.pop(key)
+
+
+def _legacy_normalizer_aliases(config: SmolVLAConfig, checkpoint: Mapping[str, Any]) -> dict[str, str]:
+    aliases: dict[str, str] = {}
+    for feature in [*config.input_features, *config.output_features]:
+        _register_normalizer_alias(aliases, feature.name, feature.ftype)
+        _register_normalizer_alias(aliases, canonical_feature_name(feature), feature.ftype)
+    _register_normalizer_alias(aliases, "observation.state", FeatureType.STATE)
+
+    hparams = checkpoint.get("hyper_parameters")
+    stats = hparams.get("dataset_stats") if isinstance(hparams, Mapping) else None
+    if isinstance(stats, Mapping):
+        for name, metadata in stats.items():
+            if not isinstance(metadata, Mapping):
+                continue
+            try:
+                feature_type = FeatureType(metadata.get("type"))
+            except (TypeError, ValueError):
+                continue
+            _register_normalizer_alias(aliases, name, feature_type)
+            _register_normalizer_alias(aliases, metadata.get("name"), feature_type)
+    return aliases
+
+
+def _register_normalizer_alias(
+    aliases: dict[str, str],
+    name: object,
+    feature_type: FeatureType | None,
+) -> None:
+    if not isinstance(name, str):
+        return
+    if feature_type is FeatureType.STATE:
+        batch_key = STATE
+    elif feature_type is FeatureType.ACTION:
+        batch_key = ACTION
+    else:
+        return
+    component = name.replace(".", "_")
+    if component == batch_key:
+        return
+    existing = aliases.get(component)
+    if existing is not None and existing != batch_key:
+        msg = f"Legacy normalizer key {component!r} maps to both {existing!r} and {batch_key!r}."
+        raise ValueError(msg)
+    aliases[component] = batch_key
+
+
+def _migrated_normalizer_key(key: str, aliases: Mapping[str, str]) -> str | None:
+    prefixes = (
+        "_preprocessor._state_action_normalizer.buffer_",
+        "_postprocessor._action_denormalizer.buffer_",
+    )
+    for prefix in prefixes:
+        if not key.startswith(prefix):
+            continue
+        component, separator, statistic = key[len(prefix) :].partition(".")
+        current_component = aliases.get(component)
+        if separator and current_component is not None:
+            return f"{prefix}{current_component}.{statistic}"
+        return None
+    return None
 
 
 def _mean_std(feature: Feature) -> dict[str, Any]:
@@ -1326,7 +1390,8 @@ def _config_with_checkpoint_normalization(
     def sync(feature: Feature) -> Feature:
         if feature.ftype not in {FeatureType.STATE, FeatureType.ACTION}:
             return feature
-        actual = feature_from_normalizer(feature, str(canonical_feature_name(feature)), normalizer)
+        key = STATE if feature.ftype is FeatureType.STATE else ACTION
+        actual = feature_from_normalizer(feature, key, normalizer)
         return closest_feature(feature, actual)
 
     return replace(

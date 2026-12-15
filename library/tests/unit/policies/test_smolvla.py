@@ -621,7 +621,7 @@ class TestFeatureNormalization:
         assert postprocessor._action_denormalizer is not None
 
     def test_make_preprocessors_with_features(self) -> None:
-        """Normalizers are keyed by canonical names so legacy state_dict keys stay stable."""
+        """Normalizers use model batch names so their state_dict keys stay stable."""
         from physicalai.policies.smolvla.preprocessor import make_smolvla_preprocessors
 
         inputs, outputs = _features()
@@ -643,6 +643,27 @@ class TestFeatureNormalization:
             "_action_denormalizer.buffer_action.mean",
             "_action_denormalizer.buffer_action.std",
         }
+
+    def test_custom_state_and_action_names_use_model_batch_keys(self) -> None:
+        """Custom feature names still normalize the model's state/action batch fields."""
+        from physicalai.data.observation import ACTION, STATE
+        from physicalai.policies.smolvla.preprocessor import make_smolvla_preprocessors
+
+        inputs = [
+            _feature("joints", FeatureType.STATE, (3,), mean=0.5, std=2.0),
+            _feature("front", FeatureType.VISUAL, (3, 32, 32)),
+        ]
+        outputs = [_feature("joint_targets", FeatureType.ACTION, (3,), mean=1.0, std=4.0)]
+        preprocessor, postprocessor = make_smolvla_preprocessors(features=[*inputs, *outputs])
+        state = torch.full((1, 3), 2.5)
+        action = torch.full((1, 3), 5.0)
+
+        normalized = preprocessor._state_action_normalizer({STATE: state.clone(), ACTION: action.clone()})
+        denormalized = postprocessor._action_denormalizer({ACTION: normalized[ACTION]})
+
+        torch.testing.assert_close(normalized[STATE], torch.ones_like(state))
+        torch.testing.assert_close(normalized[ACTION], torch.ones_like(action))
+        torch.testing.assert_close(denormalized[ACTION], action)
 
 
 # ============================================================================ #
@@ -1496,6 +1517,51 @@ class TestSmolVLAConfigLifecycle:
         with patch("physicalai.policies.smolvla.policy.hf_hub_download", side_effect=AssertionError("network")):
             restored = SmolVLA.load_from_checkpoint(path)
 
+        torch.testing.assert_close(_predict(restored, _tiny_obs()), expected)
+
+    def test_custom_feature_normalizer_keys_migrate_by_feature_type(self, tmp_path: Path) -> None:
+        """Legacy custom feature-name buffers migrate to model batch-key buffers."""
+        inputs = [
+            _feature("joints", FeatureType.STATE, (6,), mean=0.1, std=2.0),
+            _feature("top", FeatureType.VISUAL, (3, 32, 32)),
+        ]
+        outputs = [_feature("joint_targets", FeatureType.ACTION, (4,), mean=0.1, std=2.0)]
+        policy = SmolVLA(
+            pretrained_name_or_path=None,
+            input_features=inputs,
+            output_features=outputs,
+            **_TINY_ARGS,
+        )
+        expected = _predict(policy, _tiny_obs())
+        path = tmp_path / "legacy_custom_features.ckpt"
+        checkpoint = _save(policy, path)
+        state_dict = checkpoint["state_dict"]
+        aliases = (
+            (
+                "_preprocessor._state_action_normalizer.buffer_state",
+                "_preprocessor._state_action_normalizer.buffer_joints",
+            ),
+            (
+                "_preprocessor._state_action_normalizer.buffer_action",
+                "_preprocessor._state_action_normalizer.buffer_joint_targets",
+            ),
+            (
+                "_postprocessor._action_denormalizer.buffer_action",
+                "_postprocessor._action_denormalizer.buffer_joint_targets",
+            ),
+        )
+        for current_prefix, legacy_prefix in aliases:
+            for statistic in ("mean", "std"):
+                state_dict[f"{legacy_prefix}.{statistic}"] = state_dict.pop(f"{current_prefix}.{statistic}")
+        torch.save(checkpoint, path)
+
+        with patch("physicalai.policies.smolvla.policy.hf_hub_download", side_effect=AssertionError("network")):
+            restored = SmolVLA.load_from_checkpoint(path)
+
+        assert [feature.name for feature in restored.config.input_features if feature.ftype is FeatureType.STATE] == [
+            "joints",
+        ]
+        assert restored.config.output_features[0].name == "joint_targets"
         torch.testing.assert_close(_predict(restored, _tiny_obs()), expected)
 
     def test_runtime_overrides_apply_on_checkpoint_load(self, policy: SmolVLA, tmp_path: Path) -> None:

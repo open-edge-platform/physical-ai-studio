@@ -29,7 +29,6 @@ import torch.nn.functional as F  # noqa: N812
 from physicalai.data import Feature, FeatureType, NormalizationParameters
 from physicalai.data.constants import IMAGE_MASKS, TOKENIZED_PROMPT, TOKENIZED_PROMPT_MASK
 from physicalai.data.observation import ACTION, EXTRA, IMAGES, STATE, TASK, Observation
-from physicalai.policies.utils.features import canonical_feature_name
 from physicalai.policies.utils.normalization import (
     FeatureNormalizeTransform,
     NormalizationType,
@@ -463,10 +462,10 @@ def make_smolvla_preprocessors(
     for feature in features or []:
         if feature.ftype not in {FeatureType.STATE, FeatureType.ACTION}:
             continue
-        name = canonical_feature_name(feature)
+        name = STATE if feature.ftype is FeatureType.STATE else ACTION
         norm = feature.normalization_data
         # Only mean/std buffers, so the processors' state_dict layout stays stable.
-        normalized[str(name)] = replace(
+        normalized[name] = replace(
             feature,
             name=name,
             normalization_data=NormalizationParameters(
