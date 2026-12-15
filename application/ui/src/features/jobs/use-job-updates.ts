@@ -75,6 +75,15 @@ export const useJobUpdates = (project_id?: string) => {
         }
 
         if (job.status === 'completed') {
+            if (job.payload.training_target === 'local' && job.payload.distillation) {
+                client.invalidateQueries({
+                    queryKey: [
+                        'get',
+                        '/api/models/{model_id}',
+                        { params: { path: { model_id: job.payload.distillation.model_id } } },
+                    ],
+                });
+            }
             client.invalidateQueries({
                 queryKey: [
                     'get',

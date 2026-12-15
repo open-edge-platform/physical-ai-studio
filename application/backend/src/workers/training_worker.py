@@ -18,6 +18,7 @@ from schemas import Job, Model, Snapshot
 from schemas.aws_auth import AwsAuthenticationIssue
 from schemas.base_job import JobStatus
 from schemas.job import (
+    LocalTrainJobPayload,
     RemoteJobId,
     RemoteTrainJobPayload,
     TrainingTarget,
@@ -28,6 +29,7 @@ from schemas.job import (
 )
 from schemas.model import DORA_PROPERTY, LORA_PROPERTY, SNAPFLOW_PROPERTY
 from services import DatasetService, ModelService
+from services.distillation_service import publish_distillation, training_snapshot
 from services.event_processor import EventType
 from services.job_service import JobService
 from services.remote_trainer_service import RemoteTrainerService
@@ -70,8 +72,9 @@ class TrainingWorker(ProcessWorker[None]):
         if job is not None:
             try:
                 payload = TrainJobPayloadAdapter.validate_python(job.payload)
-                if payload.training_target == TrainingTarget.LOCAL:
-                    payload = TrainJobRequestAdapter.validate_python(payload.model_dump())
+                if isinstance(payload, LocalTrainJobPayload):
+                    if payload.distillation is None:
+                        payload = TrainJobRequestAdapter.validate_python(payload.model_dump())
                     payload = await LocalTrainingTargetHandler().prepare(payload)
                 elif not payload.remote_job_id:
                     # New remote work must not silently discard fields from another branch.
@@ -90,6 +93,15 @@ class TrainingWorker(ProcessWorker[None]):
         """Prepare and execute one job after its execution target has been reserved."""
         with job_logging_ctx(job_id=str(job.id)):
             settings = get_settings()
+            if isinstance(payload, LocalTrainJobPayload) and payload.distillation is not None:
+                async with get_async_db_session_ctx() as session:
+                    source = await ModelService(session).get_model_by_id(payload.distillation.model_id)
+                    saved = await training_snapshot(session, source)
+                if saved is None or saved.id != payload.snapshot_id or source.project_id != job.project_id:
+                    raise ValueError("The original training snapshot is unavailable")
+                await self._train_model(job, source, saved, payload)
+                return
+
             model_id = uuid4()
             # Both remote kinds keep their trainer running independently of the
             # studio process, so either can carry a persisted remote_job_id to
@@ -166,33 +178,34 @@ class TrainingWorker(ProcessWorker[None]):
             event_queue=self.queue,
             update_progress=self._update_training_progress,
         )
+        distillation = payload.distillation if isinstance(payload, LocalTrainJobPayload) else None
+        cache_dir = settings.cache_dir / str(job.id)
+        # A distillation run must never use the existing model directory as disposable job output.
+        output_dir = cache_dir if distillation else Path(model.path)
         interrupted = False
         suspended = False
         error: Exception | None = None
         keep_checkpoints, training_finished = Event(), asyncio.Event()
+        context = TrainingContext(
+            job=job,
+            model=model,
+            snapshot=snapshot,
+            payload=payload,
+            base_model=base_model,
+            output_dir=output_dir,
+            cache_dir=cache_dir,
+            progress=dispatcher.report,
+            should_stop=self._should_interrupt,
+            remote_job_id=payload.remote_job_id.id if payload.remote_job_id else None,
+            on_remote_job_id=lambda remote_job_id: self._persist_remote_job_id(job, payload, remote_job_id),
+            should_suspend=self.should_stop,
+            should_cancel_job=lambda: self.cancel_event.is_set() or bool(getattr(payload, "cancel_requested", False)),
+            on_authentication_issue=lambda issue: self._report_authentication_issue(job.id, payload, issue),
+            should_keep_checkpoints=keep_checkpoints.is_set,
+        )
         stop_monitor = asyncio.create_task(self._watch_keep_checkpoints(job.id, keep_checkpoints, training_finished))
         dispatcher.start()
         try:
-            context = TrainingContext(
-                job=job,
-                model=model,
-                snapshot=snapshot,
-                payload=payload,
-                base_model=base_model,
-                output_dir=Path(model.path),
-                cache_dir=settings.cache_dir / str(job.id),
-                progress=dispatcher.report,
-                should_stop=self._should_interrupt,
-                remote_job_id=payload.remote_job_id.id if payload.remote_job_id else None,
-                on_remote_job_id=lambda remote_job_id: self._persist_remote_job_id(job, payload, remote_job_id),
-                should_suspend=self.should_stop,
-                should_cancel_job=lambda: (
-                    self.cancel_event.is_set() or bool(getattr(payload, "cancel_requested", False))
-                ),
-                on_authentication_issue=lambda issue: self._report_authentication_issue(job.id, payload, issue),
-                should_keep_checkpoints=keep_checkpoints.is_set,
-            )
-
             # A reattached remote job still needs its backend to cancel the remote execution.
             if self.cancel_event.is_set() and (
                 payload.training_target is TrainingTarget.LOCAL or not payload.remote_job_id
@@ -234,13 +247,31 @@ class TrainingWorker(ProcessWorker[None]):
             self.queue.put((EventType.JOB_UPDATE, job))
             return
 
+        await self._finish_training(context, error=error, interrupted=interrupted, kept=keep_checkpoints.is_set())
+
+    async def _finish_training(
+        self, context: TrainingContext, *, error: Exception | None, interrupted: bool, kept: bool
+    ) -> None:
+        job, model, payload = context.job, context.model, context.payload
+        cache_dir = context.cache_dir
+        distillation = payload.distillation if isinstance(payload, LocalTrainJobPayload) else None
+        if distillation is not None:
+            interrupted = interrupted or self._should_interrupt()
+            if error is None and not interrupted:
+                try:
+                    publish_distillation(model, distillation, job.id, cache_dir)
+                except (OSError, ValueError) as exc:
+                    error = exc
+            if error is not None:
+                shutil.rmtree(cache_dir, ignore_errors=True)
+
         if error is not None:
             async with get_async_db_session_ctx() as session:
                 job = await JobService(session, RemoteTrainerService(session)).update_job_status(
                     job_id=job.id, status=JobStatus.FAILED, message=f"Training failed: {error}"
                 )
         elif interrupted:
-            self._discard_local_artifacts(payload.training_target, settings.cache_dir / str(job.id), Path(model.path))
+            self._discard_local_artifacts(payload.training_target, cache_dir, context.output_dir)
             async with get_async_db_session_ctx() as session:
                 job = await JobService(session, RemoteTrainerService(session)).update_job_status(
                     job_id=job.id, status=JobStatus.CANCELED, message="Training canceled"
@@ -250,9 +281,10 @@ class TrainingWorker(ProcessWorker[None]):
                 job = await JobService(session, RemoteTrainerService(session)).update_job_status(
                     job_id=job.id,
                     status=JobStatus.COMPLETED,
-                    message="Training finished; checkpoints kept" if keep_checkpoints.is_set() else "Training finished",
+                    message="Training finished; checkpoints kept" if kept else "Training finished",
                 )
-                model = await ModelService(session).create_model(model)
+                if distillation is None:
+                    model = await ModelService(session).create_model(model)
             self.queue.put((EventType.MODEL_UPDATE, model))
 
         self.queue.put((EventType.JOB_UPDATE, job))

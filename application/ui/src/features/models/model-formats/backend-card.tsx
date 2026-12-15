@@ -122,6 +122,7 @@ export const BackendCard = ({
                                     <MoreMenu />
                                 </ActionButton>
                                 <Menu
+                                    disabledKeys={isCreateDisabled ? ['remove'] : []}
                                     onAction={(key) => {
                                         if (key === 'runtime' || key === 'remove') setDialog(key);
                                     }}

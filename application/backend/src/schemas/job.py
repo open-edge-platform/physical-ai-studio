@@ -341,10 +341,28 @@ class TrainJobPayloadBase(BaseModel):
         return value
 
 
+class DistillationSource(BaseModel):
+    """Server-selected weights for a standalone SnapFlow training job."""
+
+    model_id: UUID
+    checkpoint_id: str
+
+
 class LocalTrainJobPayload(TrainJobPayloadBase):
     """Trains in the Studio process on a local device."""
 
     training_target: Literal[TrainingTarget.LOCAL] = TrainingTarget.LOCAL
+    distillation: DistillationSource | None = None
+
+    @property
+    def total_epochs(self) -> int:
+        """A standalone run has no teacher epochs to add."""
+        return self.snapflow_distill_epochs if self.distillation else super().total_epochs
+
+    @property
+    def snapflow_start_epoch(self) -> int | None:
+        """Standalone distillation activates immediately instead of scheduling a transition."""
+        return None if self.distillation else super().snapflow_start_epoch
 
 
 class RemoteTrainJobPayload(TrainJobPayloadBase):
@@ -447,6 +465,13 @@ class TrainJobRequestPayloadBase(TrainJobPayloadBase):
 
 class LocalTrainJobRequest(LocalTrainJobPayload, TrainJobRequestPayloadBase):
     """Strict request for a new local training job."""
+
+    @field_validator("distillation")
+    @classmethod
+    def reject_distillation(cls, value: DistillationSource | None) -> None:
+        """Only the checkpoint endpoint can select the source and dataset snapshot."""
+        if value is not None:
+            raise ValueError("Use the checkpoint distillation endpoint")
 
     @field_validator("base_model_id")
     @classmethod

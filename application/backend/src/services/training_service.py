@@ -8,7 +8,13 @@ from loguru import logger
 
 from schemas import Job
 from schemas.base_job import JobStatus, JobType
-from schemas.job import RemoteJobReference, RemoteTrainJobPayload, TrainingTarget, remote_job_reference
+from schemas.job import (
+    LocalTrainJobPayload,
+    RemoteJobReference,
+    RemoteTrainJobPayload,
+    TrainingTarget,
+    remote_job_reference,
+)
 from services.event_processor import EventType
 from services.job_service import JobService
 from workers.base import ThreadWorker
@@ -102,6 +108,11 @@ class TrainingService:
                 status=JobStatus.PENDING,
                 message="Reconnecting to remote training job after restart",
             )
+        if isinstance(job.payload, LocalTrainJobPayload) and job.payload.distillation is not None:
+            from services.distillation_service import recover_distillation
+
+            if await recover_distillation(job_service.session, job.payload.distillation, job.id):
+                return await job_service.update_job_status(job.id, JobStatus.COMPLETED, message="Distillation finished")
         logger.warning("Aborting orphan training job {}", job.id)
         return await job_service.update_job_status(
             job_id=job.id,

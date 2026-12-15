@@ -9,6 +9,8 @@
  */
 const SNAPFLOW_POLICIES: ReadonlySet<string> = new Set(['pi05', 'smolvla']);
 
+export const DEFAULT_SNAPFLOW_DISTILL_EPOCHS = 3;
+
 /** Whether a policy can be distilled with SnapFlow. */
 export const supportsSnapflow = (policy: string): boolean => SNAPFLOW_POLICIES.has(policy.toLowerCase());
 

@@ -11,6 +11,7 @@ import { getMockedDatasetImportJob } from '../../test-utils/mocks/mock-dataset-i
 import { getMockedModelExportJob } from '../../test-utils/mocks/mock-model-export-job';
 import { getMockedOperationalIssue } from '../../test-utils/mocks/mock-operational-issue';
 import { getMockedTrainJob } from '../../test-utils/mocks/mock-train-job';
+import { getMockedTrainJobPayload } from '../../test-utils/mocks/mock-train-job-payload';
 import { renderHook } from '../../test-utils/render';
 import { JOBS_QUERY_KEY, SchemaJob } from './use-job-cache';
 import { useJobUpdates } from './use-job-updates';
@@ -175,6 +176,20 @@ describe('useJobUpdates', () => {
 
         expect(queryClient.getQueryState(otherProjectModels)?.isInvalidated).toBe(true);
         expect(queryClient.getQueryState(currentProjectModels)?.isInvalidated).toBe(false);
+    });
+
+    it('refreshes the original model after a derived checkpoint is published', () => {
+        const queryClient = createQueryClient();
+        const key = ['get', '/api/models/{model_id}', { params: { path: { model_id: 'model-1' } } }];
+        queryClient.setQueryData(key, {});
+        renderHook(() => useJobUpdates(PROJECT_ID), { queryClient });
+        deliver(
+            getMockedTrainJob({
+                status: 'completed',
+                payload: getMockedTrainJobPayload({ distillation: { model_id: 'model-1', checkpoint_id: 'step-150' } }),
+            })
+        );
+        expect(queryClient.getQueryState(key)?.isInvalidated).toBe(true);
     });
 
     it('refreshes jobs, model details and all project model lists whenever the socket (re)connects', () => {

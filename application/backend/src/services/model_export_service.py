@@ -35,7 +35,7 @@ class ModelExportService:
 
         try:
             models = ModelService(self.session)
-            pending = await models.lock_and_check_exports(model_id)
+            pending = await models.lock_and_check_model_jobs(model_id)
             model = await models.get_model_by_id(model_id)
             try:
                 resolved_checkpoint_id = resolve_checkpoint_id(Path(model.path), checkpoint_id)

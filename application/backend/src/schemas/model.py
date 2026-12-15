@@ -245,6 +245,8 @@ class ModelCheckpointDetail(BaseModel):
     percentage: int | None = None
     method: CheckpointMethod = "original"
     parent_checkpoint_id: str | None = None
+    distillation_job_id: UUID | None = None
+    can_distill: bool = False
     size_bytes: int
     created_at: UTCDatetime
     exports: list[BackendExportDetail] = Field(default_factory=list)

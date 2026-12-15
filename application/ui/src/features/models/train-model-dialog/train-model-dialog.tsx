@@ -12,7 +12,7 @@ import { getDisplayHealth, healthLabel, healthVariant } from '../../training-tar
 import { useRemoteTrainersHealth } from '../../training-targets/training-targets-table/use-remote-trainers-health';
 import { useRemoteTrainerHealth } from '../../training-targets/use-remote-trainer-health';
 import { supportsLora } from '../shared/peft';
-import { supportsSnapflow } from '../shared/snapflow';
+import { DEFAULT_SNAPFLOW_DISTILL_EPOCHS, supportsSnapflow } from '../shared/snapflow';
 import { ExportStep } from './export-step';
 import { DEFAULT_EXTRA_CHECKPOINTS, parseExtraCheckpoints } from './extra-checkpoints';
 import { FeatureMappingStep } from './feature-mapping-step';
@@ -50,9 +50,6 @@ export type TrainingTargetOption = {
 };
 
 const LOCAL_TARGET_ID = 'local';
-
-/** Mirrors `_DEFAULT_SNAPFLOW_DISTILL_EPOCHS` in the backend payload schema. */
-const DEFAULT_SNAPFLOW_DISTILL_EPOCHS = 3;
 
 /** Strip the `trainer:` prefix off a training-target option id. */
 const targetRawId = (id: string): string => id.split(':', 2)[1] ?? id;
