@@ -259,14 +259,13 @@ export const JobMetricsContent = ({ jobId }: { jobId: string }) => {
     );
 };
 
-const useModelMetrics = (modelId: string) => {
+const useModelMetrics = (modelId: string, checkpointId?: string) => {
+    const params = { path: { model_id: modelId }, query: checkpointId ? { checkpoint_id: checkpointId } : undefined };
     return useQuery({
-        queryKey: getQueryKey(['get', '/api/models/{model_id}/metrics', { params: { path: { model_id: modelId } } }]),
+        queryKey: getQueryKey(['get', '/api/models/{model_id}/metrics', { params }]),
         queryFn: streamedQuery({
             streamFn: (context) => {
-                const url = fetchClient.PATH('/api/models/{model_id}/metrics', {
-                    params: { path: { model_id: modelId } },
-                });
+                const url = fetchClient.PATH('/api/models/{model_id}/metrics', { params });
 
                 return batchAsyncIterable(
                     fetchSSE<MetricsEntry>(url, { signal: context.signal }),
@@ -281,8 +280,8 @@ const useModelMetrics = (modelId: string) => {
     });
 };
 
-export const MetricsContent = ({ modelId }: { modelId: string }) => {
-    const query = useModelMetrics(modelId);
+export const MetricsContent = ({ modelId, checkpointId }: { modelId: string; checkpointId?: string }) => {
+    const query = useModelMetrics(modelId, checkpointId);
 
     const metricsData = useMemo(() => {
         return query.data ?? [];

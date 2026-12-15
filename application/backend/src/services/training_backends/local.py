@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING
 from loguru import logger
 from pydantic import SecretStr
 
+from schemas.job import LocalTrainJobPayload
 from settings import get_settings
 from training.log_format import render_progress_log
 
@@ -45,6 +46,7 @@ class LocalTrainingBackend:
         spec = build_spec(context)
         spec.run_options = RunOptions(
             resume_from=_resume_checkpoint(context),
+            distill_only=isinstance(context.payload, LocalTrainJobPayload) and context.payload.distillation is not None,
             hf_token=resolve_hf_token(),
         )
         await asyncio.to_thread(
@@ -150,8 +152,10 @@ def _resume_checkpoint(context: TrainingContext) -> Path | None:
     activated, baked into the checkpoint's hparams. Resuming from it would
     silently carry that into a run that never asked for SnapFlow.
     """
-    from training.manifest import resolve_resume_checkpoint
+    from training.manifest import resolve_checkpoint_file, resolve_resume_checkpoint
 
+    if isinstance(context.payload, LocalTrainJobPayload) and context.payload.distillation is not None:
+        return resolve_checkpoint_file(context.model.path, context.payload.distillation.checkpoint_id)
     if context.base_model is None:
         return None
     return resolve_resume_checkpoint(Path(context.base_model.path))

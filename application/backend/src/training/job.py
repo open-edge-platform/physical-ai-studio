@@ -140,6 +140,7 @@ class RunOptions(BaseModel):
     """Runtime-only controls which are not part of the training payload."""
 
     resume_from: Path | str | None = None
+    distill_only: bool = False
     hf_token: SecretStr | None = None
 
 
@@ -454,7 +455,11 @@ def run_training_job(
             # images untouched so eval loss stays comparable across runs.
             image_transforms=DefaultImageAugmentations() if spec.augment_images else None,
         )
+        if spec.run_options.distill_only and (not spec.run_options.resume_from or spec.policy not in SNAPFLOW_POLICIES):
+            raise ValueError("Standalone SnapFlow requires a supported policy checkpoint")
         policy = build_policy(spec, resume_from=spec.run_options.resume_from)
+        if spec.run_options.distill_only and getattr(policy.config, "snapflow_enabled", False) is True:
+            raise ValueError("This checkpoint is already distilled")
 
         # Overwrite model.ckpt at each epoch end so the latest completed epoch
         # is kept; save_top_k=-1 ensures phase 2 (snapflow-model.ckpt) does not
@@ -465,6 +470,7 @@ def run_training_job(
             save_top_k=-1,
             monitor=None,
             enable_version_counter=False,
+            save_weights_only=spec.run_options.distill_only,
         )
 
         trainer: Trainer | None = None
@@ -499,6 +505,14 @@ def run_training_job(
             logger.info("Training canceled; skipping checkpoint and export")
             return
 
+        if spec.run_options.distill_only:
+            if not snapflow_callback.state_dict().get("activated") or trainer.global_step < 1:
+                raise ValueError("SnapFlow stopped before training any weights")
+            # The worker publishes this job's weights and CSV logs together under the source model.
+            if not (cache_dir / CHECKPOINT_NAME).is_file():
+                trainer.save_checkpoint(cache_dir / CHECKPOINT_NAME, weights_only=True)
+            return
+
         _finalize_checkpoints(
             trainer,
             cache_dir,
@@ -531,10 +545,13 @@ def _build_snapflow_callback(spec: TrainingJobSpec) -> Any:
         A :class:`~physicalai.train.callbacks.SnapFlowPhaseCallback` when the
         spec sets a boundary, or ``None`` for an ordinary flow-matching run.
     """
-    if spec.snapflow_start_epoch is None:
+    if spec.snapflow_start_epoch is None and not spec.run_options.distill_only:
         return None
 
     from physicalai.train.callbacks import SnapFlowPhaseCallback
+
+    if spec.run_options.distill_only:
+        return SnapFlowPhaseCallback(start_epoch=0, checkpoint_prefix=None, restore_best_teacher=False)
 
     logger.info("SnapFlow distillation starts at epoch %d of %d", spec.snapflow_start_epoch, spec.max_epochs)
     return SnapFlowPhaseCallback(

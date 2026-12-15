@@ -22,8 +22,12 @@ class ModelMetricsService:
         self.settings = settings
 
     @classmethod
-    async def get_model_metrics_path(cls, model: Model) -> Path:
-        return Path(model.path) / "version_0" / "metrics.csv"
+    async def get_model_metrics_path(cls, model: Model, *, checkpoint_id: str | None = None) -> Path:
+        from training.filesystem import resolve_within
+        from training.manifest import resolve_checkpoint_dir
+
+        root = Path(model.path) if checkpoint_id is None else resolve_checkpoint_dir(model.path, checkpoint_id)
+        return resolve_within(root, Path("version_0/metrics.csv"))
 
     async def get_model_job_metrics_path(self, job: Job) -> Path:
         if job.type != JobType.TRAINING:

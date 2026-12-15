@@ -49,6 +49,33 @@ manifest validation, and dependency enumeration. Original-package downloads and 
 exclude the `variants/` subtree. Full-model downloads include every published model format.
 Backends with only optimized model formats remain discoverable after their original package is removed.
 
+## Distill a saved checkpoint
+
+For SmolVLA and Pi05, select an original checkpoint in **Model formats** and choose **Distill with SnapFlow**.
+Set the number of epochs and start the job. Studio uses the original dataset snapshot and runs locally,
+even if the original run used a remote trainer. The policy must be installed locally. Imported models
+without a training snapshot and already distilled checkpoints are ineligible.
+
+The UI checks `can_distill` on each checkpoint. To submit a job directly, send `{"epochs": 3}` to
+`POST /api/models/{model_id}/checkpoints/{checkpoint_id}/distill`. The response is a training job.
+Its epoch budget covers only distillation. Track or cancel it like any other local training job.
+
+For example, distilling `step-15000` creates a sibling directory. Each run gets its own job suffix,
+so repeating the operation leaves earlier results intact.
+
+```text
+checkpoints/
+├── step-15000/model.ckpt
+├── step-15000-snapflow-a1b2c3d4/
+│   ├── model.ckpt
+│   └── version_0/metrics.csv
+└── step-30000/model.ckpt                # still the default
+```
+
+Select the new checkpoint and choose **View distillation metrics** to see that run's curves.
+`GET /api/models/{model_id}/metrics?checkpoint_id=<child-id>` streams its CSV. Omit `checkpoint_id`
+for the original training run. Export the child separately to run inference.
+
 ## Export jobs and removal
 
 `ModelExportJob` uses the `model_export` job type. Its operation distinguishes checkpoint
@@ -121,7 +148,7 @@ From `application/backend/`:
 
 ```bash
 uv run pytest tests/integration/test_model_export.py tests/integration/test_model_optimization.py \
-  tests/models/test_model_variants.py tests/models/test_int8_compression.py
+  tests/models/test_model_variants.py tests/models/test_int8_compression.py tests/integration/test_checkpoint_distillation.py
 uv run pytest tests/runtime_session tests/services/test_job_handlers.py tests/unit/core/test_scheduler.py
 ```
 

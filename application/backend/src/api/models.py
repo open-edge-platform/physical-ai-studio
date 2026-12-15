@@ -9,7 +9,7 @@ from fastapi.exceptions import HTTPException
 from fastapi.responses import FileResponse
 from physicalai.config import Config
 from physicalai.export.backends import ExportBackend
-from pydantic import BaseModel, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from sse_starlette import EventSourceResponse
 from starlette import status
 from starlette.background import BackgroundTask
@@ -39,6 +39,7 @@ from schemas.job_response import JobResponse
 from schemas.model import ModelExportAction
 from schemas.model_export import VariantId
 from services import DatasetService, JobService, ModelDownloadService, ModelMetricsService, ModelService
+from services.distillation_service import submit_distillation, training_snapshot
 from services.environment_service import EnvironmentService
 from services.model_export_service import ModelExportService
 from services.runtime_export import (
@@ -115,7 +116,8 @@ async def get_model_by_id(
     """Get model by id with per-backend export details and training job info."""
     model = await model_service.get_model_by_id(model_id)
     try:
-        checkpoints = await asyncio.to_thread(ModelService.get_checkpoints, model)
+        snapshot = await training_snapshot(model_service.session, model)
+        checkpoints = await asyncio.to_thread(ModelService.get_checkpoints, model, can_distill=snapshot is not None)
     except ValueError as exc:
         raise InvalidResourceError("Model", str(exc)) from exc
     default = next((item for item in checkpoints if item.is_default), None)
@@ -149,6 +151,21 @@ async def _resolve_model_checkpoint_id(
         return resolve_checkpoint_id(Path(model.path), checkpoint_id)
     except ValueError as exc:
         raise InvalidResourceError("Model", str(exc)) from exc
+
+
+class DistillCheckpointRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    epochs: int = Field(ge=1, le=10_000, strict=True)
+
+
+@router.post(
+    "/{model_id}/checkpoints/{checkpoint_id}/distill", status_code=status.HTTP_202_ACCEPTED, response_model=JobResponse
+)
+async def distill_checkpoint(
+    model_id: UUID, checkpoint_id: str, body: DistillCheckpointRequest, session: AsyncSessionDep
+) -> TrainJob:
+    """Distill selected weights on the original dataset snapshot in a new local training job."""
+    return await submit_distillation(session, model_id, checkpoint_id, body.epochs)
 
 
 @router.delete("/{model_id}/checkpoints/{checkpoint_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -380,10 +397,14 @@ async def stream_metrics(
     model_id: UUID,
     model_service: Annotated[ModelService, Depends(get_model_service)],
     model_metrics_service: Annotated[ModelMetricsService, Depends(get_model_metrics_service)],
+    checkpoint_id: str | None = None,
 ) -> EventSourceResponse:
     """Get an EventSourceResponse from the metrics of a model."""
     model = await model_service.get_model_by_id(model_id)
-    metrics_path = await model_metrics_service.get_model_metrics_path(model)
+    try:
+        metrics_path = await model_metrics_service.get_model_metrics_path(model, checkpoint_id=checkpoint_id)
+    except ValueError as exc:
+        raise InvalidResourceError("Model", str(exc)) from exc
     if metrics_path.exists():
         return EventSourceResponse(model_metrics_service.tail_csv_file(metrics_path))
     return EventSourceResponse(model_metrics_service.empty_metrics_stream())

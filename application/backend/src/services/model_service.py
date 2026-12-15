@@ -5,7 +5,7 @@ from pathlib import Path
 from uuid import UUID
 
 import yaml
-from sqlalchemy import func, select, update
+from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from db.schema import JobDB, ModelDB
@@ -53,16 +53,25 @@ class ModelService:
     async def update_model(self, model: Model, update: dict) -> Model:
         return await self.repo.update(model, update)
 
-    async def lock_and_check_exports(self, model_id: UUID) -> bool:
-        """Hold the model write lock until transaction end and report unfinished exports."""
+    async def lock_and_check_model_jobs(self, model_id: UUID) -> bool:
+        """Serialize changes to a checkpoint tree with export and distillation jobs."""
         from services.model_export_service import ModelExportService
 
         await self.session.execute(update(ModelDB).where(ModelDB.id == str(model_id)).values(id=ModelDB.id))
         jobs = await self.session.execute(
             select(JobDB.id, JobDB.status).where(
-                JobDB.type == "model_export",
-                JobDB.status.in_(("pending", "running", "completed")),
-                func.json_extract(JobDB.payload, "$.model_id") == str(model_id),
+                or_(
+                    and_(
+                        JobDB.type == "model_export",
+                        JobDB.status.in_(("pending", "running", "completed")),
+                        func.json_extract(JobDB.payload, "$.model_id") == str(model_id),
+                    ),
+                    and_(
+                        JobDB.type == "training",
+                        JobDB.status.in_(("pending", "running")),
+                        func.json_extract(JobDB.payload, "$.distillation.model_id") == str(model_id),
+                    ),
+                ),
             )
         )
         return any(
@@ -70,9 +79,11 @@ class ModelService:
         )
 
     async def _lock_for_removal(self, model_id: UUID) -> None:
-        if await self.lock_and_check_exports(model_id):
+        if await self.lock_and_check_model_jobs(model_id):
             raise ResourceInUseError(
-                ResourceType.MODEL, model_id, "Wait for this model's export jobs to finish before removing files."
+                ResourceType.MODEL,
+                model_id,
+                "Wait for this model's export or distillation jobs to finish before removing files.",
             )
 
     async def delete_model(self, model: Model) -> None:
@@ -235,7 +246,7 @@ class ModelService:
         return actions
 
     @classmethod
-    def get_checkpoints(cls, model: Model) -> list[ModelCheckpointDetail]:
+    def get_checkpoints(cls, model: Model, *, can_distill: bool = False) -> list[ModelCheckpointDetail]:
         """List checkpoints registered in ``training-manifest.json`` along with their exports and actions."""
         model_path = Path(model.path)
         manifest = load_training_manifest(model_path)
@@ -243,7 +254,10 @@ class ModelService:
             return []
 
         supported = cls._supported_backends(model)
-        kind_order = {"milestone": 0, "teacher": 1, "final": 2}
+        if can_distill:
+            from training.policy_catalog import is_local_policy_available
+
+            can_distill = is_local_policy_available(model.policy)
         items: list[ModelCheckpointDetail] = []
         for entry in manifest.checkpoints:
             try:
@@ -261,11 +275,16 @@ class ModelService:
                     **entry.model_dump(),
                     is_default=entry.id == manifest.default_checkpoint_id,
                     size_bytes=size_bytes,
+                    can_distill=can_distill and entry.method == "original" and has_weights,
                     exports=cls._backend_details(checkpoint.exports_dir, packages),
                     available_actions=cls._export_actions(checkpoint, packages, supported),
                 )
             )
-        items.sort(key=lambda item: (kind_order.get(item.kind, 0), item.step or 0, item.epoch or 0, item.id))
+        steps = {item.id: item.step or 0 for item in items}
+        # Standalone children have their own step counter. Group them with their source.
+        items.sort(
+            key=lambda item: (item.step or steps.get(item.parent_checkpoint_id or "", 0), item.kind == "derived")
+        )
         return items
 
     async def delete_checkpoint(self, model_id: UUID, checkpoint_id: str) -> None:

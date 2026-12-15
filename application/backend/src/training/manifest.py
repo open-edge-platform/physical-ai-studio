@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Literal
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -26,7 +27,7 @@ LEGACY_CHECKPOINT_ID = "default"
 
 CHECKPOINT_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 
-CheckpointKind = Literal["final", "teacher", "milestone"]
+CheckpointKind = Literal["final", "teacher", "milestone", "derived"]
 CheckpointMethod = Literal["original", "snapflow"]
 
 
@@ -81,6 +82,7 @@ class TrainingCheckpointEntry(BaseModel):
     percentage: int | None = None
     method: CheckpointMethod = "original"
     parent_checkpoint_id: str | None = None
+    distillation_job_id: UUID | None = None
     created_at: datetime
 
     @model_validator(mode="before")

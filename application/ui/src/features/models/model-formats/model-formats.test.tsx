@@ -1,3 +1,4 @@
+import { rs } from '@rstest/core';
 import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { HttpResponse } from 'msw';
@@ -7,9 +8,15 @@ import { http } from '../../../api/utils';
 import { server } from '../../../msw-node-setup';
 import { createQueryClient } from '../../../query-client/query-client';
 import { getMockedModel } from '../../../test-utils/mocks/mock-model';
-import { getMockedBackendExportDetail, getMockedModelDetail } from '../../../test-utils/mocks/mock-model-detail';
+import {
+    getMockedBackendExportDetail,
+    getMockedCheckpoint,
+    getMockedModelDetail,
+} from '../../../test-utils/mocks/mock-model-detail';
 import { getMockedModelExportJob } from '../../../test-utils/mocks/mock-model-export-job';
 import { getMockedOptimizeModelJob } from '../../../test-utils/mocks/mock-optimize-model-job';
+import { getMockedTrainJob } from '../../../test-utils/mocks/mock-train-job';
+import { getMockedTrainJobPayload } from '../../../test-utils/mocks/mock-train-job-payload';
 import { render } from '../../../test-utils/render';
 import { JOBS_QUERY_KEY } from '../../jobs/use-job-cache';
 import { ModelFormats } from './model-formats';
@@ -502,25 +509,77 @@ describe('ModelFormats', () => {
         expect(within(card).getByRole('status')).toHaveTextContent('Export queued');
     });
 
+    it('distills a selected milestone and blocks conflicting jobs', async () => {
+        const source = getMockedCheckpoint({ can_distill: true });
+        const final = getMockedCheckpoint({ id: 'step-300', is_default: true, kind: 'final', label: 'Final' });
+        const job = getMockedTrainJob({
+            payload: getMockedTrainJobPayload({
+                distillation: { model_id: 'model-1', checkpoint_id: source.id },
+            }),
+        });
+        const requests: unknown[] = [];
+        server.use(
+            http.get('/api/models/{model_id}', () =>
+                HttpResponse.json(getMockedModelDetail({ checkpoints: [source, final] }))
+            ),
+            http.get('/api/jobs', () => HttpResponse.json(requests.length ? [job] : [])),
+            http.post('/api/models/{model_id}/checkpoints/{checkpoint_id}/distill', async ({ params, request }) => {
+                requests.push([params.checkpoint_id, await request.json()]);
+                return HttpResponse.json(job, { status: 202 });
+            })
+        );
+        render(<ModelFormats model={model} />);
+        const user = userEvent.setup();
+        await user.click(await screen.findByRole('button', { name: /Checkpoint/i }));
+        expect(screen.queryByRole('button', { name: 'Distill with SnapFlow' })).not.toBeInTheDocument();
+        await user.click(await screen.findByRole('option', { name: /50%/ }));
+        await user.click(await screen.findByRole('button', { name: 'Distill with SnapFlow' }));
+        const input = await screen.findByRole('textbox', { name: 'Distillation epochs' });
+        await user.clear(input);
+        await user.type(input, '5');
+        await user.tab();
+        await user.click(screen.getByRole('button', { name: 'Start distillation' }));
+        expect(await screen.findByText(/SnapFlow distillation queued/)).toBeInTheDocument();
+        expect(requests).toEqual([['step-150', { epochs: 5 }]]);
+        expect(screen.getByRole('button', { name: 'Delete checkpoint' })).toBeDisabled();
+        expect(screen.getByRole('button', { name: 'Add model format' })).toBeDisabled();
+    });
+
+    it('shows distillation metrics for the selected child, not the original run', async () => {
+        const child = getMockedCheckpoint({
+            id: 'step-150-snapflow-123',
+            method: 'snapflow',
+            distillation_job_id: 'job-1',
+            parent_checkpoint_id: 'step-150',
+        });
+        const requests: (string | null)[] = [];
+        server.use(
+            http.get('/api/models/{model_id}', () => HttpResponse.json(getMockedModelDetail({ checkpoints: [child] })))
+        );
+        class MetricsSource extends EventTarget {
+            close = rs.fn();
+            constructor(url: string) {
+                super();
+                requests.push(new URL(url).searchParams.get('checkpoint_id'));
+            }
+        }
+        rs.stubGlobal('EventSource', MetricsSource);
+        try {
+            render(<ModelFormats model={model} />);
+            const user = userEvent.setup();
+            await user.click(await screen.findByRole('button', { name: 'View distillation metrics' }));
+            await waitFor(() => expect(requests).toContain(child.id));
+        } finally {
+            rs.unstubAllGlobals();
+        }
+    });
+
     it('switches between saved checkpoints, scopes exports by checkpoint_id, and deletes non-default checkpoints', async () => {
         const exportRequests: Array<{ backend: string; checkpointId: string | null }> = [];
         const deletedCheckpoints: string[] = [];
         let checkpoints = [
-            {
-                id: 'step-150',
-                label: '50% (epoch 3, step 150)',
-                kind: 'milestone' as const,
-                is_default: false,
-                epoch: 3,
-                step: 150,
-                percentage: 50,
-                method: 'original' as const,
-                size_bytes: 50 * 1024 ** 2,
-                created_at: '2026-04-01T12:00:00Z',
-                exports: [],
-                available_actions: [{ backend: 'torch' as const, operation: 'export' as const }],
-            },
-            {
+            getMockedCheckpoint(),
+            getMockedCheckpoint({
                 id: 'step-300-snapflow',
                 label: 'Final (SnapFlow) (epoch 6, step 300)',
                 kind: 'final' as const,
@@ -533,8 +592,7 @@ describe('ModelFormats', () => {
                 size_bytes: 60 * 1024 ** 2,
                 created_at: '2026-04-01T12:10:00Z',
                 exports: [getMockedBackendExportDetail({ type: 'openvino' })],
-                available_actions: [{ backend: 'torch' as const, operation: 'export' as const }],
-            },
+            }),
         ];
 
         server.use(

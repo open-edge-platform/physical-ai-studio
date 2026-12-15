@@ -976,6 +976,65 @@ class TestSnapFlowDistillation:
         assert child and child.parent_checkpoint_id == "step-50" and child.method == "snapflow"
         assert resolve_resume_checkpoint(tmp_path / "model") == (checkpoints / TEACHER_CHECKPOINT_ID / CHECKPOINT_NAME)
 
+    def test_standalone_snapflow_starts_at_step_zero_and_saves_its_own_metrics(self, tmp_path: Path) -> None:
+        import lightning
+        import torch
+
+        class ToyPolicy(lightning.LightningModule):
+            def __init__(self) -> None:
+                super().__init__()
+                self.weight = torch.nn.Parameter(torch.zeros(1))
+                self.config = MagicMock(snapflow_enabled=False)
+
+            def enable_snapflow(self, **_options: object) -> None:
+                self.config.snapflow_enabled = True
+
+            def training_step(self, batch: list[torch.Tensor], _batch_idx: int) -> torch.Tensor:
+                assert self.config.snapflow_enabled
+                loss = (self.weight - batch[0]).pow(2).mean()
+                self.log("train/loss", loss, on_epoch=True)
+                return loss
+
+            def configure_optimizers(self) -> torch.optim.Optimizer:
+                return torch.optim.SGD(self.parameters(), lr=0.1)
+
+        class Data(lightning.LightningDataModule):
+            def train_dataloader(self) -> torch.utils.data.DataLoader[tuple[torch.Tensor, ...]]:
+                return torch.utils.data.DataLoader(torch.utils.data.TensorDataset(torch.ones(2, 1)))
+
+        def trainer(**kwargs: Any) -> lightning.Trainer:
+            kwargs.pop("auto_scale_batch_size")
+            return lightning.Trainer(**kwargs, enable_progress_bar=False, enable_model_summary=False)
+
+        cache = tmp_path / "job"
+        source = tmp_path / "source.ckpt"
+        source.write_text("original")
+        spec = TrainingJobSpec(
+            policy="smolvla",
+            max_epochs=2,
+            precision="32-true",
+            device_type="cpu",
+            run_options=RunOptions(resume_from=source, distill_only=True),
+        )
+        with (
+            patch("physicalai.data.LeRobotDataModule", return_value=Data()),
+            patch("physicalai.train.trainer.Trainer", side_effect=trainer),
+            patch(f"{JOB}._load_policy_from_checkpoint", return_value=ToyPolicy()) as load,
+        ):
+            run_training_job(
+                spec,
+                dataset_root=tmp_path,
+                output_dir=cache,
+                cache_dir=cache,
+                report=MagicMock(),
+                should_stop=lambda: False,
+            )
+        load.assert_called_once_with(spec, source)
+        saved = torch.load(cache / CHECKPOINT_NAME, weights_only=False)
+        assert saved["global_step"] == 4 and "optimizer_states" not in saved
+        assert "train/loss" in (cache / "version_0/metrics.csv").read_text()
+        assert source.read_text() == "original"
+
     def test_snapflow_boundary_and_final_share_coincident_milestones(self, tmp_path: Path) -> None:
         from training.job import _finalize_checkpoints
 

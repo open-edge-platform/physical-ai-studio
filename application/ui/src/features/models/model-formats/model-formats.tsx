@@ -31,6 +31,7 @@ import { JOBS_QUERY_KEY, useJobCache } from '../../jobs/use-job-cache';
 import { INFERENCE_BACKENDS, isExportBackend } from '../inference-backends';
 import { AddModelFormatDialog } from './add-model-format-dialog';
 import { BackendCard } from './backend-card';
+import { CheckpointDistillation } from './checkpoint-distillation';
 import { ExportJobControls } from './export-job-controls';
 
 import classes from './model-formats.module.css';
@@ -112,8 +113,17 @@ const ModelFormatsContents = ({ model }: { model: SchemaModel }) => {
         activeCheckpointId === undefined
             ? allModelJobs
             : allModelJobs.filter((job) => (job.payload.checkpoint_id ?? defaultCheckpointId) === activeCheckpointId);
-    const isExporting =
-        submission.isPending || allModelJobs.some(({ status }) => status === 'pending' || status === 'running');
+    const isDistilling = jobs.data?.some(
+        ({ type, payload, status }) =>
+            type === 'training' &&
+            payload.training_target === 'local' &&
+            payload.distillation?.model_id === model.id &&
+            (status === 'pending' || status === 'running')
+    );
+    const isBusy =
+        isDistilling ||
+        submission.isPending ||
+        allModelJobs.some(({ status }) => status === 'pending' || status === 'running');
     // Job history does not prove an artifact still exists: exports can be removed independently.
     const incompleteJobs = modelJobs.filter(
         (job, index) =>
@@ -148,7 +158,7 @@ const ModelFormatsContents = ({ model }: { model: SchemaModel }) => {
     const actions = activeAvailableActions
         .filter((action) => !cards.some((target) => targetKey(target) === targetKey(actionTarget(action))))
         .toSorted((a, b) => backendOrder.indexOf(a.backend) - backendOrder.indexOf(b.backend));
-    const isExportDisabled = jobs.isPending || jobs.isError || isExporting;
+    const isExportDisabled = jobs.isPending || jobs.isError || isBusy;
     const checkpointQuery = activeCheckpointId ? { checkpoint_id: activeCheckpointId } : undefined;
     const startExport = (action: SchemaModelExportAction, onSuccess?: () => void) => {
         setRequestedAction(action);
@@ -164,53 +174,62 @@ const ModelFormatsContents = ({ model }: { model: SchemaModel }) => {
 
     return (
         <Flex direction='column' gap='size-200' marginTop='size-400'>
-            {checkpoints.length > 1 && activeCheckpoint !== undefined && (
-                <Flex direction='column' gap='size-100'>
-                    <Flex direction='row' alignItems='end' gap='size-150' wrap>
-                        <Picker
-                            label='Checkpoint'
-                            minWidth='size-3600'
-                            items={checkpoints}
-                            selectedKey={activeCheckpoint.id}
-                            onSelectionChange={(key) => {
-                                setDeleteCheckpointError(null);
-                                setRequestedAction(null);
-                                setSelectedCheckpointId(key === null ? null : String(key));
-                            }}
-                        >
-                            {(checkpoint) => {
-                                const exportCount = checkpoint.exports?.length ?? 0;
-                                const exportSummary =
-                                    exportCount === 0
-                                        ? 'No exports'
-                                        : `${exportCount} ${exportCount === 1 ? 'export' : 'exports'}`;
-                                return (
-                                    <Item key={checkpoint.id} textValue={checkpoint.label}>
-                                        <Text>{checkpoint.label}</Text>
-                                        <Text slot='description'>
-                                            {checkpoint.parent_checkpoint_id &&
-                                                `SnapFlow from ${checkpoint.parent_checkpoint_id} · `}
-                                            {`${formatFileSize(checkpoint.size_bytes)} · ${exportSummary}`}
-                                        </Text>
-                                    </Item>
-                                );
-                            }}
-                        </Picker>
-                        {!activeCheckpoint.is_default && (
-                            <Button
-                                variant='negative'
-                                style='outline'
-                                isDisabled={isExporting || deleteCheckpoint.isPending}
-                                onPress={() => {
+            {activeCheckpoint &&
+                (checkpoints.length > 1 || activeCheckpoint.can_distill || activeCheckpoint.distillation_job_id) && (
+                    <Flex direction='column' gap='size-100'>
+                        <Flex direction='row' alignItems='end' gap='size-150' wrap>
+                            <Picker
+                                label='Checkpoint'
+                                minWidth='size-3600'
+                                items={checkpoints}
+                                selectedKey={activeCheckpoint.id}
+                                onSelectionChange={(key) => {
                                     setDeleteCheckpointError(null);
-                                    setCheckpointToDelete(activeCheckpoint);
+                                    setRequestedAction(null);
+                                    setSelectedCheckpointId(key === null ? null : String(key));
                                 }}
                             >
-                                Delete checkpoint
-                            </Button>
-                        )}
+                                {(checkpoint) => {
+                                    const exportCount = checkpoint.exports?.length ?? 0;
+                                    const exportSummary =
+                                        exportCount === 0
+                                            ? 'No exports'
+                                            : `${exportCount} ${exportCount === 1 ? 'export' : 'exports'}`;
+                                    return (
+                                        <Item key={checkpoint.id} textValue={checkpoint.label}>
+                                            <Text>{checkpoint.label}</Text>
+                                            <Text slot='description'>
+                                                {checkpoint.parent_checkpoint_id &&
+                                                    `SnapFlow from ${checkpoint.parent_checkpoint_id} · `}
+                                                {`${formatFileSize(checkpoint.size_bytes)} · ${exportSummary}`}
+                                            </Text>
+                                        </Item>
+                                    );
+                                }}
+                            </Picker>
+                            <CheckpointDistillation
+                                modelId={model.id!}
+                                checkpoint={activeCheckpoint}
+                                isDisabled={isExportDisabled}
+                            />
+                            {!activeCheckpoint.is_default && (
+                                <Button
+                                    variant='negative'
+                                    style='outline'
+                                    isDisabled={isBusy || deleteCheckpoint.isPending}
+                                    onPress={() => {
+                                        setDeleteCheckpointError(null);
+                                        setCheckpointToDelete(activeCheckpoint);
+                                    }}
+                                >
+                                    Delete checkpoint
+                                </Button>
+                            )}
+                        </Flex>
                     </Flex>
-                </Flex>
+                )}
+            {isDistilling && (
+                <div role='status'>SnapFlow distillation queued or running. Track progress in training jobs.</div>
             )}
             {jobs.isError && (
                 <Flex gap='size-100' alignItems='center'>
