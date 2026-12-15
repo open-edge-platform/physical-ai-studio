@@ -57,6 +57,7 @@ from runtime_session.bus import (
 )
 from runtime_session.controls import build_control
 from runtime_session.controls.base import CHANGED as CONTROL_CHANGED
+from runtime_session.controls.model import check_execution
 from runtime_session.dataset import COMPONENT as DATASET
 from runtime_session.dataset import Recording, dataset_spec
 from runtime_session.environment import COMPONENT as ENVIRONMENT
@@ -563,6 +564,12 @@ class RuntimeSession:
             )
         async with self._lock:
             loaded = self._environment.require("Load an environment first.")
+            if isinstance(config, ModelControlConfig):
+                # Validate before stopping the active control or open episode.
+                if self._model.value is not None:
+                    check_execution(self._model.value, config)
+                elif config.execution.mode == "rtc":
+                    raise ValueError("Load a model first")
             try:
                 await self._switch_control(loaded.environment, config)
             finally:
@@ -978,6 +985,7 @@ class RuntimeSession:
         """
         async with self._lock:
             environment = self._environment.require("Load an environment first.")
+            # Read the export first: one that does not fit is refused before the loaded model and its control stop.
             with self._registry.reading_model_export(model.id, backend, variant):
                 candidate = self._process_model(model, backend, device, variant)
                 await self._unload_model(environment.environment)
@@ -1167,8 +1175,17 @@ class RuntimeSession:
 
     async def _on_model(self, status: StatusMessage) -> None:
         """A failed model is unloaded, and the follower holds if it was driving it."""
-        if status.state == "failed":
-            await self.unload_model()
+        if status.state != "failed":
+            return
+        async with self._lock:
+            # Ignore a stale startup failure from an earlier load once a healthy model is loaded.
+            if (model := self._model.value) is None or model.is_alive:
+                return
+            if (loaded := self._environment.value) is not None:
+                await self._unload_model(loaded.environment)
+            else:
+                await self._model.unload()
+        self._emit(StateMessage(data=self.state()))
 
     async def _on_dataset(self, status: StatusMessage) -> None:
         """A failed dataset is unloaded."""

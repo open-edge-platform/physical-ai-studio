@@ -7,6 +7,12 @@ with the whole action chunk. What to do with
 the chunk (queueing, smoothing, when to ask again) is up to the executor in the
 session's ``ModelControl``, which keeps writing ``action`` itself.
 
+An export made with RTC (real-time chunking) inputs also takes the unplayed
+tail of the previous chunk and the guidance settings. Only RTC execution sends
+them, so such an export runs only with RTC, and an export without them only
+with sync or async execution. The session refuses a mismatch before it starts
+a control; the worker refuses one too rather than fill in values.
+
 Its own process, because preprocessing and the runtimes' Python side hold the
 GIL for long stretches, which would stall the API process's event loop.
 """
@@ -14,12 +20,14 @@ GIL for long stretches, which would stall the API process's event loop.
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from multiprocessing import shared_memory
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Protocol
 
 import numpy as np
 from physicalai.inference.preprocessors.observation_history import ObservationWindow
+from physicalai.runtime.execution.base import RTC_INPUTS, check_export_mode
 from pydantic import BaseModel
 
 from runtime_session.bus import Bus
@@ -28,7 +36,7 @@ from schemas.runtime_session import CommandDone
 from workers.base import ProcessWorker
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Mapping
+    from collections.abc import AsyncIterator, Mapping, Sequence
     from pathlib import Path
 
     from physicalai.inference.manifest import ObservationHistorySpec
@@ -40,15 +48,33 @@ READY = "rpc/model/ready"
 # The model input names physicalai.inference expects.
 STATE = "state"
 TASK = "task"
+PREV_CHUNK_LEFT_OVER, INFERENCE_DELAY, MAX_GUIDANCE_WEIGHT, EXECUTION_HORIZON = RTC_INPUTS
+RTC_DTYPES = {
+    PREV_CHUNK_LEFT_OVER: "float32",
+    INFERENCE_DELAY: "int64",
+    MAX_GUIDANCE_WEIGHT: "float32",
+    EXECUTION_HORIZON: "int64",
+}
 
 
 class Empty(BaseModel):
     pass
 
 
+class RtcInputs(BaseModel):
+    """What ``RTCExecution`` adds to an observation, as ``physicalai.runtime`` names them."""
+
+    prev_chunk_left_over: list[list[float]]
+    """``(chunk_size, action_dim)``: the queued actions not yet played, padded with zeros."""
+    inference_delay: int
+    max_guidance_weight: float
+    execution_horizon: int
+
+
 class InferRequest(BaseModel):
     state: list[float] | list[list[float]]
     task: str | None = None
+    rtc: RtcInputs | None = None
     history_images: str | None = None
 
 
@@ -85,16 +111,26 @@ class Inference:
     store: Store
     images: Mapping[str, str]
     """Model input name to the store camera it reads, such as ``images.gripper`` to ``gripper``."""
+    rtc_chunk: tuple[int, int] | None = None
+    """``prev_chunk_left_over``'s shape when the export takes RTC inputs."""
+    rtc_dtypes: Mapping[str, str] = field(default_factory=lambda: dict(RTC_DTYPES))
+    """Each RTC input's dtype, as the export declares it."""
     observation_history: ObservationHistorySpec | None = None
     history_prefix: str = ""
 
     def infer(self, request: InferRequest) -> ActionChunk:
+        rtc = self._rtc_inputs(request.rtc)
         if self.observation_history is not None:
-            observation: dict[str, Any] = self._history_input(request)
-            return ActionChunk(actions=np.asarray(self.model.predict_action_chunk(observation)).tolist())
+            observation = self._history_input(request)
+        else:
+            observation = self._latest_input(request)
+        observation.update(rtc)
+        return ActionChunk(actions=np.asarray(self.model.predict_action_chunk(observation)).tolist())
+
+    def _latest_input(self, request: InferRequest) -> dict[str, Any]:
         if request.history_images is not None or np.asarray(request.state).ndim != 1:
             raise ValueError("Unexpected observation history request")
-        observation = {STATE: np.array([request.state], dtype=np.float32)}
+        observation: dict[str, Any] = {STATE: np.array([request.state], dtype=np.float32)}
         for name, camera in self.images.items():
             frame = self.store.read_observation(camera)
             if frame is None:
@@ -102,7 +138,7 @@ class Inference:
             observation[name] = frame.value[np.newaxis]
         if request.task is not None:
             observation[TASK] = [request.task]
-        return ActionChunk(actions=np.asarray(self.model.predict_action_chunk(observation)).tolist())
+        return observation
 
     def _history_input(self, request: InferRequest) -> dict[str, Any]:
         history = self.observation_history
@@ -148,12 +184,52 @@ class Inference:
         self.model.reset()
         return CommandDone()
 
+    def _rtc_inputs(self, rtc: RtcInputs | None) -> dict[str, Any]:
+        if self.rtc_chunk is None:
+            if rtc is not None:
+                raise ValueError("Model was exported without RTC inputs")
+            return {}
+        if rtc is None:
+            raise ValueError("Model requires RTC inputs")
+        left_over = np.asarray(rtc.prev_chunk_left_over, dtype=self.rtc_dtypes[PREV_CHUNK_LEFT_OVER])
+        if left_over.shape != self.rtc_chunk:
+            raise ValueError(f"prev_chunk_left_over is {left_over.shape}; expected {self.rtc_chunk}")
+        # Rank-0 arrays rather than NumPy scalars (ONNX Runtime / ExecuTorch requirement).
+        return {
+            PREV_CHUNK_LEFT_OVER: left_over[np.newaxis],
+            INFERENCE_DELAY: np.array(rtc.inference_delay, dtype=self.rtc_dtypes[INFERENCE_DELAY]),
+            MAX_GUIDANCE_WEIGHT: np.array(rtc.max_guidance_weight, dtype=self.rtc_dtypes[MAX_GUIDANCE_WEIGHT]),
+            EXECUTION_HORIZON: np.array(rtc.execution_horizon, dtype=self.rtc_dtypes[EXECUTION_HORIZON]),
+        }
+
+
+@dataclass(frozen=True)
+class InputFeature:
+    """Minimal manifest feature stub for ``check_export_mode``."""
+
+    name: str
+
+
+def check_graph(model: Predictor, feature_names: Sequence[str]) -> None:
+    """Verify the loaded graph's RTC inputs match its manifest before serving.
+
+    Raises:
+        ExecutionModeError: The graph disagrees with the manifest, or the manifest lists only some RTC inputs.
+    """
+    if not feature_names:
+        return
+    view = SimpleNamespace(
+        input_features=[InputFeature(name) for name in feature_names],
+        adapter=getattr(model, "adapter", None),
+    )
+    check_export_mode(view, "Studio", rtc=any(name in RTC_INPUTS for name in feature_names))
+
 
 class ModelWorker(ProcessWorker[Inference]):
     ready_timeout_s = 300.0
     """Loading compiles or moves the model onto its device, which can take minutes."""
 
-    def __init__(  # noqa: PLR0913
+    def __init__(  # noqa: PLR0913 - one flat option per thing the child needs, as it is pickled across
         self,
         export_dir: Path,
         *,
@@ -163,6 +239,9 @@ class ModelWorker(ProcessWorker[Inference]):
         store_name: str,
         spec: FeatureSpec,
         images: Mapping[str, str],
+        rtc_chunk: tuple[int, int] | None = None,
+        rtc_dtypes: Mapping[str, str] | None = None,
+        feature_names: Sequence[str] = (),
         observation_history: ObservationHistorySpec | None = None,
         history_prefix: str = "",
     ) -> None:
@@ -179,6 +258,9 @@ class ModelWorker(ProcessWorker[Inference]):
         self.store_name = store_name
         self.spec = spec
         self.images = dict(images)
+        self.rtc_chunk = rtc_chunk
+        self.rtc_dtypes = dict(rtc_dtypes or RTC_DTYPES)
+        self.feature_names = tuple(feature_names)
         self.observation_history = observation_history
         self.history_prefix = history_prefix
 
@@ -193,8 +275,18 @@ class ModelWorker(ProcessWorker[Inference]):
         store = Store.attach(self.spec, self.store_name)
         try:
             with Bus.join(self.session_id) as bus:
+                model = self.open_model()
+                # The manifest decides whether the export takes the RTC inputs, as in physicalai.runtime. One whose
+                # graph disagrees would be refused in every mode, so it never serves inference or reports ready.
+                check_graph(model, self.feature_names)
                 inference = Inference(
-                    self.open_model(), store, self.images, self.observation_history, self.history_prefix
+                    model,
+                    store,
+                    self.images,
+                    rtc_chunk=self.rtc_chunk,
+                    rtc_dtypes=self.rtc_dtypes,
+                    observation_history=self.observation_history,
+                    history_prefix=self.history_prefix,
                 )
                 bus.serve(INFER, InferRequest, inference.infer)
                 bus.serve(RESET, Empty, inference.reset)

@@ -68,6 +68,7 @@ model:
     # Phase 1 is plain flow matching — the callback turns SnapFlow on later.
     train_expert_only: false
     scheduler_warmup_steps: 100
+    scheduler_decay_steps: null # cosine horizon = whole run
 
 trainer:
   max_epochs: 8 # phase 1 (epochs 0-4) + phase 2 (epochs 5-7)
@@ -223,13 +224,12 @@ physicalai fit --config configs/physicalai/pi05/so101/finetune_and_snapflow.yaml
 
 ### Caveat: the phase-2 LR horizon
 
-Rebuilding the optimizer also rebuilds the LR scheduler, so phase 2 gets a fresh
-warmup. The cosine decay horizon, however, is derived from
-`Trainer.estimated_stepping_batches`, which reports the _total_ run budget
-rather than the phase-2 remainder. Phase 2 therefore decays more slowly than a
-standalone phase-2 run would. If you need an exact phase-2 decay horizon, use
-Option 2 or 3, which warm-start phase 2 from the phase-1 weights only with a
-fresh step count.
+Rebuilding the optimizer restarts the LR schedule. The trainer still estimates
+steps for both phases. With `scheduler_decay_steps: null`, that estimate sets the
+decay horizon. With Pi0.5's fixed horizon, it caps the horizon if the full run
+is shorter. Neither case uses the remaining phase-2 steps. To decay over phase 2
+alone, warm-start a separate run from the teacher's weights (Option 2 or 3) and
+set `scheduler_decay_steps: null` for that run.
 
 ---
 
@@ -350,9 +350,10 @@ total_steps     = max_epochs * steps_per_epoch
 warmup          = 0.05 * total_steps
 ```
 
-By default the cosine horizon follows `Trainer.estimated_stepping_batches`, so
-the LR lands on `scheduler_decay_lr` exactly at the end of the run. Set
-`scheduler_decay_steps` to override it.
+Pi0.5 uses a 30k-step horizon by default and scales both warmup and decay for
+shorter runs. Set `scheduler_decay_steps: null` (the SmolVLA default) to use the
+trainer's step budget without proportionally scaling the warmup. If the
+configured warmup does not fit, the scheduler still clamps it.
 
 Hold out a validation split (`data.init_args.val_split`) on small datasets.
 Without it there is no way to distinguish convergence from memorisation.
