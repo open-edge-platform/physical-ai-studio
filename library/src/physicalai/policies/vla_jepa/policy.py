@@ -7,10 +7,10 @@ from __future__ import annotations
 
 import re
 from collections import deque
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from dataclasses import asdict, replace
 from pathlib import Path  # noqa: TC003 - jsonargparse resolves constructor annotations.
-from typing import IO, TYPE_CHECKING, Any, Literal, Self, cast
+from typing import TYPE_CHECKING, Any, Literal, Self, cast
 
 import torch
 from physicalai.inference.data import InferenceFeature, InferenceFeatureDtype, InferenceFeatureType
@@ -56,6 +56,8 @@ class VLAJEPA(PeftPolicyMixin, ExportablePolicyMixin, Policy):
     LoRA/DoRA, Torch export, and batch-one OpenVINO export are supported.
     Human-video-only pretraining is not.
     """
+
+    skip_pretrained_on_checkpoint_load = True
 
     def __init__(  # noqa: PLR0913
         self,
@@ -403,27 +405,6 @@ class VLAJEPA(PeftPolicyMixin, ExportablePolicyMixin, Policy):
         self._weights_path = None
         self.config = config
         self.configure_model()
-
-    @classmethod
-    def load_from_checkpoint(
-        cls,
-        checkpoint_path: str | Path | IO[bytes],
-        map_location: torch.device | str | int | Callable | dict | None = None,
-        hparams_file: str | Path | None = None,
-        strict: bool | None = None,  # noqa: FBT001
-        weights_only: bool | None = None,  # noqa: FBT001
-        **kwargs: Any,  # noqa: ANN401
-    ) -> Self:
-        """Return an offline-restored policy without reapplying pretrained weights."""
-        kwargs["pretrained_name_or_path"] = None
-        return super().load_from_checkpoint(
-            checkpoint_path,
-            map_location=map_location,
-            hparams_file=hparams_file,
-            strict=strict,
-            weights_only=weights_only,
-            **kwargs,
-        )
 
     def _prepare_batch(self, batch: Observation, *, include_video: bool = False) -> dict[str, Tensor]:
         if self._preprocessor is None:
