@@ -8,6 +8,7 @@ Fast, self-contained tests with no external dependencies (no HuggingFace model d
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -162,7 +163,7 @@ class TestSmolVLAPolicy:
         assert policy.hparams.num_steps == 4
         assert "chunk_size" not in policy.hparams
         assert "config" not in policy.hparams
-        assert policy.config.chunk_size == 100
+        assert policy.chunk_size == 100
 
     def test_save_hyperparameters_ignores_compile_model(self) -> None:
         """Test compile_model is excluded from saved hyperparameters."""
@@ -170,18 +171,32 @@ class TestSmolVLAPolicy:
         assert "compile_model" not in policy.hparams
 
     def test_config_attribute(self) -> None:
-        """Test SmolVLA policy has config attribute."""
+        """The config remains unresolved until model features are available."""
         policy = SmolVLA(pretrained_name_or_path=None, chunk_size=100, optimizer_lr=2e-4)
 
-        assert policy.config is not None
-        assert policy.config.chunk_size == 100
+        with pytest.raises(RuntimeError, match="config is not initialized"):
+            _ = policy.config
+        assert policy.chunk_size == 100
         assert policy.optimizer_lr == 2e-4
+
+    def test_config_fields_are_policy_members_before_resolution(self) -> None:
+        """All config fields remain available as policy members before features resolve."""
+        from dataclasses import fields
+
+        policy = SmolVLA(pretrained_name_or_path=None)
+        missing = [
+            field.name
+            for field in fields(SmolVLAConfig)
+            if not hasattr(policy, "model_dtype" if field.name == "dtype" else field.name)
+        ]
+
+        assert not missing
 
     def test_n_action_steps(self) -> None:
         """Test n_action_steps is correctly set."""
         policy = SmolVLA(pretrained_name_or_path=None, n_action_steps=25, chunk_size=50)
         assert policy._n_action_steps == 25
-        assert policy.config.n_action_steps == 25
+        assert policy.n_action_steps == 25
 
     @pytest.mark.parametrize("method", ["forward", "predict_action_chunk"])
     def test_methods_raise_without_model(self, method: str) -> None:
@@ -607,7 +622,7 @@ class TestFeatureNormalization:
         assert postprocessor._action_denormalizer is not None
 
     def test_make_preprocessors_with_features(self) -> None:
-        """Normalizers are keyed by canonical names so legacy state_dict keys stay stable."""
+        """Normalizers use model batch names so their state_dict keys stay stable."""
         from physicalai.policies.smolvla.preprocessor import make_smolvla_preprocessors
 
         inputs, outputs = _features()
@@ -629,6 +644,27 @@ class TestFeatureNormalization:
             "_action_denormalizer.buffer_action.mean",
             "_action_denormalizer.buffer_action.std",
         }
+
+    def test_custom_state_and_action_names_use_model_batch_keys(self) -> None:
+        """Custom feature names still normalize the model's state/action batch fields."""
+        from physicalai.data.observation import ACTION, STATE
+        from physicalai.policies.smolvla.preprocessor import make_smolvla_preprocessors
+
+        inputs = [
+            _feature("joints", FeatureType.STATE, (3,), mean=0.5, std=2.0),
+            _feature("front", FeatureType.VISUAL, (3, 32, 32)),
+        ]
+        outputs = [_feature("joint_targets", FeatureType.ACTION, (3,), mean=1.0, std=4.0)]
+        preprocessor, postprocessor = make_smolvla_preprocessors(features=[*inputs, *outputs])
+        state = torch.full((1, 3), 2.5)
+        action = torch.full((1, 3), 5.0)
+
+        normalized = preprocessor._state_action_normalizer({STATE: state.clone(), ACTION: action.clone()})
+        denormalized = postprocessor._action_denormalizer({ACTION: normalized[ACTION]})
+
+        torch.testing.assert_close(normalized[STATE], torch.ones_like(state))
+        torch.testing.assert_close(normalized[ACTION], torch.ones_like(action))
+        torch.testing.assert_close(denormalized[ACTION], action)
 
 
 # ============================================================================ #
@@ -1174,7 +1210,7 @@ class TestNoiseDefault:
     def test_random_noise_is_on_by_default(self) -> None:
         """The model uses this flag for the training noise too; zero training noise lets the
         flow-matching target be read off ``x_t``, so the loss collapses and the policy learns nothing."""
-        assert SmolVLA(pretrained_name_or_path=None).config.use_random_input_noise is True
+        assert SmolVLA(pretrained_name_or_path=None).use_random_input_noise is True
 
 
 class TestNoiseInput:
@@ -1277,6 +1313,7 @@ class TestNoiseInput:
 # ============================================================================ #
 
 _TINY_VOCAB = 64
+_LONG_HORIZON = 100
 _TINY_ARGS: dict[str, Any] = {
     "num_vlm_layers": 2,
     "num_expert_layers": -1,
@@ -1417,6 +1454,45 @@ class TestSmolVLAConfigLifecycle:
         assert policy.model.action_dim == 4
         assert _predict(policy, _tiny_obs()).shape == (2, 4, 4)
 
+    @pytest.mark.parametrize("partial", [False, True])
+    def test_features_without_full_statistics_use_exportable_defaults(self, partial: bool, tmp_path: Path) -> None:
+        from physicalai.data.observation import ACTION, STATE
+
+        inputs, outputs = _tiny_features()
+        inputs[0] = replace(
+            inputs[0], normalization_data=NormalizationParameters(mean=[0.5] * 6) if partial else None
+        )
+        outputs[0] = replace(
+            outputs[0], normalization_data=NormalizationParameters(std=[2.0] * 4) if partial else None
+        )
+        policy = SmolVLA(pretrained_name_or_path=None, input_features=inputs, output_features=outputs, **_TINY_ARGS)
+
+        expected = _predict(policy, _tiny_obs())
+        assert expected.shape == (2, 4, 4)
+        args = policy.extra_export_args["openvino"]
+        pre = {spec.type: spec.model_dump() for spec in args.preprocessors_specs}
+        post = {spec.type: spec.model_dump() for spec in args.postprocessors_specs}
+        assert pre["normalize"]["stats"][STATE] == {"mean": [0.5 if partial else 0.0] * 6, "std": [1.0] * 6}
+        assert post["denormalize"]["stats"][ACTION] == {"mean": [0.0] * 4, "std": [2.0 if partial else 1.0] * 4}
+        for statistic, value in pre["normalize"]["stats"][STATE].items():
+            actual = policy._preprocessor._state_action_normalizer.buffers_lookup[STATE][statistic]  # noqa: SLF001
+            torch.testing.assert_close(actual, torch.tensor(value))
+        for statistic, value in post["denormalize"]["stats"][ACTION].items():
+            actual = policy._postprocessor._action_denormalizer.buffers_lookup[ACTION][statistic]  # noqa: SLF001
+            torch.testing.assert_close(actual, torch.tensor(value))
+
+        _save(policy, tmp_path / "missing_stats.ckpt")
+        restored = SmolVLA.load_from_checkpoint(tmp_path / "missing_stats.ckpt")
+        torch.testing.assert_close(_predict(restored, _tiny_obs()), expected)
+
+        inputs, outputs = _tiny_features(mean=0.25)
+        _attach_dataset(policy, inputs, outputs)
+        with patch("physicalai.policies.smolvla.policy.reformat_dataset_to_match_policy"):
+            policy.setup("fit")
+        assert policy.config.input_features == inputs
+        assert policy.config.output_features == outputs
+        assert _predict(policy, _tiny_obs()).shape == (2, 4, 4)
+
     def test_lazy_policy_waits_for_features(self) -> None:
         policy = SmolVLA(pretrained_name_or_path=None, **_TINY_ARGS)
         assert policy.model is None
@@ -1444,6 +1520,88 @@ class TestSmolVLAConfigLifecycle:
             restored = SmolVLA.load_from_checkpoint(tmp_path / "policy.ckpt")
 
         assert restored.config == policy.config
+        torch.testing.assert_close(_predict(restored, _tiny_obs()), expected)
+
+    def test_checkpoint_round_trip_restores_horizon_above_default(self, tmp_path: Path) -> None:
+        """Restore an action horizon that exceeds the default constructor chunk size."""
+        inputs, outputs = _tiny_features()
+        policy = SmolVLA(
+            pretrained_name_or_path=None,
+            input_features=inputs,
+            output_features=outputs,
+            **{**_TINY_ARGS, "chunk_size": _LONG_HORIZON, "n_action_steps": _LONG_HORIZON},
+        )
+        expected = _predict(policy, _tiny_obs())
+        checkpoint = _save(policy, tmp_path / "long_horizon.ckpt")
+        assert "chunk_size" not in checkpoint["hyper_parameters"]
+
+        with patch("physicalai.policies.smolvla.policy.hf_hub_download", side_effect=AssertionError("network")):
+            restored = SmolVLA.load_from_checkpoint(tmp_path / "long_horizon.ckpt")
+
+        assert restored.config.chunk_size == _LONG_HORIZON
+        assert restored.config.n_action_steps == _LONG_HORIZON
+        torch.testing.assert_close(_predict(restored, _tiny_obs()), expected)
+
+    def test_legacy_normalizer_keys_load_with_strict_state_dict(self, policy: SmolVLA, tmp_path: Path) -> None:
+        """Migrate pre-refactor state-normalizer keys before Lightning's strict load."""
+        expected = _predict(policy, _tiny_obs())
+        path = tmp_path / "legacy_normalizer.ckpt"
+        checkpoint = _save(policy, path)
+        state_dict = checkpoint["state_dict"]
+        for statistic in ("mean", "std"):
+            current_key = f"_preprocessor._state_action_normalizer.buffer_state.{statistic}"
+            legacy_key = current_key.replace("buffer_state", "buffer_observation_state")
+            state_dict[legacy_key] = state_dict.pop(current_key)
+        torch.save(checkpoint, path)
+
+        with patch("physicalai.policies.smolvla.policy.hf_hub_download", side_effect=AssertionError("network")):
+            restored = SmolVLA.load_from_checkpoint(path)
+
+        torch.testing.assert_close(_predict(restored, _tiny_obs()), expected)
+
+    def test_custom_feature_normalizer_keys_migrate_by_feature_type(self, tmp_path: Path) -> None:
+        """Legacy custom feature-name buffers migrate to model batch-key buffers."""
+        inputs = [
+            _feature("joints", FeatureType.STATE, (6,), mean=0.1, std=2.0),
+            _feature("top", FeatureType.VISUAL, (3, 32, 32)),
+        ]
+        outputs = [_feature("joint_targets", FeatureType.ACTION, (4,), mean=0.1, std=2.0)]
+        policy = SmolVLA(
+            pretrained_name_or_path=None,
+            input_features=inputs,
+            output_features=outputs,
+            **_TINY_ARGS,
+        )
+        expected = _predict(policy, _tiny_obs())
+        path = tmp_path / "legacy_custom_features.ckpt"
+        checkpoint = _save(policy, path)
+        state_dict = checkpoint["state_dict"]
+        aliases = (
+            (
+                "_preprocessor._state_action_normalizer.buffer_state",
+                "_preprocessor._state_action_normalizer.buffer_joints",
+            ),
+            (
+                "_preprocessor._state_action_normalizer.buffer_action",
+                "_preprocessor._state_action_normalizer.buffer_joint_targets",
+            ),
+            (
+                "_postprocessor._action_denormalizer.buffer_action",
+                "_postprocessor._action_denormalizer.buffer_joint_targets",
+            ),
+        )
+        for current_prefix, legacy_prefix in aliases:
+            for statistic in ("mean", "std"):
+                state_dict[f"{legacy_prefix}.{statistic}"] = state_dict.pop(f"{current_prefix}.{statistic}")
+        torch.save(checkpoint, path)
+
+        with patch("physicalai.policies.smolvla.policy.hf_hub_download", side_effect=AssertionError("network")):
+            restored = SmolVLA.load_from_checkpoint(path)
+
+        assert [feature.name for feature in restored.config.input_features if feature.ftype is FeatureType.STATE] == [
+            "joints",
+        ]
+        assert restored.config.output_features[0].name == "joint_targets"
         torch.testing.assert_close(_predict(restored, _tiny_obs()), expected)
 
     def test_runtime_overrides_apply_on_checkpoint_load(self, policy: SmolVLA, tmp_path: Path) -> None:
@@ -1510,6 +1668,20 @@ class TestSmolVLAConfigLifecycle:
         with pytest.raises(TypeError, match="dataset_stats"):
             policy.on_load_checkpoint({"hyper_parameters": {"config": {}}})
 
+    @pytest.mark.parametrize("training", [True, False])
+    def test_checkpoint_rebuilt_processors_follow_policy_device(self, policy: SmolVLA, training: bool) -> None:
+        checkpoint = {"policy_config": policy.config.to_dict(), "policy_config_version": 1}
+        policy.to("meta").train(training)
+
+        policy.on_load_checkpoint(checkpoint)
+
+        for processor in (policy._preprocessor, policy._postprocessor):  # noqa: SLF001
+            assert processor is not None
+            assert processor.training is training
+            tensors = [*processor.parameters(), *processor.buffers()]
+            assert tensors
+            assert all(tensor.device == policy.device for tensor in tensors)
+
     def test_pretrained_features_are_replaced_by_the_dataset(self, policy: SmolVLA) -> None:
         pretrained_config = policy.config
         with patch.object(SmolVLA, "_from_hf", return_value=(pretrained_config, None)):
@@ -1555,7 +1727,7 @@ class TestSmolVLAConfigLifecycle:
         assert restored.config.snapflow_alpha == 0.3
 
     def test_in_place_config_mutation_is_detected_before_save(self, policy: SmolVLA) -> None:
-        policy.config = SmolVLAConfig.from_dict({**policy.config.to_dict(), "max_period": 8.0})
+        policy._config = SmolVLAConfig.from_dict({**policy.config.to_dict(), "max_period": 8.0})
         with pytest.raises(ValueError, match="initialized model"):
             policy.on_save_checkpoint({})
 

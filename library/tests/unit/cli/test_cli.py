@@ -173,7 +173,8 @@ class TestConfigParsing:
         assert cfg.model.init_args.optimizer_vit_lr == pytest.approx(5e-6)
         assert cfg.model.init_args.optimizer_connector_lr == pytest.approx(5e-6)
         assert cfg.model.init_args.scheduler_decay_steps == 24_000
-        assert cfg.data.init_args.repo_id == "Daankrol/pick-and-place-multi-obj"
+        assert cfg.data.init_args.repo_id == "physicalai-studio/pick-and-place-multi-obj"
+        assert cfg.data.init_args.revision == "9f8dfe8d39fd7b06cb379f58d8e94a81045b81eb"
         assert cfg.trainer.max_epochs == 8
         assert cfg.trainer.val_check_interval == 2000
 
@@ -336,10 +337,15 @@ class TestDispatch:
         kwargs = trainer_method.call_args.kwargs
         assert kwargs["ckpt_path"] == str(checkpoint)
         model = kwargs["model"]
+<<<<<<< HEAD
         chunk_size = model.chunk_size if policy_name == "MolmoAct2" else model.config.chunk_size
         optimizer_lr = (
             model.optimizer_lr if policy_name in {"MolmoAct2", "SmolVLA", "Pi05"} else model.config.optimizer_lr
         )
+=======
+        chunk_size = model.chunk_size if policy_name in {"MolmoAct2", "SmolVLA"} else model.config.chunk_size
+        optimizer_lr = model.optimizer_lr if policy_name in {"MolmoAct2", "SmolVLA"} else model.config.optimizer_lr
+>>>>>>> vs/ref/new_policy_design_svla
         assert chunk_size == hparams["chunk_size"]
         assert optimizer_lr == pytest.approx(7e-6)
         if policy_name in {"SmolVLA", "Pi05"}:
@@ -420,6 +426,32 @@ class TestDispatch:
         assert _model_contract(model.config) == _model_contract(replace(saved, n_action_steps=3))
         assert model.optimizer_lr == pytest.approx(7e-6)
         assert model.optimizer_weight_decay == pytest.approx(3e-3)
+
+    def test_dispatch_restores_complete_smolvla_policy_config(self, tmp_path: Path) -> None:
+        from physicalai.cli._dispatch import _instantiate_checkpoint_policy
+        from physicalai.policies.smolvla import SmolVLA, SmolVLAConfig
+
+        saved = SmolVLAConfig(adapt_to_pi_aloha=True)
+        checkpoint = tmp_path / "smolvla.ckpt"
+        torch.save(
+            {
+                "policy_config_version": 1,
+                "policy_config": saved.to_dict(),
+                "hyper_parameters": {},
+            },
+            checkpoint,
+        )
+        restored = object()
+
+        with (
+            patch.object(SmolVLA, "from_config", return_value=restored) as from_config,
+            patch.object(SmolVLA, "__init__", return_value=None),
+        ):
+            policy = _instantiate_checkpoint_policy(checkpoint, SmolVLA)
+
+        assert policy is restored
+        from_config.assert_called_once()
+        assert from_config.call_args.args[0].adapt_to_pi_aloha is True
 
     def test_fit_dispatch_weights_from_warm_starts_without_resuming(self) -> None:
         """``--weights_from`` must load weights only, replaying --model init_args as overrides."""

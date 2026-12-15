@@ -78,7 +78,7 @@ From `library/`, use the [SO101 pick-and-place DINOv2 VQ-BeT YAML](../../../../c
 physicalai fit --config configs/physicalai/patch_policy/so101/pick-and-place-dinov2-vqbet.yaml
 ```
 
-The recipe trains on `alfieroddan/pick-n-place-so101` for 60 epochs with two history frames, five-action chunks,
+The recipe trains on `physicalai-studio/pick-n-place-so101` for 60 epochs with two history frames, five-action chunks,
 and one executed action per prediction. It uses FP32 and an effective batch size of 128 (batch 32, accumulation 4,
 one GPU). Validation uses a 10% held-out episode split with split seed 42, not simulated robot rollouts.
 
