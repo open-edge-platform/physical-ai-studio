@@ -8,6 +8,7 @@ Fast, self-contained tests with no external dependencies (no HuggingFace model d
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -1451,6 +1452,45 @@ class TestSmolVLAConfigLifecycle:
     def test_explicit_features_materialize_eagerly(self, policy: SmolVLA) -> None:
         assert policy.model is not None
         assert policy.model.action_dim == 4
+        assert _predict(policy, _tiny_obs()).shape == (2, 4, 4)
+
+    @pytest.mark.parametrize("partial", [False, True])
+    def test_features_without_full_statistics_use_exportable_defaults(self, partial: bool, tmp_path: Path) -> None:
+        from physicalai.data.observation import ACTION, STATE
+
+        inputs, outputs = _tiny_features()
+        inputs[0] = replace(
+            inputs[0], normalization_data=NormalizationParameters(mean=[0.5] * 6) if partial else None
+        )
+        outputs[0] = replace(
+            outputs[0], normalization_data=NormalizationParameters(std=[2.0] * 4) if partial else None
+        )
+        policy = SmolVLA(pretrained_name_or_path=None, input_features=inputs, output_features=outputs, **_TINY_ARGS)
+
+        expected = _predict(policy, _tiny_obs())
+        assert expected.shape == (2, 4, 4)
+        args = policy.extra_export_args["openvino"]
+        pre = {spec.type: spec.model_dump() for spec in args.preprocessors_specs}
+        post = {spec.type: spec.model_dump() for spec in args.postprocessors_specs}
+        assert pre["normalize"]["stats"][STATE] == {"mean": [0.5 if partial else 0.0] * 6, "std": [1.0] * 6}
+        assert post["denormalize"]["stats"][ACTION] == {"mean": [0.0] * 4, "std": [2.0 if partial else 1.0] * 4}
+        for statistic, value in pre["normalize"]["stats"][STATE].items():
+            actual = policy._preprocessor._state_action_normalizer.buffers_lookup[STATE][statistic]  # noqa: SLF001
+            torch.testing.assert_close(actual, torch.tensor(value))
+        for statistic, value in post["denormalize"]["stats"][ACTION].items():
+            actual = policy._postprocessor._action_denormalizer.buffers_lookup[ACTION][statistic]  # noqa: SLF001
+            torch.testing.assert_close(actual, torch.tensor(value))
+
+        _save(policy, tmp_path / "missing_stats.ckpt")
+        restored = SmolVLA.load_from_checkpoint(tmp_path / "missing_stats.ckpt")
+        torch.testing.assert_close(_predict(restored, _tiny_obs()), expected)
+
+        inputs, outputs = _tiny_features(mean=0.25)
+        _attach_dataset(policy, inputs, outputs)
+        with patch("physicalai.policies.smolvla.policy.reformat_dataset_to_match_policy"):
+            policy.setup("fit")
+        assert policy.config.input_features == inputs
+        assert policy.config.output_features == outputs
         assert _predict(policy, _tiny_obs()).shape == (2, 4, 4)
 
     def test_lazy_policy_waits_for_features(self) -> None:

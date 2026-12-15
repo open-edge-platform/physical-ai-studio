@@ -36,7 +36,9 @@ class SmolVLAConfig(SnapFlowConfigMixin, Config):
     state feature, at least one camera, and exactly one action feature; state and action
     widths must fit ``max_state_dim``/``max_action_dim``. Empty feature lists are allowed
     while a policy waits for dataset setup. Normalization metadata travels with the
-    features. Optimizer, scheduler, fine-tuning and compilation settings belong to the policy.
+    features. Missing state or action means and standard deviations default to zero and one,
+    respectively, until dataset statistics are bound. Optimizer, scheduler, fine-tuning and
+    compilation settings belong to the policy.
 
     Attributes:
         input_features: Ordered state and camera features without batch or temporal dimensions.

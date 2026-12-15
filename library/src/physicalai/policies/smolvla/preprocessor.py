@@ -430,6 +430,15 @@ class SmolVLAPostprocessor(torch.nn.Module):
         return batch
 
 
+def mean_std_for_feature(feature: Feature) -> dict[str, Any]:
+    """Return feature statistics with identity defaults for missing values."""
+    norm = feature.normalization_data
+    return {
+        "mean": norm.mean if norm is not None and norm.mean is not None else torch.zeros(feature.shape or ()).tolist(),
+        "std": norm.std if norm is not None and norm.std is not None else torch.ones(feature.shape or ()).tolist(),
+    }
+
+
 def make_smolvla_preprocessors(
     max_state_dim: int = 32,
     max_action_dim: int = 32,
@@ -463,15 +472,11 @@ def make_smolvla_preprocessors(
         if feature.ftype not in {FeatureType.STATE, FeatureType.ACTION}:
             continue
         name = STATE if feature.ftype is FeatureType.STATE else ACTION
-        norm = feature.normalization_data
         # Only mean/std buffers, so the processors' state_dict layout stays stable.
         normalized[name] = replace(
             feature,
             name=name,
-            normalization_data=NormalizationParameters(
-                mean=None if norm is None else norm.mean,
-                std=None if norm is None else norm.std,
-            ),
+            normalization_data=NormalizationParameters(**mean_std_for_feature(feature)),
         )
 
     preprocessor = SmolVLAPreprocessor(

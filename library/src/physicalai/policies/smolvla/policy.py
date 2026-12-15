@@ -1151,6 +1151,8 @@ class SmolVLA(SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolicyMixin, Policy
         Raises:
             ValueError: If the policy has no resolved features to export.
         """
+        from .preprocessor import mean_std_for_feature  # noqa: PLC0415
+
         extra_args: dict[str, ExportParameters] = {}
         if self.model is None:
             msg = "SmolVLA export requires resolved features. Construct with features, load a checkpoint, or fit first."
@@ -1158,14 +1160,14 @@ class SmolVLA(SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolicyMixin, Policy
 
         state_feature = next(f for f in self.config.input_features if f.ftype is FeatureType.STATE)
         action_feature = self.config.output_features[0]
-        normalize_stats: dict[str, Any] = {STATE: _mean_std(state_feature)}
+        normalize_stats: dict[str, Any] = {STATE: mean_std_for_feature(state_feature)}
         noise_specs = (
             [ComponentSpec(type="noise", shape=[self.config.chunk_size, self.config.max_action_dim])]
             if self.config.use_random_input_noise
             else []
         )
         if self.rtc_enabled:
-            normalize_stats[PREV_CHUNK_LEFT_OVER] = _mean_std(action_feature)
+            normalize_stats[PREV_CHUNK_LEFT_OVER] = mean_std_for_feature(action_feature)
 
         base_preproc_specs = [
             ComponentSpec(
@@ -1185,7 +1187,7 @@ class SmolVLA(SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolicyMixin, Policy
         postproc_specs = [
             ComponentSpec(
                 type="denormalize",
-                stats={ACTION: _mean_std(action_feature)},
+                stats={ACTION: mean_std_for_feature(action_feature)},
                 mode="mean_std",
             ),
         ]
@@ -1338,19 +1340,6 @@ def _migrated_normalizer_key(key: str, aliases: Mapping[str, str]) -> str | None
             return f"{prefix}{current_component}.{statistic}"
         return None
     return None
-
-
-def _mean_std(feature: Feature) -> dict[str, Any]:
-    """Return the mean/std statistics the exported normalizers consume.
-
-    Raises:
-        ValueError: If the feature has no mean/std statistics.
-    """
-    norm = feature.normalization_data
-    if norm is None or norm.mean is None or norm.std is None:
-        msg = f"Feature {feature.name!r} has no mean/std statistics for export."
-        raise ValueError(msg)
-    return {"mean": norm.mean, "std": norm.std}
 
 
 def _model_contract(config: SmolVLAConfig) -> SmolVLAConfig:
