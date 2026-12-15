@@ -271,18 +271,44 @@ class _BundleExecutor(Protocol):
     def close(self) -> None: ...
 
 
+def _read_json_mapping(path: Path) -> dict[str, Any]:
+    if not path.is_file() or path.is_symlink():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
 def _read_package_metadata(bundle_dir: Path) -> dict[str, Any]:
-    manifest_path = bundle_dir.parent / "manifest.json"
-    if manifest_path.is_file() and not manifest_path.is_symlink():
-        try:
-            data = json.loads(manifest_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            return {}
-        if isinstance(data, dict):
-            bundle_meta = data.get("lerobot_bundle")
-            if isinstance(bundle_meta, dict):
-                return bundle_meta
-    return {}
+    bundle_meta = _read_json_mapping(bundle_dir.parent / "manifest.json").get("lerobot_bundle")
+    return bundle_meta if isinstance(bundle_meta, dict) else {}
+
+
+def _bundle_visual_keys(bundle_dir: Path, frame_shapes: Mapping[str, tuple[int, ...]]) -> tuple[str, ...]:
+    visual = {k for k in frame_shapes if k == "observation.image" or k.startswith("observation.images.")}
+    policy_in = _read_json_mapping(bundle_dir / "policy_config.json").get("input_features")
+    if isinstance(policy_in, Mapping):
+        visual.update(
+            str(k)
+            for k, spec in policy_in.items()
+            if isinstance(spec, Mapping) and str(spec.get("type", "")).upper().endswith("VISUAL")
+        )
+    model = _read_json_mapping(bundle_dir.parent / "manifest.json").get("model")
+    raw_feats = model.get("input_features") if isinstance(model, Mapping) else None
+    if isinstance(raw_feats, list):
+        for feat in raw_feats:
+            args = feat.get("init_args") if isinstance(feat, Mapping) else None
+            if isinstance(args, Mapping) and str(args.get("ftype", "")).upper() == "VISUAL":
+                name = str(args.get("name", ""))
+                if name == "images":
+                    visual.add("observation.image")
+                elif name.startswith("images."):
+                    visual.add(f"observation.images.{name.removeprefix('images.')}")
+                elif name:
+                    visual.add(name)
+    return tuple(k for k in frame_shapes if k in visual)
 
 
 def _resolve_export_environment(metadata: Mapping[str, Any]) -> isolate.Environment:
@@ -418,6 +444,7 @@ class LeRobotBundleAdapter(RuntimeAdapter):
         self._offline = offline
         self._executor: _BundleExecutor | None = None
         self._bundle_runtime: str | None = None
+        self._expected_visual_keys: tuple[str, ...] = ()
         self._warned_single_camera_aliases: set[tuple[str, str]] = set()
 
     def default_device(self) -> str:  # ruff: ignore[no-self-use]
@@ -466,6 +493,7 @@ class LeRobotBundleAdapter(RuntimeAdapter):
             self._executor.close()
         self._executor = executor
         self._bundle_runtime = manifest.runtime
+        self._expected_visual_keys = _bundle_visual_keys(bundle_dir, executor.frame_shapes)
         self._warned_single_camera_aliases = set()
 
     def predict(self, inputs: dict[str, Any]) -> dict[str, np.ndarray]:
@@ -485,6 +513,7 @@ class LeRobotBundleAdapter(RuntimeAdapter):
             inputs,
             self._executor.frame_shapes,
             self._executor.frame_dtypes,
+            expected_visual_keys=self._expected_visual_keys,
             warned_aliases=self._warned_single_camera_aliases,
         )
         if self._executor.has_history:
@@ -503,6 +532,7 @@ class LeRobotBundleAdapter(RuntimeAdapter):
         if self._executor is not None:
             self._executor.close()
             self._executor = None
+        self._expected_visual_keys = ()
 
     @property
     def input_names(self) -> list[str]:
@@ -667,6 +697,7 @@ def _to_bundle_frame(
     frame_shapes: Mapping[str, tuple[int, ...]],
     frame_dtypes: Mapping[str, np.dtype[Any]],
     *,
+    expected_visual_keys: Sequence[str] | None = None,
     warned_aliases: set[tuple[str, str]] | None = None,
 ) -> tuple[dict[str, np.ndarray], str | None]:
     """Map Runtime observations to the exact keys, shapes, and dtypes expected by the bundle.
@@ -677,19 +708,30 @@ def _to_bundle_frame(
     Raises:
         KeyError: If a required bundle observation key is missing or ambiguous.
     """
+    visual_keys = (
+        [k for k in frame_shapes if k == "observation.image" or k.startswith("observation.images.")]
+        if expected_visual_keys is None
+        else list(expected_visual_keys)
+    )
+    resolved_visual = resolve_visual_observations(inputs, visual_keys, warned_aliases=warned_aliases)
+    visual_set = set(visual_keys)
     raw: dict[str, object] = {}
     task: str | None = None
     for key, value in inputs.items():
+        if key in resolved_visual:
+            continue
         if key == "state":
             raw["observation.state"] = value
         elif key == "task":
             task = _extract_task(value)
         elif (
-            key.startswith("observation.") and key != "observation.image" and not key.startswith("observation.images.")
+            key.startswith("observation.")
+            and key not in visual_set
+            and key != "observation.image"
+            and not key.startswith("observation.images.")
         ):
             raw[key] = value
-    expected_visual_keys = [k for k in frame_shapes if k == "observation.image" or k.startswith("observation.images.")]
-    raw.update(resolve_visual_observations(inputs, expected_visual_keys, warned_aliases=warned_aliases))
+    raw.update(resolved_visual)
 
     frame: dict[str, np.ndarray] = {}
     for name, expected_shape in frame_shapes.items():

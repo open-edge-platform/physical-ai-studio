@@ -367,6 +367,67 @@ def _map_feature(key: str, feature_type: object = None) -> tuple[str, str] | Non
     return ("VISUAL", key) if feature_type == "VISUAL" else None
 
 
+def _empty_camera_keys(raw_count: object) -> frozenset[str]:
+    count = _positive_int(raw_count)
+    return frozenset(f"observation.images.empty_camera_{i}" for i in range(count)) if count else frozenset()
+
+
+def _step_action_shape(step: dict[str, object], current: tuple[int, ...]) -> tuple[int, ...] | None:
+    reg, cls = step.get("registry_name"), step.get("class")
+    name = reg if isinstance(reg, str) else (cls.rsplit(".", 1)[-1] if isinstance(cls, str) else "")
+    raw_cfg = step.get("config")
+    cfg: dict[object, object] = raw_cfg if isinstance(raw_cfg, dict) else {}
+    width: int | None = None
+    if name in {
+        "xvla_rotation_6d_to_axis_angle",
+        "XVLARotation6DToAxisAngleProcessorStep",
+        "cosmos3_libero_action_processor",
+        "Cosmos3LiberoActionProcessorStep",
+    }:
+        width = 7
+    elif name in {
+        "evo1_action_processor",
+        "Evo1ActionProcessorStep",
+        "wall_oss_05_crop_action",
+        "WallOSS05CropActionProcessorStep",
+    }:
+        width = _positive_int(cfg.get("action_dim"))
+    elif name in {"g05_inverse_action_projection", "G05InverseActionProjectionStep"}:
+        slots = cfg.get("action_slots")
+        width = len(slots) if isinstance(slots, list) and slots else None
+    elif name in {"lingbot_vla_v2_inverse_slot_mapping", "LingbotVLAV2InverseSlotMappingProcessorStep"}:
+        spans = cfg.get("action_spans")
+        if isinstance(spans, dict):
+            ends = [
+                int(end)
+                for span_list in spans.values()
+                if isinstance(span_list, list)
+                for pair in span_list
+                if isinstance(pair, (list, tuple)) and len(pair) == _ACTION_CHUNK_RANK and _positive_int(end := pair[1])
+            ]
+            width = max(ends) if ends else None
+    elif name in {"groot_n1_7_action_decode_v1", "GrootN17ActionDecodeStep"}:
+        width = _positive_int(cfg.get("env_action_dim"))
+    elif name in {"groot_action_unpack_unnormalize_v2", "GrootActionUnpackUnnormalizeStep"}:
+        dim = _positive_int(cfg.get("env_action_dim"))
+        width = dim if dim is not None and current and dim <= current[-1] else None
+    return (width,) if width is not None else None
+
+
+def _postprocessed_action_shape(native_dir: Path, raw_shape: tuple[int, ...]) -> tuple[int, ...]:
+    post_path = native_dir / "policy_postprocessor.json"
+    if not post_path.is_file() or post_path.is_symlink():
+        return raw_shape
+    steps = _read_json_object(post_path).get("steps")
+    if not isinstance(steps, list):
+        return raw_shape
+    shape = raw_shape
+    for step in steps:
+        if isinstance(step, dict) and (updated := _step_action_shape(step, shape)) is not None:
+            shape = updated
+    return shape
+
+
 def _native_manifest_features(native_dir: Path) -> tuple[list[ComponentSpec], list[ComponentSpec]]:
     cfg = _read_json_object(native_dir / "config.json")
     n_obs, n_act, chunk = (
@@ -381,32 +442,49 @@ def _native_manifest_features(native_dir: Path) -> tuple[list[ComponentSpec], li
     if not isinstance(raw_in, dict) or not isinstance(raw_out, dict):
         msg = "LeRobot config.json 'input_features' and 'output_features' must be JSON objects."
         raise TypeError(msg)
+    empty = _empty_camera_keys(cfg.get("empty_cameras"))
     inputs = [
         _feature_spec(m[0], _positive_shape(spec.get("shape"), str(k)), m[1], "float32")
         for k, spec in raw_in.items()
-        if isinstance(spec, dict) and (m := _map_feature(str(k), spec.get("type"))) is not None
+        if str(k) not in empty and isinstance(spec, dict) and (m := _map_feature(str(k), spec.get("type"))) is not None
     ]
     act = raw_out.get("action") or next(
         (s for s in raw_out.values() if isinstance(s, dict) and s.get("type") == "ACTION"),
         None,
     )
     outputs = (
-        [_feature_spec("ACTION", (eff_chunk, *_positive_shape(act.get("shape"), "action")), "action", "float32")]
+        [
+            _feature_spec(
+                "ACTION",
+                (eff_chunk, *_postprocessed_action_shape(native_dir, _positive_shape(act.get("shape"), "action"))),
+                "action",
+                "float32",
+            ),
+        ]
         if isinstance(act, dict)
         else []
     )
     return inputs, outputs
 
 
-def _bundle_observation_order(bundle_dir: Path, manifest: Mapping[str, object], names: Sequence[str]) -> list[str]:
+def _bundle_policy_input_features(bundle_dir: Path) -> dict[str, dict[str, object]]:
+    policy_cfg = bundle_dir / "policy_config.json"
+    if not policy_cfg.is_file() or policy_cfg.is_symlink():
+        return {}
+    raw_in = _read_json_object(policy_cfg).get("input_features")
+    if not isinstance(raw_in, dict):
+        return {}
+    return {str(k): v for k, v in raw_in.items() if isinstance(v, dict)}
+
+
+def _bundle_observation_order(
+    manifest: Mapping[str, object],
+    names: Sequence[str],
+    policy_inputs: Mapping[str, object],
+) -> list[str]:
     ordered: list[str] = []
     valid = set(names) - {"action", "noise"}
-    candidates: list[object] = []
-    policy_cfg = bundle_dir / "policy_config.json"
-    if policy_cfg.is_file() and not policy_cfg.is_symlink():
-        raw_in = _read_json_object(policy_cfg).get("input_features")
-        if isinstance(raw_in, dict):
-            candidates.extend(raw_in)
+    candidates: list[object] = list(policy_inputs)
     first_runs = manifest.get("first_runs")
     for chunk in [*(first_runs if isinstance(first_runs, list) else ()), manifest.get("runs")]:
         for run in chunk if isinstance(chunk, list) else ():
@@ -472,6 +550,36 @@ def _bundle_chunk_length(
     return min(chunk_len, n_action_steps) if n_action_steps else chunk_len
 
 
+def _bundle_input_features(
+    bundle_dir: Path,
+    manifest: Mapping[str, object],
+    names: Sequence[str],
+    tensors: Mapping[str, tuple[tuple[int, ...], str]],
+    *,
+    has_ticks: bool,
+) -> list[ComponentSpec]:
+    policy_inputs = _bundle_policy_input_features(bundle_dir)
+    inputs: list[ComponentSpec] = []
+    for name in _bundle_observation_order(manifest, names, policy_inputs):
+        raw_shape, dtype_code = tensors[name]
+        dtype_name = _SAFETENSORS_DTYPES.get(dtype_code)
+        if (has_ticks and not raw_shape) or dtype_name is None:
+            msg = f"Invalid bundle observation {name!r}: shape={raw_shape!r}, dtype={dtype_code!r}."
+            raise ValueError(msg)
+        mapped = _map_feature(name, policy_inputs.get(name, {}).get("type")) or ("COMMON", name)
+        inputs.append(
+            _feature_spec(
+                mapped[0],
+                _positive_shape(raw_shape[1:] if has_ticks else raw_shape, name),
+                mapped[1],
+                dtype_name,
+            ),
+        )
+    if manifest.get("task_tokens") is not None:
+        inputs.append(_feature_spec("LANGUAGE", (), "task", "string"))
+    return inputs
+
+
 def _bundle_manifest_features(
     bundle_dir: Path,
     *,
@@ -494,25 +602,8 @@ def _bundle_manifest_features(
         raise ValueError(msg)
     test_rows, action_dim = action_entry[0]
     has_ticks = bool(manifest.get("history") or manifest.get("carry") or manifest.get("first_runs"))
+    inputs = _bundle_input_features(bundle_dir, manifest, names, tensors, has_ticks=has_ticks)
     eff_chunk = _bundle_chunk_length(bundle_dir, manifest, test_rows, n_action_steps=n_action_steps)
-    inputs: list[ComponentSpec] = []
-    for name in _bundle_observation_order(bundle_dir, manifest, names):
-        raw_shape, dtype_code = tensors[name]
-        dtype_name = _SAFETENSORS_DTYPES.get(dtype_code)
-        if (has_ticks and not raw_shape) or dtype_name is None:
-            msg = f"Invalid bundle observation {name!r}: shape={raw_shape!r}, dtype={dtype_code!r}."
-            raise ValueError(msg)
-        mapped = _map_feature(name) or ("COMMON", name)
-        inputs.append(
-            _feature_spec(
-                mapped[0],
-                _positive_shape(raw_shape[1:] if has_ticks else raw_shape, name),
-                mapped[1],
-                dtype_name,
-            ),
-        )
-    if manifest.get("task_tokens") is not None:
-        inputs.append(_feature_spec("LANGUAGE", (), "task", "string"))
     return inputs, [_feature_spec("ACTION", (eff_chunk, action_dim), "action", "float32")]
 
 

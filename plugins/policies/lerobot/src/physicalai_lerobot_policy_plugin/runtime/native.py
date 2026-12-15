@@ -305,16 +305,25 @@ def _positive_int(value: object) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
 
 
+def _empty_camera_keys(config: object) -> frozenset[str]:
+    count = _positive_int(getattr(config, "empty_cameras", 0))
+    return frozenset(f"observation.images.empty_camera_{i}" for i in range(count)) if count else frozenset()
+
+
 def _expected_visual_keys(config: object) -> tuple[str, ...]:
+    empty = _empty_camera_keys(config)
     if isinstance(image_features := getattr(config, "image_features", None), Mapping):
-        return tuple(str(k) for k in image_features)
+        return tuple(str(k) for k in image_features if str(k) not in empty)
     if isinstance(input_features := getattr(config, "input_features", None), Mapping):
         return tuple(
             str(k)
             for k, feat in input_features.items()
-            if str(k) == "observation.image"
-            or str(k).startswith("observation.images.")
-            or str(getattr(feat, "type", "")).upper().endswith("VISUAL")
+            if str(k) not in empty
+            and (
+                str(k) == "observation.image"
+                or str(k).startswith("observation.images.")
+                or str(getattr(feat, "type", "")).upper().endswith("VISUAL")
+            )
         )
     return ()
 

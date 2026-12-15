@@ -872,6 +872,56 @@ def test_bundle_single_camera_routing_and_multicam_strictness(tmp_path: Path, ca
         "shape"
     ] == [3, 2]
 
+    # Non-plural visual input declared in policy_config.json maps to VISUAL and supports camera aliasing.
+    left_dir = _write_visual_ov_bundle(tmp_path / "left_cam", visual_keys=("observation.image_left",), chunk_len=2)
+    (left_dir / "policy_config.json").write_text(
+        json.dumps({
+            "type": "act",
+            "input_features": {
+                "observation.image_left": {"type": "VISUAL", "shape": [3, 8, 8]},
+                "observation.state": {"type": "STATE", "shape": [2]},
+            },
+        }),
+        encoding="utf-8",
+    )
+    left_pkg = package_lerobot_bundle(left_dir, tmp_path / "pkg_left", policy_name="act", export_backend="openvino")
+    left_manifest = json.loads((left_pkg / "manifest.json").read_text("utf-8"))
+    assert [f["init_args"] for f in left_manifest["model"]["input_features"]] == [
+        {"ftype": "VISUAL", "shape": [8, 8, 3], "name": "observation.image_left", "dtype": "uint8"},
+        {"ftype": "STATE", "shape": [2], "name": "state", "dtype": "float32"},
+    ]
+    left_model = InferenceModel(left_pkg, device="cpu")
+    assert left_model.predict_action_chunk({"images": {"top": hwc}, "state": state}).shape == (2, 2)
+    assert left_model.predict_action_chunk({"observation.image_left": hwc, "state": state}).shape == (2, 2)
+
+    two_custom_dir = _write_visual_ov_bundle(
+        tmp_path / "two_custom", visual_keys=("observation.image_left", "observation.image_right"), chunk_len=2
+    )
+    (two_custom_dir / "policy_config.json").write_text(
+        json.dumps({
+            "type": "act",
+            "input_features": {
+                "observation.image_left": {"type": "VISUAL", "shape": [3, 8, 8]},
+                "observation.image_right": {"type": "VISUAL", "shape": [3, 8, 8]},
+                "observation.state": {"type": "STATE", "shape": [2]},
+            },
+        }),
+        encoding="utf-8",
+    )
+    two_custom = InferenceModel(
+        package_lerobot_bundle(
+            two_custom_dir, tmp_path / "pkg_two_custom", policy_name="act", export_backend="openvino"
+        ),
+        device="cpu",
+    )
+    assert two_custom.predict_action_chunk({
+        "observation.image_left": hwc,
+        "observation.image_right": hwc,
+        "state": state,
+    }).shape == (2, 2)
+    with pytest.raises(KeyError, match="cannot map unambiguously"):
+        two_custom.predict_action_chunk({"images": hwc, "state": state})
+
 
 def test_task_encoder_missing_tokenizers_raises_actionable_install_hint(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path

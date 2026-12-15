@@ -422,6 +422,57 @@ def test_native_manifest_populates_features_and_effective_chunk_size(tmp_path: P
             2,
         ]
 
+    # Empty-camera placeholders are excluded from manifest inputs, and saved postprocessors adjust ACTION width.
+    xvla_dir = tmp_path / "xvla" / "pretrained_model"
+    _write_native_checkpoint(xvla_dir, policy="xvla")
+    (xvla_dir / "config.json").write_text(
+        json.dumps({
+            "type": "xvla",
+            "n_obs_steps": 1,
+            "chunk_size": 8,
+            "n_action_steps": 8,
+            "empty_cameras": 1,
+            "input_features": {
+                "observation.images.top": {"type": "VISUAL", "shape": [3, 64, 64]},
+                "observation.images.empty_camera_0": {"type": "VISUAL", "shape": [3, 64, 64]},
+                "observation.state": {"type": "STATE", "shape": [7]},
+            },
+            "output_features": {"action": {"type": "ACTION", "shape": [10]}},
+        }),
+        encoding="utf-8",
+    )
+    (xvla_dir / "policy_postprocessor.json").write_text(
+        json.dumps({
+            "steps": [{"registry_name": "xvla_rotation_6d_to_axis_angle", "config": {"expected_action_dim": 10}}]
+        }),
+        encoding="utf-8",
+    )
+    xvla_m = json.loads((LeRobotEngine.export(xvla_dir, tmp_path / "pkg_xvla") / "manifest.json").read_text("utf-8"))
+    assert [f["init_args"]["name"] for f in xvla_m["model"]["input_features"]] == ["images.top", "state"]
+    assert xvla_m["model"]["output_features"][0]["init_args"]["shape"] == [8, 7]
+
+    for policy, step, shape in (
+        ("evo1", {"registry_name": "evo1_action_processor", "config": {"action_dim": 7}}, 7),
+        ("wall_oss_05", {"registry_name": "wall_oss_05_crop_action", "config": {"action_dim": 6}}, 6),
+        ("g05", {"registry_name": "g05_inverse_action_projection", "config": {"action_slots": [0, 1, 2, 6]}}, 4),
+    ):
+        d = tmp_path / policy / "pretrained_model"
+        _write_native_checkpoint(d, policy=policy)
+        (d / "config.json").write_text(
+            json.dumps({
+                "type": policy,
+                "n_obs_steps": 1,
+                "chunk_size": 4,
+                "n_action_steps": 4,
+                **base_io,
+                "output_features": {"action": {"type": "ACTION", "shape": [24]}},
+            }),
+            encoding="utf-8",
+        )
+        (d / "policy_postprocessor.json").write_text(json.dumps({"steps": [step]}), encoding="utf-8")
+        m = json.loads((LeRobotEngine.export(d, tmp_path / f"pkg_{policy}") / "manifest.json").read_text("utf-8"))
+        assert m["model"]["output_features"][0]["init_args"]["shape"] == [4, shape]
+
 
 def test_packaging_stays_free_of_torch_lerobot_and_training_modules(tmp_path: Path) -> None:
     import numpy as np

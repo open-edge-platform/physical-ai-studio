@@ -408,6 +408,33 @@ def test_single_camera_routing_and_multicam_strictness(tmp_path: Path, caplog: p
     state_only = _to_lerobot_batch({"images": hwc, "state": state}, "cpu", expected_visual_keys=())
     assert set(state_only) == {"observation.state"}
 
+    # Configured synthetic empty_camera_<n> slots are excluded while real cameras remain strict.
+    from types import SimpleNamespace
+
+    from physicalai_lerobot_policy_plugin.runtime.native import _expected_visual_keys
+
+    cfg_1cam_empty = SimpleNamespace(
+        empty_cameras=1,
+        image_features={"observation.images.top": object(), "observation.images.empty_camera_0": object()},
+    )
+    assert _expected_visual_keys(cfg_1cam_empty) == ("observation.images.top",)
+    aliased = _to_lerobot_batch(
+        {"images": {"wrist": hwc[0]}, "state": state},
+        "cpu",
+        expected_visual_keys=_expected_visual_keys(cfg_1cam_empty),
+    )
+    assert list(aliased) == ["observation.state", "observation.images.top"]
+
+    cfg_2cam_empty = SimpleNamespace(
+        empty_cameras=1,
+        image_features={
+            "observation.images.top": object(),
+            "observation.images.empty_camera_0": object(),
+            "observation.images.empty_camera_5": object(),
+        },
+    )
+    assert _expected_visual_keys(cfg_2cam_empty) == ("observation.images.top", "observation.images.empty_camera_5")
+
 
 def test_native_adapter_chunking_vs_stateful_and_2d_postprocessor(tmp_path: Path) -> None:
     from types import SimpleNamespace
