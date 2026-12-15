@@ -18,7 +18,9 @@ import pytest
 import torch
 from physicalai.config import Config
 from physicalai.data import Feature, FeatureType, NormalizationParameters
+from physicalai.policies.pi05.pretrained_utils import extract_dataset_stats as extract_pi05_stats
 from physicalai.policies.smolvla import SmolVLA, SmolVLAConfig
+from physicalai.policies.smolvla.pretrained_utils import extract_dataset_stats as extract_smolvla_stats
 
 
 def _feature(name: str, ftype: FeatureType, shape: tuple[int, ...], mean: float = 0.0, std: float = 1.0) -> Feature:
@@ -1753,6 +1755,19 @@ class TestPretrainedResolution:
 
         with pytest.raises(ValueError, match="Unsafe"):
             validate_hub_filename(name)
+
+    @staticmethod
+    @pytest.mark.parametrize("policy_name", ["pi05", "smolvla"])
+    def test_local_unsafe_state_file_fails_stats_extraction(policy_name: str, tmp_path: Path) -> None:
+        """Reject unsafe filenames instead of falling back to default statistics."""
+        preprocessor_file = tmp_path / "policy_preprocessor.json"
+        preprocessor_file.write_text(
+            '{"steps": [{"registry_name": "normalizer", "state_file": "../stats.safetensors"}]}', encoding="utf-8",
+        )
+        extract_stats = extract_pi05_stats if policy_name == "pi05" else extract_smolvla_stats
+
+        with pytest.raises(ValueError, match="Unsafe file name"):
+            extract_stats({}, preprocessor_file, tmp_path)
 
 
 class TestFullgraphCompilable:

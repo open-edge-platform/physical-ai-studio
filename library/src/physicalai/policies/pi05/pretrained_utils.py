@@ -112,6 +112,8 @@ def extract_dataset_stats(
             stats = parse_preprocessor_stats(preproc_config, hf_config, preprocessor_dir)
             if stats:
                 return stats
+        except ValueError:
+            raise
         except Exception:  # noqa: BLE001
             msg = "Could not parse preprocessor file, falling back to config.json"
             logger.debug(msg)
