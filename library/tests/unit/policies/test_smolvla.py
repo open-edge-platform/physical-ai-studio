@@ -162,7 +162,7 @@ class TestSmolVLAPolicy:
         assert policy.hparams.num_steps == 4
         assert "chunk_size" not in policy.hparams
         assert "config" not in policy.hparams
-        assert policy.config.chunk_size == 100
+        assert policy.chunk_size == 100
 
     def test_save_hyperparameters_ignores_compile_model(self) -> None:
         """Test compile_model is excluded from saved hyperparameters."""
@@ -170,18 +170,32 @@ class TestSmolVLAPolicy:
         assert "compile_model" not in policy.hparams
 
     def test_config_attribute(self) -> None:
-        """Test SmolVLA policy has config attribute."""
+        """The config remains unresolved until model features are available."""
         policy = SmolVLA(pretrained_name_or_path=None, chunk_size=100, optimizer_lr=2e-4)
 
-        assert policy.config is not None
-        assert policy.config.chunk_size == 100
+        with pytest.raises(RuntimeError, match="config is not initialized"):
+            _ = policy.config
+        assert policy.chunk_size == 100
         assert policy.optimizer_lr == 2e-4
+
+    def test_config_fields_are_policy_members_before_resolution(self) -> None:
+        """All config fields remain available as policy members before features resolve."""
+        from dataclasses import fields
+
+        policy = SmolVLA(pretrained_name_or_path=None)
+        missing = [
+            field.name
+            for field in fields(SmolVLAConfig)
+            if not hasattr(policy, "model_dtype" if field.name == "dtype" else field.name)
+        ]
+
+        assert not missing
 
     def test_n_action_steps(self) -> None:
         """Test n_action_steps is correctly set."""
         policy = SmolVLA(pretrained_name_or_path=None, n_action_steps=25, chunk_size=50)
         assert policy._n_action_steps == 25
-        assert policy.config.n_action_steps == 25
+        assert policy.n_action_steps == 25
 
     @pytest.mark.parametrize("method", ["forward", "predict_action_chunk"])
     def test_methods_raise_without_model(self, method: str) -> None:
@@ -1174,7 +1188,7 @@ class TestNoiseDefault:
     def test_random_noise_is_on_by_default(self) -> None:
         """The model uses this flag for the training noise too; zero training noise lets the
         flow-matching target be read off ``x_t``, so the loss collapses and the policy learns nothing."""
-        assert SmolVLA(pretrained_name_or_path=None).config.use_random_input_noise is True
+        assert SmolVLA(pretrained_name_or_path=None).use_random_input_noise is True
 
 
 class TestNoiseInput:
@@ -1467,6 +1481,23 @@ class TestSmolVLAConfigLifecycle:
         assert restored.config.n_action_steps == _LONG_HORIZON
         torch.testing.assert_close(_predict(restored, _tiny_obs()), expected)
 
+    def test_legacy_normalizer_keys_load_with_strict_state_dict(self, policy: SmolVLA, tmp_path: Path) -> None:
+        """Migrate pre-refactor state-normalizer keys before Lightning's strict load."""
+        expected = _predict(policy, _tiny_obs())
+        path = tmp_path / "legacy_normalizer.ckpt"
+        checkpoint = _save(policy, path)
+        state_dict = checkpoint["state_dict"]
+        for statistic in ("mean", "std"):
+            current_key = f"_preprocessor._state_action_normalizer.buffer_state.{statistic}"
+            legacy_key = current_key.replace("buffer_state", "buffer_observation_state")
+            state_dict[legacy_key] = state_dict.pop(current_key)
+        torch.save(checkpoint, path)
+
+        with patch("physicalai.policies.smolvla.policy.hf_hub_download", side_effect=AssertionError("network")):
+            restored = SmolVLA.load_from_checkpoint(path)
+
+        torch.testing.assert_close(_predict(restored, _tiny_obs()), expected)
+
     def test_runtime_overrides_apply_on_checkpoint_load(self, policy: SmolVLA, tmp_path: Path) -> None:
         _save(policy, tmp_path / "policy.ckpt")
 
@@ -1576,7 +1607,7 @@ class TestSmolVLAConfigLifecycle:
         assert restored.config.snapflow_alpha == 0.3
 
     def test_in_place_config_mutation_is_detected_before_save(self, policy: SmolVLA) -> None:
-        policy.config = SmolVLAConfig.from_dict({**policy.config.to_dict(), "max_period": 8.0})
+        policy._config = SmolVLAConfig.from_dict({**policy.config.to_dict(), "max_period": 8.0})
         with pytest.raises(ValueError, match="initialized model"):
             policy.on_save_checkpoint({})
 

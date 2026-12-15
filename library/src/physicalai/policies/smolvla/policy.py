@@ -16,7 +16,7 @@ from collections import deque
 from collections.abc import Mapping
 from dataclasses import fields, replace
 from pathlib import Path
-from typing import IO, TYPE_CHECKING, Any, Literal, cast
+from typing import IO, TYPE_CHECKING, Any, Literal
 
 import torch
 from huggingface_hub import hf_hub_download
@@ -120,6 +120,8 @@ class SmolVLA(SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolicyMixin, Policy
         n_action_steps: Number of action steps to execute. Default: 50.
         max_state_dim: Maximum state dimension (shorter vectors are padded). Default: 32.
         max_action_dim: Maximum action dimension (shorter vectors are padded). Default: 32.
+        adapt_to_pi_aloha: Optional override for converting joint and gripper values to Pi Aloha runtime space.
+            When omitted, retain the pretrained config value (or False for random initialization).
         resize_imgs_with_padding: Target image resolution (height, width). Default: (512, 512).
         tokenizer_max_length: Maximum length for tokenizer. Default: 48.
         vlm_model_name: VLM backbone model name. Default: "HuggingFaceTB/SmolVLM2-500M-Video-Instruct".
@@ -170,6 +172,37 @@ class SmolVLA(SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolicyMixin, Policy
 
     model: Any
     _preprocessor: Any
+    input_features: list[Feature] | None
+    output_features: list[Feature] | None
+    model_dtype: Literal["bfloat16", "float32"]
+    n_obs_steps: int
+    chunk_size: int
+    n_action_steps: int
+    max_state_dim: int
+    max_action_dim: int
+    resize_imgs_with_padding: tuple[int, int]
+    image_key_reorder_map: dict[str, int]
+    num_cameras: int
+    adapt_to_pi_aloha: bool
+    tokenizer_max_length: int
+    num_steps: int
+    use_cache: bool
+    vlm_model_name: str
+    add_image_special_tokens: bool
+    attention_mode: str
+    prefix_length: int
+    pad_language_to: str
+    num_expert_layers: int
+    num_vlm_layers: int
+    self_attn_every_n_layers: int
+    expert_width_multiplier: float
+    min_period: float
+    max_period: float
+    use_random_input_noise: bool
+    snapflow_enabled: bool
+    snapflow_alpha: float
+    snapflow_lambda: float
+    snapflow_num_inference_steps: int
 
     def __init__(  # noqa: PLR0913
         self,
@@ -191,6 +224,7 @@ class SmolVLA(SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolicyMixin, Policy
         input_features: list[Feature] | None = None,
         output_features: list[Feature] | None = None,
         pretrained_revision: str | None = None,
+        adapt_to_pi_aloha: bool | None = None,
         # Architecture
         tokenizer_max_length: int = 48,
         vlm_model_name: str = "HuggingFaceTB/SmolVLM2-500M-Video-Instruct",  # Select the VLM backbone.
@@ -234,9 +268,48 @@ class SmolVLA(SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolicyMixin, Policy
     ) -> None:
         """Initialize SmolVLA policy.
 
-        Store recipe settings and resolve the ordered config before materialization.
+        Store policy settings and materialize the model once its feature contract is known.
         """
         super().__init__(n_action_steps=n_action_steps)
+        self.pretrained_name_or_path = pretrained_name_or_path
+        self.pretrained_revision = pretrained_revision
+        self._adapt_to_pi_aloha_override = adapt_to_pi_aloha
+        self._set_config_members(
+            {
+                "input_features": input_features,
+                "output_features": output_features,
+                "dtype": dtype,
+                "n_obs_steps": n_obs_steps,
+                "chunk_size": chunk_size,
+                "n_action_steps": n_action_steps,
+                "max_state_dim": max_state_dim,
+                "max_action_dim": max_action_dim,
+                "resize_imgs_with_padding": resize_imgs_with_padding,
+                "image_key_reorder_map": image_key_reorder_map or {},
+                "num_cameras": num_cameras,
+                "adapt_to_pi_aloha": adapt_to_pi_aloha or False,
+                "tokenizer_max_length": tokenizer_max_length,
+                "num_steps": num_steps,
+                "use_cache": use_cache,
+                "vlm_model_name": vlm_model_name,
+                "add_image_special_tokens": add_image_special_tokens,
+                "attention_mode": attention_mode,
+                "prefix_length": prefix_length,
+                "pad_language_to": pad_language_to,
+                "num_expert_layers": num_expert_layers,
+                "num_vlm_layers": num_vlm_layers,
+                "self_attn_every_n_layers": self_attn_every_n_layers,
+                "expert_width_multiplier": expert_width_multiplier,
+                "min_period": min_period,
+                "max_period": max_period,
+                "use_random_input_noise": use_random_input_noise,
+                "snapflow_enabled": snapflow_enabled,
+                "snapflow_alpha": snapflow_alpha,
+                "snapflow_lambda": snapflow_lambda,
+                "snapflow_num_inference_steps": snapflow_num_inference_steps,
+            },
+        )
+
         self.load_vlm_weights = load_vlm_weights
         self.compile_model = compile_model
         self.freeze_vision_encoder = freeze_vision_encoder
@@ -250,73 +323,50 @@ class SmolVLA(SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolicyMixin, Policy
         self.scheduler_warmup_steps = scheduler_warmup_steps
         self.scheduler_decay_steps = scheduler_decay_steps
         self.scheduler_decay_lr = scheduler_decay_lr
+        self._config: SmolVLAConfig | None = None
         self._weights_file: Path | None = None
         self._materialized_config: SmolVLAConfig | None = None
         # True while features come from a pretrained artifact rather than the dataset or the caller.
         self._provisional_features = False
 
-        overrides: dict[str, Any] = {
-            "dtype": dtype,
-            "tokenizer_max_length": tokenizer_max_length,
-            "pad_language_to": pad_language_to,
-            "use_random_input_noise": use_random_input_noise,
-            "image_key_reorder_map": dict(image_key_reorder_map or {}),
-            "num_cameras": num_cameras,
-            "snapflow_enabled": snapflow_enabled,
-            "snapflow_alpha": snapflow_alpha,
-            "snapflow_lambda": snapflow_lambda,
-            "snapflow_num_inference_steps": snapflow_num_inference_steps,
-            "num_steps": num_steps,
-            "use_cache": use_cache,
-        }
-        if pretrained_name_or_path is not None:
-            self.config, self._weights_file = self._from_hf(
-                pretrained_name_or_path,
-                revision=pretrained_revision,
-                overrides=overrides,
-            )
-            self._provisional_features = bool(self.config.input_features)
-        else:
-            self.config = SmolVLAConfig(
-                **overrides,
-                n_obs_steps=n_obs_steps,
-                chunk_size=chunk_size,
-                n_action_steps=n_action_steps,
-                max_state_dim=max_state_dim,
-                max_action_dim=max_action_dim,
-                resize_imgs_with_padding=tuple(resize_imgs_with_padding),
-                vlm_model_name=vlm_model_name,
-                add_image_special_tokens=add_image_special_tokens,
-                attention_mode=attention_mode,
-                prefix_length=prefix_length,
-                num_expert_layers=num_expert_layers,
-                num_vlm_layers=num_vlm_layers,
-                self_attn_every_n_layers=self_attn_every_n_layers,
-                expert_width_multiplier=expert_width_multiplier,
-                min_period=min_period,
-                max_period=max_period,
-            )
-        if input_features is not None or output_features is not None:
-            self.config = replace(
-                self.config,
-                input_features=list(self.config.input_features if input_features is None else input_features),
-                output_features=list(self.config.output_features if output_features is None else output_features),
-            )
-            self._provisional_features = False
-
         self.save_hyperparameters(*_RECIPE_HPARAMS, *_RUNTIME_FIELDS)
-        self._set_hparam_keys()
 
         self.model: SmolVLAModel | None = None
         self._preprocessor: SmolVLAPreprocessor | None = None
         self._postprocessor: SmolVLAPostprocessor | None = None
+        self._set_hparam_keys()
         self.configure_model()
 
     def _set_hparam_keys(self) -> None:
         """Sync runtime checkpoint hparams from the resolved config and the fine-tuning recipe."""
         for key in _RUNTIME_FIELDS:
-            self.hparams[key] = getattr(self.config, key)
+            self.hparams[key] = getattr(self, key)
         self.hparams["train_expert_only"] = self.train_expert_only
+
+    def _set_config_members(self, values: Mapping[str, Any]) -> None:
+        """Copy config field values onto their policy-owned members."""
+        for field_name, field_value in values.items():
+            value = field_value
+            if field_name in _FEATURE_FIELDS and value is not None:
+                value = list(value)
+            elif field_name == "resize_imgs_with_padding" and value is not None:
+                value = tuple(value)
+            elif field_name == "image_key_reorder_map" and value is not None:
+                value = dict(value)
+            member_name = "model_dtype" if field_name == "dtype" else field_name
+            setattr(self, member_name, value)
+
+    @property
+    def config(self) -> SmolVLAConfig:
+        """The resolved feature and architecture contract.
+
+        Raises:
+            RuntimeError: If policy features have not been resolved.
+        """
+        if self._config is None:
+            msg = "SmolVLA config is not initialized."
+            raise RuntimeError(msg)
+        return self._config
 
     @classmethod
     def from_config(cls, config: SmolVLAConfig, **recipe: Any) -> SmolVLA:  # noqa: ANN401
@@ -341,7 +391,8 @@ class SmolVLA(SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolicyMixin, Policy
             msg = f"from_config only accepts policy recipe settings, got {sorted(unknown)}."
             raise TypeError(msg)
         policy = cls(pretrained_name_or_path=None, **recipe)
-        policy.config = copy.deepcopy(config)
+        policy._config = copy.deepcopy(config)
+        policy._sync_config_settings(policy._config)
         policy._set_hparam_keys()
         policy.configure_model()
         return policy
@@ -358,10 +409,102 @@ class SmolVLA(SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolicyMixin, Policy
         Returns:
             The policy reconstructed from the checkpoint's saved config and tensors.
         """
-        if chunk_size := _checkpoint_chunk_size(checkpoint_path):
-            kwargs["chunk_size"] = chunk_size
         kwargs.update(input_features=None, output_features=None)
         return super().load_from_checkpoint(checkpoint_path, *args, **kwargs)
+
+    def _resolve_config(self) -> SmolVLAConfig:
+        """Resolve config from saved config, pretrained artifacts, or policy members.
+
+        Returns:
+            The resolved model and feature configuration.
+        """
+        if self._config is not None:
+            return replace(
+                self._config,
+                input_features=list(
+                    self._config.input_features if self.input_features is None else self.input_features,
+                ),
+                output_features=list(
+                    self._config.output_features if self.output_features is None else self.output_features,
+                ),
+            )
+
+        if self.pretrained_name_or_path is not None:
+            overrides: dict[str, Any] = {
+                "dtype": self.model_dtype,
+                "tokenizer_max_length": self.tokenizer_max_length,
+                "pad_language_to": self.pad_language_to,
+                "use_random_input_noise": self.use_random_input_noise,
+                "image_key_reorder_map": dict(self.image_key_reorder_map),
+                "num_cameras": self.num_cameras,
+                "n_action_steps": self.n_action_steps,
+                "snapflow_enabled": self.snapflow_enabled,
+                "snapflow_alpha": self.snapflow_alpha,
+                "snapflow_lambda": self.snapflow_lambda,
+                "snapflow_num_inference_steps": self.snapflow_num_inference_steps,
+                "num_steps": self.num_steps,
+                "use_cache": self.use_cache,
+            }
+            if self._adapt_to_pi_aloha_override is not None:
+                overrides["adapt_to_pi_aloha"] = self._adapt_to_pi_aloha_override
+            config, self._weights_file = self._from_hf(
+                self.pretrained_name_or_path,
+                revision=self.pretrained_revision,
+                overrides=overrides,
+            )
+            self._provisional_features = bool(config.input_features)
+            if self.input_features is not None or self.output_features is not None:
+                config = replace(
+                    config,
+                    input_features=list(
+                        config.input_features if self.input_features is None else self.input_features,
+                    ),
+                    output_features=list(
+                        config.output_features if self.output_features is None else self.output_features,
+                    ),
+                )
+                self._provisional_features = False
+            return config
+
+        return SmolVLAConfig(
+            input_features=list(self.input_features or []),
+            output_features=list(self.output_features or []),
+            dtype=self.model_dtype,
+            n_obs_steps=self.n_obs_steps,
+            chunk_size=self.chunk_size,
+            n_action_steps=self.n_action_steps,
+            max_state_dim=self.max_state_dim,
+            max_action_dim=self.max_action_dim,
+            resize_imgs_with_padding=self.resize_imgs_with_padding,
+            image_key_reorder_map=dict(self.image_key_reorder_map),
+            num_cameras=self.num_cameras,
+            adapt_to_pi_aloha=self.adapt_to_pi_aloha,
+            tokenizer_max_length=self.tokenizer_max_length,
+            num_steps=self.num_steps,
+            use_cache=self.use_cache,
+            vlm_model_name=self.vlm_model_name,
+            add_image_special_tokens=self.add_image_special_tokens,
+            attention_mode=self.attention_mode,
+            prefix_length=self.prefix_length,
+            pad_language_to=self.pad_language_to,
+            num_expert_layers=self.num_expert_layers,
+            num_vlm_layers=self.num_vlm_layers,
+            self_attn_every_n_layers=self.self_attn_every_n_layers,
+            expert_width_multiplier=self.expert_width_multiplier,
+            min_period=self.min_period,
+            max_period=self.max_period,
+            use_random_input_noise=self.use_random_input_noise,
+            snapflow_enabled=self.snapflow_enabled,
+            snapflow_alpha=self.snapflow_alpha,
+            snapflow_lambda=self.snapflow_lambda,
+            snapflow_num_inference_steps=self.snapflow_num_inference_steps,
+        )
+
+    def _sync_config_settings(self, config: SmolVLAConfig) -> None:
+        """Copy resolved config values onto policy members used by construction and training."""
+        self._set_config_members({field.name: getattr(config, field.name) for field in fields(SmolVLAConfig)})
+        self._n_action_steps = config.n_action_steps
+        self._action_queue = deque(maxlen=config.n_action_steps)
 
     def configure_model(self) -> None:
         """Materialize the model and processors once from the resolved config.
@@ -374,12 +517,15 @@ class SmolVLA(SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolicyMixin, Policy
                 msg = "Resolved SmolVLA config does not match the initialized model."
                 raise ValueError(msg)
             return
-        if not self.config.input_features or not self.config.output_features:
+        if self.pretrained_name_or_path is None and (not self.input_features or not self.output_features):
             return
-        config = self.config
+        config = self._resolve_config()
+        self._config = config
+        self._sync_config_settings(config)
+        self._set_hparam_keys()
+        if not config.input_features or not config.output_features:
+            return
         weights_file = self._weights_file
-        self._n_action_steps = config.n_action_steps
-        self._action_queue: deque[torch.Tensor] = deque(maxlen=self._n_action_steps)
 
         self.model = SmolVLAModel(
             action_dim=_action_dim(config),
@@ -461,20 +607,31 @@ class SmolVLA(SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolicyMixin, Policy
 
     def _bind_features(self, input_features: list[Feature], output_features: list[Feature]) -> None:
         """Adopt features (and their normalization) without rebuilding an existing model."""
-        self.config = replace(self.config, input_features=list(input_features), output_features=list(output_features))
+        self.input_features = list(input_features)
+        self.output_features = list(output_features)
         self._provisional_features = False
         if self.model is None:
             self.configure_model()
             return
+        self._config = replace(self.config, input_features=self.input_features, output_features=self.output_features)
+        self._sync_config_settings(self._config)
         self.model.action_dim = _action_dim(self.config)
         self._build_processors()
         self._materialized_config = copy.deepcopy(self.config)
 
     def _update_snapflow_config(self, **changes: Any) -> None:  # noqa: ANN401
-        """Replace the frozen config so the materialized contract stays in sync."""
-        self.config = replace(self.config, **changes)
+        """Replace the frozen config so the materialized contract stays in sync.
+
+        Raises:
+            RuntimeError: If the policy config is unresolved.
+        """
+        if self._config is None:
+            msg = "Cannot update SnapFlow settings before SmolVLA config is resolved."
+            raise RuntimeError(msg)
+        self._config = replace(self._config, **changes)
+        self._sync_config_settings(self._config)
         if self.model is not None:
-            self._materialized_config = copy.deepcopy(self.config)
+            self._materialized_config = copy.deepcopy(self._config)
 
     @staticmethod
     def _from_hf(
@@ -568,16 +725,18 @@ class SmolVLA(SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolicyMixin, Policy
             if feature.ftype in {FeatureType.STATE, FeatureType.VISUAL}
         ]
         output_features = list(train_dataset.action_features.values())
-        binding = bool(self.config.input_features) and not self._provisional_features
+        configured_inputs = self.input_features or []
+        configured_outputs = self.output_features or []
+        binding = bool(configured_inputs or configured_outputs) and not self._provisional_features
         if binding:
             for configured, observed in (
-                (self.config.input_features, input_features),
-                (self.config.output_features, output_features),
+                (configured_inputs, input_features),
+                (configured_outputs, output_features),
             ):
-                if feature_contract(configured) != feature_contract(observed):
+                if configured and feature_contract(configured) != feature_contract(observed):
                     msg = "Configured SmolVLA features do not match the training dataset features."
                     raise ValueError(msg)
-        if not binding or stage == "fit":
+        if not binding or stage == "fit" or not configured_inputs or not configured_outputs:
             self._bind_features(input_features, output_features)
 
         reformat_dataset_to_match_policy(self, datamodule)
@@ -621,7 +780,7 @@ class SmolVLA(SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolicyMixin, Policy
         if not saved.input_features or not saved.output_features:
             msg = "SmolVLA checkpoint must contain resolved input and output features."
             raise ValueError(msg)
-        config = replace(saved, **{key: getattr(self.config, key) for key in _RUNTIME_FIELDS})
+        config = replace(saved, **{key: getattr(self, key) for key in _RUNTIME_FIELDS})
 
         if self.model is not None:
             current = self.config
@@ -631,7 +790,8 @@ class SmolVLA(SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolicyMixin, Policy
                 msg = "Checkpoint config does not match the initialized SmolVLA policy."
                 raise ValueError(msg)
             self._bind_features(config.input_features, config.output_features)
-        self.config = config
+        self._config = config
+        self._sync_config_settings(config)
         self._provisional_features = False
         self._weights_file = None
         if self.model is not None:
@@ -639,9 +799,12 @@ class SmolVLA(SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolicyMixin, Policy
         self.configure_model()
 
         state_dict = checkpoint.get("state_dict")
+        if isinstance(state_dict, dict):
+            _migrate_legacy_normalizer_keys(state_dict)
         if isinstance(state_dict, Mapping) and self._preprocessor is not None:
-            self.config = _config_with_checkpoint_normalization(config, self._preprocessor, state_dict)
-            self._materialized_config = copy.deepcopy(self.config)
+            self._config = _config_with_checkpoint_normalization(config, self._preprocessor, state_dict)
+            self._sync_config_settings(self._config)
+            self._materialized_config = copy.deepcopy(self._config)
         self._set_hparam_keys()
 
         super().on_load_checkpoint(checkpoint)
@@ -1095,58 +1258,22 @@ def _action_dim(config: SmolVLAConfig) -> int:
     return int(config.output_features[0].shape[-1])  # type: ignore[index]
 
 
-def _checkpoint_chunk_size(checkpoint_path: str | Path | IO[bytes]) -> int | None:
-    """Read the checkpoint-owned chunk size without materializing its tensors.
+def _migrate_legacy_normalizer_keys(state_dict: dict[str, Any]) -> None:
+    """Rename state-normalizer buffers used by checkpoints saved before canonical feature names.
 
-    Returns:
-        The saved chunk size, or ``None`` when the checkpoint has no recoverable value.
+    Raises:
+        ValueError: If a checkpoint contains both legacy and current versions of a normalizer key.
     """
-    checkpoint = _load_checkpoint_metadata(checkpoint_path)
-    if not isinstance(checkpoint, Mapping):
-        return None
-    checkpoint_data = cast("Mapping[str, object]", checkpoint)
-
-    if chunk_size := _positive_chunk_size(checkpoint_data.get("policy_config")):
-        return chunk_size
-
-    hparams = checkpoint_data.get("hyper_parameters")
-    if not isinstance(hparams, Mapping):
-        return None
-    hparams_data = cast("Mapping[str, object]", hparams)
-    return _positive_chunk_size(hparams_data.get("config")) or _positive_chunk_size(hparams_data)
-
-
-def _load_checkpoint_metadata(checkpoint_path: str | Path | IO[bytes]) -> object:
-    """Load checkpoint metadata with tensor storage mapped away from CPU memory.
-
-    Returns:
-        The loaded checkpoint object.
-    """
-    if isinstance(checkpoint_path, (str, Path)) and "://" in str(checkpoint_path):
-        from fsspec.core import url_to_fs  # noqa: PLC0415
-
-        filesystem, path = url_to_fs(str(checkpoint_path))
-        with filesystem.open(path, "rb") as checkpoint_file:
-            return torch.load(checkpoint_file, map_location="meta", weights_only=True)
-
-    file_object = checkpoint_path if not isinstance(checkpoint_path, (str, Path)) else None
-    try:
-        position = file_object.tell() if file_object is not None else None
-    except (OSError, ValueError):
-        position = None
-    try:
-        return torch.load(checkpoint_path, map_location="meta", weights_only=True)
-    finally:
-        if position is not None and file_object is not None:
-            file_object.seek(position)
-
-
-def _positive_chunk_size(source: object) -> int | None:
-    """Return a positive integer chunk size from a mapping."""
-    if not isinstance(source, Mapping):
-        return None
-    value = cast("Mapping[str, object]", source).get("chunk_size")
-    return value if type(value) is int and value > 0 else None
+    legacy_component = "_state_action_normalizer.buffer_observation_state."
+    current_component = "_state_action_normalizer.buffer_state."
+    for key in tuple(state_dict):
+        if legacy_component not in key:
+            continue
+        current_key = key.replace(legacy_component, current_component, 1)
+        if current_key in state_dict:
+            msg = f"Checkpoint contains both legacy and current normalizer keys for {current_key!r}."
+            raise ValueError(msg)
+        state_dict[current_key] = state_dict.pop(key)
 
 
 def _mean_std(feature: Feature) -> dict[str, Any]:
