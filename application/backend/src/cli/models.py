@@ -153,8 +153,8 @@ def _export_requested_backends(policy: "Policy", model_dir: Path, requested: lis
 def export(model_id: UUID, backends: tuple[str, ...]) -> None:
     """Export a persisted model checkpoint to one or more deployment backends.
 
-    By default this produces PyTorch and OpenVINO artifacts under the model's
-    ``exports/`` directory. Existing artifacts are handled by the policy export
+    By default this produces PyTorch and OpenVINO artifacts under the default
+    checkpoint's ``exports/`` directory. Existing artifacts are handled by the policy export
     implementation in the same way as exports performed after training.
     Unlike training, this command exits with an error if any requested backend
     is unsupported, unavailable, or fails to export.

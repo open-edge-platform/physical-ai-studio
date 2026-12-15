@@ -23,9 +23,9 @@ from cli.hf.schemas import (
     ModelDetails,
     ResourceKind,
 )
-from training.manifest import TrainingManifest
+from training.manifest import TrainingManifest, checkpoint_path
 from utils.model_manifest import EXPORT_BACKENDS as BACKENDS
-from utils.model_manifest import manifest_artifact, manifest_policy
+from utils.model_manifest import manifest_artifact, manifest_policy, package_directories
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -85,13 +85,13 @@ def _model_root(files: set[str], subfolder: str | None) -> str:
     if subfolder is not None:
         return safe_path(subfolder, allow_root=True)
     candidates: set[str] = set()
+    suffixes = [f"{directory}/manifest.json" for _, directory in package_directories(exports_only=True)]
     for name in files:
         if name == "studio.json" or name.endswith("/studio.json"):
             candidates.add(name.removesuffix("studio.json").rstrip("/"))
         if name == "training-manifest.json" or name.endswith("/training-manifest.json"):
             candidates.add(name.removesuffix("training-manifest.json").rstrip("/"))
-        for backend in BACKENDS:
-            suffix = f"{backend}/manifest.json"
+        for suffix in suffixes:
             if name == suffix or name.endswith(f"/{suffix}"):
                 parent = name.removesuffix(suffix).rstrip("/")
                 if parent == "exports" or parent.endswith("/exports"):
@@ -176,13 +176,12 @@ def _set_payload(result: Inspection, inventory: _Inventory, metadata: AssetMetad
 
 
 def _model_manifests(
-    inventory: _Inventory, exports_prefix: str, errors: list[str]
+    inventory: _Inventory, training_manifest: TrainingManifest | None, errors: list[str], *, exports_only: bool
 ) -> tuple[dict[str, JsonObject], set[str]]:
     files = set(inventory.sizes)
     backends: dict[str, JsonObject] = {}
     policies: set[str] = set()
-    for backend in BACKENDS:
-        directory = f"{exports_prefix}{backend}"
+    for backend, directory in package_directories(training_manifest, exports_only=exports_only):
         manifest_name = f"{directory}/manifest.json"
         if manifest_name not in files:
             continue
@@ -207,7 +206,7 @@ def _model_manifests(
                     for name in sorted(files)
                     if name.startswith(f"{directory}/") and name.endswith(".xml") and f"{name[:-4]}.bin" not in files
                 )
-            backends[backend] = manifest
+            backends.setdefault(backend, manifest)
         except ValueError as exc:
             errors.append(str(exc))
     if not backends or len(policies) != 1:
@@ -227,21 +226,17 @@ def inspect_model_files(
         files = set(inventory.sizes)
         metadata = _metadata(inventory.read, files, "model", result.errors)
         result.studio = metadata
-        has_training_manifest = "training-manifest.json" in files
-        training_manifest: TrainingManifest | None = None
-        if has_training_manifest:
-            manifest_data = inventory.read("training-manifest.json")
-            training_manifest = TrainingManifest.model_validate(manifest_data)
-            exports_only = False
-            exports_prefix = f"checkpoints/{training_manifest.default_checkpoint_id}/exports/"
-        else:
-            exports_only = not any(f"exports/{backend}/manifest.json" in files for backend in BACKENDS)
-            exports_prefix = "" if exports_only else "exports/"
-        backends, policies = _model_manifests(inventory, exports_prefix, result.errors)
+        training_manifest = None
+        if "training-manifest.json" in files:
+            training_manifest = TrainingManifest.model_validate(inventory.read("training-manifest.json"))
+        exports_only = training_manifest is None and not any(
+            f"{directory}/manifest.json" in files for _, directory in package_directories()
+        )
+        backends, policies = _model_manifests(inventory, training_manifest, result.errors, exports_only=exports_only)
         if training_manifest is not None:
-            default_id = training_manifest.default_checkpoint_id
-            if f"checkpoints/{default_id}/model.ckpt" not in files:
-                result.warnings.append(f"Deployment-only model: no checkpoints/{default_id}/model.ckpt is available.")
+            weights = (checkpoint_path(training_manifest.default_checkpoint_id) / "model.ckpt").as_posix()
+            if weights not in files:
+                result.warnings.append(f"Deployment-only model: no {weights} is available.")
         elif not exports_only and "model.ckpt" not in files:
             result.warnings.append("Deployment-only model: no model.ckpt is available to resume training.")
         has_snapflow = "snapflow-model.ckpt" in files or (
@@ -262,7 +257,7 @@ def inspect_model_files(
         result.required_import_options = ["project_id", "dataset_id"]
         if exports_only:
             prefixes: tuple[str, ...] = tuple(f"{backend}/" for backend in BACKENDS)
-        elif has_training_manifest:
+        elif training_manifest is not None:
             prefixes = ("checkpoints/",)
         else:
             prefixes = ("exports/",)

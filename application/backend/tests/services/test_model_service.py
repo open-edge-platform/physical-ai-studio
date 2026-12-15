@@ -331,7 +331,13 @@ class TestMilestoneCheckpoints:
         model = _make_model()
         model.path = str(tmp_path)
 
-        result = ModelService.get_checkpoints(model)
+        with (
+            patch.object(Path, "read_bytes", autospec=True, side_effect=Path.read_bytes) as reads,
+            patch("training.policy_catalog.missing_policy_dependencies", return_value=[]) as dependencies,
+        ):
+            result = ModelService.get_checkpoints(model)
+        assert sum(call.args[0].name == "training-manifest.json" for call in reads.call_args_list) == 1
+        dependencies.assert_called_once_with(model.policy)
 
         assert [(item.id, item.is_default, item.size_bytes, [e.type for e in item.exports]) for item in result] == [
             ("epoch-2-step-100", False, 20, []),
@@ -343,6 +349,20 @@ class TestMilestoneCheckpoints:
             tmp_path / "checkpoints" / "pct-50-epoch-3-step-150" / "exports" / "torch"
         )
 
+    def test_relative_model_root_offers_exports(self, tmp_path, monkeypatch) -> None:
+        from schemas.job import ExportBackend
+
+        monkeypatch.chdir(tmp_path)
+        root = Path("storage/models/act")
+        self._write_manifest(root)
+        weights = root / "checkpoints/final/model.ckpt"
+        weights.parent.mkdir(parents=True)
+        weights.touch()
+        model = _make_model()
+        model.path = str(root)
+        with patch.object(ModelService, "_supported_backends", return_value=[ExportBackend.TORCH]):
+            assert [action.backend for action in ModelService.get_export_actions(model)] == ["torch"]
+
     def test_legacy_root_layout_has_no_manifest_checkpoints_and_resolves_root_exports(self, tmp_path) -> None:
         (tmp_path / "model.ckpt").write_bytes(b"weights")
         self._write_export(tmp_path, "openvino")
@@ -350,7 +370,6 @@ class TestMilestoneCheckpoints:
         model.path = str(tmp_path)
 
         assert ModelService.get_checkpoints(model) == []
-        assert ModelService.get_default_checkpoint_id(model) is None
         assert model.available_backends == ["openvino"]
         assert ModelService.resolve_export(model, "openvino") == tmp_path / "exports" / "openvino"
 

@@ -1,7 +1,12 @@
 // Copyright (C) 2026 Intel Corporation
 // SPDX-License-Identifier: Apache-2.0
 
-import { formatExtraCheckpointsSummary, parsePositiveIntList } from './extra-checkpoints';
+import {
+    DEFAULT_EXTRA_CHECKPOINTS,
+    formatExtraCheckpointsSummary,
+    parseExtraCheckpoints,
+    parsePositiveIntList,
+} from './extra-checkpoints';
 
 describe('parsePositiveIntList', () => {
     it('returns empty list for blank input', () => {
@@ -17,6 +22,20 @@ describe('parsePositiveIntList', () => {
         const result = parsePositiveIntList(input);
         expect(result.values).toEqual([]);
         expect(result.error).not.toBeNull();
+    });
+});
+
+describe('parseExtraCheckpoints', () => {
+    const fifty = Array.from({ length: 50 }, (_, index) => index + 1).join(',');
+
+    it.each(['epochs', 'steps'] as const)('limits %s to 50 distinct values only when enabled', (field) => {
+        const form = { ...DEFAULT_EXTRA_CHECKPOINTS, enabled: true, [field]: `${fifty},51` };
+        expect(parseExtraCheckpoints(form).errors[field]).toMatch(/at most 50/);
+        expect(parseExtraCheckpoints({ ...form, [field]: `${fifty},50` }).payload[field]).toHaveLength(50);
+        expect(parseExtraCheckpoints({ ...form, enabled: false })).toEqual({
+            errors: { epochs: null, steps: null },
+            payload: { percentages: [], epochs: [], steps: [] },
+        });
     });
 });
 

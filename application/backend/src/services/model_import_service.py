@@ -11,13 +11,9 @@ from schemas import Model, TrainJob
 from schemas.base_job import JobStatus
 from schemas.dataset import Dataset
 from schemas.job import LocalTrainJobPayload
-from schemas.model_export import VARIANT_IDS
 from settings import get_settings
-from utils.model_manifest import EXPORT_BACKENDS, manifest_artifact, manifest_policy
-
-# Imported models must retain the checkpoint needed to resume training. Logger
-# artifacts are optional and deployment exports may target any supported backend.
-_REQUIRED_FILES = ("model.ckpt",)
+from training.manifest import CHECKPOINT_NAME, TRAINING_MANIFEST_NAME, TrainingManifest, checkpoint_path
+from utils.model_manifest import manifest_artifact, manifest_policy, package_directories
 
 
 class ModelReader(Protocol):
@@ -161,46 +157,26 @@ class ModelImportService:
 
     def _is_exports_directory(self, reader: ModelReader) -> bool:
         """Return whether the reader is rooted at an ``exports`` directory."""
-        return any(
-            reader.file_exists(f"{directory}/manifest.json")
-            for backend in EXPORT_BACKENDS
-            for directory in self._package_directories(backend)
+        return not reader.file_exists(TRAINING_MANIFEST_NAME) and any(
+            reader.file_exists(f"{directory}/manifest.json") for _, directory in package_directories(exports_only=True)
         )
-
-    @staticmethod
-    def _package_directories(backend: str) -> list[str]:
-        return [backend, *[f"{backend}/variants/{variant}" for variant in sorted(VARIANT_IDS - {"original"})]]
 
     def _inspect_model(self, reader: ModelReader, *, source_is_exports_dir: bool) -> str:
         """Validate model structure and infer policy (supports both checkpoint-tree and legacy layouts)."""
-        from training.manifest import CHECKPOINT_NAME, CHECKPOINTS_DIRNAME, TRAINING_MANIFEST_NAME, TrainingManifest
+        training_manifest = None
+        required = CHECKPOINT_NAME
+        if reader.file_exists(TRAINING_MANIFEST_NAME):
+            try:
+                training_manifest = TrainingManifest.model_validate(reader.read_json(TRAINING_MANIFEST_NAME))
+            except ValueError as exc:
+                raise InvalidArchiveError(f"Invalid '{TRAINING_MANIFEST_NAME}': {exc}") from exc
+            required = (checkpoint_path(training_manifest.default_checkpoint_id) / CHECKPOINT_NAME).as_posix()
+        if not source_is_exports_dir and not reader.file_exists(required):
+            raise InvalidArchiveError(f"Model is missing required file '{required}'")
 
-        exports_prefix = ""
-        if not source_is_exports_dir:
-            if reader.file_exists(TRAINING_MANIFEST_NAME):
-                manifest_data = reader.read_json(TRAINING_MANIFEST_NAME)
-                if manifest_data is None:
-                    raise InvalidArchiveError(f"Invalid '{TRAINING_MANIFEST_NAME}'")
-                try:
-                    training_manifest = TrainingManifest.model_validate(manifest_data)
-                except ValueError as exc:
-                    raise InvalidArchiveError(f"Invalid '{TRAINING_MANIFEST_NAME}': {exc}") from exc
-                default_id = training_manifest.default_checkpoint_id
-                required_checkpoint = f"{CHECKPOINTS_DIRNAME}/{default_id}/{CHECKPOINT_NAME}"
-                if not reader.file_exists(required_checkpoint):
-                    raise InvalidArchiveError(f"Model is missing required file '{required_checkpoint}'")
-                exports_prefix = f"{CHECKPOINTS_DIRNAME}/{default_id}/exports/"
-            else:
-                for required in _REQUIRED_FILES:
-                    if not reader.file_exists(required):
-                        raise InvalidArchiveError(f"Model is missing required file '{required}'")
-                exports_prefix = "exports/"
-
-        packages = (
-            (backend, directory) for backend in EXPORT_BACKENDS for directory in self._package_directories(backend)
-        )
-        for backend, directory in packages:
-            manifest_path = f"{exports_prefix}{directory}/manifest.json"
+        policies = set()
+        for backend, directory in package_directories(training_manifest, exports_only=source_is_exports_dir):
+            manifest_path = f"{directory}/manifest.json"
             if not reader.file_exists(manifest_path):
                 continue
             manifest = self._read_manifest(reader, manifest_path)
@@ -211,11 +187,15 @@ class ModelImportService:
                     backend,
                     manifest_path,
                 )
-                return manifest_policy(manifest, manifest_path)
+                policies.add(manifest_policy(manifest, manifest_path))
             except ValueError as exc:
                 raise InvalidArchiveError(str(exc)) from exc
 
-        raise InvalidArchiveError("Model is missing a supported export manifest under 'exports/'")
+        if not policies:
+            raise InvalidArchiveError("Model is missing a supported export manifest under 'exports/'")
+        if len(policies) != 1:
+            raise InvalidArchiveError("Expected one consistent policy across all exports")
+        return policies.pop()
 
     def _read_manifest(self, reader: ModelReader, path: str) -> dict[str, Any]:
         """Read and validate a manifest JSON file."""

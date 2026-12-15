@@ -30,13 +30,9 @@ from pydantic import SecretStr, ValidationError
 from api.policies import _available_policy_classes
 from training import RunOptions, TrainingJobSpec
 from training.job import (
-    CHECKPOINT_NAME,
-    CHECKPOINTS_DIRNAME,
     EXPORTS_DIRNAME,
     PEFT_POLICIES,
     PRETRAINED_BASE_CHECKPOINTS,
-    SNAPFLOW_CHECKPOINT_NAME,
-    SNAPFLOW_CHECKPOINT_PREFIX,
     ExtraCheckpoints,
     _build_milestone_callback,
     _load_policy_from_checkpoint,
@@ -45,7 +41,11 @@ from training.job import (
     run_training_job,
 )
 from training.manifest import (
+    CHECKPOINT_NAME,
+    CHECKPOINTS_DIRNAME,
     FINAL_CHECKPOINT_ID,
+    SNAPFLOW_CHECKPOINT_NAME,
+    SNAPFLOW_CHECKPOINT_PREFIX,
     TEACHER_CHECKPOINT_ID,
     TRAINING_MANIFEST_NAME,
     load_training_manifest,
@@ -971,6 +971,18 @@ class TestSnapFlowDistillation:
         assert (checkpoints / TEACHER_CHECKPOINT_ID / CHECKPOINT_NAME).read_text() == "flow-matching"
         assert (checkpoints / FINAL_CHECKPOINT_ID / CHECKPOINT_NAME).read_text() == "distilled"
         assert resolve_resume_checkpoint(tmp_path / "model") == (checkpoints / TEACHER_CHECKPOINT_ID / CHECKPOINT_NAME)
+
+    def test_resume_rejects_distilled_checkpoint_after_teacher_deletion(self, tmp_path: Path) -> None:
+        from training.manifest import write_training_manifest
+
+        _run(SNAPFLOW_SPEC, tmp_path, reach_snapflow_phase=True)
+        root = tmp_path / "model"
+        manifest = load_training_manifest(root)
+        assert manifest is not None
+        manifest.checkpoints = [entry for entry in manifest.checkpoints if entry.id != TEACHER_CHECKPOINT_ID]
+        write_training_manifest(root, manifest)
+        with pytest.raises(ValueError, match="teacher checkpoint"):
+            resolve_resume_checkpoint(root)
 
     def test_a_distillation_phase_that_saved_nothing_falls_back_to_the_live_weights(self, tmp_path: Path) -> None:
         """The run did distil, so it must not ship with no distilled checkpoint at all."""

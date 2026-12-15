@@ -2,7 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 export const CHECKPOINT_PERCENTAGE_PRESETS = [25, 50, 75] as const;
-export const DEFAULT_CHECKPOINT_PERCENTAGES = [50, 75] as const;
+const MAX_MILESTONES = 50;
+
+export const DEFAULT_EXTRA_CHECKPOINTS = { enabled: false, percentages: [50, 75], epochs: '', steps: '' };
+export type ExtraCheckpointForm = typeof DEFAULT_EXTRA_CHECKPOINTS;
 
 export interface ParsedIntList {
     values: number[];
@@ -23,17 +26,26 @@ export const parsePositiveIntList = (input: string): ParsedIntList => {
         if (!token) {
             continue;
         }
-        if (!/^\d+$/.test(token)) {
-            return { values: [], error: 'Enter positive whole numbers separated by commas.' };
-        }
         const parsed = Number(token);
-        if (!Number.isSafeInteger(parsed) || parsed < 1) {
+        if (!/^\d+$/.test(token) || !Number.isSafeInteger(parsed) || parsed < 1) {
             return { values: [], error: 'Enter positive whole numbers separated by commas.' };
         }
         values.add(parsed);
+        if (values.size > MAX_MILESTONES) {
+            return { values: [], error: `Enter at most ${MAX_MILESTONES} distinct values.` };
+        }
     }
 
     return { values: [...values].sort((a, b) => a - b), error: null };
+};
+
+export const parseExtraCheckpoints = (form: ExtraCheckpointForm) => {
+    const epochs = parsePositiveIntList(form.enabled ? form.epochs : '');
+    const steps = parsePositiveIntList(form.enabled ? form.steps : '');
+    return {
+        errors: { epochs: epochs.error, steps: steps.error },
+        payload: { percentages: form.enabled ? form.percentages : [], epochs: epochs.values, steps: steps.values },
+    };
 };
 
 export const formatExtraCheckpointsSummary = (extra: {

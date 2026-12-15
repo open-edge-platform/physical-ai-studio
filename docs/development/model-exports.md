@@ -1,29 +1,40 @@
 # Model formats and exports
 
-Model exports are delivered in three sequential changes:
-
-1. Re-export a stored checkpoint to a missing, supported backend.
-2. Remove a backend export without deleting its checkpoint or training history.
-3. Create OpenVINO INT8 model formats, select them for inference/download, and remove individual model formats.
-
-RTC and additional SnapFlow model formats are follow-up work, not part of this implementation.
+In **Model formats**, select a checkpoint to export its weights, compress an OpenVINO export,
+run inference, or download a package. Removing a format leaves the checkpoint intact.
 
 ## Identity and storage
 
-A training model retains one model ID, checkpoint, dataset provenance, and training history.
-Exporting or compressing it does not create another training-model database row.
+All checkpoints from a run share one model ID, dataset provenance, and training history.
+`training-manifest.json` lists the checkpoints and identifies the default with `default_checkpoint_id`.
+New runs use `final` as the default, even when the user requests no extra checkpoints.
 
 Use **model format** in UI labels and workflow descriptions, including original and INT8 packages.
 API fields, query parameters, manifest metadata, and storage paths retain the technical name `variant`
-for compatibility. An exported package is identified by **model ID, backend, and variant ID**:
+for compatibility. A package is identified by **model ID, checkpoint ID, backend, and variant ID**:
 
 ```text
-<model>/model.ckpt
-<model>/exports/<backend>/manifest.json             # original package
-<model>/exports/<backend>/...                       # original artifacts and dependencies
-<model>/exports/<backend>/variants/int8/manifest.json
-<model>/exports/<backend>/variants/int8/...
+<model>/training-manifest.json
+<model>/version_0/metrics.csv
+<model>/checkpoints/pct-50-epoch-3-step-150/model.ckpt
+<model>/checkpoints/pct-50-epoch-3-step-150/exports/torch/manifest.json
+<model>/checkpoints/teacher/model.ckpt               # SnapFlow phase 1 only
+<model>/checkpoints/final/model.ckpt
+<model>/checkpoints/final/exports/openvino/manifest.json
+<model>/checkpoints/final/exports/openvino/variants/int8/manifest.json
 ```
+
+`extra_checkpoints` accepts up to 20 percentages (1 through 99), 50 one-based epochs and
+50 one-based optimizer steps. Studio calculates percentage targets after batch-size tuning.
+Triggers that land on the same optimizer step produce one weight-only milestone.
+For SnapFlow runs that reach distillation, `final` holds the distilled weights. Without the
+teacher checkpoint, the training loader refuses to resume from those weights.
+
+Use `training.manifest` to resolve checkpoint paths. Only a missing manifest selects the legacy
+layout: `model.ckpt` and `exports/` at the model root, with `snapflow-model.ckpt` preferred
+for export when present. A malformed or unreadable manifest is an error. Local and Hub imports
+check exports across registered checkpoints. The only export can belong to a milestone, but all
+export manifests must name the same policy.
 
 Existing packages without Studio metadata remain original exports. Re-export jobs initially
 recorded publication metadata under `studio.export`; readers supporting multiple model formats also accept that
@@ -54,23 +65,28 @@ competes with completion on the same job row, so losing a process signal cannot 
 
 Submission and backend/model-format removal serialize their filesystem decisions using the model's
 database row. Removal rejects pending/running jobs and committed-but-unpublished output.
-Inference holds an export lease from loading through teardown; backend deletion excludes every
-model format's lease, while individual model-format deletion only excludes that package. Checkpoints, training history,
-and unrelated packages are preserved.
+Inference holds a lease from loading through teardown. Deleting a checkpoint requires all its
+exports to be idle. Removing a backend checks only that checkpoint's formats for the backend,
+and removing one format checks only that package.
 
-The public routes retain separate backend and `variant` identifiers:
+`GET /api/models/{model_id}` returns `default_checkpoint_id` and `checkpoints`, each with its own
+`exports` and `available_actions`. Top-level exports and actions describe the default checkpoint.
+Legacy models return an empty checkpoint list and a null default ID.
+
+Pass `?checkpoint_id=<id>` on these routes to target a checkpoint, or omit it for the default:
 
 - `POST /api/models/{model_id}/exports/{backend}`: export a missing backend from its checkpoint.
 - `DELETE /api/models/{model_id}/exports/{backend}`: remove the backend and all its model formats.
 - `POST /api/models/{model_id}/optimize`: create the OpenVINO INT8 package.
 - `DELETE /api/models/{model_id}/exports/{backend}/variants/{variant}`: remove one package.
-- Backend downloads and runtime-session model loading accept a `variant` ID, defaulting to `original`.
+- `GET /api/models/{model_id}/exports/{backend}/download`: download a package. `variant` defaults to `original`.
 
-Model details advertise supported `available_actions`; the UI does not infer export capability
-from a missing directory alone. Checkpoint exports require the policy and backend dependencies
-to be installed. Existing nonempty or empty backend directories are not overwritten by checkpoint
-export; remove the backend first to retry it. A backend with retained model formats is likewise not
-offered for original re-export until that backend is removed.
+The runtime session's `load_model` command accepts `checkpoint_id` and `variant` with the same defaults.
+`DELETE /api/models/{model_id}/checkpoints/{checkpoint_id}` permanently removes the weights and all
+exports for a non-default checkpoint. Studio rejects attempts to delete the default checkpoint.
+
+Use `available_actions` rather than inferring export capability from missing files. Checkpoint
+exports require the policy and backend dependencies. Re-exporting an original preserves retained variants.
 
 ## RTC and SnapFlow follow-ups
 

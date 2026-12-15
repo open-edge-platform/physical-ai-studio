@@ -7,11 +7,14 @@ import json
 import os
 import re
 import tempfile
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from training.filesystem import resolve_within
 
 TRAINING_MANIFEST_NAME = "training-manifest.json"
 CHECKPOINTS_DIRNAME = "checkpoints"
@@ -30,25 +33,35 @@ CheckpointKind = Literal["final", "teacher", "milestone"]
 
 def validate_checkpoint_id(checkpoint_id: str) -> str:
     """Validate a checkpoint directory identifier against traversal or unsafe characters."""
-    if not CHECKPOINT_ID_RE.match(checkpoint_id) or checkpoint_id in {".", ".."}:
+    if not CHECKPOINT_ID_RE.fullmatch(checkpoint_id) or checkpoint_id in {".", ".."}:
         raise ValueError(f"Invalid checkpoint id: {checkpoint_id!r}")
     return checkpoint_id
 
 
-def _resolve_within(root: Path, relative: Path) -> Path:
-    """Resolve ``relative`` strictly inside ``root`` without following symlinks."""
-    if relative.is_absolute() or ".." in relative.parts:
-        raise ValueError(f"Unsafe path outside model directory: {relative}")
-    resolved_root = root.resolve()
-    current = resolved_root
-    for part in relative.parts:
-        candidate = current / part
-        if candidate.is_symlink():
-            raise ValueError(f"Symbolic links are not allowed inside model directory: {relative}")
-        current = candidate
-    if not current.resolve().is_relative_to(resolved_root):
-        raise ValueError(f"Path escapes model directory: {relative}")
-    return current
+def checkpoint_path(checkpoint_id: str) -> Path:
+    """Return a checkpoint's model-relative directory, including for archive inventories."""
+    return Path(CHECKPOINTS_DIRNAME) / validate_checkpoint_id(checkpoint_id)
+
+
+@dataclass(frozen=True)
+class ResolvedCheckpoint:
+    """One checkpoint in a validated model layout, or the legacy root."""
+
+    id: str | None
+    directory: Path
+
+    @property
+    def weights(self) -> Path:
+        """Prefer distilled weights on legacy models."""
+        name = CHECKPOINT_NAME
+        if self.id is None and (self.directory / SNAPFLOW_CHECKPOINT_NAME).is_file():
+            name = SNAPFLOW_CHECKPOINT_NAME
+        return resolve_within(self.directory, Path(name))
+
+    @property
+    def exports_dir(self) -> Path:
+        """Return the directory containing this checkpoint's export packages."""
+        return resolve_within(self.directory, Path("exports"))
 
 
 class TrainingCheckpointEntry(BaseModel):
@@ -64,6 +77,10 @@ class TrainingCheckpointEntry(BaseModel):
     percentage: int | None = None
     snapflow: bool = False
     created_at: datetime
+
+    def resolve(self, root: Path) -> ResolvedCheckpoint:
+        """Resolve this entry without rereading the run manifest."""
+        return ResolvedCheckpoint(self.id, resolve_within(root, checkpoint_path(self.id)))
 
     @field_validator("id")
     @classmethod
@@ -115,15 +132,13 @@ def format_final_checkpoint_label(epoch: int | None, step: int | None, *, snapfl
 def load_training_manifest(model_dir: Path | str) -> TrainingManifest | None:
     """Load ``training-manifest.json`` from ``model_dir``, or return ``None`` for legacy models."""
     root = Path(model_dir)
-    manifest_path = root / TRAINING_MANIFEST_NAME
-    if manifest_path.is_symlink() or not manifest_path.is_file():
-        return None
     try:
-        resolved = _resolve_within(root, Path(TRAINING_MANIFEST_NAME))
-        data = json.loads(resolved.read_text(encoding="utf-8"))
-        return TrainingManifest.model_validate(data)
-    except (OSError, ValueError):
+        path = resolve_within(root, Path(TRAINING_MANIFEST_NAME))
+        return TrainingManifest.model_validate_json(path.read_bytes())
+    except FileNotFoundError:
         return None
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"Cannot read {TRAINING_MANIFEST_NAME}: invalid or inaccessible manifest") from exc
 
 
 def write_training_manifest(model_dir: Path | str, manifest: TrainingManifest) -> Path:
@@ -143,23 +158,24 @@ def write_training_manifest(model_dir: Path | str, manifest: TrainingManifest) -
     return target
 
 
-def resolve_checkpoint_id(model_dir: Path | str, checkpoint_id: str | None = None) -> str | None:
-    """Resolve ``checkpoint_id`` against ``model_dir``'s manifest.
-
-    Returns:
-        The concrete checkpoint ID for manifest-backed models, or ``None`` for
-        legacy root-layout models when no non-default checkpoint was requested.
-    """
+def resolve_model_checkpoint(model_dir: Path | str, checkpoint_id: str | None = None) -> ResolvedCheckpoint:
+    """Resolve a registered checkpoint or the root of a legacy model."""
     root = Path(model_dir)
     manifest = load_training_manifest(root)
     if manifest is None:
         if checkpoint_id is not None and checkpoint_id != LEGACY_CHECKPOINT_ID:
             raise ValueError(f"Unknown checkpoint: {checkpoint_id!r}")
-        return None
-    target_id = validate_checkpoint_id(checkpoint_id) if checkpoint_id is not None else manifest.default_checkpoint_id
-    if manifest.get_checkpoint(target_id) is None:
+        return ResolvedCheckpoint(None, root)
+    target_id = checkpoint_id if checkpoint_id is not None else manifest.default_checkpoint_id
+    entry = manifest.get_checkpoint(target_id)
+    if entry is None:
         raise ValueError(f"Unknown checkpoint: {target_id!r}")
-    return target_id
+    return entry.resolve(root)
+
+
+def resolve_checkpoint_id(model_dir: Path | str, checkpoint_id: str | None = None) -> str | None:
+    """Return the concrete ID for export jobs and runtime leases."""
+    return resolve_model_checkpoint(model_dir, checkpoint_id).id
 
 
 def resolve_checkpoint_dir(model_dir: Path | str, checkpoint_id: str | None = None) -> Path:
@@ -168,31 +184,21 @@ def resolve_checkpoint_dir(model_dir: Path | str, checkpoint_id: str | None = No
     For manifest-backed models this is ``<model_dir>/checkpoints/<id>/``; for
     legacy models without a manifest it is ``<model_dir>`` itself.
     """
-    root = Path(model_dir)
-    resolved_id = resolve_checkpoint_id(root, checkpoint_id)
-    if resolved_id is None:
-        return root
-    return _resolve_within(root, Path(CHECKPOINTS_DIRNAME) / resolved_id)
+    return resolve_model_checkpoint(model_dir, checkpoint_id).directory
 
 
 def resolve_checkpoint_file(model_dir: Path | str, checkpoint_id: str | None = None) -> Path:
     """Return the ``.ckpt`` file for a checkpoint, supporting both new and legacy layouts."""
-    root = Path(model_dir)
-    resolved_id = resolve_checkpoint_id(root, checkpoint_id)
-    if resolved_id is not None:
-        return _resolve_within(root, Path(CHECKPOINTS_DIRNAME) / resolved_id / CHECKPOINT_NAME)
-    snapflow_checkpoint = root / SNAPFLOW_CHECKPOINT_NAME
-    if snapflow_checkpoint.is_file():
-        return snapflow_checkpoint
-    return root / CHECKPOINT_NAME
+    return resolve_model_checkpoint(model_dir, checkpoint_id).weights
 
 
 def resolve_resume_checkpoint(model_dir: Path | str) -> Path:
     """Return the non-SnapFlow checkpoint suitable for resuming training."""
     root = Path(model_dir)
     manifest = load_training_manifest(root)
-    if manifest is not None:
-        if manifest.get_checkpoint(TEACHER_CHECKPOINT_ID) is not None:
-            return _resolve_within(root, Path(CHECKPOINTS_DIRNAME) / TEACHER_CHECKPOINT_ID / CHECKPOINT_NAME)
-        return _resolve_within(root, Path(CHECKPOINTS_DIRNAME) / manifest.default_checkpoint_id / CHECKPOINT_NAME)
-    return root / CHECKPOINT_NAME
+    if manifest is None:
+        return resolve_within(root, Path(CHECKPOINT_NAME))
+    entry = manifest.get_checkpoint(TEACHER_CHECKPOINT_ID) or manifest.get_checkpoint(manifest.default_checkpoint_id)
+    if entry is None or entry.snapflow:
+        raise ValueError("Cannot resume a distilled model without its non-SnapFlow teacher checkpoint")
+    return entry.resolve(root).weights

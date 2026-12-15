@@ -3,11 +3,32 @@
 
 """Dependency-light policy manifest rules shared by local and Hub imports."""
 
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from pathlib import PurePosixPath, PureWindowsPath
+from typing import Literal
+
+from training.manifest import TrainingManifest, checkpoint_path
+
+VariantId = Literal["original", "int8"]
+VARIANT_IDS: frozenset[VariantId] = frozenset({"original", "int8"})
 
 EXPORT_BACKENDS = ("torch", "openvino", "onnx", "executorch")
 SUPPORTED_POLICIES = frozenset({"act", "smolvla", "pi05", "rldx1", "molmoact2", "xr0"})
+
+
+def package_directories(
+    manifest: TrainingManifest | None = None, *, exports_only: bool = False
+) -> Iterator[tuple[str, str]]:
+    """Yield backend and package path, preferring the default checkpoint and original variants."""
+    roots = ["" if exports_only else "exports/"]
+    if manifest is not None:
+        entries = sorted(manifest.checkpoints, key=lambda entry: entry.id != manifest.default_checkpoint_id)
+        roots = [f"{checkpoint_path(entry.id).as_posix()}/exports/" for entry in entries]
+    for root in roots:
+        for backend in EXPORT_BACKENDS:
+            yield backend, f"{root}{backend}"
+            for variant in sorted(VARIANT_IDS - {"original"}):
+                yield backend, f"{root}{backend}/variants/{variant}"
 
 
 def manifest_artifact(manifest: Mapping[str, object], backend: str, label: str) -> str:

@@ -32,7 +32,6 @@ from __future__ import annotations
 import contextlib
 import gc
 import logging
-import math
 import os
 import shutil
 from datetime import UTC, datetime
@@ -43,13 +42,13 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, m
 
 from training.manifest import (
     CHECKPOINT_NAME,
-    CHECKPOINTS_DIRNAME,
     FINAL_CHECKPOINT_ID,
     SNAPFLOW_CHECKPOINT_NAME,
     SNAPFLOW_CHECKPOINT_PREFIX,
     TEACHER_CHECKPOINT_ID,
     TrainingCheckpointEntry,
     TrainingManifest,
+    checkpoint_path,
     format_final_checkpoint_label,
     resolve_checkpoint_dir,
     resolve_checkpoint_file,
@@ -59,6 +58,8 @@ from training.manifest import (
 if TYPE_CHECKING:
     from physicalai.policies.base import Policy
     from physicalai.train.callbacks import ReportFn, StopFn
+
+    from training.milestone_checkpoint import MilestoneCheckpointCallback
 
 logger = logging.getLogger(__name__)
 
@@ -392,9 +393,9 @@ def run_training_job(
 ) -> None:
     """Train one policy end to end: fit, checkpoint, and export.
 
-    On success ``output_dir`` holds a checkpoint (:data:`CHECKPOINT_NAME`),
-    the Lightning CSV logs, and an :data:`EXPORTS_DIRNAME` directory per
-    successful export backend. That checkpoint is the last completed epoch,
+    On success ``output_dir`` holds the run manifest, Lightning CSV logs and
+    checkpoint directories. Exports live under ``checkpoints/final/exports/``.
+    The final checkpoint is the last completed epoch,
     written by the ``ModelCheckpoint`` callback during ``fit``; this function
     only saves a checkpoint of its own as a fallback when the callback did
     not produce one (e.g. early stop before the first epoch finishes, see
@@ -515,150 +516,13 @@ def run_training_job(
         _export(export_policy, resolve_checkpoint_dir(output_dir), report, spec.export_backends)
 
 
-def _resolve_percentage_targets(
-    percentages: list[int],
-    estimated_batches: Any,
-    max_epochs: Any,
-) -> tuple[dict[int, int], dict[int, int]]:
-    """Map progress percentages to target steps (preferred) or epochs."""
-    pct_steps: dict[int, int] = {}
-    pct_epochs: dict[int, int] = {}
-    if isinstance(estimated_batches, (int, float)) and math.isfinite(estimated_batches) and estimated_batches >= 2:
-        total_steps = int(estimated_batches)
-        for pct in percentages:
-            target_step = round(total_steps * pct / 100)
-            if 1 <= target_step < total_steps and target_step not in pct_steps:
-                pct_steps[target_step] = pct
-        return pct_steps, pct_epochs
-    if isinstance(max_epochs, int) and max_epochs >= 2:
-        for pct in percentages:
-            target_epoch = round(max_epochs * pct / 100)
-            if 1 <= target_epoch < max_epochs and target_epoch not in pct_epochs:
-                pct_epochs[target_epoch] = pct
-    return pct_steps, pct_epochs
-
-
-def _build_milestone_callback(spec: TrainingJobSpec, cache_dir: Path) -> Any:
-    """Build the milestone checkpoint callback when extra checkpoints are requested.
-
-    Returns:
-        A Lightning ``Callback`` saving weight-only milestone checkpoints into
-        ``cache_dir / CHECKPOINTS_DIRNAME``, or ``None`` when none are requested.
-    """
+def _build_milestone_callback(spec: TrainingJobSpec, cache_dir: Path) -> MilestoneCheckpointCallback | None:
     if spec.extra_checkpoints.is_empty:
         return None
 
-    from lightning.pytorch.callbacks import Callback
+    from training.milestone_checkpoint import MilestoneCheckpointCallback
 
-    checkpoints_dir = cache_dir / CHECKPOINTS_DIRNAME
-    requested = spec.extra_checkpoints
-    snapflow_start_epoch = spec.snapflow_start_epoch
-
-    class _MilestoneCheckpointCallback(Callback):
-        def __init__(self) -> None:
-            self._pct_steps: dict[int, int] = {}
-            self._pct_epochs: dict[int, int] = {}
-            self._target_steps: set[int] = set(requested.steps)
-            self._target_epochs: set[int] = set(requested.epochs)
-            self._saved_steps: set[int] = set()
-            self.entries: list[TrainingCheckpointEntry] = []
-
-        def on_train_start(self, trainer: Any, pl_module: Any) -> None:
-            del pl_module
-            if not requested.percentages:
-                return
-            self._pct_steps, self._pct_epochs = _resolve_percentage_targets(
-                requested.percentages,
-                trainer.estimated_stepping_batches,
-                trainer.max_epochs,
-            )
-
-        def _save(
-            self,
-            trainer: Any,
-            stem: str,
-            *,
-            label: str,
-            epoch: int,
-            step: int,
-            percentage: int | None = None,
-        ) -> None:
-            if step in self._saved_steps:
-                return
-            is_snapflow = snapflow_start_epoch is not None and trainer.current_epoch >= snapflow_start_epoch
-            prefix = SNAPFLOW_CHECKPOINT_PREFIX if is_snapflow else ""
-            checkpoint_id = f"{prefix}{stem}"
-            target_dir = checkpoints_dir / checkpoint_id
-            target_dir.mkdir(parents=True, exist_ok=True)
-            trainer.save_checkpoint(target_dir / CHECKPOINT_NAME, weights_only=True)
-            self._saved_steps.add(step)
-            self.entries.append(
-                TrainingCheckpointEntry(
-                    id=checkpoint_id,
-                    label=label,
-                    kind="milestone",
-                    epoch=epoch,
-                    step=step,
-                    percentage=percentage,
-                    snapflow=is_snapflow,
-                    created_at=datetime.now(UTC),
-                )
-            )
-
-        def on_train_batch_end(
-            self,
-            trainer: Any,
-            pl_module: Any,
-            outputs: Any,
-            batch: Any,
-            batch_idx: int,
-        ) -> None:
-            del pl_module, outputs, batch, batch_idx
-            step = int(trainer.global_step)
-            epoch = int(trainer.current_epoch) + 1
-            if step in self._pct_steps:
-                pct = self._pct_steps[step]
-                self._save(
-                    trainer,
-                    f"pct-{pct}-epoch-{epoch}-step-{step}",
-                    label=f"{pct}% (epoch {epoch}, step {step})",
-                    epoch=epoch,
-                    step=step,
-                    percentage=pct,
-                )
-            elif step in self._target_steps:
-                self._save(
-                    trainer,
-                    f"step-{step}-epoch-{epoch}",
-                    label=f"Step {step} (epoch {epoch})",
-                    epoch=epoch,
-                    step=step,
-                )
-
-        def on_train_epoch_end(self, trainer: Any, pl_module: Any) -> None:
-            del pl_module
-            epoch = int(trainer.current_epoch) + 1
-            step = int(trainer.global_step)
-            if epoch in self._pct_epochs:
-                pct = self._pct_epochs[epoch]
-                self._save(
-                    trainer,
-                    f"pct-{pct}-epoch-{epoch}-step-{step}",
-                    label=f"{pct}% (epoch {epoch}, step {step})",
-                    epoch=epoch,
-                    step=step,
-                    percentage=pct,
-                )
-            elif epoch in self._target_epochs:
-                self._save(
-                    trainer,
-                    f"epoch-{epoch}-step-{step}",
-                    label=f"Epoch {epoch} (step {step})",
-                    epoch=epoch,
-                    step=step,
-                )
-
-    return _MilestoneCheckpointCallback()
+    return MilestoneCheckpointCallback(spec, cache_dir)
 
 
 def _build_snapflow_callback(spec: TrainingJobSpec) -> Any:
@@ -722,7 +586,7 @@ def _ensure_checkpoint_exists(trainer: Any, cache_dir: Path) -> None:
 
 def _move_checkpoint_to_tree(source: Path, cache_dir: Path, checkpoint_id: str) -> Path:
     """Move a root-level Lightning checkpoint into ``checkpoints/<id>/model.ckpt``."""
-    target_dir = cache_dir / CHECKPOINTS_DIRNAME / checkpoint_id
+    target_dir = cache_dir / checkpoint_path(checkpoint_id)
     target_dir.mkdir(parents=True, exist_ok=True)
     target = target_dir / CHECKPOINT_NAME
     shutil.move(str(source), str(target))
@@ -734,7 +598,7 @@ def _finalize_checkpoints(
     cache_dir: Path,
     *,
     snapflow_callback: Any,
-    milestone_callback: Any = None,
+    milestone_callback: MilestoneCheckpointCallback | None = None,
 ) -> None:
     """Organize all run checkpoints under ``checkpoints/<id>/model.ckpt`` and write ``training-manifest.json``.
 
@@ -760,8 +624,9 @@ def _finalize_checkpoints(
     final_step = raw_step if isinstance(raw_step, int) and not isinstance(raw_step, bool) and raw_step > 0 else None
     now = datetime.now(UTC)
 
-    entries: list[TrainingCheckpointEntry] = list(getattr(milestone_callback, "entries", ()))
-    if snapflow_checkpoint.is_file():
+    entries = list(milestone_callback.entries) if milestone_callback else []
+    distilled = snapflow_checkpoint.is_file()
+    if distilled:
         _move_checkpoint_to_tree(cache_dir / CHECKPOINT_NAME, cache_dir, TEACHER_CHECKPOINT_ID)
         entries.append(
             TrainingCheckpointEntry(
@@ -772,31 +637,19 @@ def _finalize_checkpoints(
                 created_at=now,
             )
         )
-        _move_checkpoint_to_tree(snapflow_checkpoint, cache_dir, FINAL_CHECKPOINT_ID)
-        entries.append(
-            TrainingCheckpointEntry(
-                id=FINAL_CHECKPOINT_ID,
-                label=format_final_checkpoint_label(final_epoch, final_step, snapflow=True),
-                kind="final",
-                epoch=final_epoch,
-                step=final_step,
-                snapflow=True,
-                created_at=now,
-            )
+    final = snapflow_checkpoint if distilled else cache_dir / CHECKPOINT_NAME
+    _move_checkpoint_to_tree(final, cache_dir, FINAL_CHECKPOINT_ID)
+    entries.append(
+        TrainingCheckpointEntry(
+            id=FINAL_CHECKPOINT_ID,
+            label=format_final_checkpoint_label(final_epoch, final_step, snapflow=distilled),
+            kind="final",
+            epoch=final_epoch,
+            step=final_step,
+            snapflow=distilled,
+            created_at=now,
         )
-    else:
-        _move_checkpoint_to_tree(cache_dir / CHECKPOINT_NAME, cache_dir, FINAL_CHECKPOINT_ID)
-        entries.append(
-            TrainingCheckpointEntry(
-                id=FINAL_CHECKPOINT_ID,
-                label=format_final_checkpoint_label(final_epoch, final_step, snapflow=False),
-                kind="final",
-                epoch=final_epoch,
-                step=final_step,
-                snapflow=False,
-                created_at=now,
-            )
-        )
+    )
 
     write_training_manifest(
         cache_dir,
@@ -825,8 +678,7 @@ def resolve_checkpoint(model_dir: Path | str, checkpoint_id: str | None = None) 
 def _export_policy(spec: TrainingJobSpec, output_dir: Path) -> Policy:
     """Return the selected checkpoint reloaded for export.
 
-    Export reloads from ``resolve_checkpoint`` (and therefore matches
-    resume/download) after the trainer and datamodule have been detached and
+    Export reloads from ``resolve_checkpoint`` after the trainer and datamodule have been detached and
     freed. For SnapFlow, ``resolve_checkpoint`` selects the distilled
     checkpoint.
 

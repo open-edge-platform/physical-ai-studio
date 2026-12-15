@@ -114,7 +114,11 @@ async def get_model_by_id(
 ) -> ModelDetailResponse:
     """Get model by id with per-backend export details and training job info."""
     model = await model_service.get_model_by_id(model_id)
-    exports = model_service.get_backend_details(model)
+    try:
+        checkpoints = await asyncio.to_thread(ModelService.get_checkpoints, model)
+    except ValueError as exc:
+        raise InvalidResourceError("Model", str(exc)) from exc
+    default = next((item for item in checkpoints if item.is_default), None)
     hparams = model_service.get_hparams(model)
 
     training_job: TrainJob | None = None
@@ -126,12 +130,12 @@ async def get_model_by_id(
 
     return ModelDetailResponse(
         model=model,
-        exports=exports,
+        exports=default.exports if default else model_service.get_backend_details(model),
         training_summary=training_summary,
         hparams=hparams,
-        available_actions=ModelService.get_export_actions(model),
-        default_checkpoint_id=ModelService.get_default_checkpoint_id(model),
-        checkpoints=ModelService.get_checkpoints(model),
+        available_actions=default.available_actions if default else ModelService.get_export_actions(model),
+        default_checkpoint_id=default.id if default else None,
+        checkpoints=checkpoints,
     )
 
 

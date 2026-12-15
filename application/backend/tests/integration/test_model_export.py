@@ -650,6 +650,15 @@ async def test_removal_and_submission_serialize_filesystem_decisions(exports):
     assert not exports.target.exists()
 
 
+@pytest.mark.parametrize("manifest", ["{", '{"schema_version": 2}'])
+async def test_invalid_manifest_does_not_fall_back_to_legacy_weights(exports, manifest):
+    (exports.root / "training-manifest.json").write_text(manifest)
+    response = await exports.client.get(f"/api/models/{exports.source.id}")
+    assert response.status_code == 409
+    assert "training-manifest.json" in response.text
+    assert (await exports.client.post(f"/api/models/{exports.source.id}/exports/torch")).status_code == 409
+
+
 async def test_checkpoint_scoped_export_download_and_delete(exports):
     from datetime import UTC, datetime
 

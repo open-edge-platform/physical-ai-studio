@@ -8,9 +8,9 @@ from pydantic import BaseModel, ConfigDict, computed_field
 
 from schemas.base import BaseIDModel, Field, UTCDatetime
 from schemas.job import ExportBackend
-from schemas.model_export import VARIANT_IDS, ExportPackage, VariantId, VariantInfo, VariantOperation
+from schemas.model_export import ExportPackage, VariantId, VariantInfo, VariantOperation
 from training.job import ExtraCheckpoints
-from training.manifest import CheckpointKind, resolve_checkpoint_dir
+from training.manifest import CheckpointKind, resolve_model_checkpoint
 
 LORA_PROPERTY = "lora_enabled"
 DORA_PROPERTY = "lora_use_dora"
@@ -38,21 +38,10 @@ class Model(BaseIDModel):
     def export_packages(self, checkpoint_id: str | None = None) -> dict[tuple[str, VariantId], Path]:
         """Return complete, published exports for a checkpoint (default checkpoint when omitted)."""
         try:
-            checkpoint_dir = resolve_checkpoint_dir(Path(self.path), checkpoint_id)
+            checkpoint = resolve_model_checkpoint(self.path, checkpoint_id)
+            return {key: package.directory for key, package in ExportPackage.published(checkpoint).items()}
         except (OSError, ValueError):
             return {}
-        if not (checkpoint_dir / "exports").is_dir():
-            return {}
-        packages: dict[tuple[str, VariantId], Path] = {}
-        for backend in ExportBackend:
-            for variant in VARIANT_IDS:
-                try:
-                    package = ExportPackage.for_model(Path(self.path), backend, variant, checkpoint_id=checkpoint_id)
-                    info = package.info
-                except (OSError, ValueError, KeyError, TypeError):
-                    continue
-                packages[backend, info.id] = package.directory
-        return packages
 
     @computed_field  # type: ignore[prop-decorator]
     @computed_field  # type: ignore[prop-decorator]

@@ -9,6 +9,7 @@ from uuid import uuid4
 
 import pytest
 
+from cli.hf.inspection import inspect_local_model
 from exceptions import InvalidArchiveError
 from schemas.dataset import Dataset
 from schemas.job import TrainJob
@@ -327,41 +328,25 @@ async def test_import_model_directory_rejects_unknown_policy(tmp_path, project_i
         )
 
 
+def _checkpoint_files(export_id: str) -> dict[str, str]:
+    entries = [{"id": name, "label": name, "created_at": "2026-04-01T12:00:00Z"} for name in ("final", "pct-50")]
+    return {
+        "training-manifest.json": json.dumps({"default_checkpoint_id": "final", "checkpoints": entries}),
+        "checkpoints/final/model.ckpt": "weights",
+        "checkpoints/pct-50/model.ckpt": "intermediate",
+        **{f"checkpoints/{export_id}/{name}": content for name, content in _base_files().items()},
+    }
+
+
 @pytest.mark.anyio
+@pytest.mark.parametrize("export_id", ["final", "pct-50"])
 async def test_import_model_directory_accepts_checkpoint_oriented_layout(
-    tmp_path, project_id, dataset_id, settings, dataset, job
+    tmp_path, project_id, dataset_id, settings, dataset, job, export_id
 ):
-    manifest = json.dumps(
-        {
-            "format": "policy_package",
-            "version": "1.0",
-            "policy": {"name": "act"},
-            "model": {"artifacts": {"torch": "model.pt"}},
-        }
-    )
-    training_manifest = json.dumps(
-        {
-            "schema_version": 1,
-            "default_checkpoint_id": "final",
-            "checkpoints": [
-                {
-                    "id": "final",
-                    "label": "Final",
-                    "kind": "final",
-                    "created_at": "2026-04-01T12:00:00Z",
-                }
-            ],
-        }
-    )
-    source_dir = _create_model_directory(
-        tmp_path,
-        {
-            "training-manifest.json": training_manifest,
-            "checkpoints/final/model.ckpt": "weights",
-            "checkpoints/final/exports/torch/manifest.json": manifest,
-            "checkpoints/final/exports/torch/model.pt": "pt-bytes",
-        },
-    )
+    source_dir = _create_model_directory(tmp_path, _checkpoint_files(export_id))
+    inspection = inspect_local_model(source_dir)
+    assert inspection.importable, inspection.errors
+    assert f"checkpoints/{export_id}/exports/torch/act.pt" in inspection.files
 
     with _mock_services(settings, dataset, job) as service:
         model = await service.import_model_directory(
@@ -372,7 +357,24 @@ async def test_import_model_directory_accepts_checkpoint_oriented_layout(
         )
 
     assert model.policy == "act"
-    assert model.available_backends == ["torch"]
+    assert model.available_backends == (["torch"] if export_id == "final" else [])
+    assert (model.export_packages(export_id)["torch", "original"] / "act.pt").read_text() == "weights"
+    assert inspect_local_model(Path(model.path)).importable
+
+
+@pytest.mark.anyio
+async def test_checkpoint_exports_must_agree_on_policy(tmp_path, project_id, dataset_id, settings, dataset, job):
+    files = _checkpoint_files("final")
+    files.update({f"checkpoints/pct-50/{name}": data for name, data in _base_files("pi05").items()})
+    source_dir = _create_model_directory(tmp_path, files)
+    assert not inspect_local_model(source_dir).importable
+    with (
+        _mock_services(settings, dataset, job) as service,
+        pytest.raises(InvalidArchiveError, match="consistent policy"),
+    ):
+        await service.import_model_directory(
+            source_dir=source_dir, project_id=project_id, dataset_id=dataset_id, model_name="mixed"
+        )
 
 
 @pytest.mark.anyio

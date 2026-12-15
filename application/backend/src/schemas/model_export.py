@@ -13,11 +13,13 @@ from uuid import UUID
 
 from pydantic import BaseModel
 
+from training.manifest import ResolvedCheckpoint, resolve_model_checkpoint
 from utils.filesystem import FileTree
+from utils.model_manifest import VARIANT_IDS, VariantId
 
-VariantId = Literal["original", "int8"]
+__all__ = ["ExportPackage", "VariantId", "VariantInfo", "VariantOperation"]
+
 VariantOperation = Literal["int8_sym", "export"]
-VARIANT_IDS: frozenset[VariantId] = frozenset({"original", "int8"})
 
 
 class VariantInfo(BaseModel):
@@ -46,16 +48,34 @@ class ExportPackage:
         checkpoint_id: str | None = None,
     ) -> Self:
         """Resolve a package location for a model checkpoint, rejecting unknown names and symbolic links."""
+        return cls.for_checkpoint(resolve_model_checkpoint(model_path, checkpoint_id), backend, variant)
+
+    @classmethod
+    def for_checkpoint(cls, checkpoint: ResolvedCheckpoint, backend: str, variant: VariantId = "original") -> Self:
+        """Resolve a package within an already selected checkpoint."""
         from schemas.job import ExportBackend
-        from training.manifest import resolve_checkpoint_dir
 
         if backend not in ExportBackend or variant not in VARIANT_IDS:
             raise ValueError("Unknown export backend or variant")
-        checkpoint_dir = resolve_checkpoint_dir(model_path, checkpoint_id)
-        relative = Path("exports") / backend
-        if variant != "original":
-            relative = relative / "variants" / variant
-        return cls(FileTree(checkpoint_dir.absolute()).resolve(relative), backend, variant)
+        relative = Path(backend) if variant == "original" else Path(backend) / "variants" / variant
+        return cls(FileTree(checkpoint.exports_dir.absolute()).resolve(relative), backend, variant)
+
+    @classmethod
+    def published(cls, checkpoint: ResolvedCheckpoint) -> dict[tuple[str, VariantId], Self]:
+        """Collect complete packages once for details, actions and inference."""
+        from schemas.job import ExportBackend
+
+        packages: dict[tuple[str, VariantId], Self] = {}
+        if not checkpoint.exports_dir.is_dir():
+            return packages
+        for backend in ExportBackend:
+            for variant in VARIANT_IDS:
+                try:
+                    package = cls.for_checkpoint(checkpoint, backend, variant)
+                    packages[backend, package.info.id] = package
+                except (OSError, ValueError, KeyError, TypeError):
+                    continue
+        return packages
 
     @cached_property
     def files(self) -> tuple[Path, ...]:

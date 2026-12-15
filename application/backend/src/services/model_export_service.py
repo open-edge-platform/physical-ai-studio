@@ -8,10 +8,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from uuid import UUID
 
-from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from db.schema import JobDB, ModelDB
 from exceptions import DuplicateJobException, InsufficientDiskSpaceError, InvalidResourceError
 from repositories.mappers import JobMapper
 from schemas.job import Job, ModelExportJob, ModelExportJobPayload
@@ -36,9 +34,9 @@ class ModelExportService:
         from training.manifest import resolve_checkpoint_id
 
         try:
-            # Acquire the database write lock before checking for concurrent submissions.
-            await self.session.execute(update(ModelDB).where(ModelDB.id == str(model_id)).values(id=ModelDB.id))
-            model = await ModelService(self.session).get_model_by_id(model_id)
+            models = ModelService(self.session)
+            pending = await models.lock_and_check_exports(model_id)
+            model = await models.get_model_by_id(model_id)
             try:
                 resolved_checkpoint_id = resolve_checkpoint_id(Path(model.path), checkpoint_id)
             except ValueError as exc:
@@ -51,14 +49,6 @@ class ModelExportService:
             )
             if action not in ModelService.get_export_actions(model, checkpoint_id=resolved_checkpoint_id):
                 raise InvalidResourceError("Model", "This export is unavailable, unsupported, or already exists")
-            jobs = await self.session.execute(
-                select(JobDB.id, JobDB.status).where(
-                    JobDB.type == "model_export",
-                    JobDB.status.in_(("pending", "running", "completed")),
-                    func.json_extract(JobDB.payload, "$.model_id") == str(model.id),
-                )
-            )
-            pending = any(status != "completed" or self.staging(UUID(job_id)).exists() for job_id, status in jobs)
             target = ExportPackage.for_model(
                 Path(model.path), payload.backend, payload.target_variant, checkpoint_id=resolved_checkpoint_id
             )
@@ -112,10 +102,7 @@ class ModelExportService:
         from services.training_backends.local import resolve_hf_token
         from training.job import _hf_token_env, resolve_checkpoint
 
-        model_path = Path(model.path)
-        checkpoint = FileTree(model_path).resolve(
-            resolve_checkpoint(model_path, job.payload.checkpoint_id).relative_to(model_path)
-        )
+        checkpoint = resolve_checkpoint(model.path, job.payload.checkpoint_id)
         destination.mkdir(parents=True)
         with _hf_token_env(resolve_hf_token()):
             policy = get_physicalai_policy_class(model.policy).load_from_checkpoint(

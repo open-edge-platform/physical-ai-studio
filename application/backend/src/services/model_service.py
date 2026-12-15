@@ -23,10 +23,9 @@ from schemas.model import (
 )
 from schemas.model_export import ExportPackage, VariantId
 from training.manifest import (
-    CHECKPOINT_NAME,
+    ResolvedCheckpoint,
     load_training_manifest,
-    resolve_checkpoint_dir,
-    resolve_checkpoint_file,
+    resolve_model_checkpoint,
     validate_checkpoint_id,
     write_training_manifest,
 )
@@ -54,21 +53,34 @@ class ModelService:
     async def update_model(self, model: Model, update: dict) -> Model:
         return await self.repo.update(model, update)
 
-    async def delete_model(self, model: Model) -> None:
+    async def lock_and_check_exports(self, model_id: UUID) -> bool:
+        """Hold the model write lock until transaction end and report unfinished exports."""
         from services.model_export_service import ModelExportService
 
-        # Reserve the same database write lock as export submission until the model row is deleted.
-        await self.session.execute(update(ModelDB).where(ModelDB.id == str(model.id)).values(id=ModelDB.id))
+        await self.session.execute(update(ModelDB).where(ModelDB.id == str(model_id)).values(id=ModelDB.id))
         jobs = await self.session.execute(
             select(JobDB.id, JobDB.status).where(
                 JobDB.type == "model_export",
                 JobDB.status.in_(("pending", "running", "completed")),
-                func.json_extract(JobDB.payload, "$.model_id") == str(model.id),
+                func.json_extract(JobDB.payload, "$.model_id") == str(model_id),
             )
         )
-        if any(status != "completed" or ModelExportService.staging(UUID(job_id)).exists() for job_id, status in jobs):
+        return any(
+            status != "completed" or ModelExportService.staging(UUID(job_id)).exists() for job_id, status in jobs
+        )
+
+    async def _lock_for_removal(self, model_id: UUID) -> None:
+        if await self.lock_and_check_exports(model_id):
+            raise ResourceInUseError(
+                ResourceType.MODEL, model_id, "Wait for this model's export jobs to finish before removing files."
+            )
+
+    async def delete_model(self, model: Model) -> None:
+        try:
+            await self._lock_for_removal(model.id)
+        except ResourceInUseError:
             await self.session.rollback()
-            raise ResourceInUseError(ResourceType.MODEL, str(model.id))
+            raise
         snapshot_repo = SnapshotRepository(self.session)
         await self.repo.delete_by_id(model.id)
 
@@ -90,28 +102,11 @@ class ModelService:
         checkpoint_id: str | None = None,
     ) -> None:
         """Remove one export or an entire backend for a checkpoint, keeping weights and training data."""
-        from services.model_export_service import ModelExportService
-
         try:
-            # Serialize removal with export submissions and publication decisions.
-            await self.session.execute(update(ModelDB).where(ModelDB.id == str(model_id)).values(id=ModelDB.id))
+            await self._lock_for_removal(model_id)
             model = await self.get_model_by_id(model_id)
-            jobs = await self.session.execute(
-                select(JobDB.id, JobDB.status).where(
-                    JobDB.type == "model_export",
-                    JobDB.status.in_(("pending", "running", "completed")),
-                    func.json_extract(JobDB.payload, "$.model_id") == str(model_id),
-                )
-            )
-            if any(
-                status != "completed" or ModelExportService.staging(UUID(job_id)).exists() for job_id, status in jobs
-            ):
-                raise ResourceInUseError(
-                    ResourceType.MODEL, model_id, "Wait for this model's export jobs to finish before removing files."
-                )
-            package = ExportPackage.for_model(
-                Path(model.path), backend, variant or "original", checkpoint_id=checkpoint_id
-            )
+            checkpoint = resolve_model_checkpoint(model.path, checkpoint_id)
+            package = ExportPackage.for_checkpoint(checkpoint, backend, variant or "original")
             if not package.directory.is_dir():
                 raise ResourceNotFoundError(ResourceType.MODEL, f"{model_id}/{backend}/{variant or 'all'}")
             if variant == "original":
@@ -123,9 +118,7 @@ class ModelService:
             else:
                 _ = tuple(FileTree(package.directory).files())
                 shutil.rmtree(package.directory)
-            backend_directory = ExportPackage.for_model(
-                Path(model.path), backend, checkpoint_id=checkpoint_id
-            ).directory
+            backend_directory = ExportPackage.for_checkpoint(checkpoint, backend).directory
             FileTree(backend_directory).prune_empty_directories()
             await self.session.commit()
         except ValueError as exc:
@@ -139,22 +132,26 @@ class ModelService:
     def get_backend_details(model: Model, *, checkpoint_id: str | None = None) -> list[BackendExportDetail]:
         """Compute per-backend export details for one checkpoint (default checkpoint when omitted)."""
         try:
-            checkpoint_dir = resolve_checkpoint_dir(Path(model.path), checkpoint_id)
+            checkpoint = resolve_model_checkpoint(model.path, checkpoint_id)
+            return ModelService._backend_details(checkpoint.exports_dir, ExportPackage.published(checkpoint))
         except (OSError, ValueError):
             return []
-        exports_dir = checkpoint_dir / "exports"
+
+    @staticmethod
+    def _backend_details(
+        exports_dir: Path, packages: dict[tuple[str, VariantId], ExportPackage]
+    ) -> list[BackendExportDetail]:
         if not exports_dir.is_dir():
             return []
         grouped: dict[str, list[ExportVariantDetail]] = {}
-        for (backend, variant), directory in sorted(model.export_packages(checkpoint_id).items()):
-            package = ExportPackage(directory, backend, variant)
+        for (backend, _), package in sorted(packages.items()):
             grouped.setdefault(backend, []).append(
                 ExportVariantDetail(
                     **package.info.model_dump(),
                     size_bytes=sum(path.stat().st_size for path in package.files),
                     file_count=len(package.files),
                     exported_at=package.info.created_at
-                    or datetime.fromtimestamp((directory / "manifest.json").stat().st_mtime, tz=UTC),
+                    or datetime.fromtimestamp((package.directory / "manifest.json").stat().st_mtime, tz=UTC),
                     io_spec=BackendIOSpec.from_manifest(package.manifest),
                 )
             )
@@ -183,45 +180,59 @@ class ModelService:
 
     @staticmethod
     def get_export_actions(model: Model, *, checkpoint_id: str | None = None) -> list[ModelExportAction]:
-        packages = model.export_packages(checkpoint_id)
-        actions = []
-        original = packages.get(("openvino", "original"))
-        if (
-            original is not None
-            and ("openvino", "int8") not in packages
-            and ExportPackage(original, "openvino").info.weight_compression is None
-        ):
-            actions.append(ModelExportAction(backend=ExportBackend.OPENVINO, operation="int8_sym"))
         try:
-            model_path = Path(model.path)
-            checkpoint = resolve_checkpoint_file(model_path, checkpoint_id)
-            checkpoint = FileTree(model_path).resolve(checkpoint.relative_to(model_path))
-            if not checkpoint.is_file():
-                return actions
+            checkpoint = resolve_model_checkpoint(model.path, checkpoint_id)
+            packages = ExportPackage.published(checkpoint)
+        except (ValueError, OSError):
+            return []
+        return ModelService._export_actions(checkpoint, packages, ModelService._supported_backends(model))
+
+    @staticmethod
+    def _supported_backends(model: Model) -> list[ExportBackend]:
+        try:
             from physicalai.export import ExportablePolicyMixin
             from physicalai.policies import get_physicalai_policy_class
 
             from training.policy_catalog import missing_policy_dependencies
 
             if missing_policy_dependencies(model.policy):
-                return actions
+                return []
             policy = get_physicalai_policy_class(model.policy)
             if not issubclass(policy, ExportablePolicyMixin):
-                return actions
+                return []
             supported = policy.get_supported_export_backends()
+            return [
+                backend for backend in ExportBackend if backend in supported and find_spec(backend.value) is not None
+            ]
         except (ImportError, ValueError, OSError):
-            return actions
-        for backend in ExportBackend:
-            destination = ExportPackage.for_model(Path(model.path), backend, checkpoint_id=checkpoint_id)
-            if backend in supported and not destination.is_complete and find_spec(backend.value) is not None:
-                actions.append(ModelExportAction(backend=backend, operation="export"))
-        return actions
+            return []
 
     @staticmethod
-    def get_default_checkpoint_id(model: Model) -> str | None:
-        """Return the manifest's default checkpoint id, or ``None`` for legacy models."""
-        manifest = load_training_manifest(Path(model.path))
-        return manifest.default_checkpoint_id if manifest is not None else None
+    def _export_actions(
+        checkpoint: ResolvedCheckpoint,
+        packages: dict[tuple[str, VariantId], ExportPackage],
+        supported: list[ExportBackend],
+    ) -> list[ModelExportAction]:
+        actions = []
+        original = packages.get(("openvino", "original"))
+        if original and ("openvino", "int8") not in packages and original.info.weight_compression is None:
+            actions.append(ModelExportAction(backend=ExportBackend.OPENVINO, operation="int8_sym"))
+        try:
+            if not checkpoint.weights.is_file():
+                return actions
+            has_exports = checkpoint.exports_dir.is_dir()
+        except (ValueError, OSError):
+            return actions
+        for backend in supported:
+            if (backend, "original") in packages:
+                continue
+            try:
+                if has_exports and ExportPackage.for_checkpoint(checkpoint, backend).is_complete:
+                    continue
+            except (ValueError, OSError):
+                continue
+            actions.append(ModelExportAction(backend=backend, operation="export"))
+        return actions
 
     @classmethod
     def get_checkpoints(cls, model: Model) -> list[ModelCheckpointDetail]:
@@ -231,31 +242,27 @@ class ModelService:
         if manifest is None:
             return []
 
+        supported = cls._supported_backends(model)
         kind_order = {"milestone": 0, "teacher": 1, "final": 2}
         items: list[ModelCheckpointDetail] = []
         for entry in manifest.checkpoints:
             try:
-                checkpoint_dir = resolve_checkpoint_dir(model_path, entry.id)
-                checkpoint_file = checkpoint_dir / CHECKPOINT_NAME
-                if checkpoint_file.is_symlink() or not checkpoint_file.is_file():
+                checkpoint = entry.resolve(model_path)
+                weights = checkpoint.weights
+                packages = ExportPackage.published(checkpoint)
+                has_weights = weights.is_file()
+                if not has_weights and not packages:
                     continue
-                size_bytes = checkpoint_file.stat().st_size
+                size_bytes = weights.stat().st_size if has_weights else 0
             except (OSError, ValueError):
                 continue
             items.append(
                 ModelCheckpointDetail(
-                    id=entry.id,
-                    label=entry.label,
-                    kind=entry.kind,
+                    **entry.model_dump(),
                     is_default=entry.id == manifest.default_checkpoint_id,
-                    epoch=entry.epoch,
-                    step=entry.step,
-                    percentage=entry.percentage,
-                    snapflow=entry.snapflow,
                     size_bytes=size_bytes,
-                    created_at=entry.created_at,
-                    exports=cls.get_backend_details(model, checkpoint_id=entry.id),
-                    available_actions=cls.get_export_actions(model, checkpoint_id=entry.id),
+                    exports=cls._backend_details(checkpoint.exports_dir, packages),
+                    available_actions=cls._export_actions(checkpoint, packages, supported),
                 )
             )
         items.sort(key=lambda item: (kind_order.get(item.kind, 0), item.step or 0, item.epoch or 0, item.id))
@@ -263,34 +270,18 @@ class ModelService:
 
     async def delete_checkpoint(self, model_id: UUID, checkpoint_id: str) -> None:
         """Delete one non-default checkpoint directory (weights and exports) from a model."""
-        from services.model_export_service import ModelExportService
-
         try:
-            await self.session.execute(update(ModelDB).where(ModelDB.id == str(model_id)).values(id=ModelDB.id))
+            await self._lock_for_removal(model_id)
             model = await self.get_model_by_id(model_id)
-            jobs = await self.session.execute(
-                select(JobDB.id, JobDB.status).where(
-                    JobDB.type == "model_export",
-                    JobDB.status.in_(("pending", "running", "completed")),
-                    func.json_extract(JobDB.payload, "$.model_id") == str(model_id),
-                )
-            )
-            if any(
-                status != "completed" or ModelExportService.staging(UUID(job_id)).exists() for job_id, status in jobs
-            ):
-                raise ResourceInUseError(
-                    ResourceType.MODEL, model_id, "Wait for this model's export jobs to finish before removing files."
-                )
-
             validated_id = validate_checkpoint_id(checkpoint_id)
             model_path = Path(model.path)
             manifest = load_training_manifest(model_path)
-            if manifest is None or manifest.get_checkpoint(validated_id) is None:
+            if manifest is None or (target := manifest.get_checkpoint(validated_id)) is None:
                 raise ResourceNotFoundError(ResourceType.MODEL, f"{model_id}/checkpoints/{validated_id}")
             if validated_id == manifest.default_checkpoint_id:
                 raise InvalidResourceError("Model", "Cannot delete the default checkpoint")
 
-            checkpoint_dir = resolve_checkpoint_dir(model_path, validated_id)
+            checkpoint_dir = target.resolve(model_path).directory
             if checkpoint_dir.is_dir():
                 _ = tuple(FileTree(checkpoint_dir).files())
                 shutil.rmtree(checkpoint_dir)
