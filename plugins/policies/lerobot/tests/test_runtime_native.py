@@ -148,11 +148,25 @@ def test_uint8_camera_actions_match_native_float_preprocessing(tmp_path: Path) -
     adapter = LeRobotRuntimeAdapter(device="cpu")
     adapter.load(native_dir)
     policy.eval()
+    expected_chunk = []
+    for _ in range(2):
+        with torch.inference_mode():
+            expected_chunk.append(postprocessor(policy.select_action(preprocessor(native_observation))).numpy()[0])
+    runtime_chunk = adapter.predict({"images": {"top": camera_frame}, "state": camera_state})["action"]
+    assert runtime_chunk.shape == (1, 2, 2)
+    np.testing.assert_allclose(runtime_chunk[0], np.stack(expected_chunk), rtol=1e-5, atol=1e-6)
+
+    policy.reset()
+    from physicalai.inference.model import InferenceModel  # ruff: ignore[import-outside-top-level]
+
+    from physicalai_lerobot_policy_plugin.engine import LeRobotEngine  # ruff: ignore[import-outside-top-level]
+
+    inf_model = InferenceModel(LeRobotEngine.export(native_dir, tmp_path / "pkg_uint8"), device="cpu")
     for _ in range(3):  # Crosses the 2-step action chunk boundary.
         with torch.inference_mode():
             native_action = postprocessor(policy.select_action(preprocessor(native_observation)))
-        runtime_action = adapter.predict({"images": {"top": camera_frame}, "state": camera_state})["action"]
-        np.testing.assert_allclose(runtime_action, native_action.numpy(), rtol=1e-5, atol=1e-6)
+        runtime_action = inf_model.select_action({"images": {"top": camera_frame}, "state": camera_state})
+        np.testing.assert_allclose(runtime_action.reshape(-1), native_action.numpy().reshape(-1), rtol=1e-5, atol=1e-6)
 
 
 def test_unsafe_package_is_rejected_before_lerobot_loads_it(
@@ -230,22 +244,29 @@ def test_unsafe_peft_adapter_is_rejected_before_lerobot_loads_it(
     get_policy_class.assert_not_called()
 
 
-def _create_tiny_act_base(base_dir: Path) -> tuple[Any, Any, Any]:
+def _create_tiny_act_base(
+    base_dir: Path,
+    *,
+    visual_keys: tuple[str, ...] = ("observation.images.top",),
+    chunk_size: int = 2,
+    n_action_steps: int = 2,
+    temporal_ensemble_coeff: float | None = None,
+) -> tuple[Any, Any, Any]:
     from lerobot.configs import FeatureType, PolicyFeature  # ruff: ignore[import-outside-top-level]
     from lerobot.policies import make_pre_post_processors  # ruff: ignore[import-outside-top-level]
     from lerobot.policies.act.configuration_act import ACTConfig  # ruff: ignore[import-outside-top-level]
     from lerobot.policies.act.modeling_act import ACTPolicy  # ruff: ignore[import-outside-top-level]
 
     torch.manual_seed(0)
+    input_features = {k: PolicyFeature(type=FeatureType.VISUAL, shape=(3, 32, 32)) for k in visual_keys}
+    input_features["observation.state"] = PolicyFeature(type=FeatureType.STATE, shape=(2,))
     config = ACTConfig(
-        input_features={
-            "observation.images.top": PolicyFeature(type=FeatureType.VISUAL, shape=(3, 32, 32)),
-            "observation.state": PolicyFeature(type=FeatureType.STATE, shape=(2,)),
-        },
+        input_features=input_features,
         output_features={"action": PolicyFeature(type=FeatureType.ACTION, shape=(2,))},
         device="cpu",
-        chunk_size=2,
-        n_action_steps=2,
+        chunk_size=chunk_size,
+        n_action_steps=n_action_steps,
+        temporal_ensemble_coeff=temporal_ensemble_coeff,
         n_encoder_layers=1,
         n_decoder_layers=1,
         n_heads=2,
@@ -254,11 +275,12 @@ def _create_tiny_act_base(base_dir: Path) -> tuple[Any, Any, Any]:
         use_vae=False,
         pretrained_backbone_weights=None,
     )
+    img_stat = {
+        "mean": torch.tensor([0.485, 0.456, 0.406]).view(3, 1, 1),
+        "std": torch.tensor([0.229, 0.224, 0.225]).view(3, 1, 1),
+    }
     dataset_stats = {
-        "observation.images.top": {
-            "mean": torch.tensor([0.485, 0.456, 0.406]).view(3, 1, 1),
-            "std": torch.tensor([0.229, 0.224, 0.225]).view(3, 1, 1),
-        },
+        **dict.fromkeys(visual_keys, img_stat),
         "observation.state": {"mean": torch.zeros(2), "std": torch.ones(2)},
         "action": {"mean": torch.zeros(2), "std": torch.ones(2)},
     }
@@ -330,8 +352,298 @@ def test_peft_lora_checkpoint_packages_loads_and_matches_native_actions(tmp_path
         with torch.inference_mode():
             expected_action = postprocessor(peft_policy.select_action(preprocessor(native_obs))).numpy()
             base_action = postprocessor(base_policy.select_action(preprocessor(native_obs))).numpy()
-        adapter_action = adapter.predict({"images": {"top": camera_frame}, "state": camera_state})["action"]
+        if step % 2 == 0:
+            adapter_chunk = adapter.predict({"images": {"top": camera_frame}, "state": camera_state})["action"]
+            assert adapter_chunk.shape == (1, 2, 2)
+            np.testing.assert_allclose(adapter_chunk[0, 0], expected_action[0], rtol=1e-5, atol=1e-6)
         runtime_action = model.select_action({"images": {"top": camera_frame}, "state": camera_state})
-        np.testing.assert_allclose(adapter_action, expected_action, rtol=1e-5, atol=1e-6)
         np.testing.assert_allclose(runtime_action.reshape(-1), expected_action.reshape(-1), rtol=1e-5, atol=1e-6)
-        assert not np.allclose(adapter_action, base_action, atol=1e-4)
+        assert not np.allclose(runtime_action.reshape(-1), base_action.reshape(-1), atol=1e-4)
+
+
+def test_single_camera_routing_and_multicam_strictness(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    from physicalai.inference.model import InferenceModel  # ruff: ignore[import-outside-top-level]
+
+    from physicalai_lerobot_policy_plugin.engine import LeRobotEngine  # ruff: ignore[import-outside-top-level]
+
+    rng = np.random.default_rng(1)
+    hwc = rng.integers(0, 256, size=(1, 32, 32, 3), dtype=np.uint8)
+    chw = rng.random((1, 3, 32, 32), dtype=np.float32)
+    state = np.array([[0.1, -0.2]], dtype=np.float32)
+
+    pusht_dir = tmp_path / "pusht" / "pretrained_model"
+    _create_tiny_act_base(pusht_dir, visual_keys=("observation.image",), chunk_size=5, n_action_steps=3)
+    model = InferenceModel(LeRobotEngine.export(pusht_dir, tmp_path / "pkg_pusht"), device="cpu")
+    assert model.chunk_size == 3
+    with pytest.raises(ValueError, match=r"has 5 values.*trained on 2"):
+        model.predict_action_chunk({"images": hwc, "state": np.zeros((1, 5), dtype=np.float32)})
+    assert model.predict_action_chunk({"images": hwc, "state": state}).shape == (3, 2)
+    with caplog.at_level("INFO"):
+        assert model.predict_action_chunk({"images": {"top": chw}, "state": state, "task": ["Push"]}).shape == (3, 2)
+        assert model.predict_action_chunk({"images": {"top": chw}, "state": state, "task": ["Push"]}).shape == (3, 2)
+    assert sum("Aliasing single visual observation" in r.getMessage() for r in caplog.records) == 1
+    with pytest.raises(KeyError, match="Expected visual observation"):
+        model.predict_action_chunk({"images": {"top": chw, "wrist": chw}, "state": state})
+
+    two_dir = tmp_path / "two" / "pretrained_model"
+    _create_tiny_act_base(two_dir, visual_keys=("observation.images.image", "observation.images.image2"), chunk_size=4)
+    two_model = InferenceModel(LeRobotEngine.export(two_dir, tmp_path / "pkg_two"), device="cpu")
+    rev = {"images.image2": hwc, "images.image": hwc, "state": state}
+    assert [k for k in two_model._order_cameras(rev) if k.startswith("images.")] == ["images.image", "images.image2"]
+    assert two_model.predict_action_chunk(rev).shape == (2, 2)
+    with pytest.raises(KeyError, match="cannot map unambiguously"):
+        two_model.predict_action_chunk({"images": hwc, "state": state})
+    with pytest.raises(KeyError, match="Expected visual observation"):
+        two_model.predict_action_chunk({"images": {"image": hwc, "wrong": hwc}, "state": state})
+
+    # Non-plural direct VISUAL key (e.g. observation.image_left) is forwarded and uint8-scaled;
+    # state-only policies (expected_visual_keys=()) ignore unused bare `images`.
+    direct = _to_lerobot_batch(
+        {"observation.image_left": np.full((8, 8, 3), 255, dtype=np.uint8), "state": state},
+        "cpu",
+        expected_visual_keys=("observation.image_left",),
+    )
+    assert direct["observation.image_left"].shape == (3, 8, 8)
+    assert torch.allclose(direct["observation.image_left"], torch.ones(3, 8, 8))
+    state_only = _to_lerobot_batch({"images": hwc, "state": state}, "cpu", expected_visual_keys=())
+    assert set(state_only) == {"observation.state"}
+
+    # Configured synthetic empty_camera_<n> slots are excluded while real cameras remain strict.
+    from types import SimpleNamespace
+
+    from physicalai_lerobot_policy_plugin.runtime.native import _expected_visual_keys
+
+    cfg_1cam_empty = SimpleNamespace(
+        empty_cameras=1,
+        image_features={"observation.images.top": object(), "observation.images.empty_camera_0": object()},
+    )
+    assert _expected_visual_keys(cfg_1cam_empty) == ("observation.images.top",)
+    aliased = _to_lerobot_batch(
+        {"images": {"wrist": hwc[0]}, "state": state},
+        "cpu",
+        expected_visual_keys=_expected_visual_keys(cfg_1cam_empty),
+    )
+    assert list(aliased) == ["observation.state", "observation.images.top"]
+
+    cfg_2cam_empty = SimpleNamespace(
+        empty_cameras=1,
+        image_features={
+            "observation.images.top": object(),
+            "observation.images.empty_camera_0": object(),
+            "observation.images.empty_camera_5": object(),
+        },
+    )
+    assert _expected_visual_keys(cfg_2cam_empty) == ("observation.images.top", "observation.images.empty_camera_5")
+
+
+def test_native_adapter_chunking_vs_stateful_and_2d_postprocessor(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    from lerobot.configs import FeatureType, PolicyFeature  # ruff: ignore[import-outside-top-level]
+    from lerobot.policies import make_pre_post_processors  # ruff: ignore[import-outside-top-level]
+    from lerobot.policies.diffusion.configuration_diffusion import DiffusionConfig  # ruff: ignore[import-outside-top-level]
+    from lerobot.policies.diffusion.modeling_diffusion import DiffusionPolicy  # ruff: ignore[import-outside-top-level]
+    from lerobot.policies.xvla.processor_xvla import XVLARotation6DToAxisAngleProcessorStep  # ruff: ignore[import-outside-top-level]
+    from lerobot.processor import PolicyProcessorPipeline  # ruff: ignore[import-outside-top-level]
+    from lerobot.processor.converters import policy_action_to_transition, transition_to_policy_action  # ruff: ignore[import-outside-top-level]
+    from physicalai.inference.model import InferenceModel  # ruff: ignore[import-outside-top-level]
+
+    from physicalai_lerobot_policy_plugin.engine import LeRobotEngine  # ruff: ignore[import-outside-top-level]
+    from physicalai_lerobot_policy_plugin.runtime.native import _postprocessor_supports_3d
+
+    frame, state = np.zeros((1, 64, 64, 3), dtype=np.uint8), np.array([[0.1, -0.2]], dtype=np.float32)
+
+    te_dir = tmp_path / "te" / "pretrained_model"
+    _create_tiny_act_base(
+        te_dir, visual_keys=("observation.image",), chunk_size=4, n_action_steps=1, temporal_ensemble_coeff=0.01
+    )
+    te_pkg = LeRobotEngine.export(te_dir, tmp_path / "pkg_te")
+    te_adapter = LeRobotRuntimeAdapter(device="cpu")
+    te_adapter.load(te_pkg / "act.lerobot")
+    assert te_adapter._supports_chunk_predict is False
+    assert te_adapter.predict({"images": frame, "state": state})["action"].shape == (1, 1, 2)
+    assert InferenceModel(te_pkg, device="cpu").chunk_size == 1
+
+    diff_dir = tmp_path / "diff" / "pretrained_model"
+    diff_dir.mkdir(parents=True)
+    diff_cfg = DiffusionConfig(
+        input_features={
+            "observation.image": PolicyFeature(type=FeatureType.VISUAL, shape=(3, 64, 64)),
+            "observation.state": PolicyFeature(type=FeatureType.STATE, shape=(2,)),
+        },
+        output_features={"action": PolicyFeature(type=FeatureType.ACTION, shape=(2,))},
+        device="cpu",
+        n_obs_steps=2,
+        horizon=8,
+        n_action_steps=4,
+        down_dims=(16, 32),
+        num_train_timesteps=4,
+        num_inference_steps=2,
+        pretrained_backbone_weights=None,
+    )
+    diff_stats = {
+        "observation.image": {"mean": torch.zeros(3, 1, 1), "std": torch.ones(3, 1, 1)},
+        "observation.state": {"min": -torch.ones(2), "max": torch.ones(2)},
+        "action": {"min": -torch.ones(2), "max": torch.ones(2)},
+    }
+    diff_pre, diff_post = make_pre_post_processors(policy_cfg=diff_cfg, dataset_stats=diff_stats)
+    for part in (DiffusionPolicy(diff_cfg), diff_pre, diff_post):
+        part.save_pretrained(diff_dir)
+    diff_pkg = LeRobotEngine.export(diff_dir, tmp_path / "pkg_diff")
+    diff_adapter = LeRobotRuntimeAdapter(device="cpu")
+    diff_adapter.load(diff_pkg / "diffusion.lerobot")
+    assert diff_adapter._supports_chunk_predict is False
+    assert diff_adapter.predict({"images": frame, "state": state})["action"].shape == (1, 1, 2)
+    assert InferenceModel(diff_pkg, device="cpu").chunk_size == 1
+
+    xvla_post = PolicyProcessorPipeline(
+        steps=[XVLARotation6DToAxisAngleProcessorStep()],
+        to_transition=policy_action_to_transition,
+        to_output=transition_to_policy_action,
+    )
+    xvla_cfg = SimpleNamespace(action_feature=SimpleNamespace(shape=(10,)))
+    assert _postprocessor_supports_3d(xvla_post, config=xvla_cfg, device="cpu") is False
+    assert _postprocessor_supports_3d(diff_post, config=diff_cfg, device="cpu") is True
+    assert (
+        _postprocessor_supports_3d(
+            lambda a: a if a.ndim == 2 else (_ for _ in ()).throw(ValueError("2D")), config=diff_cfg, device="cpu"
+        )
+        is False
+    )
+
+    # Fatal/OOM errors during 3D probe must propagate (both directly and during deferred predict()).
+    for exc in (
+        MemoryError("host oom"),
+        torch.OutOfMemoryError("oom"),
+        RuntimeError("CUDA out of memory. Tried to allocate 2.00 MiB"),
+        KeyError("missing"),
+    ):
+        with pytest.raises(type(exc)):
+            _postprocessor_supports_3d(
+                lambda _a, e=exc: (_ for _ in ()).throw(e),
+                config=diff_cfg,
+                device="cpu",
+            )
+        err_adapter = LeRobotRuntimeAdapter(device="cpu")
+        err_adapter._policy = SimpleNamespace(predict_action_chunk=lambda _b: torch.zeros(1, 3, 2))
+        err_adapter._preprocessor = lambda b: b
+        err_adapter._postprocessor = lambda _a, e=exc: (_ for _ in ()).throw(e)
+        err_adapter._config = SimpleNamespace(action_feature=SimpleNamespace(shape=(2,)))
+        err_adapter._n_action_steps = 3
+        err_adapter._chunk_probe_pending = True
+        with pytest.raises(type(exc)):
+            err_adapter.predict({"state": state})
+
+    # Relative + Absolute paired processors require preprocessor state first; deferred probe allows
+    # load() to succeed and keeps full chunk prediction active once predict() runs preprocessor first.
+    from lerobot.processor.relative_action_processor import (  # ruff: ignore[import-outside-top-level]
+        AbsoluteActionsProcessorStep,
+        RelativeActionsProcessorStep,
+    )
+    from physicalai.engine import Engine  # ruff: ignore[import-outside-top-level]
+
+    rel_dir = tmp_path / "rel_act" / "pretrained_model"
+    rel_policy, rel_pre, rel_post = _create_tiny_act_base(
+        rel_dir, visual_keys=("observation.image",), chunk_size=4, n_action_steps=3
+    )
+    rel_step = RelativeActionsProcessorStep(enabled=True)
+    abs_step = AbsoluteActionsProcessorStep(enabled=True, relative_step=rel_step)
+    rel_pre.steps.insert(2, rel_step)
+    rel_post.steps.insert(1, abs_step)
+    rel_pre.save_pretrained(rel_dir)
+    rel_post.save_pretrained(rel_dir)
+
+    rel_pkg = LeRobotEngine.export(rel_dir, tmp_path / "pkg_rel")
+    rel_model = Engine.load(rel_pkg, device="cpu")
+    assert rel_model.chunk_size == 3
+    rel_adapter = LeRobotRuntimeAdapter(device="cpu")
+    rel_adapter.load(rel_pkg / "act.lerobot")
+
+    rel_img = np.zeros((1, 32, 32, 3), dtype=np.uint8)
+    rel_state_a = np.array([[1.25, -0.75]], dtype=np.float32)
+    rel_state_b = np.array([[10.0, 20.0]], dtype=np.float32)
+    rel_policy.eval()
+    with torch.inference_mode():
+        native_in_a = {
+            "observation.image": torch.zeros((3, 32, 32), dtype=torch.float32),
+            "observation.state": torch.from_numpy(rel_state_a[0]),
+        }
+        expected_a = rel_post(rel_policy.predict_action_chunk(rel_pre(native_in_a))[:, :3, :]).numpy()
+    out_a = rel_model.predict_action_chunk({"images": rel_img, "state": rel_state_a})
+    assert out_a.shape == (3, 2)
+    np.testing.assert_allclose(out_a, expected_a[0], rtol=1e-5, atol=1e-5)
+
+    adapter_out_a = rel_adapter.predict({"images": rel_img, "state": rel_state_a})["action"]
+    assert adapter_out_a.shape == (1, 3, 2)
+    assert rel_adapter._supports_chunk_predict is True
+    np.testing.assert_allclose(adapter_out_a[0], out_a, rtol=1e-5, atol=1e-5)
+
+    rel_adapter.reset()
+    rel_pre.reset()
+    rel_post.reset()
+    with torch.inference_mode():
+        native_in_b = {
+            "observation.image": torch.zeros((3, 32, 32), dtype=torch.float32),
+            "observation.state": torch.from_numpy(rel_state_b[0]),
+        }
+        expected_b = rel_post(rel_policy.predict_action_chunk(rel_pre(native_in_b))[:, :3, :]).numpy()
+    adapter_out_b = rel_adapter.predict({"images": rel_img, "state": rel_state_b})["action"]
+    np.testing.assert_allclose(adapter_out_b[0], expected_b[0], rtol=1e-5, atol=1e-5)
+    assert not np.allclose(adapter_out_b[0], adapter_out_a[0], atol=1.0)
+
+    # Diffusion with n_obs_steps=1, n_action_steps=4 (no chunk_size) falls back to select_action()
+    # returning (1, 1, 2); manifest chunk_size must match actual output steps (1, not 4).
+    diff1_dir = tmp_path / "diff_nobs1" / "pretrained_model"
+    diff1_dir.mkdir(parents=True)
+    diff1_cfg = DiffusionConfig(
+        input_features={
+            "observation.image": PolicyFeature(type=FeatureType.VISUAL, shape=(3, 64, 64)),
+            "observation.state": PolicyFeature(type=FeatureType.STATE, shape=(2,)),
+        },
+        output_features={"action": PolicyFeature(type=FeatureType.ACTION, shape=(2,))},
+        device="cpu",
+        n_obs_steps=1,
+        horizon=8,
+        n_action_steps=4,
+        down_dims=(16, 32),
+        num_train_timesteps=4,
+        num_inference_steps=2,
+        pretrained_backbone_weights=None,
+    )
+    diff1_pre, diff1_post = make_pre_post_processors(policy_cfg=diff1_cfg, dataset_stats=diff_stats)
+    for part in (DiffusionPolicy(diff1_cfg), diff1_pre, diff1_post):
+        part.save_pretrained(diff1_dir)
+    diff1_pkg = LeRobotEngine.export(diff1_dir, tmp_path / "pkg_diff_nobs1")
+    diff1_model = InferenceModel(diff1_pkg, device="cpu")
+    diff1_out = diff1_model.predict_action_chunk({"images": frame, "state": state})
+    assert diff1_model.chunk_size == 1
+    assert diff1_out.shape == (1, 2)
+    diff1_adapter = LeRobotRuntimeAdapter(device="cpu")
+    diff1_adapter.load(diff1_pkg / "diffusion.lerobot")
+    assert diff1_adapter.predict({"images": frame, "state": state})["action"].shape[1] == diff1_model.chunk_size
+
+    # Adapter slices chunks to chunk_inference_spec().execution_steps when shorter than config.n_action_steps.
+    from physicalai_lerobot_policy_plugin.runtime.native import _stateless_chunk_steps
+
+    class _ShortExecPolicy:
+        def chunk_inference_spec(self) -> Any:
+            return SimpleNamespace(execution_steps=3)
+
+        def predict_action_chunk(self, batch: dict[str, object]) -> torch.Tensor:
+            del batch
+            return torch.arange(10, dtype=torch.float32).reshape(1, 5, 2)
+
+    short_cfg = SimpleNamespace(
+        n_obs_steps=1,
+        n_action_steps=5,
+        temporal_ensemble_coeff=None,
+        action_feature=SimpleNamespace(shape=(2,)),
+    )
+    assert _stateless_chunk_steps(_ShortExecPolicy(), short_cfg) == 3
+    adapter = LeRobotRuntimeAdapter(device="cpu")
+    adapter._policy, adapter._preprocessor, adapter._postprocessor = _ShortExecPolicy(), lambda b: b, lambda a: a
+    adapter._config = short_cfg
+    adapter._n_action_steps = _stateless_chunk_steps(adapter._policy, short_cfg)
+    adapter._chunk_probe_pending = adapter._n_action_steps is not None
+    assert adapter.predict({"state": state})["action"].shape == (1, 3, 2)
+    assert adapter._supports_chunk_predict is True

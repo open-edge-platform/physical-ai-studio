@@ -7,6 +7,7 @@ This plugin connects LeRobot's native trainer and policy format to Physical AI. 
 The plugin's base install stays lightweight (`physicalai`, `numpy`, `openvino`, `safetensors` — zero PyTorch, zero LeRobot, zero `physicalai-train`) so edge robots can load exported Tier 3 OpenVINO `.lerobot-bundle` packages directly:
 
 - **Edge robot (exported OpenVINO bundles):** `uv add physicalai-lerobot-policy-plugin`
+- **Edge robot with unseen VLA prompts (Tier 3 OpenVINO):** `uv add 'physicalai-lerobot-policy-plugin[vla]'`
 - **Robot running unexported native `.lerobot` checkpoints:** `uv add 'physicalai-lerobot-policy-plugin[native]'`
 - **Studio / training host:** `uv add 'physicalai-lerobot-policy-plugin[train]'` (or via `library/`'s `--extra lerobot`)
 
@@ -75,6 +76,27 @@ Exporting a LeRobot checkpoint produces a Runtime package under one of three bac
 
 The plugin exposes the full LeRobot 0.7 policy catalog across training, `cli()`, native packaging, and bundle export while enforcing structural safety checks (`validation.py`): valid policy identifiers, `lerobot.*` processor classes and safe `.safetensors` state files without symlinks or path traversal, strict `export.json` `runtime_imports` allowlisting, and reward-model training rejection. Policy families known to fetch unpinned remote Hugging Face code (`fineart_vla`, `gaussian_actor`, `groot`, `pi0_fast`, `wall_x`) log a warning when selected.
 
+## Robot Deployment (`RobotRuntime`)
+
+Ready-to-edit `physicalai run --config` YAML templates live under [`configs/`](configs/):
+
+| Topology                          | Template                                                                         | Robot Host Requirements                                                           |
+| --------------------------------- | -------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| **A. Tier-3 OpenVINO local**      | [`configs/runtime_openvino_local.yaml`](configs/runtime_openvino_local.yaml)     | `physicalai-lerobot-policy-plugin` (zero `torch`, `lerobot`, `isolate`)           |
+| **B. Tier-2 ExecuTorch / native** | [`configs/runtime_executorch_local.yaml`](configs/runtime_executorch_local.yaml) | `physicalai-lerobot-policy-plugin` + `pai engine prepare lerobot` (or `[native]`) |
+| **C. Remote Zenoh client**        | [`configs/runtime_remote_client.yaml`](configs/runtime_remote_client.yaml)       | `physicalai[transport]` only (zero `torch`, `lerobot`, `openvino`, plugin)        |
+
+```bash
+# Local (Topology A / B):
+physicalai run --config plugins/policies/lerobot/configs/runtime_openvino_local.yaml --run.duration_s=60
+
+# Offboard server + thin client (Topology C; tunnel `physicalai inference port lerobot-so101` over SSH):
+physicalai inference serve --name lerobot-so101 --export-dir exports/lerobot_ov --device GPU
+physicalai run --config plugins/policies/lerobot/configs/runtime_remote_client.yaml --run.duration_s=60
+```
+
+Use `SyncExecution()` + `ReplaceSmoother` for step-for-step `lerobot-rollout` parity (and for stateful `chunk_size == 1` policies such as Diffusion or temporal-ensemble ACT); switch stateless chunkers (`ACT`, `SmolVLA`, `Pi0.5`, `X-VLA`) to `AsyncExecution(request_threshold=0.5)` + `LerpSmoother(duration_frames=5)` for smoother motion. Dynamic unseen prompts on Tier-3 VLA bundles require the optional `[vla]` extra (`tokenizers>=0.20`).
+
 ## Development Checks
 
 The plugin has no lockfile of its own: `library/uv.lock` locks it as an editable path dependency, so its tests run in the library environment. From the repository root, run the focused contract tests with the torch extra you installed (`cpu`, `cu132` or `xpu`):
@@ -84,7 +106,7 @@ uv run --project library --extra cu132 --extra tests --extra lerobot \
     pytest library/tests/unit/engine plugins/policies/lerobot/tests
 ```
 
-uv also reads this plugin's `[tool.uv.sources]` when it resolves the library, so its `physicalai` pin must match the ones in `library/pyproject.toml` and `application/backend/pyproject.toml`; move all three together.
+uv also reads this plugin's `[tool.uv.sources]` when it resolves the library, so its `physicalai` pin must match `plugins/policies/gr00t/pyproject.toml`, `library/pyproject.toml`, and `application/backend/pyproject.toml`; move all four together and refresh both lockfiles.
 
 Optional public-dataset training checks are gated because they download data and start the isolated worker:
 

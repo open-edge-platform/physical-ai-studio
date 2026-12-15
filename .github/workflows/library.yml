@@ -203,27 +203,33 @@ jobs:
         run: |
           uv run --no-sync pytest tests/integration -m "not slow"
 
-      - name: Compute plugin worker environment key
+      - name: Compute plugin worker environment keys
         id: worker-env
         working-directory: library
         run: |
-          key=$(uv run --no-sync python -c "from physicalai_lerobot_policy_plugin.engine import LeRobotEngine; print(LeRobotEngine.environment_for_policy('act').key('cpu'))")
-          echo "lerobot=${key}" >> "$GITHUB_OUTPUT"
+          train_key=$(uv run --no-sync python -c "from physicalai_lerobot_policy_plugin.engine import LeRobotEngine; print(LeRobotEngine.environment_for_policy('act').key('cpu'))")
+          export_key=$(uv run --no-sync python -c "from physicalai_lerobot_policy_plugin.envs import EXPORT_ENV; print(EXPORT_ENV.key('cpu'))")
+          echo "lerobot=${train_key}" >> "$GITHUB_OUTPUT"
+          echo "lerobot_export=${export_key}" >> "$GITHUB_OUTPUT"
 
       - name: Restore plugin worker environments
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/isolate-cache
-          key: physicalai-isolate-${{ runner.os }}-lerobot-cpu-${{ steps.worker-env.outputs.lerobot }}
+          key: physicalai-isolate-${{ runner.os }}-lerobot-cpu-${{ steps.worker-env.outputs.lerobot }}-${{ steps.worker-env.outputs.lerobot_export }}
+          restore-keys: |
+            physicalai-isolate-${{ runner.os }}-lerobot-cpu-${{ steps.worker-env.outputs.lerobot }}-
 
-      - name: Run plugin regression tests
+      - name: Run plugin regression and contract tests
         working-directory: library
         env:
           PHYSICALAI_ISOLATE_CACHE: ${{ runner.temp }}/isolate-cache
+          PHYSICALAI_LEROBOT_ALLOW_ENV_PREPARE: "1"
         # Worker locks are resolved without an exclude-newer cutoff; uv rejects them when one is set.
         run: |
           unset UV_EXCLUDE_NEWER
           uv run --no-sync pytest tests/regression -m "regression and integration"
+          uv run --no-sync --with eclipse-zenoh==1.9.0 --with msgpack==1.2.3 pytest -c pyproject.toml ../plugins/policies/lerobot/tests/test_runtime_contract.py
 
   integration-tests-robocasa:
     runs-on: [self-hosted, Linux, X64, gpu]

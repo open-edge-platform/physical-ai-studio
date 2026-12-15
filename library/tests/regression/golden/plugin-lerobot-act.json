@@ -31,7 +31,38 @@
     "model": {
       "artifacts": {
         "lerobot": "act.lerobot"
-      }
+      },
+      "input_features": [
+        {
+          "class_path": "physicalai.inference.data.features.InferenceFeature",
+          "init_args": {
+            "dtype": "float32",
+            "ftype": "STATE",
+            "name": "state",
+            "shape": [4]
+          }
+        },
+        {
+          "class_path": "physicalai.inference.data.features.InferenceFeature",
+          "init_args": {
+            "dtype": "float32",
+            "ftype": "VISUAL",
+            "name": "images.top",
+            "shape": [3, 32, 32]
+          }
+        }
+      ],
+      "output_features": [
+        {
+          "class_path": "physicalai.inference.data.features.InferenceFeature",
+          "init_args": {
+            "dtype": "float32",
+            "ftype": "ACTION",
+            "name": "action",
+            "shape": [4, 2]
+          }
+        }
+      ]
     },
     "policy": {
       "name": "act"
