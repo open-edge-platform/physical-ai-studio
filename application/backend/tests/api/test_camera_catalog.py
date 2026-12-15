@@ -18,6 +18,7 @@ from schemas.project_camera import CameraAdapter, USBCameraPayload
 @pytest.fixture
 def catalog(monkeypatch):
     registry = CameraCatalogRegistry()
+    monkeypatch.setattr("cameras._capture_probe.CaptureProbe.discover", AsyncMock(return_value=[]))
     registry.register_camera(
         CameraCatalogDefinition(
             type="custom",
@@ -66,14 +67,41 @@ def test_builtin_layouts_expose_only_the_previous_form_controls(catalog):
     assert ip_schema["properties"]["fps"]["default"] == 25
 
 
-def test_discovery_only_calls_the_selected_probe_and_groups_profiles(catalog):
+def test_discovery_only_calls_the_selected_probe(catalog):
     client = TestClient(app)
     response = client.get("/api/cameras/catalog/custom/discover?all=true")
     assert response.status_code == 200
     assert response.json()[0]["fingerprint"] == {"id": "custom"}
     catalog.get_definition("custom").probe.discover.assert_awaited_once_with(only_usable=False)
-    response = client.get("/api/cameras/catalog/custom/formats", params={"fingerprint": '{"id":"custom"}'})
+    catalog.get_definition("usb_camera").probe.discover.assert_not_awaited()
+
+
+@pytest.mark.parametrize("all_devices", [True, False])
+def test_hardware_discovery_includes_custom_cameras_even_if_another_probe_fails(catalog, all_devices):
+    catalog.get_definition("usb_camera").probe.discover.side_effect = ImportError("SDK unavailable")
+    probe = catalog.get_definition("custom").probe
+    probe.discover.return_value.append(CameraDeviceInfo({}, "Missing fingerprint"))
+
+    response = TestClient(app).get("/api/hardware/cameras", params={"all": str(all_devices).lower()})
+
+    assert response.status_code == 200
+    assert response.json() == [
+        {
+            "driver": "custom",
+            "name": "Custom Camera",
+            "fingerprint": {"id": "custom"},
+            "default_stream_profile": {"width": 640, "height": 480, "fps": 30},
+        }
+    ]
+    probe.discover.assert_awaited_once_with(only_usable=not all_devices)
+
+
+@pytest.mark.parametrize("url", ["/api/cameras/catalog/custom/formats", "/api/cameras/supported_formats/custom"])
+def test_both_format_routes_use_the_catalog_probe(catalog, url):
+    response = TestClient(app).get(url, params={"fingerprint": '{"id":"custom"}'})
+    assert response.status_code == 200
     assert response.json() == [{"width": 640, "height": 480, "fps": [15, 30]}]
+    catalog.get_definition("custom").probe.query_formats.assert_awaited_once_with({"id": "custom"})
 
 
 def test_dynamic_camera_is_validated_and_round_trips_through_storage(catalog):
@@ -109,3 +137,11 @@ def test_generic_fallback_does_not_bypass_known_driver_validation():
 def test_format_identity_validation(catalog, fingerprint):
     response = TestClient(app).get("/api/cameras/catalog/custom/formats", params={"fingerprint": fingerprint})
     assert response.status_code == 422
+    catalog.get_definition("custom").probe.query_formats.assert_not_awaited()
+
+
+def test_probe_rejects_malformed_fingerprint(catalog):
+    catalog.get_definition("custom").probe.query_formats.side_effect = ValueError("Missing serial number")
+    response = TestClient(app).get("/api/cameras/catalog/custom/formats", params={"fingerprint": '{"id":"custom"}'})
+    assert response.status_code == 422
+    assert response.json()["detail"] == "Missing serial number"

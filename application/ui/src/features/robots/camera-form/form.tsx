@@ -10,7 +10,7 @@ import { useProjectId } from '../../../features/projects/use-project';
 import { paths } from '../../../paths';
 import { CameraIcon } from './camera-icon';
 import { CatalogCameraFields } from './components/catalog-camera-fields';
-import { matchesCameraDriver } from './components/use-camera-data';
+import { useAvailableCameras } from './components/use-camera-data';
 import { SimulationFormFields } from './drivers/simulation';
 import { useCameraForm, useSetCameraForm } from './provider';
 import { SubmitNewCameraButton } from './submit-new-camera-button';
@@ -20,11 +20,11 @@ const CameraFormFields = ({ isEdit }: { isEdit: boolean }) => {
     const { state } = useCameraForm();
     const { setActiveDriver } = useSetCameraForm();
     const { data: catalog } = $api.useQuery('get', '/api/cameras/catalog');
-    const { data: hardware } = $api.useQuery('get', '/api/hardware/cameras', {}, { enabled: !isEdit });
+    const { data: hardware } = useAvailableCameras(!isEdit);
     const entries = (catalog ?? []).filter(
         (entry) =>
             entry.configurable &&
-            (!entry.discoverable || hardware?.some(({ driver }) => matchesCameraDriver(driver, entry.type))) &&
+            (!entry.discoverable || hardware?.some(({ driver }) => driver === entry.type)) &&
             (entry.type !== 'ipcam' || featureFlags.ipCamera)
     );
     useEffect(() => {

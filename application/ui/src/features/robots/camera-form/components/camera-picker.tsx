@@ -1,21 +1,23 @@
 import { Item, Picker, Text } from '@geti-ui/ui';
 
+import { SchemaCamera } from '../../../../api/openapi-spec';
 import { CameraFingerprint, fingerprintKey, formatFingerprint } from '../../../cameras/fingerprint';
-import { CameraDriver } from '../provider';
 import { useAvailableCameras } from './use-camera-data';
 
 interface CameraPickerProps {
-    driver: CameraDriver;
+    driver: string;
+    label?: string;
     selectedFingerprint: CameraFingerprint | null | undefined;
-    onSelect: (camera: { fingerprint: CameraFingerprint; name: string }) => void;
+    onSelect: (camera: SchemaCamera) => void;
 }
 
-export const CameraPicker = ({ driver, selectedFingerprint, onSelect }: CameraPickerProps) => {
-    const availableCameras = useAvailableCameras(driver);
+export const CameraPicker = ({ driver, label = 'Camera', selectedFingerprint, onSelect }: CameraPickerProps) => {
+    const { data } = useAvailableCameras();
+    const availableCameras = data?.filter((camera) => camera.driver === driver) ?? [];
 
     return (
         <Picker
-            label='Camera'
+            label={label}
             width='100%'
             selectedKey={fingerprintKey(selectedFingerprint)}
             onSelectionChange={(key) => {
@@ -23,7 +25,7 @@ export const CameraPicker = ({ driver, selectedFingerprint, onSelect }: CameraPi
                     ({ fingerprint }) => fingerprintKey(fingerprint) === String(key)
                 );
                 if (selected) {
-                    onSelect({ fingerprint: selected.fingerprint, name: selected.name });
+                    onSelect(selected);
                 }
             }}
         >

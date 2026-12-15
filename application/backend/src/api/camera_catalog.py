@@ -1,5 +1,6 @@
 """Schema-driven camera forms, backed by Studio's internal catalog."""
 
+import json
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -53,36 +54,50 @@ async def get_schema(camera_type: str, registry: RegistryDep) -> dict[str, Any]:
 @router.get("/{camera_type}/discover")
 async def discover(camera_type: str, registry: RegistryDep, all: bool = False) -> list[Camera]:
     """Discover only the selected driver, without probing unrelated SDKs."""
-    definition = _definition(registry, camera_type)
+    return await discover_cameras(_definition(registry, camera_type), only_usable=not all)
+
+
+async def discover_cameras(definition: CameraCatalogDefinition[Any], *, only_usable: bool) -> list[Camera]:
+    """Convert a catalog probe's devices into Studio hardware camera models."""
     if definition.probe is None:
         return []
     return [
         Camera(
             name=device.hardware_name,
             fingerprint=device.fingerprint,
-            driver=camera_type,
+            driver=definition.type,
             default_stream_profile=CameraProfile(width=640, height=480, fps=30),
         )
-        for device in await definition.probe.discover(only_usable=not all)
+        for device in await definition.probe.discover(only_usable=only_usable)
+        if device.fingerprint
     ]
 
 
 @router.get("/{camera_type}/formats")
 async def formats(camera_type: str, fingerprint: str, registry: RegistryDep) -> list[SupportedCameraFormat]:
     """Group probe profiles into the existing width/height/FPS response."""
-    import json
+    return await query_camera_formats(registry, camera_type, fingerprint)
 
-    definition = _definition(registry, camera_type)
+
+async def query_camera_formats(
+    registry: CameraCatalogRegistry, camera_type: str, fingerprint: str
+) -> list[SupportedCameraFormat]:
+    """Validate the device fingerprint and return the camera probe's formats."""
     try:
         identity = json.loads(fingerprint)
     except ValueError as error:
         raise HTTPException(status_code=422, detail="Camera fingerprint must be valid JSON") from error
     if not isinstance(identity, dict) or not identity:
         raise HTTPException(status_code=422, detail="Camera fingerprint must be a non-empty JSON object")
+    definition = _definition(registry, camera_type)
     if definition.probe is None:
         return []
+    try:
+        profiles = await definition.probe.query_formats(identity)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
     grouped: dict[tuple[int, int], set[int]] = {}
-    for profile in await definition.probe.query_formats(identity):
+    for profile in profiles:
         grouped.setdefault((profile.width, profile.height), set()).add(profile.fps)
     return [
         SupportedCameraFormat(width=width, height=height, fps=sorted(rates))

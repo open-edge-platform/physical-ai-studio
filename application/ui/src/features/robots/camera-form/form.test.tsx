@@ -28,7 +28,7 @@ const renderNewCamera = () =>
     );
 
 describe('Catalog camera form', () => {
-    it('only lists detected hardware drivers and renders the old profile pickers from the schema', async () => {
+    it('only lists detected hardware drivers and renders the profile pickers from the schema', async () => {
         server.use(
             http.get('/api/cameras/catalog', () =>
                 HttpResponse.json([
@@ -40,7 +40,7 @@ describe('Catalog camera form', () => {
             http.get('/api/hardware/cameras', () =>
                 HttpResponse.json([
                     {
-                        driver: 'webcam',
+                        driver: 'usb_camera',
                         name: 'USB webcam',
                         fingerprint: { serial: 'USB-1' },
                         default_stream_profile: { width: 640, height: 480, fps: 30 },
@@ -61,10 +61,13 @@ describe('Catalog camera form', () => {
                         fps: { type: 'integer', default: 30 },
                         exposure: { type: 'integer' },
                     },
-                    'x-physicalai-ui': [{ kind: 'camera_device' }, { kind: 'stream_profile' }],
+                    'x-physicalai-ui': [
+                        { kind: 'camera_device' },
+                        { kind: 'stream_profile', bind: { width: 'width', height: 'height', fps: 'fps' } },
+                    ],
                 })
             ),
-            http.get('/api/cameras/supported_formats/{driver}', () =>
+            http.get('/api/cameras/catalog/{camera_type}/formats', () =>
                 HttpResponse.json([{ width: 640, height: 480, fps: [15, 30] }])
             )
         );
@@ -88,6 +91,99 @@ describe('Catalog camera form', () => {
         await user.click(await screen.findByRole('option', { name: '640 x 480' }));
         expect(fps).toHaveTextContent('30');
         expect(screen.getByRole('button', { name: 'Add camera' })).toBeEnabled();
+    });
+
+    it('saves a discoverable plugin camera with nested controls and custom profile bindings', async () => {
+        let saved: unknown;
+        server.use(
+            http.get('/api/cameras/catalog', () =>
+                HttpResponse.json([
+                    { type: 'custom_camera', display_name: 'Custom Camera', configurable: true, discoverable: true },
+                ])
+            ),
+            http.get('/api/hardware/cameras', () =>
+                HttpResponse.json([
+                    {
+                        driver: 'custom_camera',
+                        name: 'Plugin device',
+                        fingerprint: { serial: 'custom' },
+                        default_stream_profile: { width: 640, height: 480, fps: 30 },
+                    },
+                ])
+            ),
+            http.get('/api/cameras/catalog/{camera_type}/schema', () =>
+                HttpResponse.json({
+                    properties: {
+                        image_width: { type: 'integer', default: 640 },
+                        image_height: { type: 'integer', default: 480 },
+                        frame_rate: { type: 'integer', default: 30 },
+                        mode: { type: 'integer', enum: [1, 2] },
+                        exposure: { anyOf: [{ type: 'integer' }, { type: 'null' }], default: 5 },
+                    },
+                    required: ['mode', 'exposure'],
+                    'x-physicalai-ui': [
+                        { kind: 'camera_device' },
+                        {
+                            kind: 'section',
+                            id: 'capture',
+                            title: 'Capture settings',
+                            description: 'Configure the capture profile.',
+                            items: [
+                                { kind: 'info', text: 'Select a supported profile.', variant: 'warning' },
+                                {
+                                    kind: 'stream_profile',
+                                    bind: { width: 'image_width', height: 'image_height', fps: 'frame_rate' },
+                                    fps_fallback: 'first',
+                                },
+                                { kind: 'field', name: 'mode' },
+                                { kind: 'field', name: 'exposure' },
+                            ],
+                        },
+                    ],
+                })
+            ),
+            http.get('/api/cameras/catalog/{camera_type}/formats', ({ params, request }) => {
+                expect(params.camera_type).toBe('custom_camera');
+                expect(new URL(request.url).searchParams.get('fingerprint')).toBe('{"serial":"custom"}');
+                return HttpResponse.json([{ width: 1280, height: 720, fps: [15, 30, 60] }]);
+            }),
+            http.post('/api/projects/{project_id}/cameras', async ({ request }) => {
+                saved = await request.json();
+                return HttpResponse.json(camera);
+            })
+        );
+
+        const user = userEvent.setup();
+        renderNewCamera();
+        const group = within(await screen.findByRole('group', { name: 'Custom Camera' }));
+        expect(await group.findByRole('heading', { name: 'Capture settings' })).toBeInTheDocument();
+        expect(group.getByText('Configure the capture profile.')).toBeInTheDocument();
+        expect(group.getByText('Select a supported profile.')).toBeInTheDocument();
+        await user.type(group.getByRole('textbox', { name: /Name/ }), 'New plugin camera');
+        await user.click(group.getByRole('button', { name: /Select.*Camera/ }));
+        await user.click(await screen.findByRole('option', { name: /Plugin device/ }));
+        await user.click(group.getByRole('button', { name: /Mode/ }));
+        await user.click(await screen.findByRole('option', { name: '2' }));
+        await user.clear(group.getByRole('spinbutton', { name: /Exposure/ }));
+        const submit = screen.getByRole('button', { name: 'Add camera' });
+        expect(submit).toBeDisabled();
+        await user.click(group.getByRole('button', { name: /Resolution/ }));
+        await user.click(await screen.findByRole('option', { name: '1280 x 720' }));
+        const fps = group.getByRole('button', { name: /Frames per second/ });
+        expect(fps).toHaveTextContent('15');
+        await user.click(fps);
+        await user.click(await screen.findByRole('option', { name: '60' }));
+        await user.click(submit);
+        await waitFor(() =>
+            expect(saved).toMatchObject({ driver: 'custom_camera', fingerprint: { serial: 'custom' } })
+        );
+        expect(saved).toHaveProperty('payload', {
+            image_width: 1280,
+            image_height: 720,
+            frame_rate: 60,
+            mode: 2,
+            exposure: null,
+        });
     });
 
     it('shows a manual IP stream without detected hardware and keeps the legacy defaults', async () => {
@@ -214,7 +310,7 @@ describe('Catalog camera form', () => {
                     },
                 })
             ),
-            http.get('/api/cameras/catalog/{camera_type}/discover', () => HttpResponse.json([])),
+            http.get('/api/hardware/cameras', () => HttpResponse.json([])),
             http.get('/api/cameras/catalog/{camera_type}/formats', () => HttpResponse.json([]))
         );
         render(

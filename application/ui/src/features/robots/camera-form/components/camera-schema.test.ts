@@ -1,4 +1,10 @@
-import { payloadDefaults, payloadErrors, resolveCameraField } from './camera-schema';
+import {
+    CameraSchema,
+    isCameraPayloadReady,
+    payloadDefaults,
+    payloadErrors,
+    resolveCameraField,
+} from './camera-schema';
 
 describe('Camera schema adaptation', () => {
     it('resolves nullable numeric fields without dropping their bounds', () => {
@@ -18,6 +24,34 @@ describe('Camera schema adaptation', () => {
                 },
             })
         ).toEqual({ enabled: false, gain: 0, width: null, files: [] });
+    });
+
+    it('applies stream selection rules to nested bindings while honoring explicit form defaults', () => {
+        const schema: CameraSchema = {
+            properties: {
+                width: { type: 'integer', default: 42 },
+                image_width: { type: 'integer', default: 640 },
+                image_height: { type: 'integer', default: 480 },
+                frame_rate: { type: 'integer', default: 15 },
+            },
+            'x-physicalai-ui': [
+                {
+                    kind: 'section',
+                    id: 'group',
+                    items: [
+                        {
+                            kind: 'stream_profile',
+                            bind: { width: 'image_width', height: 'image_height', fps: 'frame_rate' },
+                            resolution_optional: true,
+                        },
+                    ],
+                },
+            ],
+            'x-physicalai-form-defaults': { frame_rate: 30 },
+        };
+        expect(payloadDefaults(schema)).toEqual({ width: 42, frame_rate: 30 });
+        expect(isCameraPayloadReady(schema, { fps: 30 })).toBe(false);
+        expect(isCameraPayloadReady(schema, { frame_rate: 30 })).toBe(true);
     });
 
     it('resolves fields from local definitions', () => {

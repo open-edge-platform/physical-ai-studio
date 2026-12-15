@@ -1,15 +1,25 @@
-import { Flex, Item, Picker, Text, TextField } from '@geti-ui/ui';
+import { Flex, Heading, Text, TextField } from '@geti-ui/ui';
 
-import { $api } from '../../../../api/client';
-import { SchemaCameraCatalogEntry } from '../../../../api/openapi-spec';
-import { fingerprintKey } from '../../../cameras/fingerprint';
+import { SchemaCameraCatalogEntry, SchemaSupportedCameraFormat } from '../../../../api/openapi-spec';
 import { SchemaField } from '../../robot-form/robot-schema/schema-field';
+import { fieldLabel, isRequiredField } from '../../robot-form/robot-schema/schema-utils';
+import { ContextualInfo } from '../../robot-form/robot-schema/types';
+import { InlineAlert } from '../../setup-wizard/shared/inline-alert';
 import { useCameraForm, useCameraPayloadSchema, useSetCameraForm } from '../provider';
 import { CameraPicker } from './camera-picker';
-import { CameraSchema, resolveCameraField } from './camera-schema';
+import {
+    CameraControl,
+    CameraSchema,
+    defaultStreamProfileBinding,
+    normalizeCameraFieldValue,
+    resolveCameraField,
+    StreamProfileBinding,
+    streamProfileControls,
+} from './camera-schema';
 import { FpsPicker } from './fps-picker';
 import { NameField } from './name-field';
 import { ResolutionPicker } from './resolution-picker';
+import { useSupportedFormats } from './use-camera-data';
 
 const useCameraFields = (driver: string) => {
     const { getFormData } = useCameraForm();
@@ -17,241 +27,246 @@ const useCameraFields = (driver: string) => {
     const camera = getFormData(driver);
     const updateCamera = (patch: Partial<typeof camera>) =>
         updateFormData(driver, (previous) => ({ ...previous, ...patch }));
-    return { camera, updateCamera };
+    const updatePayload = (patch: Record<string, unknown>, fingerprintKey?: string, value?: unknown) =>
+        updateFormData(driver, (previous) => {
+            if (fingerprintKey === undefined) return { ...previous, payload: { ...previous.payload, ...patch } };
+            const fingerprint = { ...previous.fingerprint };
+            if (value === undefined || value === null || value === '') delete fingerprint[fingerprintKey];
+            else fingerprint[fingerprintKey] = value;
+            return {
+                ...previous,
+                fingerprint: Object.keys(fingerprint).length ? fingerprint : null,
+                payload: { ...previous.payload, ...patch },
+            };
+        });
+    return { camera, updateCamera, updatePayload };
 };
 
-const SchemaLayout = ({ driver, schema }: { driver: string; schema: CameraSchema }) => {
-    const { camera, updateCamera } = useCameraFields(driver);
-    const { width, height, fps } = camera.payload ?? {};
-    const updatePayload = (patch: Record<string, unknown>) =>
-        updateCamera({ payload: { ...camera.payload, ...patch } });
+const CameraPayloadField = ({
+    name,
+    schema,
+    value,
+    info,
+    onChange,
+}: {
+    name: string;
+    schema: CameraSchema;
+    value: unknown;
+    info?: ContextualInfo;
+    onChange: (value: unknown) => void;
+}) => {
+    const raw = schema.properties?.[name];
+    if (!raw) return null;
+    const field = resolveCameraField(raw, schema);
 
-    return schema['x-physicalai-ui']?.map((control) => {
-        switch (control.kind) {
-            case 'camera_device':
-                return (
-                    <CameraPicker
-                        key={control.kind}
-                        driver={driver}
-                        selectedFingerprint={camera.fingerprint}
-                        onSelect={({ fingerprint, name }) => updateCamera({ fingerprint, hardware_name: name })}
-                    />
-                );
-            case 'stream_profile':
-                return (
-                    <StreamProfileFields
-                        key={control.kind}
-                        driver={driver}
-                        fingerprint={camera.fingerprint}
-                        width={width ?? undefined}
-                        height={height ?? undefined}
-                        fps={fps ?? undefined}
-                        fpsFallback={control.fps_fallback}
-                        onChange={updatePayload}
-                    />
-                );
-            case 'field': {
-                const raw = schema.properties?.[control.name];
-                if (!raw) return null;
-                const field = resolveCameraField(raw, schema);
-                const required = schema.required?.includes(control.name) ?? false;
-                const fingerprintField = control.fingerprint_key;
-                const value = camera.payload?.[control.name];
-                if (field.type === 'string' && !field.enum) {
-                    const input = (fingerprintField && camera.fingerprint?.[fingerprintField]) ?? value;
-                    return (
-                        <TextField
-                            key={control.name}
-                            width='100%'
-                            label={field.title ?? control.name}
-                            isRequired={required}
-                            value={typeof input === 'string' ? input : ''}
-                            onChange={(next) => {
-                                if (fingerprintField) {
-                                    updateCamera({
-                                        fingerprint: next ? { ...camera.fingerprint, [fingerprintField]: next } : null,
-                                        payload: { ...camera.payload, [control.name]: next },
-                                    });
-                                } else updatePayload({ [control.name]: next });
-                            }}
-                        />
-                    );
-                }
-                return (
-                    <SchemaField
-                        key={control.name}
-                        name={control.name}
-                        schema={field}
-                        value={value}
-                        isRequired={required}
-                        onChange={(next) => updatePayload({ [control.name]: next })}
-                    />
-                );
-            }
-        }
-    });
+    if (field.type === 'array' && field.items?.type === 'string') {
+        return (
+            <TextField
+                label={fieldLabel(name, field)}
+                description='One value per line'
+                value={Array.isArray(value) ? value.join('\n') : ''}
+                onChange={(next) => onChange(next ? next.split('\n') : [])}
+            />
+        );
+    }
+    if (!['string', 'number', 'integer', 'boolean'].includes(field.type ?? '') && !field.enum) {
+        return <Text>Unsupported field schema: {name}. Its saved value is preserved.</Text>;
+    }
+    return (
+        <SchemaField
+            name={name}
+            schema={field}
+            value={value}
+            info={info}
+            isRequired={isRequiredField(name, field, new Set(schema.required))}
+            onChange={(next) => onChange(normalizeCameraFieldValue(field, next))}
+        />
+    );
 };
 
 const StreamProfileFields = ({
-    driver,
-    fingerprint,
-    width,
-    height,
-    fps,
+    bind,
+    payload,
+    formats,
+    isDisabled,
     fpsFallback,
     onChange,
 }: {
-    driver: string;
-    fingerprint: Record<string, unknown> | null | undefined;
-    width?: number;
-    height?: number;
-    fps?: number;
-    fpsFallback?: 'first';
+    bind: StreamProfileBinding;
+    payload: Record<string, unknown>;
+    formats: SchemaSupportedCameraFormat[];
+    isDisabled: boolean;
+    fpsFallback?: 'first' | 'last';
     onChange: (patch: Record<string, unknown>) => void;
-}) => (
-    <>
-        <ResolutionPicker
-            driver={driver}
-            fingerprint={fingerprint}
-            selectedResolution={{ width, height }}
-            onSelect={(resolution) =>
-                onChange({
-                    width: resolution.width,
-                    height: resolution.height,
-                    fps:
-                        resolution.fps.find((rate) => rate === fps) ??
-                        resolution.fps.at(fpsFallback === 'first' ? 0 : -1) ??
-                        30,
-                })
+}) => {
+    const numberField = (name: string) => {
+        const value = payload[name];
+        return typeof value === 'number' ? value : undefined;
+    };
+    const width = numberField(bind.width);
+    const height = numberField(bind.height);
+    const fps = numberField(bind.fps);
+    const profile = formats.find((format) => format.width === width && format.height === height);
+
+    return (
+        <>
+            <ResolutionPicker
+                supportedResolutions={formats}
+                isDisabled={isDisabled}
+                selectedResolution={{ width, height }}
+                onSelect={(resolution) =>
+                    onChange({
+                        [bind.width]: resolution.width,
+                        [bind.height]: resolution.height,
+                        [bind.fps]:
+                            resolution.fps.find((rate) => rate === fps) ??
+                            resolution.fps.at(fpsFallback === 'first' ? 0 : -1) ??
+                            30,
+                    })
+                }
+            />
+            <FpsPicker
+                supportedFps={profile?.fps ?? []}
+                isDisabled={isDisabled}
+                selectedFps={fps}
+                onSelect={(next) => onChange({ [bind.fps]: next })}
+            />
+        </>
+    );
+};
+
+const SchemaLayout = ({
+    driver,
+    schema,
+    controls,
+}: {
+    driver: string;
+    schema: CameraSchema;
+    controls: CameraControl[];
+}) => {
+    const { camera, updateCamera, updatePayload } = useCameraFields(driver);
+    const hasStreamProfile = streamProfileControls(controls).length > 0;
+    const formats = useSupportedFormats(driver, hasStreamProfile ? camera.fingerprint : undefined);
+    const payload = camera.payload ?? {};
+
+    const renderControls = (items: CameraControl[]) =>
+        items.map((control, index) => {
+            switch (control.kind) {
+                case 'section':
+                    return (
+                        <Flex key={control.id} direction='column' gap='size-100' width='100%'>
+                            {control.title && <Heading level={4}>{control.title}</Heading>}
+                            {control.description && <Text>{control.description}</Text>}
+                            {renderControls(control.items)}
+                        </Flex>
+                    );
+                case 'info':
+                    return (
+                        <InlineAlert key={index} variant={control.variant ?? 'info'}>
+                            {control.title && <strong>{control.title}: </strong>}
+                            {control.text}
+                        </InlineAlert>
+                    );
+                case 'camera_device':
+                    return (
+                        control.device_discovery !== false && (
+                            <CameraPicker
+                                key={index}
+                                driver={driver}
+                                label={control.label}
+                                selectedFingerprint={camera.fingerprint}
+                                onSelect={({ fingerprint, name }) => updateCamera({ fingerprint, hardware_name: name })}
+                            />
+                        )
+                    );
+                case 'stream_profile':
+                    return (
+                        <Flex key={index} direction='column' gap='size-100' width='100%'>
+                            {control.label && <Heading level={4}>{control.label}</Heading>}
+                            <StreamProfileFields
+                                bind={control.bind}
+                                payload={payload}
+                                formats={formats}
+                                isDisabled={!camera.fingerprint}
+                                fpsFallback={control.fps_fallback}
+                                onChange={updatePayload}
+                            />
+                        </Flex>
+                    );
+                case 'field': {
+                    const fingerprintKey = control.fingerprint_key;
+                    const fingerprintValue =
+                        fingerprintKey === undefined ? undefined : camera.fingerprint?.[fingerprintKey];
+                    return (
+                        <CameraPayloadField
+                            key={control.name}
+                            name={control.name}
+                            schema={schema}
+                            value={fingerprintValue ?? payload[control.name]}
+                            info={control.info}
+                            onChange={(value) => updatePayload({ [control.name]: value }, fingerprintKey, value)}
+                        />
+                    );
+                }
             }
-        />
-        <FpsPicker
-            driver={driver}
-            fingerprint={fingerprint}
-            width={width}
-            height={height}
-            selectedFps={fps}
-            onSelect={(next) => onChange({ fps: next })}
-        />
-    </>
-);
+        });
+
+    return renderControls(controls);
+};
 
 const AutomaticFields = ({ entry, schema }: { entry: SchemaCameraCatalogEntry; schema: CameraSchema }) => {
-    const { camera, updateCamera } = useCameraFields(entry.type);
+    const { camera, updateCamera, updatePayload } = useCameraFields(entry.type);
     const payload = camera.payload ?? {};
-    const setPayload = (next: Record<string, unknown>) => updateCamera({ payload: next });
-    const devices = $api.useQuery(
-        'get',
-        '/api/cameras/catalog/{camera_type}/discover',
-        { params: { path: { camera_type: entry.type } } },
-        { enabled: entry.discoverable }
+    const properties = schema.properties ?? {};
+    const profileFields: string[] = Object.values(defaultStreamProfileBinding);
+    const hasProfileFields = profileFields.every((name) => name in properties);
+    const formats = useSupportedFormats(
+        entry.type,
+        entry.discoverable && hasProfileFields ? camera.fingerprint : undefined
     );
-    const formats = $api.useQuery(
-        'get',
-        '/api/cameras/catalog/{camera_type}/formats',
-        { params: { path: { camera_type: entry.type }, query: { fingerprint: JSON.stringify(camera.fingerprint) } } },
-        { enabled: entry.discoverable && !!camera.fingerprint }
-    );
-    const profile = formats.data?.find((format) => format.width === payload.width && format.height === payload.height);
-    const hasFormats = !!formats.data?.length;
+    const showProfile = formats.length > 0;
 
     return (
         <>
             {entry.discoverable && (
-                <Picker
-                    label='Camera'
-                    selectedKey={fingerprintKey(camera.fingerprint)}
-                    onSelectionChange={(key) => {
-                        const device = devices.data?.find((item) => fingerprintKey(item.fingerprint) === String(key));
-                        if (device)
-                            updateCamera({
-                                fingerprint: device.fingerprint,
-                                hardware_name: device.name,
-                                payload: { ...payload, ...device.default_stream_profile },
-                            });
-                    }}
-                >
-                    {(devices.data ?? []).map((device) => (
-                        <Item key={fingerprintKey(device.fingerprint) ?? device.name}>{device.name}</Item>
-                    ))}
-                </Picker>
-            )}
-            {hasFormats && (
-                <>
-                    <Picker
-                        label='Resolution'
-                        selectedKey={profile ? `${profile.width}_${profile.height}` : undefined}
-                        onSelectionChange={(key) => {
-                            const selected = formats.data?.find((format) => `${format.width}_${format.height}` === key);
-                            if (selected)
-                                setPayload({
-                                    ...payload,
-                                    width: selected.width,
-                                    height: selected.height,
-                                    fps: selected.fps.at(-1),
-                                });
-                        }}
-                    >
-                        {(formats.data ?? []).map((format) => (
-                            <Item key={`${format.width}_${format.height}`}>{`${format.width} x ${format.height}`}</Item>
-                        ))}
-                    </Picker>
-                    <Picker
-                        label='Frames per second (FPS)'
-                        selectedKey={String(payload.fps ?? '')}
-                        onSelectionChange={(key) => setPayload({ ...payload, fps: Number(key) })}
-                    >
-                        {(profile?.fps ?? []).map((fps) => (
-                            <Item key={String(fps)}>{String(fps)}</Item>
-                        ))}
-                    </Picker>
-                </>
-            )}
-            {Object.entries(schema.properties ?? {})
-                .filter(([name]) => !hasFormats || !['width', 'height', 'fps'].includes(name))
-                .map(([name, raw]) => {
-                    const field = resolveCameraField(raw, schema);
-                    if (field.type === 'array' && field.items?.type === 'string') {
-                        return (
-                            <TextField
-                                key={name}
-                                label={field.title ?? name}
-                                description='One value per line'
-                                value={Array.isArray(payload[name]) ? payload[name].join('\n') : ''}
-                                onChange={(value) => setPayload({ ...payload, [name]: value ? value.split('\n') : [] })}
-                            />
-                        );
+                <CameraPicker
+                    driver={entry.type}
+                    selectedFingerprint={camera.fingerprint}
+                    onSelect={(device) =>
+                        updateCamera({
+                            fingerprint: device.fingerprint,
+                            hardware_name: device.name,
+                            payload: hasProfileFields ? { ...payload, ...device.default_stream_profile } : payload,
+                        })
                     }
-                    if (!['string', 'number', 'integer', 'boolean'].includes(field.type ?? '') && !field.enum) {
-                        return <Text key={name}>Unsupported field schema: {name}. Its saved value is preserved.</Text>;
-                    }
-                    return (
-                        <SchemaField
-                            key={name}
-                            name={name}
-                            schema={field}
-                            value={payload[name]}
-                            isRequired={schema.required?.includes(name) ?? false}
-                            onChange={(value) => {
-                                if (field.enum)
-                                    value = field.enum.find((option) => String(option) === String(value)) ?? value;
-                                const next = {
-                                    ...payload,
-                                    [name]:
-                                        value === undefined && raw.anyOf?.some((variant) => variant.type === 'null')
-                                            ? null
-                                            : value,
-                                };
-                                if (name === 'url' && !entry.discoverable) {
-                                    updateCamera({
-                                        payload: next,
-                                        fingerprint: typeof value === 'string' && value ? { url: value } : null,
-                                    });
-                                } else setPayload(next);
-                            }}
-                        />
-                    );
-                })}
+                />
+            )}
+            {showProfile && (
+                <StreamProfileFields
+                    bind={defaultStreamProfileBinding}
+                    payload={payload}
+                    formats={formats}
+                    isDisabled={!camera.fingerprint}
+                    onChange={updatePayload}
+                />
+            )}
+            {Object.keys(properties)
+                .filter((name) => !showProfile || !profileFields.includes(name))
+                .map((name) => (
+                    <CameraPayloadField
+                        key={name}
+                        name={name}
+                        schema={schema}
+                        value={payload[name]}
+                        onChange={(value) =>
+                            updatePayload(
+                                { [name]: value },
+                                name === 'url' && !entry.discoverable ? name : undefined,
+                                value
+                            )
+                        }
+                    />
+                ))}
         </>
     );
 };
@@ -266,7 +281,7 @@ export const CatalogCameraFields = ({ entry }: { entry: SchemaCameraCatalogEntry
             <NameField value={camera.name ?? ''} onChange={(name) => updateCamera({ name })} />
             {schema &&
                 (layout ? (
-                    <SchemaLayout driver={entry.type} schema={schema} />
+                    <SchemaLayout driver={entry.type} schema={schema} controls={layout} />
                 ) : (
                     <AutomaticFields entry={entry} schema={schema} />
                 ))}
