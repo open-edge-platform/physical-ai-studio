@@ -166,6 +166,7 @@ class SmolVLA(SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolicyMixin, Policy
     """
 
     skip_pretrained_on_checkpoint_load = True
+    policy_config_class = SmolVLAConfig
 
     model: Any
     _preprocessor: Any

@@ -415,6 +415,32 @@ class TestDispatch:
         assert model.optimizer_lr == pytest.approx(7e-6)
         assert model.optimizer_weight_decay == pytest.approx(3e-3)
 
+    def test_dispatch_restores_complete_smolvla_policy_config(self, tmp_path: Path) -> None:
+        from physicalai.cli._dispatch import _instantiate_checkpoint_policy
+        from physicalai.policies.smolvla import SmolVLA, SmolVLAConfig
+
+        saved = SmolVLAConfig(adapt_to_pi_aloha=True)
+        checkpoint = tmp_path / "smolvla.ckpt"
+        torch.save(
+            {
+                "policy_config_version": 1,
+                "policy_config": saved.to_dict(),
+                "hyper_parameters": {},
+            },
+            checkpoint,
+        )
+        restored = object()
+
+        with (
+            patch.object(SmolVLA, "from_config", return_value=restored) as from_config,
+            patch.object(SmolVLA, "__init__", return_value=None),
+        ):
+            policy = _instantiate_checkpoint_policy(checkpoint, SmolVLA)
+
+        assert policy is restored
+        from_config.assert_called_once()
+        assert from_config.call_args.args[0].adapt_to_pi_aloha is True
+
     def test_fit_dispatch_weights_from_warm_starts_without_resuming(self) -> None:
         """``--weights_from`` must load weights only, replaying --model init_args as overrides."""
         parser = fit_module.register().parser
