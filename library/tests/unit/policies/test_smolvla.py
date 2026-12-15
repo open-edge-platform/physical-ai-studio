@@ -1628,6 +1628,20 @@ class TestSmolVLAConfigLifecycle:
         with pytest.raises(TypeError, match="dataset_stats"):
             policy.on_load_checkpoint({"hyper_parameters": {"config": {}}})
 
+    @pytest.mark.parametrize("training", [True, False])
+    def test_checkpoint_rebuilt_processors_follow_policy_device(self, policy: SmolVLA, training: bool) -> None:
+        checkpoint = {"policy_config": policy.config.to_dict(), "policy_config_version": 1}
+        policy.to("meta").train(training)
+
+        policy.on_load_checkpoint(checkpoint)
+
+        for processor in (policy._preprocessor, policy._postprocessor):  # noqa: SLF001
+            assert processor is not None
+            assert processor.training is training
+            tensors = [*processor.parameters(), *processor.buffers()]
+            assert tensors
+            assert all(tensor.device == policy.device for tensor in tensors)
+
     def test_pretrained_features_are_replaced_by_the_dataset(self, policy: SmolVLA) -> None:
         pretrained_config = policy.config
         with patch.object(SmolVLA, "_from_hf", return_value=(pretrained_config, None)):

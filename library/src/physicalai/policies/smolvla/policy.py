@@ -602,8 +602,8 @@ class SmolVLA(SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolicyMixin, Policy
             token_pad_type=self.config.pad_language_to,
             tokenizer_name=self.config.vlm_model_name,
         )
-        self._preprocessor.train(self.training)
-        self._postprocessor.train(self.training)
+        self._preprocessor.to(device=self.device).train(self.training)
+        self._postprocessor.to(device=self.device).train(self.training)
 
     def _bind_features(self, input_features: list[Feature], output_features: list[Feature]) -> None:
         """Adopt features (and their normalization) without rebuilding an existing model."""
