@@ -101,6 +101,9 @@ def extract_dataset_stats(
 
     Returns:
         Dataset stats dict mapping feature names to stat dicts.
+
+    Raises:
+        ValueError: If the preprocessor JSON or its statistics metadata is invalid.
     """
     stats: dict[str, dict[str, Any]] = {}
 

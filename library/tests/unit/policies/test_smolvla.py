@@ -1702,6 +1702,62 @@ class TestSmolVLAConfigLifecycle:
         assert normalizer.buffers_lookup["state"]["mean"].tolist() == pytest.approx([0.5] * 3)
         assert _predict(pretrained, _tiny_obs(state_dim=3, action_dim=2, cameras=("left", "right"))).shape == (2, 4, 2)
 
+    @pytest.mark.parametrize("explicit_kind", ["input", "output"])
+    @pytest.mark.parametrize("stage", ["fit", "validate"])
+    @pytest.mark.parametrize("matching", [True, False])
+    def test_partial_pretrained_features_bind_independently(
+        self, policy: SmolVLA, explicit_kind: str, stage: str, matching: bool
+    ) -> None:
+        """Only caller-supplied features are binding before dataset setup."""
+        inputs, outputs = _tiny_features(state_dim=3, action_dim=2, cameras=("left", "right"))
+        explicit_inputs, explicit_outputs = (inputs, outputs) if matching else _tiny_features()
+        kwargs = (
+            {"input_features": explicit_inputs} if explicit_kind == "input" else {"output_features": explicit_outputs}
+        )
+        with patch.object(SmolVLA, "_from_hf", return_value=(policy.config, None)):
+            pretrained = SmolVLA(pretrained_name_or_path="stub/repo", **_TINY_ARGS, **kwargs)
+        model = pretrained.model
+        _attach_dataset(pretrained, inputs, outputs)
+
+        if not matching:
+            with pytest.raises(ValueError, match="training dataset features"):
+                pretrained.setup(stage)
+            assert pretrained.model is model
+            return
+
+        with patch("physicalai.policies.smolvla.policy.reformat_dataset_to_match_policy"):
+            pretrained.setup(stage)
+        assert pretrained.model is model
+        assert pretrained.config.input_features == inputs
+        assert pretrained.config.output_features == outputs
+        assert _predict(pretrained, _tiny_obs(state_dim=3, action_dim=2, cameras=("left", "right"))).shape == (2, 4, 2)
+
+    @pytest.mark.parametrize("explicit_kind", ["input", "output"])
+    @pytest.mark.parametrize("matching", [True, False])
+    def test_partial_pretrained_features_on_checkpoint_load(
+        self, policy: SmolVLA, explicit_kind: str, matching: bool
+    ) -> None:
+        """Checkpoint compatibility honors each feature list's provenance."""
+        inputs, outputs = _tiny_features(state_dim=3, action_dim=2, cameras=("left", "right"))
+        explicit_inputs, explicit_outputs = (inputs, outputs) if matching else _tiny_features()
+        kwargs = (
+            {"input_features": explicit_inputs} if explicit_kind == "input" else {"output_features": explicit_outputs}
+        )
+        with patch.object(SmolVLA, "_from_hf", return_value=(policy.config, None)):
+            pretrained = SmolVLA(pretrained_name_or_path="stub/repo", **_TINY_ARGS, **kwargs)
+        checkpoint_config = replace(policy.config, input_features=inputs, output_features=outputs)
+        checkpoint = {"policy_config_version": 1, "policy_config": checkpoint_config.to_dict()}
+
+        if not matching:
+            with pytest.raises(ValueError, match="Checkpoint config does not match"):
+                pretrained.on_load_checkpoint(checkpoint)
+            return
+
+        pretrained.on_load_checkpoint(checkpoint)
+        assert pretrained.config.input_features == inputs
+        assert pretrained.config.output_features == outputs
+        assert _predict(pretrained, _tiny_obs(state_dim=3, action_dim=2, cameras=("left", "right"))).shape == (2, 4, 2)
+
     def test_binding_features_reject_a_mismatched_dataset(self, policy: SmolVLA) -> None:
         model = policy.model
         inputs, outputs = _tiny_features(state_dim=3)

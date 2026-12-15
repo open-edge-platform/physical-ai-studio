@@ -328,8 +328,8 @@ class SmolVLA(SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolicyMixin, Policy
         self._config: SmolVLAConfig | None = None
         self._weights_file: Path | None = None
         self._materialized_config: SmolVLAConfig | None = None
-        # True while features come from a pretrained artifact rather than the dataset or the caller.
-        self._provisional_features = False
+        self._provisional_input_features = False
+        self._provisional_output_features = False
 
         self.save_hyperparameters(*_RECIPE_HPARAMS, *_RUNTIME_FIELDS)
 
@@ -455,7 +455,8 @@ class SmolVLA(SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolicyMixin, Policy
                 revision=self.pretrained_revision,
                 overrides=overrides,
             )
-            self._provisional_features = bool(config.input_features)
+            self._provisional_input_features = self.input_features is None and bool(config.input_features)
+            self._provisional_output_features = self.output_features is None and bool(config.output_features)
             if self.input_features is not None or self.output_features is not None:
                 config = replace(
                     config,
@@ -466,7 +467,6 @@ class SmolVLA(SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolicyMixin, Policy
                         config.output_features if self.output_features is None else self.output_features,
                     ),
                 )
-                self._provisional_features = False
             return config
 
         return SmolVLAConfig(
@@ -612,7 +612,8 @@ class SmolVLA(SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolicyMixin, Policy
         """Adopt features (and their normalization) without rebuilding an existing model."""
         self.input_features = list(input_features)
         self.output_features = list(output_features)
-        self._provisional_features = False
+        self._provisional_input_features = False
+        self._provisional_output_features = False
         if self.model is None:
             self.configure_model()
             return
@@ -730,16 +731,20 @@ class SmolVLA(SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolicyMixin, Policy
         output_features = list(train_dataset.action_features.values())
         configured_inputs = self.input_features or []
         configured_outputs = self.output_features or []
-        binding = bool(configured_inputs or configured_outputs) and not self._provisional_features
-        if binding:
-            for configured, observed in (
-                (configured_inputs, input_features),
-                (configured_outputs, output_features),
-            ):
-                if configured and feature_contract(configured) != feature_contract(observed):
-                    msg = "Configured SmolVLA features do not match the training dataset features."
-                    raise ValueError(msg)
-        if not binding or stage == "fit" or not configured_inputs or not configured_outputs:
+        for configured, observed, provisional in (
+            (configured_inputs, input_features, self._provisional_input_features),
+            (configured_outputs, output_features, self._provisional_output_features),
+        ):
+            if configured and not provisional and feature_contract(configured) != feature_contract(observed):
+                msg = "Configured SmolVLA features do not match the training dataset features."
+                raise ValueError(msg)
+        if (
+            stage == "fit"
+            or self._provisional_input_features
+            or self._provisional_output_features
+            or not configured_inputs
+            or not configured_outputs
+        ):
             self._bind_features(input_features, output_features)
 
         reformat_dataset_to_match_policy(self, datamodule)
@@ -787,15 +792,21 @@ class SmolVLA(SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolicyMixin, Policy
 
         if self.model is not None:
             current = self.config
-            if self._provisional_features:
-                current = replace(current, input_features=config.input_features, output_features=config.output_features)
+            current = replace(
+                current,
+                input_features=config.input_features if self._provisional_input_features else current.input_features,
+                output_features=(
+                    config.output_features if self._provisional_output_features else current.output_features
+                ),
+            )
             if _model_contract(current) != _model_contract(config):
                 msg = "Checkpoint config does not match the initialized SmolVLA policy."
                 raise ValueError(msg)
             self._bind_features(config.input_features, config.output_features)
         self._config = config
         self._sync_config_settings(config)
-        self._provisional_features = False
+        self._provisional_input_features = False
+        self._provisional_output_features = False
         self._weights_file = None
         if self.model is not None:
             self._materialized_config = copy.deepcopy(config)
