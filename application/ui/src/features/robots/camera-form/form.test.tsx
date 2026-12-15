@@ -2,10 +2,12 @@ import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { HttpResponse } from 'msw';
 
+import { $api } from '../../../api/client';
 import { SchemaProjectCamera } from '../../../api/types';
 import { http } from '../../../api/utils';
 import { setFeatureFlag } from '../../../config/feature-flags';
 import { server } from '../../../msw-node-setup';
+import { createQueryClient } from '../../../query-client/query-client';
 import { render } from '../../../test-utils/render';
 import { CameraForm } from './form';
 import { CameraFormProvider } from './provider';
@@ -19,15 +21,54 @@ const camera = {
     payload: { width: 640, height: 480, fps: 30, extra: 'preserved' },
 } satisfies SchemaProjectCamera;
 
-const renderNewCamera = () =>
+const renderNewCamera = (queryClient = createQueryClient()) =>
     render(
         <CameraFormProvider>
             <CameraForm />
         </CameraFormProvider>,
-        { route: '/projects/project-1/cameras/new', path: '/projects/:project_id/cameras/new' }
+        { queryClient, route: '/projects/project-1/cameras/new', path: '/projects/:project_id/cameras/new' }
     );
 
 describe('Catalog camera form', () => {
+    it('shows a loading indicator instead of partial camera choices while hardware discovery is pending', async () => {
+        const catalog = [
+            { type: 'usb_camera', display_name: 'USB Camera', configurable: true, discoverable: true },
+            { type: 'ipcam', display_name: 'IP Camera', configurable: true, discoverable: false },
+        ];
+        const queryClient = createQueryClient();
+        queryClient.setQueryData($api.queryOptions('get', '/api/cameras/catalog').queryKey, catalog);
+        const discovery = Promise.withResolvers<void>();
+        server.use(
+            http.get('/api/cameras/catalog', () => HttpResponse.json(catalog)),
+            http.get('/api/hardware/cameras', async () => {
+                await discovery.promise;
+                return HttpResponse.json([
+                    {
+                        driver: 'usb_camera',
+                        name: 'USB webcam',
+                        fingerprint: { serial: 'USB-1' },
+                        default_stream_profile: { width: 640, height: 480, fps: 30 },
+                    },
+                ]);
+            }),
+            http.get('/api/cameras/catalog/{camera_type}/schema', () => HttpResponse.json({ properties: {} }))
+        );
+        setFeatureFlag('ipcam', true);
+        try {
+            renderNewCamera(queryClient);
+            expect(screen.getByRole('progressbar', { name: 'Looking for cameras' })).toBeInTheDocument();
+            expect(screen.queryByRole('radio')).not.toBeInTheDocument();
+
+            discovery.resolve();
+            expect(await screen.findByRole('radio', { name: 'USB Camera' })).toBeInTheDocument();
+            expect(screen.getByRole('radio', { name: 'IP Camera' })).toBeInTheDocument();
+            expect(screen.queryByRole('progressbar', { name: 'Looking for cameras' })).not.toBeInTheDocument();
+        } finally {
+            discovery.resolve();
+            setFeatureFlag('ipcam');
+        }
+    });
+
     it('only lists detected hardware drivers and renders the profile pickers from the schema', async () => {
         server.use(
             http.get('/api/cameras/catalog', () =>

@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
 
-import { Divider, Flex, Text, View } from '@geti-ui/ui';
+import { Divider, Flex, Loading, Text, View } from '@geti-ui/ui';
 
 import { $api } from '../../../api/client';
 import { FormHeading } from '../../../components/form-heading/form-heading';
@@ -19,8 +19,8 @@ import { UpdateCameraButton } from './update-camera-button';
 const CameraFormFields = ({ isEdit }: { isEdit: boolean }) => {
     const { state } = useCameraForm();
     const { setActiveDriver } = useSetCameraForm();
-    const { data: catalog } = $api.useQuery('get', '/api/cameras/catalog');
-    const { data: hardware } = useAvailableCameras(!isEdit);
+    const { data: catalog, isPending: isCatalogPending } = $api.useQuery('get', '/api/cameras/catalog');
+    const { data: hardware, isPending: isHardwarePending } = useAvailableCameras(!isEdit);
     const entries = (catalog ?? []).filter(
         (entry) =>
             entry.configurable &&
@@ -36,6 +36,16 @@ const CameraFormFields = ({ isEdit }: { isEdit: boolean }) => {
     if (isEdit) {
         const entry = catalog?.find((item) => item.type === state.activeDriver);
         return entry ? <CatalogCameraFields entry={entry} /> : <Text>This camera integration is unavailable.</Text>;
+    }
+    if (isCatalogPending || isHardwarePending) {
+        return (
+            <View paddingY='size-200'>
+                <Flex alignItems='center' gap='size-150' justifyContent={'center'} direction='column'>
+                    <Loading mode='inline' size='S' aria-label='Looking for cameras' />
+                    <Text UNSAFE_style={{ color: 'var(--spectrum-global-color-gray-700)' }}>Looking for cameras…</Text>
+                </Flex>
+            </View>
+        );
     }
     const items = entries.map((entry) => ({
         label: entry.display_name,
