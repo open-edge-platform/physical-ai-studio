@@ -36,6 +36,6 @@ The [remote trainer](remote.md) receives a dataset snapshot, trains and exports 
 
 The EC2 instance keeps running after training finishes. **Removing it from Studio does not terminate the instance or delete its CloudFormation stack.** Delete the appropriate stack or resources when finished and inspect retained storage and charges.
 
-Keep SSH keys and forwarded model-download tokens scoped and protected. Review the remote provisioning, privilege, and cloud logging guidance in [Remote training](../../how-to/remote-training.md) before automatic setup.
+Keep SSH keys and forwarded model-download tokens scoped and protected. Review the remote provisioning, privilege, and cloud logging guidance in [Remote training](../../how-to/remote-training/aws-ec2.md) before automatic setup.
 
 Next: [AWS Batch](aws-batch.md) for the alternative resource model, or [Training](../../how-to/training.md) to start a job.

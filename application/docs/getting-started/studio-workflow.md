@@ -24,7 +24,7 @@ Collect variation relevant to the intended deployment, not uncontrolled changes 
 
 Choose a supported policy and compute target in **Models**. Verify pretrained-asset access, inspect initial logs, and monitor the job.
 
-Remote targets transfer a dataset snapshot; obtain approval before submission. Keep the dataset version and training configuration associated with the model. See [Training](../how-to/training.md) and [Remote training](../how-to/remote-training.md).
+Remote targets transfer a dataset snapshot; obtain approval before submission. Keep the dataset version and training configuration associated with the model. See [Training](../how-to/training.md) and [Remote training](../how-to/remote-training/README.md).
 
 ## 4. Validate behavior
 

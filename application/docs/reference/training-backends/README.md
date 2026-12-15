@@ -34,4 +34,4 @@ Provider registration is not resource lifecycle management. Removing a target fr
 4. Use [AWS Batch](aws-batch.md) or [AWS EC2 over SSH](aws-ec2.md) when the job should run in your AWS account.
 5. Use [Modal](modal.md) for on-demand GPU functions without SSH or an AWS account.
 
-Provisioning steps for each target are in [Remote training](../../how-to/remote-training.md).
+Provisioning steps for each target are in [Remote training](../../how-to/remote-training/README.md).

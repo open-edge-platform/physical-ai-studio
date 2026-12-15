@@ -14,7 +14,7 @@ Use an SSH tunnel for authenticated, encrypted connectivity. The direct trainer 
 
 Automatic Ubuntu host provisioning may install Docker and GPU packages. It requires substantial privileges and may need a separately confirmed reboot. Prefer administrator-prepared prerequisites if you cannot grant the required access. Docker group membership and unrestricted passwordless sudo are root-equivalent.
 
-Provisioning steps are in [Remote training](../../how-to/remote-training.md).
+Provisioning steps are in [Remote training](../../how-to/remote-training/ssh.md).
 
 ## Job lifecycle
 
