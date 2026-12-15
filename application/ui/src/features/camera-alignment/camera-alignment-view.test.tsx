@@ -41,8 +41,14 @@ const mockProject = (videoKey: string) =>
         http.get('/api/dataset/{dataset_id}/episodes', () =>
             HttpResponse.json(
                 getMockedEpisodes([
-                    { episode_index: 0, videos: { [videoKey]: { start: 2, end: 5, path: 'videos/ep0.mp4' } } },
-                    { episode_index: 1, videos: { [videoKey]: { start: 0, end: 3, path: 'videos/ep1.mp4' } } },
+                    {
+                        episode_index: 0,
+                        videos: { [videoKey]: { start: 2, end: 5, path: 'videos/ep0.mp4', is_depth: false } },
+                    },
+                    {
+                        episode_index: 1,
+                        videos: { [videoKey]: { start: 0, end: 3, path: 'videos/ep1.mp4', is_depth: false } },
+                    },
                 ])
             )
         )
@@ -69,7 +75,7 @@ const mockDatasets = (datasets: Record<string, string[]>) =>
                         videos: Object.fromEntries(
                             datasets[String(params.dataset_id)].map((key) => [
                                 `observation.images.${key}`,
-                                { start: 0, end: 3, path: `videos/${params.dataset_id}-${key}.mp4` },
+                                { start: 0, end: 3, path: `videos/${params.dataset_id}-${key}.mp4`, is_depth: false },
                             ])
                         ),
                     },

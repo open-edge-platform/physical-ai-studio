@@ -9,6 +9,7 @@ from core.scheduler import Scheduler
 from core.security import SshFeatureAvailability, get_ssh_feature_availability
 from db.engine import get_async_db_session
 from exceptions import SshFeatureDisabledError
+from internal_datasets.lerobot.depth_preview import DepthPreviewService
 from robots.robot_client_factory import RobotClientFactory
 from runtime_session.registry import RuntimeSessionRegistry
 from services import (
@@ -177,6 +178,15 @@ def get_episode_thumbnail_service() -> EpisodeThumbnailService:
 
 
 EpisodeThumbnailServiceDep = Annotated[EpisodeThumbnailService, Depends(get_episode_thumbnail_service)]
+
+
+@lru_cache
+def get_depth_preview_service() -> DepthPreviewService:
+    """Provides a service rendering colorized previews of recorded depth videos."""
+    return DepthPreviewService(get_settings().cache_dir)
+
+
+DepthPreviewServiceDep = Annotated[DepthPreviewService, Depends(get_depth_preview_service)]
 
 
 def get_project_thumbnail_service(

@@ -11,6 +11,7 @@ from pydantic import BaseModel, StringConstraints
 from starlette.background import BackgroundTask
 
 from api.dependencies import (
+    DepthPreviewServiceDep,
     RuntimeSessionRegistryDep,
     get_dataset_download_service,
     get_dataset_service,
@@ -96,6 +97,35 @@ async def update_episode_task(
     if episode is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Episode {episode_index} not found")
     return episode
+
+
+@router.get(
+    "/{dataset_id}/episodes/{episode_index}/depth-preview",
+    response_class=FileResponse,
+    responses={200: {"content": {"video/webm": {}, "video/mp4": {}}}},
+)
+async def get_episode_depth_preview(
+    dataset_id: UUID,
+    episode_index: int,
+    video_key: Annotated[str, Query(description="The depth video's feature key, e.g. observation.images.top_depth")],
+    dataset_service: Annotated[DatasetService, Depends(get_dataset_service)],
+    depth_preview_service: DepthPreviewServiceDep,
+) -> FileResponse:
+    """A colorized, browser-playable video of one episode's depth stream (near is red, far is blue)."""
+    dataset = await dataset_service.get_dataset_by_id(dataset_id)
+    internal_dataset = get_internal_read_dataset(dataset)
+    if not isinstance(internal_dataset, InternalLeRobotDataset):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Dataset has no depth videos.")
+    request = internal_dataset.get_depth_preview_request(episode_index, video_key)
+    if request is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No such depth video in this episode.")
+    try:
+        preview = await asyncio.to_thread(depth_preview_service.preview_path, request)
+    except RuntimeError as error:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(error)) from error
+    media_type = "video/webm" if preview.suffix == ".webm" else "video/mp4"
+    # Keyed by the source file's size and mtime, so a re-recorded episode gets a new preview.
+    return FileResponse(preview, media_type=media_type, headers={"Cache-Control": "no-cache"})
 
 
 @router.get("/{dataset_id}/episodes/{episode_index}/thumbnail")

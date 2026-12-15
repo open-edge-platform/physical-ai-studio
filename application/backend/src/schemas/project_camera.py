@@ -85,7 +85,13 @@ class RealsenseCameraPayload(BaseModel):
     fps: int = Field(30, ge=6, le=90, description="Frames per second")
     depth_range_min: float = Field(0.3, ge=0.1, le=5.0, description="Minimum depth detection range in meters")
     depth_range_max: float = Field(3.0, ge=1.0, le=10.0, description="Maximum depth detection range in meters")
-    output_type: Literal["color", "depth", "both"] = Field("color", description="Type of output frames")
+    output_type: Literal["color", "depth", "both"] = Field(
+        "color",
+        description=(
+            "Streams recorded from this camera: 'color' (RGB), 'depth' (aligned 16-bit depth) or 'both'. "
+            "Depth is aligned to the color image and recorded as observation.images.<camera>_depth."
+        ),
+    )
 
 
 class GenicamCameraPayload(BaseModel):
@@ -257,3 +263,81 @@ def streamed_camera(camera: Camera) -> StreamedCamera:
             f"Camera {camera.name!r} streams from its simulation; load it through an environment to use it."
         )
     return camera
+
+
+DEPTH_MAX_SIDE = 640
+"""Longest side of a recorded depth image.
+
+Depth is recorded losslessly (12-bit HEVC), which costs CPU per pixel: two 1280x720 depth streams at
+30 fps take a whole laptop, two 640x360 streams about a quarter of it. A D400 depth map holds less
+detail than its 720p grid, so it is recorded at most 640 px wide and downsampled without
+interpolating between distances.
+"""
+
+
+def depth_frame_size(width: int, height: int) -> tuple[int, int]:
+    """Recorded depth ``(width, height)`` for a color image of ``width`` x ``height``.
+
+    Keeps the color image's view while capping the longest side at :data:`DEPTH_MAX_SIDE`.
+    """
+    scale = min(1.0, DEPTH_MAX_SIDE / max(width, height))
+    return max(1, round(width * scale)), max(1, round(height * scale))
+
+
+# Depth stream modes of D400-series RealSense cameras over USB 3, largest first, with their frame rates.
+_REALSENSE_DEPTH_MODES: tuple[tuple[int, int, frozenset[int]], ...] = (
+    (1280, 720, frozenset({6, 15, 30})),
+    (848, 480, frozenset({6, 15, 30, 60, 90})),
+    (640, 480, frozenset({6, 15, 30, 60, 90})),
+    (640, 360, frozenset({6, 15, 30, 60, 90})),
+    (480, 270, frozenset({6, 15, 30, 60, 90})),
+    (424, 240, frozenset({6, 15, 30, 60, 90})),
+)
+
+_ASPECT_TOLERANCE = 0.02
+
+
+def realsense_depth_resolution(width: int, height: int, fps: int) -> tuple[int, int]:
+    """The depth stream resolution to capture for a RealSense color stream of ``width`` x ``height`` at ``fps``.
+
+    Depth is aligned to the color image and then recorded at most ``DEPTH_MAX_SIDE`` (640) px wide, so
+    this only picks the sensor mode it is computed from: among the modes that run at ``fps`` and have the
+    color image's aspect ratio, the smallest one at least as wide as the recorded depth (the color width,
+    capped at 640 px; larger modes cost USB bandwidth and alignment time for detail the recording throws
+    away), else the largest one. Without a mode of that aspect ratio, the largest mode that runs at
+    ``fps``; without one at ``fps`` either, the largest mode.
+    """
+    at_fps = [(w, h) for w, h, rates in _REALSENSE_DEPTH_MODES if fps in rates]
+    aspect = width / height
+    same_aspect = [(w, h) for w, h in at_fps if abs(w / h - aspect) <= _ASPECT_TOLERANCE * aspect]
+    if same_aspect:
+        recorded_width = min(width, DEPTH_MAX_SIDE)
+        wide_enough = [mode for mode in same_aspect if mode[0] >= recorded_width]
+        return wide_enough[-1] if wide_enough else same_aspect[0]
+    if at_fps:
+        return at_fps[0]
+    return _REALSENSE_DEPTH_MODES[0][0], _REALSENSE_DEPTH_MODES[0][1]
+
+
+DEPTH_KEY_SUFFIX = "_depth"
+"""Appended to a camera's store key for its depth stream: ``observation.images.<camera>_depth``."""
+
+
+def depth_key(key: str) -> str:
+    """The store and dataset key of the depth stream of the camera recorded as ``key``."""
+    return f"{key}{DEPTH_KEY_SUFFIX}"
+
+
+def records_color(camera: Camera) -> bool:
+    """Whether the camera's color image is recorded (every camera but a depth-only RealSense)."""
+    return not (isinstance(camera, RealsenseCamera) and camera.payload.output_type == "depth")
+
+
+def records_depth(camera: Camera) -> bool:
+    """Whether the camera's aligned depth image is recorded (a RealSense set to 'depth' or 'both')."""
+    return isinstance(camera, RealsenseCamera) and camera.payload.output_type in {"depth", "both"}
+
+
+def camera_stream_keys(key: str, camera: Camera) -> tuple[str | None, str | None]:
+    """``(color_key, depth_key)`` of the streams a camera recorded as ``key`` writes; ``None`` if not recorded."""
+    return (key if records_color(camera) else None, depth_key(key) if records_depth(camera) else None)

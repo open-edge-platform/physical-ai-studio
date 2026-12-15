@@ -8,7 +8,14 @@ from typing import TYPE_CHECKING, Any, cast
 from physicalai.config import Config, instantiate
 
 from cameras.catalog import CameraCatalogDefinition, CatalogCamera
-from schemas.project_camera import BaslerCameraPayload, IPCameraPayload, RealsenseCameraPayload, USBCameraPayload
+from schemas.project_camera import (
+    BaslerCameraPayload,
+    IPCameraPayload,
+    RealsenseCameraPayload,
+    USBCameraPayload,
+    depth_frame_size,
+    realsense_depth_resolution,
+)
 
 if TYPE_CHECKING:
     from physicalai.capture import Camera as PhysicalAICamera
@@ -21,7 +28,17 @@ def _build_builtin(camera: CatalogCamera[Any], *, class_path: str) -> PhysicalAI
     fields = {"width", "height", "fps", "url"} if camera.type == "ipcam" else {"width", "height", "fps"}
     kwargs = {key: value for key, value in camera.payload.model_dump().items() if key in fields and value is not None}
     if camera.type == "realsense":
-        kwargs["enable_depth"] = camera.payload.model_dump()["output_type"] in {"depth", "both"}
+        payload = camera.payload.model_dump()
+        kwargs["enable_depth"] = payload["output_type"] in {"depth", "both"}
+        if kwargs["enable_depth"]:
+            # Capture depth in a sensor mode near the recorded size and have the runtime align it straight
+            # to that size (see DEPTH_MAX_SIDE), instead of aligning at the color resolution and downsampling.
+            kwargs["depth_width"], kwargs["depth_height"] = realsense_depth_resolution(
+                payload["width"], payload["height"], payload["fps"]
+            )
+            kwargs["aligned_depth_width"], kwargs["aligned_depth_height"] = depth_frame_size(
+                payload["width"], payload["height"]
+            )
     if camera.type == "usb_camera":
         kwargs["device"] = camera.fingerprint
     elif camera.type != "ipcam":

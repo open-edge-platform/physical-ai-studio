@@ -3550,8 +3550,8 @@ wheels = [
 
 [[package]]
 name = "physicalai"
-version = "0.4.1.dev58+g40400a1"
-source = { git = "https://github.com/openvinotoolkit/physicalai.git?rev=40400a19386c142d12ad8c255babfb5f2345084c#40400a19386c142d12ad8c255babfb5f2345084c" }
+version = "0.4.1.dev71+g5576722"
+source = { git = "https://github.com/phantomeniasll/physicalai.git?rev=55767224177efd98a18da4259ff7add1d7cfdb48#55767224177efd98a18da4259ff7add1d7cfdb48" }
 dependencies = [
     { name = "huggingface-hub" },
     { name = "jsonargparse", extra = ["shtab", "signatures"] },
@@ -3595,7 +3595,7 @@ requires-dist = [
     { name = "lerobot", extras = ["dataset"], marker = "extra == 'native'", specifier = ">=0.7,<0.8" },
     { name = "lerobot", extras = ["training"], marker = "extra == 'train'", specifier = ">=0.7,<0.8" },
     { name = "numpy", specifier = ">=1.26" },
-    { name = "physicalai", git = "https://github.com/openvinotoolkit/physicalai.git?rev=40400a19386c142d12ad8c255babfb5f2345084c" },
+    { name = "physicalai", git = "https://github.com/phantomeniasll/physicalai.git?rev=55767224177efd98a18da4259ff7add1d7cfdb48" },
     { name = "physicalai-train", marker = "extra == 'train'", editable = "." },
     { name = "pytest", marker = "extra == 'tests'", specifier = ">=9.0.3" },
     { name = "safetensors", specifier = ">=0.4.5" },
@@ -3814,7 +3814,7 @@ requires-dist = [
     { name = "peft", marker = "extra == 'cosmos3'", specifier = ">=0.13.0,<1.0.0" },
     { name = "peft", marker = "extra == 'molmoact2'", specifier = ">=0.13.0,<1.0.0" },
     { name = "peft", marker = "extra == 'rldx1'", specifier = ">=0.13.0,<1.0.0" },
-    { name = "physicalai", git = "https://github.com/openvinotoolkit/physicalai.git?rev=40400a19386c142d12ad8c255babfb5f2345084c" },
+    { name = "physicalai", git = "https://github.com/phantomeniasll/physicalai.git?rev=55767224177efd98a18da4259ff7add1d7cfdb48" },
     { name = "physicalai-lerobot-policy-plugin", extras = ["train"], marker = "extra == 'lerobot'", editable = "../plugins/policies/lerobot" },
     { name = "physicalai-train", extras = ["cosmos3"], marker = "extra == 'policies'" },
     { name = "physicalai-train", extras = ["diffusion"], marker = "extra == 'policies'" },
