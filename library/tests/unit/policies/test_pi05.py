@@ -218,18 +218,18 @@ class TestPi05Policy:
         assert "chunk_size" not in policy.hparams, "architecture is saved in policy_config"
 
     def test_config_attribute(self) -> None:
-        """Test Pi05 policy has config attribute."""
+        """Test Pi05 exposes its config only after feature resolution."""
         policy = Pi05(pretrained_name_or_path=None, chunk_size=100, optimizer_lr=1e-4)
 
-        assert policy.config is not None
-        assert policy.config.chunk_size == 100
+        with pytest.raises(RuntimeError, match="config is not initialized"):
+            _ = policy.config
         assert policy.optimizer_lr == 1e-4
 
     def test_n_action_steps(self) -> None:
         """Test n_action_steps is correctly set."""
         policy = Pi05(pretrained_name_or_path=None, n_action_steps=25, chunk_size=50)
         assert policy._n_action_steps == 25
-        assert policy.config.n_action_steps == 25
+        assert policy.hparams.n_action_steps == 25
 
     def test_preprocessor_none_by_default(self) -> None:
         """Test preprocessors are None before initialization."""
@@ -273,6 +273,8 @@ class TestPi05Policy:
             num_inference_steps=20,
             image_resolution=(224, 224),
             gradient_checkpointing=True,
+            input_features=_tiny_input_features(),
+            output_features=_tiny_output_features(),
         )
         assert policy.config.paligemma_variant == "gemma_2b"
         assert policy.config.action_expert_variant == "gemma_300m"
@@ -292,6 +294,7 @@ class TestPi05ConfigureOptimizersLoraLR:
         from unittest.mock import MagicMock
 
         policy = Pi05(pretrained_name_or_path=None, **kwargs)
+        policy._config = Pi05Config(**policy._config_settings)  # noqa: SLF001
         policy.dummy_param = torch.nn.Parameter(torch.randn(3))
         policy.trainer = MagicMock(estimated_stepping_batches=100_000)
         return policy
@@ -344,6 +347,7 @@ class TestPi05ConfigureOptimizersSchedule:
         from unittest.mock import MagicMock
 
         policy = Pi05(pretrained_name_or_path=None, optimizer_lr=2.5e-5, scheduler_decay_lr=2.5e-6, **kwargs)
+        policy._config = Pi05Config()  # noqa: SLF001
         policy.dummy_param = torch.nn.Parameter(torch.randn(3))
         policy.trainer = MagicMock(estimated_stepping_batches=total_steps)
         scheduler = policy.configure_optimizers()["lr_scheduler"]["scheduler"]
@@ -1805,7 +1809,9 @@ class TestPi05LoRAConfig:
     def test_lora_enabled_allows_default_freeze_flags(self) -> None:
         """Test lora_enabled=True with freeze flags at their defaults is allowed."""
         policy = Pi05(pretrained_name_or_path=None, lora_enabled=True)
-        assert policy.config.use_lora is True
+        assert policy.model is None
+        with pytest.raises(RuntimeError, match="config is not initialized"):
+            _ = policy.config
 
     def test_freeze_flags_allowed_when_lora_disabled(self) -> None:
         """Test non-default freeze flags are fine when LoRA is disabled."""
@@ -2105,7 +2111,8 @@ class TestPi05ConfigLifecycle:
             policy.on_load_checkpoint({"hyper_parameters": {"config": {}}})
 
     def test_pretrained_features_are_replaced_by_the_dataset(self, policy: Pi05) -> None:
-        with patch.object(Pi05, "_from_hf", return_value=(policy.config, None)):
+        artifact = (policy.config.to_dict(), policy.config.input_features, policy.config.output_features, None)
+        with patch.object(Pi05, "_from_hf", return_value=artifact):
             pretrained = Pi05(pretrained_name_or_path="stub/repo")
         model = pretrained.model
         assert pretrained._preprocessor.camera_names is None, "artifact cameras do not bind batches"  # noqa: SLF001
@@ -2121,6 +2128,45 @@ class TestPi05ConfigLifecycle:
         assert pretrained._preprocessor.camera_names == ["left", "right"]  # noqa: SLF001
         assert _normalizer_bounds(pretrained, STATE) == pytest.approx([0.5] * 3)
 
+    @pytest.mark.parametrize("explicit_side", ["input", "output"])
+    def test_partial_explicit_features_override_artifact_features(self, policy: Pi05, explicit_side: str) -> None:
+        """The explicit side binds while the artifact side remains provisional."""
+        artifact = (policy.config.to_dict(), policy.config.input_features, policy.config.output_features, None)
+        inputs, outputs = _lifecycle_features(state_dim=3, action_dim=2, cameras=("left", "right"))
+        with patch.object(Pi05, "_from_hf", return_value=artifact):
+            pretrained = Pi05(
+                pretrained_name_or_path="stub/repo",
+                input_features=inputs if explicit_side == "input" else None,
+                output_features=outputs if explicit_side == "output" else None,
+            )
+        model = pretrained.model
+        assert model is not None
+        assert pretrained.config.input_features == (inputs if explicit_side == "input" else artifact[1])
+        assert pretrained.config.output_features == (outputs if explicit_side == "output" else artifact[2])
+
+        _attach_dataset(pretrained, inputs, outputs)
+        with patch("physicalai.policies.pi05.policy.reformat_dataset_to_match_policy"):
+            pretrained.setup("fit")
+
+        assert pretrained.model is model
+        assert pretrained.config.input_features == inputs
+        assert pretrained.config.output_features == outputs
+
+    def test_matching_artifact_features_become_binding(self, policy: Pi05) -> None:
+        """Bind camera names even when dataset features match the artifact exactly."""
+        inputs, outputs = policy.config.input_features, policy.config.output_features
+        with patch.object(Pi05, "_from_hf", return_value=(policy.config.to_dict(), inputs, outputs, None)):
+            pretrained = Pi05(pretrained_name_or_path="stub/repo")
+        model = pretrained.model
+        assert pretrained._preprocessor.camera_names is None  # noqa: SLF001
+
+        _attach_dataset(pretrained, inputs, outputs)
+        with patch("physicalai.policies.pi05.policy.reformat_dataset_to_match_policy"):
+            pretrained.setup("validate")
+
+        assert pretrained.model is model
+        assert pretrained._preprocessor.camera_names == ["top", "wrist"]  # noqa: SLF001
+
     def test_binding_features_reject_a_mismatched_dataset(self, policy: Pi05) -> None:
         model = policy.model
         inputs, outputs = _lifecycle_features(state_dim=3)
@@ -2133,12 +2179,21 @@ class TestPi05ConfigLifecycle:
         inputs, outputs = _lifecycle_features()
         policy = Pi05(pretrained_name_or_path=None, input_features=inputs)
         assert policy.model is None
+        policy.configure_model()
+        with pytest.raises(RuntimeError, match="config is not initialized"):
+            _ = policy.config
 
         _attach_dataset(policy, inputs, outputs)
         with patch("physicalai.policies.pi05.policy.reformat_dataset_to_match_policy"):
             policy.setup("validate")
 
         assert policy.config.output_features == outputs
+        model = policy.model
+        config = policy.config
+        policy.configure_model()
+        assert model is not None
+        assert policy.model is model
+        assert policy.config is config
         mismatched = Pi05(pretrained_name_or_path=None, output_features=_lifecycle_features(action_dim=3)[1])
         _attach_dataset(mismatched, inputs, outputs)
         with pytest.raises(ValueError, match="training dataset features"):
@@ -2163,9 +2218,7 @@ class TestPi05ConfigLifecycle:
         assert restored.config.snapflow_alpha == 0.3
 
     def test_in_place_config_mutation_is_detected(self, policy: Pi05) -> None:
-        from dataclasses import replace
-
-        policy.config = replace(policy.config, max_period=8.0)
+        object.__setattr__(policy.config, "max_period", 8.0)  # noqa: PLC2801
         with pytest.raises(ValueError, match="initialized model"):
             policy.on_save_checkpoint({})
         with pytest.raises(ValueError, match="initialized model"):

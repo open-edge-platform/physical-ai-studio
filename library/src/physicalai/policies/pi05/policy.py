@@ -16,7 +16,6 @@ from collections.abc import Mapping
 from dataclasses import fields, replace
 from pathlib import Path
 from typing import IO, TYPE_CHECKING, Any, Literal
-from zipfile import is_zipfile
 
 import torch
 from huggingface_hub import hf_hub_download
@@ -268,6 +267,7 @@ class Pi05(PeftPolicyMixin, SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolic
         self.scheduler_decay_steps = scheduler_decay_steps
         self.scheduler_decay_lr = scheduler_decay_lr
         self._weights_file: Path | None = None
+        self._config: Pi05Config | None = None
         self._materialized_config: Pi05Config | None = None
         # Feature lists read from a pretrained artifact rather than the dataset or the caller.
         self._provisional_inputs = False
@@ -293,15 +293,19 @@ class Pi05(PeftPolicyMixin, SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolic
             "lora_lr_scale": lora_lr_scale,
         }
         if pretrained_name_or_path is not None:
-            self.config, self._weights_file = self._from_hf(
+            settings, artifact_inputs, artifact_outputs, self._weights_file = self._from_hf(
                 pretrained_name_or_path,
                 revision=pretrained_revision,
                 overrides=overrides,
             )
-            self._provisional_inputs = bool(self.config.input_features)
-            self._provisional_outputs = bool(self.config.output_features)
+            self._provisional_inputs = input_features is None and bool(artifact_inputs)
+            self._provisional_outputs = output_features is None and bool(artifact_outputs)
+            if input_features is None:
+                input_features = artifact_inputs
+            if output_features is None:
+                output_features = artifact_outputs
         else:
-            self.config = Pi05Config(
+            settings = dict(
                 **overrides,
                 paligemma_variant=paligemma_variant,
                 action_expert_variant=action_expert_variant,
@@ -319,19 +323,16 @@ class Pi05(PeftPolicyMixin, SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolic
                 tokenizer_max_length=tokenizer_max_length,
                 normalization_mode=normalization_mode,
             )
-        if input_features is not None:
-            self.config = replace(self.config, input_features=list(input_features))
-            self._provisional_inputs = False
-        if output_features is not None:
-            self.config = replace(self.config, output_features=list(output_features))
-            self._provisional_outputs = False
-        self._check_peft_flags()
+        self._config_settings = settings
+        self.input_features = None if input_features is None else list(input_features)
+        self.output_features = None if output_features is None else list(output_features)
+        self._check_peft_flags(lora_enabled=lora_enabled)
 
-        if self.config.use_lora and pretrained_name_or_path is None:
+        if lora_enabled and pretrained_name_or_path is None:
             logger.warning(
                 "LoRA is enabled (lora_rank=%d) but no pretrained_name_or_path was given. "
                 "LoRA fine-tuning on a randomly initialized model is unlikely to be useful.",
-                self.config.lora_rank,
+                lora_rank,
             )
 
         self.save_hyperparameters(*_RECIPE_HPARAMS, *_RUNTIME_FIELDS)
@@ -342,14 +343,26 @@ class Pi05(PeftPolicyMixin, SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolic
         self._postprocessor: Pi05Postprocessor | None = None
         self.configure_model()
 
-    def _check_peft_flags(self) -> None:
+    @property
+    def config(self) -> Pi05Config:
+        """The resolved feature and architecture contract.
+
+        Raises:
+            RuntimeError: If features have not been resolved.
+        """
+        if self._config is None:
+            msg = "Pi05 config is not initialized."
+            raise RuntimeError(msg)
+        return self._config
+
+    def _check_peft_flags(self, *, lora_enabled: bool) -> None:
         """Reject trainability flags that LoRA injection would silently override.
 
         Raises:
             ValueError: If LoRA is combined with ``freeze_vision_encoder`` or ``train_expert_only``.
         """
         conflicting = [name for name in ("freeze_vision_encoder", "train_expert_only") if getattr(self, name)]
-        if self.config.lora_enabled and conflicting:
+        if lora_enabled and conflicting:
             msg = (
                 f"lora_enabled=True is incompatible with {conflicting}: LoRA injection freezes all base "
                 "parameters, so these flags would be silently overridden. Control which submodules "
@@ -360,7 +373,7 @@ class Pi05(PeftPolicyMixin, SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolic
     def _set_hparam_keys(self) -> None:
         """Sync runtime checkpoint hparams from the resolved config and the fine-tuning recipe."""
         for key in _RUNTIME_FIELDS:
-            self.hparams[key] = getattr(self.config, key)
+            self.hparams[key] = self._config_settings[key] if self._config is None else getattr(self._config, key)
         self.hparams["train_expert_only"] = self.train_expert_only
 
     @classmethod
@@ -386,9 +399,7 @@ class Pi05(PeftPolicyMixin, SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolic
             msg = f"from_config only accepts policy recipe settings, got {sorted(unknown)}."
             raise TypeError(msg)
         policy = cls(pretrained_name_or_path=None, **recipe)
-        policy.config = copy.deepcopy(config)
-        policy._check_peft_flags()
-        policy._set_hparam_keys()
+        policy._config = copy.deepcopy(config)
         policy.configure_model()
         return policy
 
@@ -401,14 +412,13 @@ class Pi05(PeftPolicyMixin, SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolic
     ) -> Pi05:
         """Restore config and tensors from the checkpoint alone.
 
-        The saved architecture seeds the constructor so it validates against the
-        checkpoint's horizons rather than the defaults; caller keyword arguments win.
+        The checkpoint supplies architecture and features; caller runtime overrides
+        are applied when the saved config is restored.
 
         Returns:
             The policy reconstructed from the checkpoint's saved config and tensors.
         """
-        saved = _saved_architecture(checkpoint_path)
-        kwargs = {**saved, **kwargs, "input_features": None, "output_features": None}
+        kwargs.update(input_features=None, output_features=None)
         return super().load_from_checkpoint(checkpoint_path, *args, **kwargs)
 
     def configure_model(self) -> None:
@@ -416,9 +426,22 @@ class Pi05(PeftPolicyMixin, SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolic
         if self.model is not None:
             self._check_materialized()
             return
-        if not self.config.input_features or not self.config.output_features:
-            return
+        if self._config is None:
+            if not self.input_features or not self.output_features:
+                return
+            self._config = Pi05Config.from_dict(
+                {
+                    **self._config_settings,
+                    "input_features": self.input_features,
+                    "output_features": self.output_features,
+                },
+                strict=False,
+            )
         config = self.config
+        self._check_peft_flags(lora_enabled=config.lora_enabled)
+        self.input_features = config.input_features
+        self.output_features = config.output_features
+        self._set_hparam_keys()
         weights_file = self._weights_file
         self._n_action_steps = config.n_action_steps
         self._action_queue: deque[torch.Tensor] = deque(maxlen=self._n_action_steps)
@@ -512,17 +535,17 @@ class Pi05(PeftPolicyMixin, SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolic
     def _bind_features(self, input_features: list[Feature], output_features: list[Feature]) -> None:
         """Adopt features (and their normalization) without rebuilding an existing model."""
         self._check_materialized()
-        mode = NormalizationType(self.config.normalization_mode)
-        self.config = replace(
-            self.config,
-            input_features=[with_normalization_mode(feature, mode) for feature in input_features],
-            output_features=[with_normalization_mode(feature, mode) for feature in output_features],
+        mode = NormalizationType(
+            self._config_settings["normalization_mode"] if self._config is None else self._config.normalization_mode,
         )
+        self.input_features = [with_normalization_mode(feature, mode) for feature in input_features]
+        self.output_features = [with_normalization_mode(feature, mode) for feature in output_features]
         self._provisional_inputs = False
         self._provisional_outputs = False
         if self.model is None:
             self.configure_model()
             return
+        self._config = replace(self.config, input_features=self.input_features, output_features=self.output_features)
         self.model.action_dim = _action_dim(self.config)
         self._build_processors()
         self._materialized_config = copy.deepcopy(self.config)
@@ -530,7 +553,8 @@ class Pi05(PeftPolicyMixin, SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolic
     def _update_snapflow_config(self, **changes: Any) -> None:  # noqa: ANN401
         """Replace the frozen config so the materialized contract stays in sync."""
         self._check_materialized()
-        self.config = replace(self.config, **changes)
+        self._config = replace(self.config, **changes)
+        self._set_hparam_keys()
         if self.model is not None:
             self._materialized_config = copy.deepcopy(self.config)
 
@@ -540,7 +564,7 @@ class Pi05(PeftPolicyMixin, SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolic
         *,
         revision: str | None,
         overrides: dict[str, Any],
-    ) -> tuple[Pi05Config, Path]:
+    ) -> tuple[dict[str, Any], list[Feature], list[Feature], Path]:
         """Resolve a LeRobot Pi0.5 artifact (local dir or HF Hub repo) without constructing a model.
 
         Architecture comes from the artifact's ``config.json`` and its normalization mode from
@@ -548,7 +572,7 @@ class Pi05(PeftPolicyMixin, SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolic
         artifact's features are provisional.
 
         Returns:
-            Tuple of (config, weights_file).
+            Config settings, provisional input and output features, and the weights path.
         """
         path = Path(pretrained_name_or_path)
         preprocessor_file: Path | None
@@ -582,20 +606,19 @@ class Pi05(PeftPolicyMixin, SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolic
         # The pretrained normalization mode wins: its statistics only make sense in that mode.
         if preprocessor_file is not None and (detected := detect_normalization_mode(preprocessor_file)) is not None:
             config_data["normalization_mode"] = detected
-        # strict=False: ignore LeRobot config.json keys that are not part of Pi05Config.
-        config = Pi05Config.from_dict(config_data, strict=False)
+        config_data.setdefault("normalization_mode", Pi05Config.normalization_mode)
         features = pretrained_features(
             hf_config,
             preprocessor_file,
             preprocessor_dir,
-            NormalizationType(config.normalization_mode),
+            NormalizationType(config_data["normalization_mode"]),
         )
-        config = replace(
-            config,
-            input_features=[f for f in features if f.ftype in {FeatureType.STATE, FeatureType.VISUAL}],
-            output_features=[f for f in features if f.ftype is FeatureType.ACTION],
+        return (
+            config_data,
+            [f for f in features if f.ftype in {FeatureType.STATE, FeatureType.VISUAL}],
+            [f for f in features if f.ftype is FeatureType.ACTION],
+            weights_file,
         )
-        return config, weights_file
 
     def setup(self, stage: str) -> None:
         """Resolve features from the training dataset and materialize the model if needed.
@@ -631,15 +654,23 @@ class Pi05(PeftPolicyMixin, SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolic
         observed_outputs = list(train_dataset.action_features.values())
         resolved: list[list[Feature]] = []
         for configured, observed, provisional in (
-            (self.config.input_features, observed_inputs, self._provisional_inputs),
-            (self.config.output_features, observed_outputs, self._provisional_outputs),
+            (self.input_features, observed_inputs, self._provisional_inputs),
+            (self.output_features, observed_outputs, self._provisional_outputs),
         ):
-            binding = bool(configured) and not provisional
-            if binding and feature_contract(configured) != feature_contract(observed):
-                msg = "Configured Pi05 features do not match the training dataset features."
-                raise ValueError(msg)
-            resolved.append(configured if binding and stage != "fit" else observed)
-        if resolved != [self.config.input_features, self.config.output_features] or self.model is None:
+            if configured and not provisional:
+                if feature_contract(configured) != feature_contract(observed):
+                    msg = "Configured Pi05 features do not match the training dataset features."
+                    raise ValueError(msg)
+                if stage != "fit":
+                    resolved.append(configured)
+                    continue
+            resolved.append(observed)
+        if (
+            self._provisional_inputs
+            or self._provisional_outputs
+            or resolved != [self.input_features, self.output_features]
+            or self.model is None
+        ):
             self._bind_features(*resolved)
 
         reformat_dataset_to_match_policy(self, datamodule)
@@ -682,7 +713,8 @@ class Pi05(PeftPolicyMixin, SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolic
         if not saved.input_features or not saved.output_features:
             msg = "Pi05 checkpoint must contain resolved input and output features."
             raise ValueError(msg)
-        config = replace(saved, **{key: getattr(self.config, key) for key in _RUNTIME_FIELDS})
+        config = replace(saved, **{key: self.hparams[key] for key in _RUNTIME_FIELDS})
+        self._check_peft_flags(lora_enabled=config.lora_enabled)
 
         if self.model is not None:
             current = self.config
@@ -692,7 +724,9 @@ class Pi05(PeftPolicyMixin, SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolic
                 msg = "Checkpoint config does not match the initialized Pi05 policy."
                 raise ValueError(msg)
             self._bind_features(config.input_features, config.output_features)
-        self.config = config
+        self._config = config
+        self.input_features = config.input_features
+        self.output_features = config.output_features
         self._provisional_inputs = False
         self._provisional_outputs = False
         self._weights_file = None
@@ -707,7 +741,9 @@ class Pi05(PeftPolicyMixin, SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolic
                 key.replace(".vision_tower.vision_model.", ".vision_tower."): value for key, value in state_dict.items()
             }
             if self._preprocessor is not None:
-                self.config = _config_with_checkpoint_normalization(self.config, self._preprocessor, state_dict)
+                self._config = _config_with_checkpoint_normalization(self.config, self._preprocessor, state_dict)
+                self.input_features = self.config.input_features
+                self.output_features = self.config.output_features
                 self._materialized_config = copy.deepcopy(self.config)
         self._set_hparam_keys()
 
@@ -1256,24 +1292,3 @@ def _typed_legacy_stats(stats: Mapping[str, Any]) -> dict[str, Any]:
                 continue
         typed[key] = {**stat, "type": ftype}
     return typed
-
-
-def _saved_architecture(checkpoint_path: str | Path | IO[bytes]) -> dict[str, Any]:
-    """Read the non-runtime config fields of a local checkpoint's ``policy_config``.
-
-    Returns:
-        Constructor arguments describing the saved architecture, or an empty dict when unavailable.
-    """
-    if not isinstance(checkpoint_path, (str, Path)) or not Path(checkpoint_path).is_file():
-        return {}
-    # weights_only=True restricts deserialization to tensors and plain containers.
-    checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=True, mmap=is_zipfile(checkpoint_path))
-    policy_config = checkpoint.get("policy_config")
-    if not isinstance(policy_config, Mapping):
-        return {}
-    saved = Pi05Config.from_dict(policy_config)
-    return {
-        field.name: getattr(saved, field.name)
-        for field in fields(Pi05Config)
-        if field.name not in {*_FEATURE_FIELDS, *_RUNTIME_FIELDS}
-    }
