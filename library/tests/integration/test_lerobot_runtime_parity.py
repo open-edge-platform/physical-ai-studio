@@ -11,9 +11,18 @@ an available CUDA-enabled PyTorch build; CPU is also supported::
     PHYSICALAI_LEROBOT_RUNTIME_PARITY_DEVICE=cuda \
     uv run --no-sync pytest -c pyproject.toml tests/integration/test_lerobot_runtime_parity.py -v -s
 
-The fixture is a seeded synthetic LeRobot ACT checkpoint and a replayed observation
-stream. It uses no physical robot, camera, or MuJoCo process. This execution-parity
-check reuses existing APIs; it does not implement the proposed L0-L3 validation pipeline.
+The optional headless MuJoCo test also needs `physicalai-mujoco-plugin[tests]`
+installed from the Runtime checkout into the same environment, OpenVINO, and EGL::
+
+    uv pip install --python .venv/bin/python -e /path/to/physicalai/runtime/plugins/robots/physicalai-mujoco-plugin[tests]
+    PHYSICALAI_RUN_LEROBOT_MUJOCO_RUNTIME_PARITY=1 MUJOCO_GL=egl \
+    PYOPENGL_PLATFORM=egl __EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/10_nvidia.json \
+    .venv/bin/python -m pytest -c pyproject.toml tests/integration/test_lerobot_runtime_parity.py -k headless_mujoco -v -s
+
+The ACT replay uses a seeded synthetic checkpoint and stream. The MuJoCo test exports
+an ACT bundle and runs it against the real `conveyor_sort` SO-101 scene through
+`RobotRuntime`. Neither test uses physical hardware. Both reuse existing APIs and do
+not implement the proposed L0-L3 pipeline.
 """
 
 from __future__ import annotations
@@ -50,6 +59,7 @@ pytestmark = pytest.mark.integration
 
 _OPT_IN = "PHYSICALAI_RUN_LEROBOT_RUNTIME_PARITY"
 _DEVICE_ENV = "PHYSICALAI_LEROBOT_RUNTIME_PARITY_DEVICE"
+_MUJOCO_OPT_IN = "PHYSICALAI_RUN_LEROBOT_MUJOCO_RUNTIME_PARITY"
 _OBSERVATION_SEED = 2026
 _POLICY_SEED = 31415
 _INFERENCE_SEED = 2718
@@ -59,6 +69,9 @@ _CHUNK_SIZE = 3
 _IMAGE_SIZE = 32
 _ACTION_DIM = 2
 _FPS = 100.0
+_MUJOCO_TICKS = 9
+_MUJOCO_FPS = 50.0
+_MUJOCO_REFILLS = (_MUJOCO_TICKS - 1) // _CHUNK_SIZE
 _CPU_FLOAT32_ABS_TOL = 1e-6
 # The A6000 path showed small, shape-dependent FP32 drift between per-action and chunk postprocessing.
 _CUDA_FLOAT32_ABS_TOL = 2e-6
@@ -148,6 +161,60 @@ class _ReplayCamera(Camera):
         return Frame(self._samples[index].image.copy(), time.monotonic(), index)
 
 
+class _MuJoCoRenderCamera(Camera):
+    def __init__(self, render: Callable[[], np.ndarray]) -> None:
+        super().__init__(color_mode=ColorMode.RGB)
+        self._render = render
+        self._connected = False
+        self._sequence = 0
+
+    def connect(self, timeout: float = 5.0) -> None:
+        del timeout
+        self._connected = True
+
+    def _do_disconnect(self) -> None:
+        self._connected = False
+
+    @property
+    def is_connected(self) -> bool:
+        return self._connected
+
+    @property
+    def device_id(self) -> str:
+        return "mujoco:so101-wrist"
+
+    def read(self, timeout: float = 2.0) -> Frame:
+        del timeout
+        return self.read_latest()
+
+    def read_latest(self) -> Frame:
+        image = self._render()
+        frame = Frame(image, time.monotonic(), self._sequence)
+        self._sequence += 1
+        return frame
+
+
+class _MuJoCoRuntimeTrace:
+    def __init__(self) -> None:
+        self.actions: list[np.ndarray] = []
+        self.states: list[np.ndarray] = []
+        self.images: list[np.ndarray] = []
+        self.missing_action_steps: list[int] = []
+        self.missing_image_steps: list[int] = []
+
+    def on_tick(self, event: TickEvent) -> None:
+        if event.action_sent is None:
+            self.missing_action_steps.append(event.step)
+        else:
+            self.actions.append(event.action_sent.copy())
+        self.states.append(event.robot_state.state.copy())
+        frame = event.camera_frames.get("wrist")
+        if frame is None:
+            self.missing_image_steps.append(event.step)
+        else:
+            self.images.append(frame.data.copy())
+
+
 class _ParityTrace:
     def __init__(
         self,
@@ -212,7 +279,13 @@ def _recorded_episodes() -> list[list[_Sample]]:
     ]
 
 
-def _create_tiny_act_checkpoint(path: Path) -> Path:
+def _create_tiny_act_checkpoint(
+    path: Path,
+    *,
+    action_dim: int = _ACTION_DIM,
+    visual_name: str = "top",
+    action_mean: tuple[float, ...] | None = None,
+) -> Path:
     import torch
     from lerobot.configs import FeatureType, PolicyFeature
     from lerobot.policies import make_pre_post_processors
@@ -220,13 +293,17 @@ def _create_tiny_act_checkpoint(path: Path) -> Path:
     from lerobot.policies.act.modeling_act import ACTPolicy
 
     torch.manual_seed(_POLICY_SEED)
+    if action_mean is not None and len(action_mean) != action_dim:
+        raise ValueError(f"action_mean must contain {action_dim} values.")
     features = {
-        "observation.images.top": PolicyFeature(type=FeatureType.VISUAL, shape=(3, _IMAGE_SIZE, _IMAGE_SIZE)),
-        "observation.state": PolicyFeature(type=FeatureType.STATE, shape=(2,)),
+        f"observation.images.{visual_name}": PolicyFeature(
+            type=FeatureType.VISUAL, shape=(3, _IMAGE_SIZE, _IMAGE_SIZE)
+        ),
+        "observation.state": PolicyFeature(type=FeatureType.STATE, shape=(action_dim,)),
     }
     config = ACTConfig(
         input_features=features,
-        output_features={"action": PolicyFeature(type=FeatureType.ACTION, shape=(2,))},
+        output_features={"action": PolicyFeature(type=FeatureType.ACTION, shape=(action_dim,))},
         device="cpu",
         chunk_size=5,
         n_action_steps=_CHUNK_SIZE,
@@ -244,9 +321,12 @@ def _create_tiny_act_checkpoint(path: Path) -> Path:
         "std": torch.tensor([0.229, 0.224, 0.225]).view(3, 1, 1),
     }
     stats = {
-        "observation.images.top": image_stats,
-        "observation.state": {"mean": torch.zeros(2), "std": torch.ones(2)},
-        "action": {"mean": torch.zeros(2), "std": torch.ones(2)},
+        f"observation.images.{visual_name}": image_stats,
+        "observation.state": {"mean": torch.zeros(action_dim), "std": torch.ones(action_dim)},
+        "action": {
+            "mean": torch.tensor(action_mean or (0.0,) * action_dim),
+            "std": torch.ones(action_dim),
+        },
     }
     policy = ACTPolicy(config)
     preprocessor, postprocessor = make_pre_post_processors(policy_cfg=config, dataset_stats=stats)
@@ -344,6 +424,110 @@ def _deterministic_float32(torch: ModuleType) -> Iterator[None]:
             torch.backends.cuda.matmul.allow_tf32,
             torch.backends.cudnn.allow_tf32,
         ) = previous
+
+
+@pytest.mark.requires_download
+def test_headless_mujoco_conveyor_sort_runs_openvino_act_through_robot_runtime(
+    tmp_path: Path,
+    record_property: Callable[[str, object], None],
+) -> None:
+    """Run an OpenVINO ACT bundle through RobotRuntime on the real MuJoCo SO-101 scene."""
+    if os.environ.get(_MUJOCO_OPT_IN) != "1":
+        pytest.skip(f"Set {_MUJOCO_OPT_IN}=1 to run the optional headless MuJoCo Runtime smoke test.")
+
+    os.environ.setdefault("MUJOCO_GL", "egl")
+    os.environ.setdefault("PYOPENGL_PLATFORM", "egl")
+    os.environ.setdefault("__EGL_VENDOR_LIBRARY_FILENAMES", "/usr/share/glvnd/egl_vendor.d/10_nvidia.json")
+
+    import mujoco
+    import openvino as ov
+    from physicalai_mujoco_plugin.robot import MuJoCoRobot
+    from physicalai_lerobot_policy_plugin.engine import LeRobotEngine
+
+    fps = _MUJOCO_FPS
+    checkpoint = _create_tiny_act_checkpoint(
+        tmp_path / "mujoco-checkpoint" / "pretrained_model",
+        action_dim=6,
+        visual_name="wrist",
+        action_mean=(25.0, -20.0, 25.0, -35.0, 10.0, 55.0),
+    )
+    package = LeRobotEngine.export(
+        checkpoint,
+        tmp_path / "mujoco-openvino-package",
+        backend="openvino",
+        device="CPU",
+        tolerance=0.2,
+    )
+    model = InferenceModel(package, device="CPU", ov_config={"INFERENCE_PRECISION_HINT": "f32"})
+    if model.chunk_size != _CHUNK_SIZE:
+        raise ValueError(f"Expected a {_CHUNK_SIZE}-step Runtime chunk, got {model.chunk_size}.")
+
+    robot = MuJoCoRobot(
+        "so101",
+        scene="conveyor_sort",
+        unit="normalized",
+        cameras=[],
+        seed=_OBSERVATION_SEED,
+        substeps=10,
+        rate_hz=fps,
+        enable_viewer=False,
+        http_port=0,
+    )
+    camera = _MuJoCoRenderCamera(lambda: robot.render_camera("wrist", _IMAGE_SIZE, _IMAGE_SIZE))
+    execution = SyncExecution(request_threshold=0.0)
+    source = PolicySource(model, execution, ChunkedActionQueue(ReplaceSmoother()))
+    trace = _MuJoCoRuntimeTrace()
+    runtime = RobotRuntime(
+        robot=robot,
+        action_source=source,
+        fps=fps,
+        cameras={"wrist": camera},
+        callbacks=(trace,),
+        interpolator=LinearInterpolator(multiplier=1),
+    )
+
+    try:
+        runtime.connect()
+        ticks = runtime.run(duration_s=_MUJOCO_TICKS / fps)
+        final_state = robot.get_observation().state.copy()
+    finally:
+        runtime.disconnect()
+
+    if trace.missing_action_steps or trace.missing_image_steps:
+        pytest.fail(
+            f"Runtime missing actions at {trace.missing_action_steps} or wrist frames at {trace.missing_image_steps}."
+        )
+    actions = np.stack(trace.actions)
+    states = np.stack(trace.states)
+    images = np.stack(trace.images)
+    joint_motion = float(np.max(np.abs(final_state - states[0])))
+    summary = {
+        "device": "OpenVINO CPU",
+        "openvino_version": ov.__version__,
+        "mujoco_version": mujoco.__version__,
+        "seed": _OBSERVATION_SEED,
+        "ticks": ticks,
+        "chunk_size": model.chunk_size,
+        "refill_count": execution.inference_count,
+        "action_shape": list(actions.shape),
+        "image_shape": list(images.shape),
+        "max_joint_motion": joint_motion,
+        "actions_finite": bool(np.isfinite(actions).all()),
+        "states_finite": bool(np.isfinite(states).all() and np.isfinite(final_state).all()),
+    }
+    record_property("mujoco_runtime_rollout", summary)
+    print(f"MuJoCo/RobotRuntime OpenVINO rollout: {summary}")
+
+    assert ticks == _MUJOCO_TICKS
+    assert actions.shape == (_MUJOCO_TICKS, 6)
+    assert states.shape == (_MUJOCO_TICKS, 6)
+    assert images.shape == (_MUJOCO_TICKS, _IMAGE_SIZE, _IMAGE_SIZE, 3)
+    assert execution.inference_count == _MUJOCO_REFILLS
+    assert source.action_queue.total_pops == _MUJOCO_TICKS
+    assert source.action_queue.total_holds == 0
+    assert np.isfinite(actions).all()
+    assert np.isfinite(states).all() and np.isfinite(final_state).all()
+    assert joint_motion > 1e-3
 
 
 def test_robot_runtime_sync_parity_matches_lerobot_rollout_reference_across_chunks_and_resets(
