@@ -43,7 +43,7 @@ from physicalai_gr00t_policy_plugin.runtime.descriptor import (
 )
 
 from .config import FinetuneConfig, config_schema, from_settings, to_argv
-from .packaging import read_run, record_run, write_native_package, write_openvino_package
+from .packaging import processor_modality_config, read_run, record_run, write_native_package, write_openvino_package
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -370,26 +370,7 @@ def _io_spec(checkpoint: Path, run_info: Mapping[str, Any], dataset_path: str | 
 
 
 def _processor_video_keys(checkpoint: Path, embodiment_tag: str) -> list[str] | None:
-    processor_dir = checkpoint / "processor"
-    candidates = [checkpoint / "processor_config.json"]
-    if not processor_dir.is_symlink():
-        candidates.append(processor_dir / "processor_config.json")
-    config_file = next((path for path in candidates if not path.is_symlink() and path.is_file()), None)
-    if config_file is None:
-        return None
-    try:
-        data = json.loads(config_file.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    if not isinstance(data, Mapping):
-        return None
-    processor_kwargs = data.get("processor_kwargs")
-    modality_configs = processor_kwargs.get("modality_configs") if isinstance(processor_kwargs, Mapping) else None
-    entry = (
-        modality_configs.get(embodiment_tag) or modality_configs.get(embodiment_tag.lower())
-        if isinstance(modality_configs, Mapping)
-        else None
-    )
+    entry = processor_modality_config(checkpoint, embodiment_tag)
     video = entry.get("video") if isinstance(entry, Mapping) else None
     keys = video.get("modality_keys") if isinstance(video, Mapping) else None
     return keys if isinstance(keys, list) and all(isinstance(key, str) for key in keys) else None

@@ -631,3 +631,134 @@ def test_packaging_stays_free_of_torch_lerobot_and_training_modules(tmp_path: Pa
     )
     res = subprocess.run([sys.executable, "-P", "-c", script], capture_output=True, text=True, check=False)
     assert res.returncode == 0, res.stderr + res.stdout
+
+
+def test_native_vla_manifest_populates_language_feature_from_preprocessor_and_config(tmp_path: Path) -> None:
+    from physicalai.benchmark.performance.input_sources import RandomInputSource
+    from physicalai.inference.component_factory import instantiate_component
+    from physicalai.inference.data.features import InferenceFeature
+    from physicalai.inference.manifest import Manifest
+
+    base_io = {
+        "input_features": {
+            "observation.images.image": {"type": "VISUAL", "shape": [3, 64, 64]},
+            "observation.state": {"type": "STATE", "shape": [8]},
+        },
+        "output_features": {"action": {"type": "ACTION", "shape": [7]}},
+    }
+
+    def _export_native(
+        name: str, cfg: dict[str, Any], pre_steps: list[dict[str, object]]
+    ) -> tuple[Path, dict[str, Any]]:
+        d = tmp_path / name / "pretrained_model"
+        _write_native_checkpoint(d, policy=str(cfg["type"]))
+        (d / "config.json").write_text(json.dumps(cfg), encoding="utf-8")
+        (d / "policy_preprocessor.json").write_text(json.dumps({"name": "pre", "steps": pre_steps}), encoding="utf-8")
+        pkg = LeRobotEngine.export(d, tmp_path / f"pkg_{name}")
+        return pkg, json.loads((pkg / "manifest.json").read_text(encoding="utf-8"))
+
+    # SmolVLA-style preprocessor (tokenizer_processor + smolvla_new_line_processor) + VLM config keys -> single LANGUAGE.
+    smol_pkg, smol_m = _export_native(
+        "smolvla",
+        {
+            "type": "smolvla",
+            "n_obs_steps": 1,
+            "chunk_size": 50,
+            "n_action_steps": 25,
+            "vlm_model_name": "HuggingFaceTB/SmolVLM2-500M-Video-Instruct",
+            "tokenizer_max_length": 48,
+            **base_io,
+        },
+        [
+            {"registry_name": "smolvla_new_line_processor", "config": {}},
+            {"registry_name": "tokenizer_processor", "config": {"task_key": "task", "max_length": 48}},
+        ],
+    )
+    assert [f["init_args"] for f in smol_m["model"]["input_features"]] == [
+        {"ftype": "VISUAL", "shape": [3, 64, 64], "name": "images.image", "dtype": "float32"},
+        {"ftype": "STATE", "shape": [8], "name": "state", "dtype": "float32"},
+        {"ftype": "LANGUAGE", "shape": [], "name": "task", "dtype": "string"},
+    ]
+    assert smol_m["model"]["output_features"][0]["init_args"]["shape"] == [25, 7]
+
+    # Runtime's RandomInputSource consumes the manifest features directly and yields a string task prompt.
+    manifest = Manifest.load(smol_pkg / "manifest.json")
+    features = [instantiate_component(InferenceFeature, spec) for spec in manifest.model.input_features]
+    sample = next(iter(RandomInputSource(features, seed=0, num_samples=1)))
+    assert isinstance(sample["task"], list) and len(sample["task"]) == 1 and isinstance(sample["task"][0], str)
+    assert sample["state"].shape == (1, 8)
+    assert sample["images.image"].shape == (1, 3, 64, 64)
+
+    # Pi0.5-style checkpoint (class-path step + empty_camera_0 excluded) emits LANGUAGE without empty cameras.
+    _, pi05_m = _export_native(
+        "pi05",
+        {
+            "type": "pi05",
+            "n_obs_steps": 1,
+            "chunk_size": 50,
+            "n_action_steps": 50,
+            "empty_cameras": 1,
+            "input_features": {
+                **base_io["input_features"],
+                "observation.images.empty_camera_0": {"type": "VISUAL", "shape": [3, 64, 64]},
+            },
+            "output_features": base_io["output_features"],
+        },
+        [
+            {"registry_name": "pi05_prepare_state_tokenizer_processor_step", "config": {}},
+            {"class": "lerobot.processor.tokenizer_processor.TokenizerProcessorStep", "config": {"task_key": "task"}},
+        ],
+    )
+    assert [f["init_args"]["name"] for f in pi05_m["model"]["input_features"]] == ["images.image", "state", "task"]
+    assert pi05_m["model"]["input_features"][-1]["init_args"] == {
+        "ftype": "LANGUAGE",
+        "shape": [],
+        "name": "task",
+        "dtype": "string",
+    }
+
+    # Model-side language config keys (evo1, fastwam, flux3), custom task_key step, and explicit LANGUAGE input_feature.
+    for case_name, cfg_extra, steps in (
+        ("evo1_cfg", {"type": "evo1", "task_field": "task"}, []),
+        ("fastwam_cfg", {"type": "fastwam", "prompt_template": "Do {task}"}, []),
+        ("flux3_cfg", {"type": "flux3", "text_encoder_id": "org/text"}, []),
+        ("custom_task_key", {"type": "xvla"}, [{"registry_name": "custom_prompt", "config": {"task_key": "task"}}]),
+        (
+            "explicit_lang",
+            {
+                "type": "smolvla",
+                "vlm_model_name": "org/vlm",
+                "input_features": {**base_io["input_features"], "task": {"type": "LANGUAGE", "shape": []}},
+            },
+            [{"registry_name": "tokenizer_processor", "config": {"task_key": "task"}}],
+        ),
+    ):
+        cfg = {"n_obs_steps": 1, "chunk_size": 8, "n_action_steps": 8, **base_io, **cfg_extra}
+        _, m = _export_native(case_name, cfg, steps)
+        lang_feats = [f["init_args"] for f in m["model"]["input_features"] if f["init_args"]["ftype"] == "LANGUAGE"]
+        assert lang_feats == [{"ftype": "LANGUAGE", "shape": [], "name": "task", "dtype": "string"}], case_name
+
+    # Non-VLA checkpoints stay free of spurious LANGUAGE features, and disabled fastwam text encoder does not emit one.
+    for non_vla, extra in (
+        ("act_plain", {"type": "act"}),
+        ("diff_plain", {"type": "diffusion"}),
+        ("fastwam_no_text", {"type": "fastwam", "load_text_encoder": False, "text_encoder_device": "cpu"}),
+    ):
+        _, m = _export_native(non_vla, {"n_obs_steps": 1, "chunk_size": 4, "n_action_steps": 4, **base_io, **extra}, [])
+        assert not any(f["init_args"]["ftype"] == "LANGUAGE" for f in m["model"]["input_features"]), non_vla
+
+    # Packaging a native VLA checkpoint stays torch/lerobot-free in a clean python -P subprocess.
+    vla_src = tmp_path / "smolvla" / "pretrained_model"
+    script = (
+        "import json, sys; from pathlib import Path; "
+        "from physicalai_lerobot_policy_plugin.engine.packaging import package_lerobot_checkpoint; "
+        f"out = package_lerobot_checkpoint(Path({str(vla_src)!r}), Path({str(tmp_path / 'out_vla_sub')!r})); "
+        "m = json.loads((out / 'manifest.json').read_text(encoding='utf-8')); "
+        "assert any(f['init_args']['ftype'] == 'LANGUAGE' and f['init_args']['name'] == 'task' "
+        "for f in m['model']['input_features']); "
+        "forbidden = ('torch', 'lerobot', 'lightning', 'physicalai.policies', 'physicalai.train'); "
+        "bad = [k for k in sys.modules if any(k == f or k.startswith(f + '.') for f in forbidden)]; "
+        "assert not bad, bad"
+    )
+    res = subprocess.run([sys.executable, "-P", "-c", script], capture_output=True, text=True, check=False)
+    assert res.returncode == 0, res.stderr + res.stdout

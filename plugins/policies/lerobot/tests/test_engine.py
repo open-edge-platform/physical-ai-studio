@@ -380,3 +380,77 @@ def test_export_bundle_raises_actionable_error_for_peft_failure(
 
     with pytest.raises(RuntimeError, match=r"Failed to export PEFT/LoRA checkpoint.*base_model_name_or_path"):
         LeRobotEngine.export(peft_dir, tmp_path / "pkg_ov", backend="openvino")
+
+
+def test_lerobot_policies_discovery_is_torch_and_lerobot_free_in_clean_subprocess() -> None:
+    code = (
+        "import sys; "
+        "from physicalai.engine import Engine; "
+        "from physicalai_lerobot_policy_plugin.validation import REMOTE_CODE_POLICIES; "
+        "engine_cls = Engine.get('lerobot'); "
+        "policies = engine_cls.policies(); "
+        "assert len(policies) >= 29 and set(REMOTE_CODE_POLICIES) <= set(policies); "
+        "assert {'act', 'diffusion', 'smolvla', 'pi05', 'groot', 'xvla'} <= set(policies); "
+        "assert set(engine_cls.capabilities('act').export_formats) == {'native', 'openvino', 'executorch_openvino'}; "
+        "assert set(engine_cls.capabilities('groot').export_formats) == {'native', 'openvino', 'executorch_openvino'}; "
+        "assert [env.name for env in engine_cls.environments()] == ['train', 'export']; "
+        "heavy = ('torch', 'lerobot', 'lightning', 'transformers', 'diffusers', "
+        "'physicalai.policies', 'physicalai.train'); "
+        "bad = [m for m in sys.modules if any(m == h or m.startswith(h + '.') for h in heavy)]; "
+        "assert not bad, bad"
+    )
+    result = subprocess.run([sys.executable, "-P", "-c", code], check=False, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr + result.stdout
+
+
+def test_lerobot_policies_falls_back_to_locked_catalog_when_lerobot_unavailable() -> None:
+    code = (
+        "import importlib.util, sys; "
+        "sys.modules['lerobot'] = None; "
+        "sys.modules['torch'] = None; "
+        "orig_find_spec = importlib.util.find_spec; "
+        "importlib.util.find_spec = lambda name, *a, **kw: None if name == 'lerobot' else orig_find_spec(name, *a, **kw); "
+        "from physicalai_lerobot_policy_plugin.engine import LeRobotEngine; "
+        "from physicalai_lerobot_policy_plugin.validation import REMOTE_CODE_POLICIES; "
+        "policies = LeRobotEngine.policies(); "
+        "assert len(policies) == 29; "
+        "assert {'act', 'diffusion', 'smolvla', 'pi05', 'xvla'} <= set(policies); "
+        "assert set(REMOTE_CODE_POLICIES) <= set(policies); "
+        "assert set(LeRobotEngine.capabilities('pi05').export_formats) == {'native', 'openvino', 'executorch_openvino'}; "
+        "assert sys.modules['lerobot'] is None and sys.modules['torch'] is None"
+    )
+    result = subprocess.run([sys.executable, "-P", "-c", code], check=False, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr + result.stdout
+
+
+def test_lerobot_static_policy_catalog_matches_installed_registry_and_ast_guards(tmp_path: Path) -> None:
+    import lerobot.policies  # noqa: F401
+    from lerobot.configs.policies import PreTrainedConfig
+
+    installed = sorted(k for k in PreTrainedConfig.get_known_choices() if isinstance(k, str))
+    assert LeRobotEngine.policies() == installed
+    assert list(lerobot_engine_module._LOCKED_POLICIES) == installed
+
+    # AST scanner picks up PreTrainedConfig registrations (positional + keyword + dotted),
+    # ignores other ChoiceRegistries, and ignores symlinks escaping the policies root.
+    policies_root = tmp_path / "policies"
+    (policies_root / "custom").mkdir(parents=True)
+    (policies_root / "custom" / "configuration_custom.py").write_text(
+        "\n".join([
+            "@PreTrainedConfig.register_subclass('custom_a')",
+            "class CustomAConfig: pass",
+            "@cfg.PreTrainedConfig.register_subclass(name='custom_b')",
+            "class CustomBConfig: pass",
+            "@OptimizerConfig.register_subclass('ignored_opt')",
+            "class IgnoredOpt: pass",
+            "@PreTrainedConfig.register_subclass('../bad')",
+            "class BadName: pass",
+        ]),
+        encoding="utf-8",
+    )
+    outside = tmp_path / "configuration_outside.py"
+    outside.write_text("@PreTrainedConfig.register_subclass('escaped')\nclass Escaped: pass\n", encoding="utf-8")
+    (policies_root / "custom" / "configuration_link.py").symlink_to(outside)
+
+    scanned = lerobot_engine_module._scan_policy_dir(str(policies_root.resolve()))
+    assert scanned == ("custom_a", "custom_b")

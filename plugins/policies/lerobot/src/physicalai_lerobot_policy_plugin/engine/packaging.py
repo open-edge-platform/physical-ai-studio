@@ -27,6 +27,73 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 _ACTION_CHUNK_TRIMMER = "physicalai.inference.postprocessors.ActionChunkTrimmer"
 _ACTION_CHUNK_RANK = 2
+# Preprocessor steps (registry_name or short class name) that consume language/task prompts.
+_LANGUAGE_PREPROCESSOR_STEPS = frozenset({
+    "tokenizer_processor",
+    "TokenizerProcessorStep",
+    "action_tokenizer_processor",
+    "ActionTokenizerProcessorStep",
+    "smolvla_new_line_processor",
+    "NewLineTaskProcessorStep",
+    "pi0_new_line_processor",
+    "Pi0NewLineProcessor",
+    "pi05_prepare_state_tokenizer_processor_step",
+    "Pi05PrepareStateTokenizerProcessorStep",
+    "pi0_fast_prepare_state_tokenizer_processor_step",
+    "Pi0FastPrepareStateAndLanguageTokenizerProcessorStep",
+    "cosmos3_prompt_processor",
+    "Cosmos3PromptProcessorStep",
+    "cosmos3_tokenizer_processor",
+    "Cosmos3TokenizerProcessorStep",
+    "dm05_task_processor",
+    "DM05TaskProcessor",
+    "dm05_tokenizer_processor",
+    "DM05TokenizerProcessorStep",
+    "eo1_conversation_template_processor",
+    "EO1PrepareModelMessagesStep",
+    "eo1_qwen_processor",
+    "EO1QwenProcessorStep",
+    "fineart_vla_text_tokenizer",
+    "FineARTVLATextTokenizerStep",
+    "g05_tokenizer",
+    "G05TokenizerStep",
+    "groot_n1_7_vlm_encode_v1",
+    "GrootN17VLMEncodeStep",
+    "lawam_qwen_inputs",
+    "LaWAMQwenInputsProcessorStep",
+    "lawam_prepare_batch",
+    "LaWAMPrepareBatchProcessorStep",
+    "lingbot_vla_v2_chat_template",
+    "LingbotVLAV2ChatTemplateProcessorStep",
+    "longwam_prompt",
+    "LongWAMPrompt",
+    "molmoact2_pack_inputs",
+    "MolmoAct2PackInputsProcessorStep",
+    "multi_task_dit_task_tokenizer",
+    "DedupTaskTokenizerProcessorStep",
+    "wall_oss_05_tokenizer",
+    "WallOSS05TokenizerStep",
+    "wall_oss_05_task_passthrough",
+    "WallOSS05TaskPassthrough",
+    "wall_x_task_processor",
+    "WallXTaskProcessor",
+    "wall_x_prompt",
+    "WallXPromptProcessorStep",
+    "wall_x_tokenizer",
+    "WallXTokenizerStep",
+})
+# Config keys indicating model-side language conditioning for native checkpoints without a tokenizer step.
+_LANGUAGE_CONFIG_KEYS = (
+    "task_field",
+    "prompt_template",
+    "text_encoder_id",
+    "text_encoder_model_id",
+    "text_encoder_device",
+    "vlm_model_name",
+    "tokenizer_name",
+    "tokenizer_max_length",
+    "max_text_length",
+)
 # physicalai.inference.data.features.InferenceFeatureDtype supports only
 # float32, float16, uint8, int64, bool, and string; Runtime's bundle adapter
 # casts arrays back to each tensor's exact frame_dtypes at inference time.
@@ -382,9 +449,13 @@ def _empty_camera_keys(raw_count: object) -> frozenset[str]:
     return frozenset(f"observation.images.empty_camera_{i}" for i in range(count)) if count else frozenset()
 
 
-def _step_action_shape(step: dict[str, object], current: tuple[int, ...]) -> tuple[int, ...] | None:
+def _step_name(step: Mapping[str, object]) -> str:
     reg, cls = step.get("registry_name"), step.get("class")
-    name = reg if isinstance(reg, str) else (cls.rsplit(".", 1)[-1] if isinstance(cls, str) else "")
+    return reg if isinstance(reg, str) else (cls.rsplit(".", 1)[-1] if isinstance(cls, str) else "")
+
+
+def _step_action_shape(step: dict[str, object], current: tuple[int, ...]) -> tuple[int, ...] | None:
+    name = _step_name(step)
     raw_cfg = step.get("config")
     cfg: dict[object, object] = raw_cfg if isinstance(raw_cfg, dict) else {}
     width: int | None = None
@@ -434,13 +505,39 @@ def _postprocess_action_meta(native_dir: Path, raw_shape: tuple[int, ...]) -> tu
     shape, supports_3d = raw_shape, True
     for step in steps:
         if isinstance(step, dict):
-            reg, cls = step.get("registry_name"), step.get("class")
-            name = reg if isinstance(reg, str) else (cls.rsplit(".", 1)[-1] if isinstance(cls, str) else "")
+            name = _step_name(step)
             if name in {"xvla_rotation_6d_to_axis_angle", "XVLARotation6DToAxisAngleProcessorStep"}:
                 supports_3d = False
             if (updated := _step_action_shape(step, shape)) is not None:
                 shape = updated
     return shape, supports_3d
+
+
+def _native_has_language_input(native_dir: Path, cfg: Mapping[str, object]) -> bool:
+    pre_path = native_dir / "policy_preprocessor.json"
+    if pre_path.is_file() and not pre_path.is_symlink():
+        steps = _read_json_object(pre_path).get("steps")
+        if isinstance(steps, list):
+            for step in steps:
+                if not isinstance(step, dict):
+                    continue
+                if _step_name(step) in _LANGUAGE_PREPROCESSOR_STEPS:
+                    return True
+                step_cfg = step.get("config")
+                if (
+                    isinstance(step_cfg, dict)
+                    and isinstance(task_key := step_cfg.get("task_key"), str)
+                    and task_key.strip()
+                ):
+                    return True
+
+    for key in _LANGUAGE_CONFIG_KEYS:
+        if key.startswith("text_encoder_") and cfg.get("load_text_encoder") is False:
+            continue
+        value = cfg.get(key)
+        if (isinstance(value, str) and value.strip()) or _positive_int(value) is not None:
+            return True
+    return False
 
 
 def _native_chunk_length(cfg: Mapping[str, object], *, supports_3d: bool) -> int:
@@ -469,11 +566,21 @@ def _native_manifest_features(native_dir: Path) -> tuple[list[ComponentSpec], li
         msg = "LeRobot config.json 'input_features' and 'output_features' must be JSON objects."
         raise TypeError(msg)
     empty = _empty_camera_keys(cfg.get("empty_cameras"))
-    inputs = [
-        _feature_spec(m[0], _positive_shape(spec.get("shape"), str(k)), m[1], "float32")
-        for k, spec in raw_in.items()
-        if str(k) not in empty and isinstance(spec, dict) and (m := _map_feature(str(k), spec.get("type"))) is not None
-    ]
+    inputs: list[ComponentSpec] = []
+    has_language = False
+    for key, spec in raw_in.items():
+        name = str(key)
+        if name in empty or not isinstance(spec, dict):
+            continue
+        if spec.get("type") == "LANGUAGE":
+            if not has_language:
+                inputs.append(_feature_spec("LANGUAGE", (), "task", "string"))
+                has_language = True
+            continue
+        if (mapped := _map_feature(name, spec.get("type"))) is not None:
+            inputs.append(_feature_spec(mapped[0], _positive_shape(spec.get("shape"), name), mapped[1], "float32"))
+    if not has_language and _native_has_language_input(native_dir, cfg):
+        inputs.append(_feature_spec("LANGUAGE", (), "task", "string"))
     act = raw_out.get("action") or next(
         (s for s in raw_out.values() if isinstance(s, dict) and s.get("type") == "ACTION"),
         None,

@@ -20,10 +20,12 @@ from __future__ import annotations
 
 import json
 import shutil
+from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from physicalai.engine import copy_files, staged_package
+from physicalai.inference.data.features import InferenceFeature, InferenceFeatureDtype, InferenceFeatureType
 from physicalai.inference.manifest import ComponentSpec, Manifest, MetadataSpec, ModelSpec, PolicySource, PolicySpec
 
 from physicalai_gr00t_policy_plugin.runtime.descriptor import (
@@ -40,9 +42,23 @@ from physicalai_gr00t_policy_plugin.runtime.descriptor import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Mapping
+    from collections.abc import Callable, Iterable, Sequence
 
 _CREATED_BY = "physicalai-gr00t-policy-plugin"
+_DEFAULT_IMAGE_SIZE = (256, 256)
+_IMAGE_SIZE_RANK = 2
+# Upstream EmbodimentTag enum-name -> processor_config.json modality_configs value aliases.
+_EMBODIMENT_TAG_ALIASES: dict[str, str] = {
+    "xdof": "xdof_relative_eef_relative_joint",
+    "xdof_subtask": "xdof_relative_eef_relative_joint_subtask",
+    "real_g1": "real_g1_relative_eef_relative_joints",
+    "real_r1_pro_sharpa": "real_r1_pro_sharpa_relative_eef",
+    "real_r1_pro_sharpa_human": "real_r1_pro_sharpa_relative_eef_human",
+    "real_r1_pro_sharpa_maxinsights": "real_r1_pro_sharpa_relative_eef_maxinsights",
+    "real_r1_pro_sharpa_mecka": "real_r1_pro_sharpa_relative_eef_mecka",
+    "unitree_g1": "unitree_g1_full_body_with_waist_height_nav_cmd",
+    "libero_panda": "libero_sim",
+}
 _NATIVE_FILES = (
     "config.json",
     "model.safetensors.index.json",
@@ -122,6 +138,13 @@ def write_native_package(
     Returns:
         The completed package directory.
     """
+    postprocessors = _postprocessors(io, n_action_steps, gripper)
+    input_features, output_features = _manifest_features(
+        checkpoint,
+        io=io,
+        embodiment_tag=run_info.get("embodiment_tag"),
+        n_action_steps=n_action_steps,
+    )
 
     def populate(artifact: Path) -> dict[str, Any]:
         model_dir = artifact / "model"
@@ -136,7 +159,9 @@ def write_native_package(
         io=io,
         run_info=run_info,
         populate=populate,
-        postprocessors=_postprocessors(io, n_action_steps, gripper),
+        postprocessors=postprocessors,
+        input_features=input_features,
+        output_features=output_features,
         sources=(checkpoint,),
     )
 
@@ -170,6 +195,12 @@ def write_openvino_package(
     """
     # Check the options before the export runs: it takes minutes.
     postprocessors = _postprocessors(io, n_action_steps, gripper)
+    input_features, output_features = _manifest_features(
+        checkpoint,
+        io=io,
+        embodiment_tag=run_info.get("embodiment_tag"),
+        n_action_steps=n_action_steps,
+    )
 
     def populate(artifact: Path) -> dict[str, Any]:
         ov_dir = artifact / "openvino"
@@ -194,6 +225,8 @@ def write_openvino_package(
         run_info=run_info,
         populate=populate,
         postprocessors=postprocessors,
+        input_features=input_features,
+        output_features=output_features,
         sources=(checkpoint,),
     )
 
@@ -205,6 +238,8 @@ def _write_package(
     run_info: Mapping[str, Any],
     populate: Callable[[Path], dict[str, Any]],
     postprocessors: list[dict[str, Any]],
+    input_features: Sequence[ComponentSpec] = (),
+    output_features: Sequence[ComponentSpec] = (),
     sources: Iterable[Path] = (),
 ) -> Path:
     destination = Path(output).expanduser()
@@ -228,6 +263,8 @@ def _write_package(
             model=ModelSpec(
                 artifacts={BACKEND: ARTIFACT_NAME},
                 postprocessors=[ComponentSpec(**spec) for spec in postprocessors],
+                input_features=list(input_features),
+                output_features=list(output_features),
             ),
             metadata=MetadataSpec(created_by=_CREATED_BY),
         ).save(staged / "manifest.json")
@@ -258,12 +295,135 @@ def _postprocessors(io: IoSpec, n_action_steps: int | None, gripper: BinaryGripp
             "close_command": gripper.close_command,
         })
     if n_action_steps is not None:
-        if n_action_steps < 1:
+        if isinstance(n_action_steps, bool) or not isinstance(n_action_steps, int) or n_action_steps < 1:
             msg = f"n_action_steps must be positive, got {n_action_steps}."
             raise ValueError(msg)
         # Runtime's own trimmer, declared like the library's ACT, SmolVLA and Pi0.5 exports.
         specs.append({"type": "action_chunk_trimmer", "n_action_steps": n_action_steps})
     return specs
+
+
+def processor_modality_config(checkpoint: Path, embodiment_tag: object) -> Mapping[str, Any] | None:
+    """Read the embodiment's modality config entry from a GR00T checkpoint's ``processor_config.json``.
+
+    Never follows symlinks and supports both exact/lowercase values and canonical upstream
+    ``EmbodimentTag`` enum names (for example ``LIBERO_PANDA`` -> ``libero_sim``).
+
+    Returns:
+        The matched embodiment modality mapping, or ``None`` when unavailable.
+    """
+    if not isinstance(embodiment_tag, str) or not embodiment_tag.strip():
+        return None
+    processor_dir = checkpoint / "processor"
+    candidates = [checkpoint / "processor_config.json"]
+    if not processor_dir.is_symlink():
+        candidates.append(processor_dir / "processor_config.json")
+    data = next((parsed for path in candidates if (parsed := _read_checkpoint_json(path))), {})
+    processor_kwargs = data.get("processor_kwargs")
+    modality_configs = processor_kwargs.get("modality_configs") if isinstance(processor_kwargs, Mapping) else None
+    if not isinstance(modality_configs, Mapping):
+        return None
+    tag = embodiment_tag.strip()
+    lowered = tag.lower()
+    canonical = _EMBODIMENT_TAG_ALIASES.get(lowered)
+    for key in (tag, lowered, canonical):
+        if key is not None and isinstance(entry := modality_configs.get(key), Mapping):
+            return entry
+    return None
+
+
+def _read_checkpoint_json(path: Path) -> dict[str, Any]:
+    if path.is_symlink() or not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _positive_int(value: object) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
+
+
+def _feature_spec(ftype: str, shape: Sequence[int], name: str, dtype: str) -> ComponentSpec:
+    return ComponentSpec.from_class(
+        InferenceFeature,
+        ftype=InferenceFeatureType(ftype),
+        shape=tuple(shape),
+        name=name,
+        dtype=InferenceFeatureDtype(dtype),
+    )
+
+
+def _image_shape(config: Mapping[str, Any]) -> tuple[int, int, int]:
+    target_size = config.get("image_target_size")
+    if (
+        isinstance(target_size, (list, tuple))
+        and len(target_size) == _IMAGE_SIZE_RANK
+        and (height := _positive_int(target_size[0])) is not None
+        and (width := _positive_int(target_size[1])) is not None
+    ):
+        return (height, width, 3)
+    shortest_edge = _positive_int(config.get("shortest_image_edge"))
+    if shortest_edge is not None:
+        return (shortest_edge, shortest_edge, 3)
+    return (*_DEFAULT_IMAGE_SIZE, 3)
+
+
+def _action_horizon(
+    config: Mapping[str, Any],
+    modality_config: Mapping[str, Any] | None,
+) -> int | None:
+    if modality_config is not None:
+        action_cfg = modality_config.get("action")
+        delta_indices = action_cfg.get("delta_indices") if isinstance(action_cfg, Mapping) else None
+        if (
+            isinstance(delta_indices, list)
+            and delta_indices
+            and all(isinstance(idx, int) and not isinstance(idx, bool) for idx in delta_indices)
+        ):
+            return len(delta_indices)
+    return _positive_int(config.get("action_horizon"))
+
+
+def _manifest_features(
+    checkpoint: Path,
+    *,
+    io: IoSpec,
+    embodiment_tag: object,
+    n_action_steps: int | None,
+) -> tuple[list[ComponentSpec], list[ComponentSpec]]:
+    """Derive Runtime ``input_features`` and ``output_features`` from ``IoSpec`` and checkpoint metadata.
+
+    Returns:
+        Tuple of ``(input_features, output_features)`` component specs for ``manifest.json``.
+    """
+    config = _read_checkpoint_json(checkpoint / "config.json")
+    modality_config = processor_modality_config(checkpoint, embodiment_tag)
+    image_shape = _image_shape(config)
+
+    inputs: list[ComponentSpec] = [
+        _feature_spec("VISUAL", image_shape, f"images.{camera}" if camera else "images", "uint8")
+        for camera in dict.fromkeys(io.cameras.values())
+    ]
+    if io.state_dim > 0:
+        inputs.append(_feature_spec("STATE", (io.state_dim,), "state", "float32"))
+    # GR00T policies always condition on a language prompt (split_observation requires "task").
+    inputs.append(_feature_spec("LANGUAGE", (), "task", "string"))
+
+    outputs: list[ComponentSpec] = []
+    if io.action_dim > 0:
+        horizon = _action_horizon(config, modality_config)
+        if horizon is not None:
+            effective_chunk = min(horizon, n_action_steps) if n_action_steps is not None else horizon
+            action_shape: tuple[int, ...] = (effective_chunk, io.action_dim)
+        elif n_action_steps is not None:
+            action_shape = (n_action_steps, io.action_dim)
+        else:
+            action_shape = (io.action_dim,)
+        outputs.append(_feature_spec("ACTION", action_shape, "action", "float32"))
+    return inputs, outputs
 
 
 def _complete_ov_config(checkpoint: Path, config_dir: Path) -> None:
@@ -295,6 +455,7 @@ def _complete_ov_config(checkpoint: Path, config_dir: Path) -> None:
 
 
 __all__ = [
+    "processor_modality_config",
     "read_run",
     "record_run",
     "write_native_package",

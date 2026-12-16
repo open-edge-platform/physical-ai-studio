@@ -5,11 +5,14 @@
 
 from __future__ import annotations
 
+import ast
 import re
 import tempfile
-from collections.abc import Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass
+from functools import lru_cache
 from importlib import import_module, resources  # nosemgrep  # Python 3.10+ only.
+from importlib import util as importlib_util
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
@@ -34,6 +37,7 @@ from physicalai_lerobot_policy_plugin.envs import (
     TRAIN_WORKER,
 )
 from physicalai_lerobot_policy_plugin.validation import (
+    is_valid_policy_name,
     require_supported_policy,
     validate_export_processor_configs,
     validate_peft_adapter_config,
@@ -52,12 +56,47 @@ from .cli import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping, Sequence
+
     from lerobot.configs.train import TrainPipelineConfig
 
 _HUB_REPO_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*")
 # LeRobot trains `reward_model` instead of `policy` when one is set; the worker also checks this.
 _REWARD_MODEL_UNSUPPORTED = "LeRobot reward-model training is not supported; set only `policy` options."
 _EXPORT_BACKENDS = frozenset({"native", "openvino", "executorch_openvino"})
+# Canonical policy catalog locked in envs/train/uv.lock (lerobot==0.7.0), used as fallback when
+# host `lerobot` is not installed (e.g., torch-free plugin installs) while preserving all worker policies.
+_LOCKED_POLICIES: tuple[str, ...] = (
+    "act",
+    "cosmos3_edge",
+    "cosmos3_nano",
+    "diffusion",
+    "dm05",
+    "eo1",
+    "evo1",
+    "fastwam",
+    "fineart_vla",
+    "flux3",
+    "g05",
+    "gaussian_actor",
+    "groot",
+    "lawam",
+    "lingbot_va",
+    "lingbot_vla_v2",
+    "longwam",
+    "molmoact2",
+    "multi_task_dit",
+    "pi0",
+    "pi05",
+    "pi0_fast",
+    "smolvla",
+    "tdmpc",
+    "vla_jepa",
+    "vqbet",
+    "wall_oss_05",
+    "wall_x",
+    "xvla",
+)
 
 
 @dataclass(frozen=True)
@@ -378,17 +417,16 @@ class LeRobotEngine(TrainingEngine):
 
     @classmethod
     def policies(cls) -> list[str]:
-        """List the LeRobot policy types this plugin supports.
+        """List the LeRobot policy types this plugin supports without importing ``torch`` or ``lerobot``.
+
+        When ``lerobot`` is installed in the host environment, inspects ``PreTrainedConfig.register_subclass``
+        decorators in ``lerobot/policies/**/configuration_*.py`` via AST parsing. Otherwise falls back to
+        the policy catalog locked in ``envs/train/uv.lock``.
 
         Returns:
-            Supported policy identifiers that LeRobot's installed config registry provides.
+            Sorted policy identifiers provided by this plugin.
         """
-        import_module("lerobot.policies")
-        from lerobot.configs.policies import PreTrainedConfig  # ruff: ignore[import-outside-top-level]
-
-        choices = PreTrainedConfig.get_known_choices()
-        names = choices.keys() if isinstance(choices, Mapping) else choices
-        return sorted(policy for policy in names if isinstance(policy, str))
+        return _discover_installed_policies() or list(_LOCKED_POLICIES)
 
     @classmethod
     def config_schema(cls, policy: str) -> dict[str, Any]:
@@ -402,6 +440,7 @@ class LeRobotEngine(TrainingEngine):
             msg = f"LeRobot policy {policy!r} is not enabled by this plugin."
             raise ValueError(msg)
 
+        import_module("lerobot.policies")
         from lerobot.configs.policies import PreTrainedConfig  # ruff: ignore[import-outside-top-level]
         from lerobot.configs.train import TrainPipelineConfig  # ruff: ignore[import-outside-top-level]
 
@@ -578,6 +617,67 @@ def _build_export_cli_args(
     if backend == "openvino" and options.device:
         args.append(f"--backend.ov_device={options.device}")
     return args
+
+
+def _discover_installed_policies() -> list[str]:
+    """Discover registered LeRobot policy types via static AST inspection without importing ``lerobot``.
+
+    Returns:
+        Sorted policy identifiers found in the installed ``lerobot`` package, or ``[]`` when unavailable.
+    """
+    try:
+        spec = importlib_util.find_spec("lerobot")
+    except (ImportError, ValueError):
+        return []
+    if spec is None or not spec.submodule_search_locations:
+        return []
+
+    found: set[str] = set()
+    for location in spec.submodule_search_locations:
+        policies_dir = Path(location) / "policies"
+        if policies_dir.is_symlink() or not policies_dir.is_dir():
+            continue
+        found.update(_scan_policy_dir(str(policies_dir.resolve())))
+    return sorted(found)
+
+
+@lru_cache(maxsize=4)
+def _scan_policy_dir(resolved_policies_dir: str) -> tuple[str, ...]:
+    root = Path(resolved_policies_dir)
+    discovered: set[str] = set()
+    for config_path in root.rglob("configuration_*.py"):
+        if config_path.is_symlink():
+            continue
+        with suppress(OSError, SyntaxError, UnicodeDecodeError):
+            resolved = config_path.resolve(strict=True)
+            if not resolved.is_relative_to(root):
+                continue
+            tree = ast.parse(resolved.read_text(encoding="utf-8"), filename=str(resolved))
+            for node in tree.body:
+                if isinstance(node, ast.ClassDef):
+                    discovered.update(_registered_policy_names(node))
+    return tuple(sorted(discovered))
+
+
+def _registered_policy_names(node: ast.ClassDef) -> list[str]:
+    names: list[str] = []
+    for decorator in node.decorator_list:
+        if not isinstance(decorator, ast.Call) or not isinstance(decorator.func, ast.Attribute):
+            continue
+        if decorator.func.attr != "register_subclass":
+            continue
+        target = decorator.func.value
+        is_pretrained_config = (isinstance(target, ast.Name) and target.id == "PreTrainedConfig") or (
+            isinstance(target, ast.Attribute) and target.attr == "PreTrainedConfig"
+        )
+        if not is_pretrained_config:
+            continue
+        raw_arg: ast.expr | None = decorator.args[0] if decorator.args else None
+        if raw_arg is None:
+            raw_arg = next((kw.value for kw in decorator.keywords if kw.arg == "name"), None)
+        if isinstance(raw_arg, ast.Constant) and isinstance(raw_arg.value, str) and is_valid_policy_name(raw_arg.value):
+            names.append(raw_arg.value.strip())
+    return names
 
 
 __all__ = ["LeRobotEngine", "LeRobotExportOptions", "settings_to_flags"]
