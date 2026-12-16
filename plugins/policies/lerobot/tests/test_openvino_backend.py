@@ -1,7 +1,7 @@
 # Copyright (C) 2026 Intel Corporation
 # SPDX-License-Identifier: Apache-2.0
 
-"""Unit tests for the LeRobot OpenVINO FX GroupNorm decomposition and normalizations."""
+"""Unit tests for the LeRobot OpenVINO FX GroupNorm, CumSum, and graph normalizations."""
 
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ from torch import nn
 from physicalai_lerobot_policy_plugin.enablements.openvino import _groupnorm
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Sequence
 
 
 def _load_backend_module(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
@@ -230,6 +230,144 @@ def test_decompose_group_norm_leaves_multi_output_nodes_untouched() -> None:
         node.op == "call_function" and node.target is torch.ops.aten.native_group_norm.default
         for node in program.graph.nodes
     )
+
+
+class _FnModule(nn.Module):
+    def __init__(self, fn: Callable[..., Any], *children: nn.Module) -> None:
+        super().__init__()
+        self._fn, self._children = fn, nn.ModuleList(children)
+
+    def forward(self, *args: torch.Tensor) -> Any:
+        return self._fn(*args)
+
+
+def _run_ov_cumsum(
+    backend: ModuleType,
+    fn: Callable[..., Any],
+    args: tuple[torch.Tensor, ...],
+    *,
+    dynamic_shapes: tuple[Any, ...] | None = None,
+    force_none_kwarg: bool = False,
+    expect_promoted: bool = True,
+    runtime_cases: Sequence[tuple[torch.Tensor, ...]] = (),
+) -> None:
+    model = _FnModule(fn).eval()
+    with torch.no_grad():
+        program = torch.export.export(model, args, dynamic_shapes=dynamic_shapes, strict=False).run_decompositions()
+    if force_none_kwarg:
+        for n in program.graph.nodes:
+            if n.op == "call_function" and n.target is torch.ops.aten.cumsum.default:
+                n.kwargs = {"dtype": None}
+    else:
+        assert backend._promote_cumsum_inputs(program.graph) is expect_promoted
+
+    backend._normalize_for_openvino(program)
+    assert backend._promote_cumsum_inputs(program.graph) is False  # idempotent
+    calls = [n for n in program.graph.nodes if n.op == "call_function"]
+    to_copies = [n for n in calls if n.target is torch.ops.aten._to_copy.default]
+    assert bool(to_copies) is expect_promoted
+    if expect_promoted:
+        cumsums = [n for n in calls if n.target is torch.ops.aten.cumsum.default]
+        assert cumsums and all(n.args[0] in to_copies and n.args[0].kwargs.get("dtype") is torch.int64 for n in cumsums)
+    program.validate()
+
+    ov_model = ov.convert_model(program, extension=backend._openvino_extensions())
+    if expect_promoted:
+        ov_cs = [op for op in ov_model.get_ops() if op.get_type_name() == "CumSum"]
+        assert ov_cs and all(
+            op.input(0).get_element_type() == ov.Type.i64 and op.output(0).get_element_type() == ov.Type.i64
+            for op in ov_cs
+        )
+
+    compiled = ov.Core().compile_model(ov_model, "CPU", {"INFERENCE_PRECISION_HINT": "f32"})
+    for case in (args, *runtime_cases):
+        results = compiled([t.numpy() for t in case])
+        with torch.no_grad():
+            expected = model(*case)
+        expected_tuple = expected if isinstance(expected, tuple) else (expected,)
+        for port, pt in zip(compiled.outputs, expected_tuple, strict=True):
+            ov_arr, pt_arr = results[port], pt.numpy()
+            assert ov_arr.dtype == pt_arr.dtype
+            if np.issubdtype(pt_arr.dtype, np.floating):
+                np.testing.assert_allclose(ov_arr, pt_arr, atol=1e-5, rtol=1e-5)
+            else:
+                np.testing.assert_array_equal(ov_arr, pt_arr)
+
+
+@pytest.mark.parametrize(
+    ("in_dtype", "length"),
+    [(torch.bool, 576), (torch.uint8, 576), (torch.int8, 576), (torch.int16, 32800), (torch.int32, 576)],
+    ids=["bool", "uint8", "int8", "int16", "int32"],
+)
+def test_normalize_for_openvino_promotes_narrow_integer_cumsum_inputs(
+    monkeypatch: pytest.MonkeyPatch, in_dtype: torch.dtype, length: int
+) -> None:
+    backend = _load_backend_module(monkeypatch)
+    sample = torch.ones((1, length), dtype=in_dtype)
+    if in_dtype is torch.bool:
+        seq_dim = torch.export.Dim("seq", min=1, max=1024)
+        mixed = sample.clone()
+        mixed[0, [12, 255, 300]] = False
+        _run_ov_cumsum(
+            backend,
+            lambda x: torch.cumsum(x, dim=1) - 1,
+            (sample,),
+            dynamic_shapes=(({1: seq_dim},),),
+            runtime_cases=((torch.ones((1, 32), dtype=torch.bool),), (mixed,)),
+        )
+        _run_ov_cumsum(backend, lambda x: torch.cumsum(x, dim=1), (sample,), force_none_kwarg=True)
+    else:
+        _run_ov_cumsum(backend, lambda x: torch.cumsum(x, dim=1), (sample,))
+
+
+def test_normalize_for_openvino_preserves_explicit_cumsum_dtype_and_wide_inputs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    backend = _load_backend_module(monkeypatch)
+    args = tuple(torch.ones((1, 576), dtype=dt) for dt in (torch.bool, torch.uint8, torch.int64, torch.float32))
+    _run_ov_cumsum(
+        backend,
+        lambda b, u8, i64, f32: (
+            torch.cumsum(b, 1, dtype=torch.int32),
+            torch.cumsum(u8, 1, dtype=torch.float32),
+            torch.cumsum(i64, 1),
+            torch.cumsum(f32, 1),
+        ),
+        args,
+        expect_promoted=False,
+    )
+
+
+def test_openvino_config_compile_and_run_end_to_end_with_cumsum_and_groupnorm(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    backend = _load_backend_module(monkeypatch)
+    torch.manual_seed(4)
+    conv_gn = _ConvGroupNormReLU(affine=True).eval()
+    model = _FnModule(lambda img, msk: (conv_gn(img), torch.cumsum(msk, dim=1) - 1), conv_gn).eval()
+    image, mask = torch.randn(2, 3, 12, 12), torch.ones((1, 576), dtype=torch.bool)
+    with torch.no_grad():
+        program = torch.export.export(model, (image, mask), strict=False)
+        expected_feat, expected_pos = model(image, mask)
+
+    xml_path = tmp_path / "part.xml"
+    cfg = backend.OpenVINOConfig(ov_device="CPU")
+    assert cfg.compile(program, xml_path).is_file() and xml_path.is_file()
+
+    ov_model = ov.Core().read_model(str(xml_path))
+    assert all(op.get_type_name() != "GroupNormalization" for op in ov_model.get_ops())
+    ov_cs = [op for op in ov_model.get_ops() if op.get_type_name() == "CumSum"]
+    assert len(ov_cs) == 1 and ov_cs[0].input(0).get_element_type() == ov.Type.i64
+
+    compiled = ov.Core().compile_model(ov_model, "CPU", {"INFERENCE_PRECISION_HINT": "f32"})
+    ov_res = compiled([image.numpy(), mask.numpy()])
+    np.testing.assert_allclose(ov_res[compiled.outputs[0]], expected_feat.numpy(), atol=1e-4, rtol=1e-4)
+    np.testing.assert_array_equal(ov_res[compiled.outputs[1]], expected_pos.numpy())
+
+    run_feat, run_pos = cfg.run(xml_path, None, (image, mask))
+    assert run_pos.dtype == torch.int64 and torch.equal(run_pos, expected_pos)
+    assert run_feat.shape == expected_feat.shape and torch.isfinite(run_feat).all()
+    assert torch.allclose(run_feat, expected_feat, atol=5e-2, rtol=5e-2)
 
 
 def test_openvino_backend_and_groupnorm_have_no_top_level_heavy_imports() -> None:
