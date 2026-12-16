@@ -99,6 +99,48 @@ The correct variant is selected automatically via Docker Compose profiles
 | `xpu`   | `physical-ai-studio-xpu`      | Intel GPU runtime (Level Zero, OpenCL, VA) |
 | `cuda`  | `physical-ai-studio-cuda`     | CUDA 13.2 runtime (cudart, cuBLAS, cuDNN)  |
 
+## Published Container Images
+
+This repository publishes development container images (built nightly from `main`) to GitHub Container
+Registry.
+
+| Image                                                                 | Contents                  |
+|-----------------------------------------------------------------------|---------------------------|
+| `ghcr.io/open-edge-platform/physical-ai-studio-{cpu,xpu,cuda}`        | Physical AI Studio        |
+| `ghcr.io/open-edge-platform/physicalai-trainer-{cuda,xpu}`            | Physical AI trainer       |
+
+Tags:
+
+- `main`: moving tag for the newest build.
+- `<version>-dev-<short-sha>`: immutable tag for one commit. Use it, or the
+  resolved digest, for reproducible deployments.
+
+Pull an image:
+
+```bash
+docker pull ghcr.io/open-edge-platform/physical-ai-studio-cpu:main
+```
+
+### Verify the image signature
+
+Images are signed with keyless [Sigstore Cosign](https://docs.sigstore.dev/cosign/overview/)
+from GitHub Actions. Verify before running:
+
+```bash
+cosign verify \
+  --certificate-identity-regexp '^https://github\.com/open-edge-platform/physical-ai-studio/\.github/workflows/.*@refs/.*$' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  ghcr.io/open-edge-platform/physical-ai-studio-cpu:main
+```
+
+### Source code of open source components
+
+Source code for open source components, [provided](../../.github/workflows/collect-container-sources.yml)
+as required by license. The `Collect container sources` workflow runs daily for every image above.
+Each run uploads one artifact per image from the repository's `Actions` tab, containing
+`Third_party_licenses_and_source.tar.gz` (license files and downloaded
+sources).
+
 ## Hardware Access
 
 The container needs access to host devices (serial ports, cameras, USB) to

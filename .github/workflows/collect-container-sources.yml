@@ -2,7 +2,7 @@ name: Collect Container Sources
 
 on:
   schedule:
-    - cron: "0 5 * * *" # Daily at 5 AM UTC, after the nightly image publish
+    - cron: "0 5 * * *" # Daily, after the nightly image publish
   pull_request: # Temporary, to debug the workflow on PRs
     branches: [main]
     paths:
@@ -48,7 +48,7 @@ jobs:
           type: initial
 
       - name: Collect container sources
-        uses: open-edge-platform/geti-ci/actions/collect-container-sources@fdcf51d9749ad9d7ab30538d45845b7f1ed89d2f
+        uses: open-edge-platform/geti-ci/actions/collect-container-sources@735a21d8078e449e7ee9cd509c9fcc51aa316a3d # collect-container-sources/v0.1.0
         with:
           images: ${{ env.IMAGE_REGISTRY }}/${{ matrix.image }}:${{ env.IMAGE_TAG }}
           artifact-name: collect-container-sources-${{ matrix.image }}
