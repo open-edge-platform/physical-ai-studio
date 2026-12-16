@@ -491,7 +491,10 @@ def test_headless_mujoco_conveyor_sort_runs_openvino_act_through_robot_runtime(
         ticks = runtime.run(duration_s=_MUJOCO_TICKS / fps)
         final_state = robot.get_observation().state.copy()
     finally:
-        runtime.disconnect()
+        try:
+            runtime.disconnect()
+        finally:
+            model.close()
 
     if trace.missing_action_steps or trace.missing_image_steps:
         pytest.fail(
