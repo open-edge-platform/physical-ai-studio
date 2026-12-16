@@ -142,8 +142,7 @@ explicit = false
 [tool.uv.sources]
 # Same Runtime as the library: main, for `physicalai.isolate` with its cache API (openvinotoolkit/physicalai#490);
 # move to the PyPI release once one includes it.
-# Temporarily fix/inference-vtc-observe-every-tick for RLDX-1.1 (VTC on_observe every tick).
-physicalai = { git = "https://github.com/openvinotoolkit/physicalai.git", rev = "20ad14a698c66a49ea538c69d62ee3b274c4aadb" }
+physicalai = { git = "https://github.com/openvinotoolkit/physicalai.git", rev = "911e0a86d076f0ef3cb3b3f4fed0ee4f532f1d66" }
 physicalai-train = { path = "../../library", editable = true }
 torchao = [
     { index = "pytorch-cpu", extra = "cpu" },
