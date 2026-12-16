@@ -14,7 +14,7 @@ an available CUDA-enabled PyTorch build; CPU is also supported::
 The optional headless MuJoCo test also needs `physicalai-mujoco-plugin[tests]`
 installed from the Runtime checkout into the same environment, OpenVINO, and EGL::
 
-    uv pip install --python .venv/bin/python -e /path/to/physicalai/runtime/plugins/robots/physicalai-mujoco-plugin[tests]
+    uv pip install --python .venv/bin/python -e /path/to/runtime-checkout/plugins/robots/physicalai-mujoco-plugin[tests]
     PHYSICALAI_RUN_LEROBOT_MUJOCO_RUNTIME_PARITY=1 MUJOCO_GL=egl PYOPENGL_PLATFORM=egl \
     .venv/bin/python -m pytest -c pyproject.toml tests/integration/test_lerobot_runtime_parity.py -k headless_mujoco -v -s
 
