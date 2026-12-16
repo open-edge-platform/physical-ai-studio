@@ -7,8 +7,9 @@ name: LeRobot policy validation (nightly)
 #   export CMAKE_POLICY_VERSION_MINIMUM=3.5
 #   uv sync --frozen --extra tests --extra libero --extra policies --extra cu132 --extra lerobot
 #   unset UV_EXCLUDE_NEWER
-#   PHYSICALAI_RUN_LEROBOT_E2E=1 PHYSICALAI_LEROBOT_DEVICE=cuda MUJOCO_GL=egl \
-#     PYOPENGL_PLATFORM=egl __EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/10_nvidia.json \
+#   PHYSICALAI_RUN_LEROBOT_E2E=1 PHYSICALAI_LEROBOT_E2E_REQUIRE_DOWNLOADS=1 \
+#     PHYSICALAI_LEROBOT_DEVICE=cuda MUJOCO_GL=egl PYOPENGL_PLATFORM=egl \
+#     __EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/10_nvidia.json \
 #     PHYSICALAI_ISOLATE_CACHE="$HOME/.cache/physicalai/isolate" \
 #     HF_LEROBOT_HOME="$HOME/.cache/physicalai/lerobot_test" \
 #     uv run --no-sync pytest -c pyproject.toml tests/integration/test_lerobot_e2e_pipeline.py -v -s
@@ -153,6 +154,8 @@ jobs:
 
       - name: Run full LeRobot Wave C E2E suite
         working-directory: library
+        env:
+          PHYSICALAI_LEROBOT_E2E_REQUIRE_DOWNLOADS: "1"
         run: |
           unset UV_EXCLUDE_NEWER
           set -o pipefail

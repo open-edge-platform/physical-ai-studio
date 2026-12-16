@@ -50,6 +50,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.requires_download]
 os.environ.setdefault("MUJOCO_GL", "egl")
 
 _E2E_ENV, _DEVICE_ENV = "PHYSICALAI_RUN_LEROBOT_E2E", "PHYSICALAI_LEROBOT_DEVICE"
+_REQUIRE_DOWNLOADS_ENV = "PHYSICALAI_LEROBOT_E2E_REQUIRE_DOWNLOADS"
 _PUSHT_DS = ("lerobot/pusht", "b1c3ecbae7f244acc039a3dbc255a00dad1372b9")
 _LIBERO_DS = ("lerobot/libero", "a1aaacb7f6cd6ee5fb43120f673cebb0cfea7dd4")
 _DIFFUSION_PUSHT = ("lerobot/diffusion_pusht", "046fc281b07dcb97b191aaf3d48b457347f3dabe")
@@ -201,11 +202,40 @@ def _download_snapshot(repo_rev: tuple[str, str], destination: Path | None = Non
     try:
         snap = Path(snapshot_download(repo_id=repo_id, repo_type="model", revision=rev, allow_patterns=_HUB_PATTERNS))
     except (HfHubHTTPError, LocalEntryNotFoundError, RequestError) as err:
-        pytest.skip(f"Pinned Hub model {repo_id}@{rev} unavailable: {type(err).__name__}: {err}")
+        message = f"Pinned Hub model {repo_id}@{rev} unavailable: {type(err).__name__}: {err}"
+        if os.environ.get(_REQUIRE_DOWNLOADS_ENV) == "1":
+            raise RuntimeError(message) from err
+        pytest.skip(message)
     if destination is not None:
         shutil.copytree(snap, destination, symlinks=False)
         return destination
     return snap
+
+
+def _mock_snapshot_download_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    from httpx import RequestError  # noqa: PLC0415
+    import huggingface_hub  # noqa: PLC0415
+
+    def fail_download(**_: Any) -> Path:
+        raise RequestError("mocked Hub outage")
+
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", fail_download)
+
+
+def test_download_snapshot_skips_unavailable_revisions_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(_REQUIRE_DOWNLOADS_ENV, raising=False)
+    _mock_snapshot_download_failure(monkeypatch)
+
+    with pytest.raises(pytest.skip.Exception, match=r"org/repo@deadbeef unavailable: RequestError: mocked Hub outage"):
+        _download_snapshot(("org/repo", "deadbeef"))
+
+
+def test_download_snapshot_fails_for_unavailable_revisions_when_required(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(_REQUIRE_DOWNLOADS_ENV, "1")
+    _mock_snapshot_download_failure(monkeypatch)
+
+    with pytest.raises(RuntimeError, match=r"org/repo@deadbeef unavailable: RequestError: mocked Hub outage"):
+        _download_snapshot(("org/repo", "deadbeef"))
 
 
 @contextlib.contextmanager
