@@ -983,6 +983,17 @@ class TestACTConfigLifecycle:
             _ = policy.config
         assert policy.action_delta_indices == list(range(8))
 
+    def test_export_args_follow_resolved_config(self, config: ACTConfig) -> None:
+        policy = ACT(chunk_size=8, n_action_steps=1, image_size=(32, 32), pretrained_backbone_weights=None)
+        lazy_args = policy.extra_export_args["onnx"]
+        assert lazy_args.preprocessors_specs[1].image_resolution == (32, 32)
+        assert lazy_args.postprocessors_specs[0].n_action_steps == 1
+
+        policy.config = config
+        resolved_args = policy.extra_export_args["onnx"]
+        assert resolved_args.preprocessors_specs[1].image_resolution == config.image_size
+        assert resolved_args.postprocessors_specs[0].n_action_steps == config.n_action_steps
+
     @pytest.mark.parametrize("provided", ["input", "output"])
     def test_partial_features_keep_metadata_during_setup(self, config: ACTConfig, provided: str) -> None:
         policy = ACT(

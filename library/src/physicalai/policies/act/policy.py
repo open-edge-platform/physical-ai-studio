@@ -975,12 +975,17 @@ class ACT(ExportablePolicyMixin, Policy):  # noqa: PLR0904
         Returns:
             dict[str, ExportParameters]: A dictionary mapping format names to their export parameters.
         """
+        chunk_size = self._config.chunk_size if self._config is not None else self._config_settings["chunk_size"]
+        n_action_steps = (
+            self._config.n_action_steps if self._config is not None else self._config_settings["n_action_steps"]
+        )
+        image_size = self._config.image_size if self._config is not None else self._config_settings["image_size"]
         postproc_specs = []
-        if self.config.chunk_size != self.config.n_action_steps:
+        if chunk_size != n_action_steps:
             postproc_specs.append(
                 ComponentSpec(
                     type="action_chunk_trimmer",
-                    n_action_steps=self.config.n_action_steps,
+                    n_action_steps=n_action_steps,
                 ),
             )
 
@@ -989,7 +994,7 @@ class ACT(ExportablePolicyMixin, Policy):  # noqa: PLR0904
             ComponentSpec(type="to_float_tensor"),
             ComponentSpec(
                 type="resize",
-                image_resolution=self.config.image_size,
+                image_resolution=image_size,
                 mode="letterbox",
             ),
         ]
