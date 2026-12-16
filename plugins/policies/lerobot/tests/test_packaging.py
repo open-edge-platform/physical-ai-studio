@@ -10,9 +10,11 @@ Export, load, actions and reset with a real checkpoint are covered by
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 import sys
-from typing import TYPE_CHECKING, Any
+from pathlib import Path
+from typing import Any
 
 import pytest
 from physicalai.engine import Run
@@ -20,9 +22,6 @@ from physicalai.engine import Run
 from physicalai_lerobot_policy_plugin.engine import LeRobotEngine
 from physicalai_lerobot_policy_plugin.engine.packaging import native_model_directory
 from physicalai_lerobot_policy_plugin.validation import validate_peft_adapter_config, validate_processor_configs
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 
 def _write_native_checkpoint(model_dir: Path, policy: str = "act") -> None:
@@ -289,6 +288,7 @@ def test_peft_packaging_and_validation_accepts_hub_and_local_bases(tmp_path: Pat
     local_base = tmp_path / "local_base"
     local_base.mkdir()
     (local_base / "config.json").write_text('{"type": "smolvla"}', encoding="utf-8")
+    (local_base / "model.safetensors").write_bytes(b"weights")
     local_peft = tmp_path / "local_peft" / "pretrained_model"
     _write_peft_checkpoint(local_peft, base_model=str(local_base))
     validate_peft_adapter_config(local_peft)
@@ -351,6 +351,111 @@ def test_peft_validation_rejects_symlinks_invalid_json_and_missing_weights(tmp_p
     (bad_json / "adapter_config.json").write_text("{not json", encoding="utf-8")
     with pytest.raises(ValueError, match="not valid JSON"):
         validate_peft_adapter_config(bad_json)
+
+
+def _make_hf_snapshot(hub: Path, repo_folder: str = "models--org--repo") -> tuple[Path, Path, Path]:
+    repo = hub / repo_folder
+    blobs, snap = repo / "blobs", repo / "snapshots" / "0123456789abcdef"
+    blobs.mkdir(parents=True, exist_ok=True)
+    snap.mkdir(parents=True, exist_ok=True)
+    (blobs / "cfg").write_text('{"type": "smolvla"}', encoding="utf-8")
+    (blobs / "w").write_bytes(b"w")
+    return repo, blobs, snap
+
+
+def test_peft_validation_accepts_hf_cache_snapshots(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    hub = tmp_path / "hub"
+    for repo_folder, use_abs in (
+        ("models--org--repo", False),
+        ("models--org--_model", False),
+        ("models--org--abs", True),
+    ):
+        _, blobs, snap = _make_hf_snapshot(hub, repo_folder)
+        (snap / "config.json").symlink_to((blobs / "cfg") if use_abs else Path("../../blobs/cfg"))
+        (snap / "model.safetensors").symlink_to(Path("../../blobs/w"))
+        _write_peft_checkpoint(tmp_path / f"peft_{repo_folder}", base_model=str(snap))
+        validate_peft_adapter_config(tmp_path / f"peft_{repo_folder}")
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    _, _, t_snap = _make_hf_snapshot(tmp_path / "home" / ".cache" / "huggingface" / "hub")
+    (t_snap / "config.json").symlink_to(Path("../../blobs/cfg"))
+    _write_peft_checkpoint(
+        tmp_path / "pt", base_model=f"~/.cache/huggingface/hub/models--org--repo/snapshots/{t_snap.name}"
+    )
+    validate_peft_adapter_config(tmp_path / "pt")
+    monkeypatch.chdir(t_snap.parent.parent)
+    _write_peft_checkpoint(tmp_path / "pr", base_model=f"snapshots/{t_snap.name}")
+    validate_peft_adapter_config(tmp_path / "pr")
+
+
+def test_peft_validation_rejects_unsafe_hf_and_local_symlinks(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    outside, outside_dir = tmp_path / "outside.json", tmp_path / "outside_dir"
+    outside.write_text('{"type": "smolvla"}', encoding="utf-8")
+    outside_dir.mkdir()
+    (outside_dir / "cfg").write_text('{"type": "smolvla"}', encoding="utf-8")
+
+    def _reject(base_arg: str) -> None:
+        _write_peft_checkpoint(tmp_path / "peft", base_model=base_arg)
+        with pytest.raises(ValueError):
+            validate_peft_adapter_config(tmp_path / "peft")
+
+    hub = tmp_path / "hub"
+    _make_hf_snapshot(hub, "models--other--repo")
+    repo, blobs, snap = _make_hf_snapshot(hub)
+    (hub / "outside.json").write_text('{"type": "smolvla"}', encoding="utf-8")
+    (repo / "refs").mkdir()
+    (repo / "refs" / "main").write_text('{"type": "smolvla"}', encoding="utf-8")
+    (tmp_path / "relay.json").symlink_to(blobs / "cfg")
+    (blobs / "relay").symlink_to(Path("cfg"))
+    for target, exists in (
+        (Path("../../../outside.json"), True),
+        (Path("/etc/passwd") if Path("/etc/passwd").is_file() else outside, True),
+        (Path("../../refs/main"), True),
+        (Path("../../blobs/missing"), False),
+        (Path("../../../models--other--repo/blobs/cfg"), True),
+        (tmp_path / "relay.json", True),
+        (Path("../../blobs/relay"), True),
+    ):
+        (snap / "config.json").unlink(missing_ok=True)
+        (snap / "config.json").symlink_to(target)
+        assert not exists or (snap / "config.json").resolve(strict=True).is_file()
+        _reject(str(snap))
+    (snap / "config.json").unlink()
+    (snap / "config.json").symlink_to(Path("../../blobs/cfg"))
+    (snap / "model.safetensors").symlink_to(outside)
+    _reject(str(snap))
+
+    for subdir, link_target in (("snapshots", tmp_path / "real_snaps"), ("blobs", outside_dir)):
+        sr, sb, ss = _make_hf_snapshot(tmp_path / f"spoof_{subdir}")
+        shutil.rmtree(sr / subdir)
+        (tmp_path / "real_snaps" / ss.name).mkdir(parents=True, exist_ok=True)
+        (sr / subdir).symlink_to(link_target, target_is_directory=True)
+        (ss / "config.json").symlink_to((sb / "cfg") if subdir == "snapshots" else Path("../../blobs/cfg"))
+        assert (ss / "config.json").resolve(strict=True).is_file()
+        _reject(str(ss))
+
+    for sub, arg in (
+        (tmp_path / "non_hf", str(tmp_path / "non_hf")),
+        (tmp_path / "sh" / "snapshots" / "evil", "snapshots/evil"),
+    ):
+        sub.mkdir(parents=True)
+        (sub / "config.json").symlink_to(outside)
+        if arg.startswith("snapshots/"):
+            monkeypatch.chdir(tmp_path / "sh")
+        _reject(arg)
+
+    extra_dir = tmp_path / "non_hf_extra"
+    extra_dir.mkdir()
+    (extra_dir / "config.json").write_text('{"type": "smolvla"}', encoding="utf-8")
+    (extra_dir / "model.safetensors").write_bytes(b"w")
+    (extra_dir / "extra.safetensors").symlink_to(outside)
+    _reject(str(extra_dir))
 
 
 def test_native_manifest_populates_features_and_effective_chunk_size(tmp_path: Path) -> None:

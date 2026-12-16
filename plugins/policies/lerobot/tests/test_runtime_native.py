@@ -6,7 +6,8 @@
 from __future__ import annotations
 
 import json
-from typing import TYPE_CHECKING, Any
+from pathlib import Path
+from typing import Any
 from unittest.mock import Mock
 
 import numpy as np
@@ -19,9 +20,6 @@ from physicalai_lerobot_policy_plugin.runtime.native import (
     LeRobotRuntimeAdapter,
     _to_lerobot_batch,  # ruff: ignore[import-private-name]
 )
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 
 def test_legacy_reset_callback_reexport_resolves_lazily() -> None:
@@ -293,7 +291,12 @@ def _create_tiny_act_base(
     return base_policy, preprocessor, postprocessor
 
 
-def test_peft_lora_checkpoint_packages_loads_and_matches_native_actions(tmp_path: Path) -> None:
+@pytest.mark.parametrize("hf_snapshot_base", [False, True])
+def test_peft_lora_checkpoint_packages_loads_and_matches_native_actions(
+    tmp_path: Path,
+    *,
+    hf_snapshot_base: bool,
+) -> None:
     """Package and load a PEFT/LoRA checkpoint without model.safetensors and match native PeftModel actions."""
     from lerobot.configs.policies import PreTrainedConfig  # ruff: ignore[import-outside-top-level]
     from lerobot.policies.act.modeling_act import ACTPolicy  # ruff: ignore[import-outside-top-level]
@@ -303,6 +306,15 @@ def test_peft_lora_checkpoint_packages_loads_and_matches_native_actions(tmp_path
 
     base_dir = tmp_path / "base_ckpt"
     base_policy, preprocessor, postprocessor = _create_tiny_act_base(base_dir)
+    if hf_snapshot_base:
+        blobs = tmp_path / "hf" / "models--org--act" / "blobs"
+        snap = blobs.parent / "snapshots" / "01234567"
+        blobs.mkdir(parents=True)
+        snap.mkdir(parents=True)
+        for idx, src in enumerate(sorted(base_dir.iterdir())):
+            (blobs / f"b{idx}").write_bytes(src.read_bytes())
+            (snap / src.name).symlink_to(Path(f"../../blobs/b{idx}"))
+        base_dir = snap
 
     loaded_base = ACTPolicy.from_pretrained(base_dir, config=PreTrainedConfig.from_pretrained(base_dir))
     peft_policy = loaded_base.wrap_with_peft(

@@ -210,7 +210,8 @@ def _validate_peft_base_model(base_model: object) -> None:
         if base_path.exists() and not base_path.is_dir():
             msg = f"LeRobot PEFT base_model_name_or_path is not a directory: {base_model!r}."
             raise ValueError(msg)
-        return
+        if not base_path.exists() and not base_path.is_symlink():
+            return
 
     if base_path.is_symlink():
         msg = f"LeRobot PEFT base_model_name_or_path cannot be a symbolic link: {base_model!r}."
@@ -222,12 +223,60 @@ def _validate_peft_base_model(base_model: object) -> None:
         )
         raise ValueError(msg)
     resolved_base = base_path.resolve(strict=True)
-    config_file = base_path / "config.json"
-    if config_file.is_symlink() or (
-        config_file.exists() and not config_file.resolve(strict=True).is_relative_to(resolved_base)
+    blobs_pair = _hf_snapshot_blobs_dir(base_path)
+    try:
+        for entry in base_path.iterdir():
+            _check_base_model_file(entry, resolved_base, blobs_pair, base_model)
+    except OSError as error:
+        msg = f"LeRobot PEFT base model directory cannot be scanned: {base_model!r}."
+        raise ValueError(msg) from error
+
+
+def _check_base_model_file(entry: Path, resolved_base: Path, blobs_pair: tuple[Path, Path] | None, base: str) -> None:
+    msg = f"LeRobot PEFT base model {entry.name} cannot escape base directory: {base!r}."
+    if entry.is_symlink():
+        if not _is_direct_hf_blob(entry, blobs_pair):
+            raise ValueError(msg)
+    elif entry.exists():
+        try:
+            if not entry.resolve(strict=True).is_relative_to(resolved_base):
+                raise ValueError(msg)
+        except (OSError, RuntimeError) as error:
+            raise ValueError(msg) from error
+
+
+def _hf_snapshot_blobs_dir(base_path: Path) -> tuple[Path, Path] | None:
+    abs_base = base_path.absolute()
+    snaps, repo = abs_base.parent, abs_base.parent.parent
+    blobs = repo / "blobs"
+    if (
+        snaps.name != "snapshots"
+        or repo.name.removeprefix("models--") in {"", repo.name}
+        or ".." in repo.name
+        or any(p.is_symlink() or not p.is_dir() for p in (repo, snaps, abs_base, blobs))
     ):
-        msg = f"LeRobot PEFT base model config.json cannot escape base directory: {base_model!r}."
-        raise ValueError(msg)
+        return None
+    try:
+        return blobs.resolve(strict=True), blobs
+    except (OSError, RuntimeError):
+        return None
+
+
+def _is_direct_hf_blob(link: Path, blobs_pair: tuple[Path, Path] | None) -> bool:
+    if blobs_pair is None:
+        return False
+    blobs_dir, abs_blobs = blobs_pair
+    try:
+        raw = link.readlink()
+        is_direct = raw.name not in {"", ".", ".."} and (
+            (".." not in raw.parts and raw.parent in {blobs_dir, abs_blobs})
+            if raw.is_absolute()
+            else raw.parts == ("..", "..", "blobs", raw.name)
+        )
+        target = blobs_dir / raw.name
+        return is_direct and not target.is_symlink() and target.is_file() and link.resolve(strict=True) == target
+    except (OSError, RuntimeError):
+        return False
 
 
 def _validate_processor_configs(
