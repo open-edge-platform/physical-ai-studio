@@ -250,6 +250,8 @@ const ProjectRuntimeSession = ({
     // Auto-load only on the page's very first session; after any drop, wait for the user.
     const hadSession = useRef(false);
     const suppressAutoLoad = useRef(false);
+    // Counts closed sockets: a load that started on an older socket stops before its next command.
+    const socketEpoch = useRef(0);
     const retry = useCallback(() => {
         setSessionLost(false);
         suppressAutoLoad.current = false;
@@ -291,6 +293,7 @@ const ProjectRuntimeSession = ({
             setError(CONNECTION_LOST);
         },
         onClose: () => {
+            socketEpoch.current += 1;
             setConnection(sessionClosed.current ? 'closed' : 'reconnecting');
             if (hadSession.current) {
                 setSessionLost(true);
@@ -388,6 +391,8 @@ const ProjectRuntimeSession = ({
             return;
         }
         let cancelled = false;
+        const epoch = socketEpoch.current;
+        const stale = () => cancelled || socketEpoch.current !== epoch;
         const draft = JSON.parse(environmentKey) as SchemaEnvironmentDraft | null;
         // A load that replaces the environment keeps a dataset that still fits, and refuses
         // otherwise; loading it again would finish and reopen it.
@@ -404,37 +409,37 @@ const ProjectRuntimeSession = ({
         const reload = async () => {
             setLoading('environment');
             await send({ command: 'unload_environment' });
-            if (draft !== null && draft.robots.length > 0 && !cancelled) {
+            if (draft !== null && draft.robots.length > 0 && !stale()) {
                 const envAck = await send({
                     command: 'load_environment',
                     environment: draft,
                     unload_incompatible: false,
                 });
                 if (!envAck.ok) {
-                    if (!cancelled) {
+                    if (!stale()) {
                         setError(commandError(envAck));
                     }
                 } else {
-                    if (!cancelled) {
+                    if (!stale()) {
                         setError(null);
                     }
-                    if (loadDataset && dataset_id !== undefined && !cancelled) {
+                    if (loadDataset && dataset_id !== undefined && !stale()) {
                         setLoading('dataset');
                         const datasetAck = await send({ command: 'load_dataset', dataset_id });
-                        if (!datasetAck.ok && !cancelled) {
+                        if (!datasetAck.ok && !stale()) {
                             toast.negative(datasetAck.error?.message ?? 'Could not load the dataset.', ERROR_TOAST);
                         }
                     }
-                    if (loadModel && toLoad !== null && !cancelled) {
+                    if (loadModel && toLoad !== null && !stale()) {
                         setLoading('model');
                         const modelAck = await send({ command: 'load_model', ...toLoad });
-                        if (!modelAck.ok && !cancelled) {
+                        if (!modelAck.ok && !stale()) {
                             toast.negative(modelAck.error?.message ?? 'Could not load the model.', ERROR_TOAST);
                         }
                     }
                 }
             }
-            if (!cancelled) {
+            if (!stale()) {
                 setLoading(null);
             }
         };

@@ -144,6 +144,27 @@ describe('RuntimeSessionProvider environment loads', () => {
         expect(socket.sent).toEqual([]);
     });
 
+    it('drops a load that was in flight when the socket closed', async () => {
+        socket.sent = [];
+        render(
+            <RuntimeSessionProvider project_id='project-1' environment={draft('Bench')}>
+                <Probe onSession={(value) => (session = value)} />
+            </RuntimeSessionProvider>
+        );
+        act(() => {
+            socket.open();
+            socket.receive({
+                type: 'state',
+                data: { session_id: 's1', environment: null, dataset: null, model: null },
+            });
+        });
+        expect(socket.sent.map((m) => m.command)).toContain('unload_environment');
+
+        // The close answers the pending unload; the load after it must not be sent.
+        await act(async () => socket.close());
+        expect(socket.sent.map((m) => m.command)).not.toContain('load_environment');
+    });
+
     it('stops on reconnect stop and opens a fresh socket on reconnect', () => {
         render(
             <RuntimeSessionProvider project_id='project-1' environment={null}>
