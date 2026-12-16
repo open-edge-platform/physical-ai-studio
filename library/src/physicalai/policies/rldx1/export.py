@@ -246,6 +246,12 @@ class Rldx1ExportMixin(ExportablePolicyMixin):
         num_views = int(self.config.num_views or 1)
         num_frames = int(self.config.video_length)
         noise_shape = [int(self.config.action_horizon), int(self.config.max_action_dim)]
+        # Without these the runtime falls back to a fit+crop that frames the camera differently from training.
+        image_geometry = {
+            "image_max_area": int(self.config.image_max_area),
+            "image_min_area": self.config.image_min_area,
+            "image_resize_m": int(self.config.image_resize_m),
+        }
         output_names = [feature.name for feature in (self.outputs_schema or [])]
         extra_args["onnx"] = ONNXExportParameters(
             exporter_kwargs={
@@ -261,6 +267,7 @@ class Rldx1ExportMixin(ExportablePolicyMixin):
                     num_frames=num_frames,
                     max_state_dim=self.config.max_state_dim,
                     noise_shape=noise_shape,
+                    **image_geometry,
                 ),
                 ComponentSpec(
                     type="hf_tokenizer",
@@ -292,6 +299,7 @@ class Rldx1ExportMixin(ExportablePolicyMixin):
                     num_frames=num_frames,
                     max_state_dim=self.config.max_state_dim,
                     noise_shape=noise_shape,
+                    **image_geometry,
                 ),
                 ComponentSpec(
                     type="ov_tokenizer",
