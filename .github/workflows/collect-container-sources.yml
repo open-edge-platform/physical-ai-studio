@@ -3,10 +3,6 @@ name: Collect Container Sources
 on:
   schedule:
     - cron: "0 5 * * *" # Daily, after the nightly image publish
-  pull_request: # Temporary, to debug the workflow on PRs
-    branches: [main]
-    paths:
-      - .github/workflows/collect-container-sources.yml
   workflow_dispatch:
 
 permissions: {}
