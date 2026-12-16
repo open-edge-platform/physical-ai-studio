@@ -14,9 +14,13 @@ an available CUDA-enabled PyTorch build; CPU is also supported::
 The optional headless MuJoCo test also needs `physicalai-mujoco-plugin[tests]`
 installed from the Runtime checkout into the same environment, OpenVINO, and EGL::
 
-    uv pip install --python .venv/bin/python -e /path/to/physicalai/runtime/plugins/robots/physicalai-mujoco-plugin[tests]
+    uv pip install --python .venv/bin/python -e /path/to/physicalai/runtime/plugins/physicalai-mujoco-plugin[tests]
     PHYSICALAI_RUN_LEROBOT_MUJOCO_RUNTIME_PARITY=1 MUJOCO_GL=egl PYOPENGL_PLATFORM=egl \
     .venv/bin/python -m pytest -c pyproject.toml tests/integration/test_lerobot_runtime_parity.py -k headless_mujoco -v -s
+
+Set `PHYSICALAI_LEROBOT_EXPORT_INTERPRETER` to a LeRobot export-worker interpreter
+with OpenVINO installed when validating an exporter OpenVINO version outside the locked
+`EXPORT_ENV`; otherwise the existing pinned worker environment is used.
 
 The ACT replay uses a seeded synthetic checkpoint and stream. The MuJoCo test exports
 an ACT bundle and runs it against the real `conveyor_sort` SO-101 scene through
@@ -449,13 +453,14 @@ def test_headless_mujoco_conveyor_sort_runs_openvino_act_through_robot_runtime(
         visual_name="wrist",
         action_mean=(25.0, -20.0, 25.0, -35.0, 10.0, 55.0),
     )
-    package = LeRobotEngine.export(
-        checkpoint,
-        tmp_path / "mujoco-openvino-package",
-        backend="openvino",
-        device="CPU",
-        tolerance=0.2,
-    )
+    export_options: dict[str, object] = {
+        "backend": "openvino",
+        "device": "CPU",
+        "tolerance": 0.2,
+    }
+    if export_interpreter := os.environ.get("PHYSICALAI_LEROBOT_EXPORT_INTERPRETER"):
+        export_options["interpreter"] = export_interpreter
+    package = LeRobotEngine.export(checkpoint, tmp_path / "mujoco-openvino-package", **export_options)
     model = InferenceModel(package, device="CPU", ov_config={"INFERENCE_PRECISION_HINT": "f32"})
     if model.chunk_size != _CHUNK_SIZE:
         raise ValueError(f"Expected a {_CHUNK_SIZE}-step Runtime chunk, got {model.chunk_size}.")
