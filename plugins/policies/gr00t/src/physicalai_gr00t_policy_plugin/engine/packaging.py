@@ -418,8 +418,6 @@ def _manifest_features(
         if horizon is not None:
             effective_chunk = min(horizon, n_action_steps) if n_action_steps is not None else horizon
             action_shape: tuple[int, ...] = (effective_chunk, io.action_dim)
-        elif n_action_steps is not None:
-            action_shape = (n_action_steps, io.action_dim)
         else:
             action_shape = (io.action_dim,)
         outputs.append(_feature_spec("ACTION", action_shape, "action", "float32"))

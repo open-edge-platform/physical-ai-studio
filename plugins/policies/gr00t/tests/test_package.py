@@ -463,6 +463,7 @@ def test_manifest_populates_input_and_output_features_for_native_and_openvino(
     assert min_manifest["model"]["input_features"][0]["init_args"]["shape"] == [256, 256, 3]
     assert min_manifest["model"]["output_features"][0]["init_args"]["shape"] == [7]
 
+    # Without an authoritative checkpoint horizon, n_action_steps is only a trim cap and must not fabricate chunk_size.
     trimmed_minimal = packaging.write_native_package(
         checkpoint,
         tmp_path / "trimmed_minimal",
@@ -472,7 +473,7 @@ def test_manifest_populates_input_and_output_features_for_native_and_openvino(
         n_action_steps=6,
     )
     tm_manifest = json.loads((trimmed_minimal / "manifest.json").read_text(encoding="utf-8"))
-    assert tm_manifest["model"]["output_features"][0]["init_args"]["shape"] == [6, 7]
+    assert tm_manifest["model"]["output_features"][0]["init_args"]["shape"] == [7]
 
     # Symlinked processor_config.json / config.json are never followed by _manifest_features.
     outside_cfg = tmp_path / "outside_cfg.json"

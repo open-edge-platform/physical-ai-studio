@@ -742,7 +742,15 @@ def test_native_vla_manifest_populates_language_feature_from_preprocessor_and_co
     for non_vla, extra in (
         ("act_plain", {"type": "act"}),
         ("diff_plain", {"type": "diffusion"}),
-        ("fastwam_no_text", {"type": "fastwam", "load_text_encoder": False, "text_encoder_device": "cpu"}),
+        (
+            "fastwam_no_text",
+            {
+                "type": "fastwam",
+                "load_text_encoder": False,
+                "text_encoder_device": "cpu",
+                "prompt_template": "Do {task}",
+            },
+        ),
     ):
         _, m = _export_native(non_vla, {"n_obs_steps": 1, "chunk_size": 4, "n_action_steps": 4, **base_io, **extra}, [])
         assert not any(f["init_args"]["ftype"] == "LANGUAGE" for f in m["model"]["input_features"]), non_vla

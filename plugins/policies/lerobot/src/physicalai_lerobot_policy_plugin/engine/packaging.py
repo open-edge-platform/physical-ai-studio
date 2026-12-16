@@ -531,8 +531,9 @@ def _native_has_language_input(native_dir: Path, cfg: Mapping[str, object]) -> b
                 ):
                     return True
 
+    text_encoder_disabled = cfg.get("load_text_encoder") is False
     for key in _LANGUAGE_CONFIG_KEYS:
-        if key.startswith("text_encoder_") and cfg.get("load_text_encoder") is False:
+        if text_encoder_disabled and (key.startswith("text_encoder_") or key == "prompt_template"):
             continue
         value = cfg.get(key)
         if (isinstance(value, str) and value.strip()) or _positive_int(value) is not None:
