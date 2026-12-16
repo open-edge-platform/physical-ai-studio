@@ -48,7 +48,7 @@ jobs:
           type: initial
 
       - name: Collect container sources
-        uses: open-edge-platform/geti-ci/actions/collect-container-sources@cce5eba37bb3cf11b9f2b3db0bcf3a43bec13f2d
+        uses: open-edge-platform/geti-ci/actions/collect-container-sources@fdcf51d9749ad9d7ab30538d45845b7f1ed89d2f
         with:
           images: ${{ env.IMAGE_REGISTRY }}/${{ matrix.image }}:${{ env.IMAGE_TAG }}
           artifact-name: collect-container-sources-${{ matrix.image }}
