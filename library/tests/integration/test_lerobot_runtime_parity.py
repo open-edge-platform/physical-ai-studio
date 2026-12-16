@@ -156,6 +156,11 @@ class _ParityTrace:
     ) -> None:
         self._source = source
         self._samples = samples
+        self.observed_states: list[np.ndarray] = []
+        self.observed_images: list[np.ndarray] = []
+        self.missing_action_steps: list[int] = []
+        self.missing_camera_steps: list[int] = []
+        self.callback_errors: list[Exception] = []
         self.refill_shapes: list[tuple[int, ...]] = []
         self.episode_summaries: list[dict[str, int]] = []
         self._episode_refills = 0
@@ -166,15 +171,21 @@ class _ParityTrace:
 
     def on_tick(self, event: TickEvent) -> None:
         if event.action_sent is None:
-            raise RuntimeError(f"Runtime emitted no action for tick {event.step}.")
-        sample = self._samples[event.step]
-        np.testing.assert_array_equal(event.robot_state.state, sample.state)
-        np.testing.assert_array_equal(event.camera_frames["top"].data, sample.image)
+            self.missing_action_steps.append(event.step)
+        self.observed_states.append(event.robot_state.state.copy())
+        frame = event.camera_frames.get("top")
+        if frame is None:
+            self.missing_camera_steps.append(event.step)
+        else:
+            self.observed_images.append(frame.data.copy())
         if (event.step + 1) % _EPISODE_LENGTH == 0 and event.step + 1 < len(self._samples):
             self.episode_summaries.append(self._episode_summary())
-            self._source.reset()
+            try:
+                self._source.reset()
+                _seed_inference_rng()
+            except Exception as error:
+                self.callback_errors.append(error)
             self._episode_refills = 0
-            _seed_inference_rng()
 
     def finish(self) -> None:
         self.episode_summaries.append(self._episode_summary())
@@ -378,6 +389,19 @@ def test_robot_runtime_sync_parity_matches_lerobot_rollout_reference_across_chun
         with runtime:
             ticks = runtime.run(duration_s=len(samples) / _FPS)
         trace.finish()
+
+    if trace.callback_errors:
+        raise AssertionError("PolicySource.reset() failed at an episode boundary.") from trace.callback_errors[0]
+    if trace.missing_action_steps:
+        pytest.fail(f"RobotRuntime emitted no action on ticks {trace.missing_action_steps}.")
+    if len(trace.observed_states) != len(samples):
+        pytest.fail("Runtime callback did not observe every recorded state.")
+    if trace.missing_camera_steps or len(trace.observed_images) != len(samples):
+        pytest.fail(f"Runtime omitted top-camera frames on ticks {trace.missing_camera_steps}.")
+    expected_states = np.stack([sample.state for sample in samples])
+    expected_images = np.stack([sample.image for sample in samples])
+    np.testing.assert_array_equal(np.stack(trace.observed_states), expected_states)
+    np.testing.assert_array_equal(np.stack(trace.observed_images), expected_images)
 
     actual = np.stack(robot.sent_actions)
     difference = np.abs(actual - reference)
