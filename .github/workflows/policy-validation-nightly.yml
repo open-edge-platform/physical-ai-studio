@@ -1,0 +1,176 @@
+name: LeRobot policy validation (nightly)
+
+# GitHub only exposes workflow_dispatch/schedule after a workflow file exists on the default
+# branch (main). This PR intentionally targets feat/policy-plugins. Until it reaches main, run
+# the full suite directly on the A6000 host from the repository root:
+#   cd library
+#   uv sync --frozen --extra tests --extra libero --extra policies --extra cu132 --extra lerobot
+#   unset UV_EXCLUDE_NEWER
+#   PHYSICALAI_RUN_LEROBOT_E2E=1 PHYSICALAI_LEROBOT_DEVICE=cuda MUJOCO_GL=egl \
+#     PYOPENGL_PLATFORM=egl __EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/10_nvidia.json \
+#     PHYSICALAI_ISOLATE_CACHE="$HOME/.cache/physicalai/isolate" \
+#     HF_LEROBOT_HOME="$HOME/.cache/physicalai/lerobot_test" \
+#     uv run --no-sync pytest -c pyproject.toml tests/integration/test_lerobot_e2e_pipeline.py -v -s
+# This is the representative NVIDIA L2 simulation suite, not XPU/Arc/NPU, physical-robot, or L3 coverage.
+
+on:
+  schedule:
+    - cron: "0 2 * * *" # Daily at 02:00 UTC.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Share the GPU lock with the scheduled simulation E2E workflow; never cancel a running run.
+concurrency:
+  group: simulation-library-gpu
+  cancel-in-progress: false
+
+env:
+  UV_EXCLUDE_NEWER: "7 days"
+  # egl-probe's 2021 sdist needs this with modern CMake.
+  CMAKE_POLICY_VERSION_MINIMUM: "3.5"
+  PHYSICALAI_RUN_LEROBOT_E2E: "1"
+  PHYSICALAI_LEROBOT_DEVICE: cuda
+  MUJOCO_GL: egl
+  PYOPENGL_PLATFORM: egl
+  __EGL_VENDOR_LIBRARY_FILENAMES: /usr/share/glvnd/egl_vendor.d/10_nvidia.json
+
+jobs:
+  validate:
+    name: Offline gates and LeRobot Wave C E2E (CUDA)
+    runs-on: [self-hosted, Linux, X64, gpu]
+    timeout-minutes: 180
+    permissions:
+      contents: read
+    steps:
+      - name: Harden runner
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          disable-sudo: false
+          disable-telemetry: true
+          egress-policy: audit
+          allowed-endpoints: >
+            azure.archive.ubuntu.com:80
+            cas-server.xethub.hf.co:443
+            dl.google.com:443
+            download.pytorch.org:443
+            download-r2.pytorch.org:443
+            esm.ubuntu.com:443
+            files.pythonhosted.org:443
+            huggingface.co:443
+            github.com:443
+            index.crates.io:443
+            packages.microsoft.com:443
+            pypi.org:443
+            raw.githubusercontent.com:443
+            release-assets.githubusercontent.com:443
+            releases.astral.sh:443
+            security.ubuntu.com:80
+            static.crates.io:443
+            transfer.xethub.hf.co:443
+            us.aws.cdn.hf.co:443
+            proxy.golang.org:443
+            storage.googleapis.com:443
+            utexas.box.com:443
+            public.boxcloud.com:443
+            dl.boxcloud.com:443
+
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: ./library/.python-version
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.12.17"
+
+      - name: Install system dependencies for headless rendering
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libegl1-mesa-dev libgl1-mesa-dev libgles2-mesa-dev cmake ffmpeg xvfb gcc
+
+      - name: Verify lock file
+        working-directory: library
+        run: uv lock --check
+
+      - name: Install test dependencies
+        working-directory: library
+        run: uv sync --frozen --extra tests --extra libero --extra policies --extra cu132 --extra lerobot
+
+      - name: Configure result and isolate cache directories
+        run: |
+          echo "PHYSICALAI_ISOLATE_CACHE=$RUNNER_TEMP/isolate-cache" >> "$GITHUB_ENV"
+          echo "HF_LEROBOT_HOME=$RUNNER_TEMP/lerobot_test" >> "$GITHUB_ENV"
+          echo "POLICY_VALIDATION_RESULTS_DIR=$RUNNER_TEMP/lerobot-policy-validation" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/lerobot-policy-validation" "$RUNNER_TEMP/isolate-cache"
+
+      - name: Compute LeRobot worker environment keys
+        id: worker-env
+        working-directory: library
+        run: |
+          train_cuda=$(uv run --no-sync python -c 'from physicalai_lerobot_policy_plugin.engine import LeRobotEngine; print(LeRobotEngine.environment_for_policy("act").key("cuda"))')
+          train_cpu=$(uv run --no-sync python -c 'from physicalai_lerobot_policy_plugin.engine import LeRobotEngine; print(LeRobotEngine.environment_for_policy("act").key("cpu"))')
+          export_cpu=$(uv run --no-sync python -c 'from physicalai_lerobot_policy_plugin.envs import EXPORT_ENV; print(EXPORT_ENV.key("cpu"))')
+          echo "train_cuda=$train_cuda" >> "$GITHUB_OUTPUT"
+          echo "train_cpu=$train_cpu" >> "$GITHUB_OUTPUT"
+          echo "export_cpu=$export_cpu" >> "$GITHUB_OUTPUT"
+
+      # Match library.yml's isolate-cache location and Environment.key-based cache keys. Restore
+      # the existing CPU train/export cache when available, then save the combined CPU/CUDA cache.
+      - name: Restore LeRobot TRAIN_ENV and EXPORT_ENV caches
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/isolate-cache
+          key: physicalai-isolate-${{ runner.os }}-lerobot-cuda-${{ steps.worker-env.outputs.train_cuda }}-${{ steps.worker-env.outputs.train_cpu }}-${{ steps.worker-env.outputs.export_cpu }}
+          restore-keys: |
+            physicalai-isolate-${{ runner.os }}-lerobot-cuda-${{ steps.worker-env.outputs.train_cuda }}-
+            physicalai-isolate-${{ runner.os }}-lerobot-cpu-${{ steps.worker-env.outputs.train_cpu }}-${{ steps.worker-env.outputs.export_cpu }}
+            physicalai-isolate-${{ runner.os }}-lerobot-cpu-${{ steps.worker-env.outputs.train_cpu }}-
+
+      - name: Run offline regression and plugin golden gates
+        working-directory: library
+        run: |
+          set -o pipefail
+          uv run --no-sync pytest -c pyproject.toml tests/regression \
+            -m "regression and not integration" -v \
+            --junitxml="$POLICY_VALIDATION_RESULTS_DIR/offline-regression.xml" \
+            --basetemp="$POLICY_VALIDATION_RESULTS_DIR/pytest-tmp-offline" \
+            2>&1 | tee "$POLICY_VALIDATION_RESULTS_DIR/offline-regression.log"
+          unset UV_EXCLUDE_NEWER
+          uv run --no-sync pytest -c pyproject.toml tests/regression \
+            -m "regression and integration" -v \
+            --junitxml="$POLICY_VALIDATION_RESULTS_DIR/plugin-golden.xml" \
+            --basetemp="$POLICY_VALIDATION_RESULTS_DIR/pytest-tmp-plugin" \
+            2>&1 | tee "$POLICY_VALIDATION_RESULTS_DIR/plugin-golden.log"
+
+      - name: Run full LeRobot Wave C E2E suite
+        working-directory: library
+        run: |
+          unset UV_EXCLUDE_NEWER
+          set -o pipefail
+          uv run --no-sync pytest -c pyproject.toml tests/integration/test_lerobot_e2e_pipeline.py \
+            -v -s \
+            --junitxml="$POLICY_VALIDATION_RESULTS_DIR/lerobot-e2e.xml" \
+            --basetemp="$POLICY_VALIDATION_RESULTS_DIR/pytest-tmp-e2e" \
+            2>&1 | tee "$POLICY_VALIDATION_RESULTS_DIR/lerobot-e2e.log"
+
+      - name: Upload validation logs, JUnit, metrics, and failure videos
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lerobot-policy-validation-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/lerobot-policy-validation/*.log
+            ${{ runner.temp }}/lerobot-policy-validation/*.xml
+            ${{ runner.temp }}/lerobot-policy-validation/pytest-tmp-e2e/**/eval_info.json
+            ${{ runner.temp }}/lerobot-policy-validation/pytest-tmp-e2e/**/results.json
+            ${{ runner.temp }}/lerobot-policy-validation/pytest-tmp-e2e/**/*_failure.mp4
+          if-no-files-found: warn
+          retention-days: 14
