@@ -15,8 +15,7 @@ The optional headless MuJoCo test also needs `physicalai-mujoco-plugin[tests]`
 installed from the Runtime checkout into the same environment, OpenVINO, and EGL::
 
     uv pip install --python .venv/bin/python -e /path/to/physicalai/runtime/plugins/robots/physicalai-mujoco-plugin[tests]
-    PHYSICALAI_RUN_LEROBOT_MUJOCO_RUNTIME_PARITY=1 MUJOCO_GL=egl \
-    PYOPENGL_PLATFORM=egl __EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/10_nvidia.json \
+    PHYSICALAI_RUN_LEROBOT_MUJOCO_RUNTIME_PARITY=1 MUJOCO_GL=egl PYOPENGL_PLATFORM=egl \
     .venv/bin/python -m pytest -c pyproject.toml tests/integration/test_lerobot_runtime_parity.py -k headless_mujoco -v -s
 
 The ACT replay uses a seeded synthetic checkpoint and stream. The MuJoCo test exports
@@ -437,7 +436,6 @@ def test_headless_mujoco_conveyor_sort_runs_openvino_act_through_robot_runtime(
 
     os.environ.setdefault("MUJOCO_GL", "egl")
     os.environ.setdefault("PYOPENGL_PLATFORM", "egl")
-    os.environ.setdefault("__EGL_VENDOR_LIBRARY_FILENAMES", "/usr/share/glvnd/egl_vendor.d/10_nvidia.json")
 
     import mujoco
     import openvino as ov
