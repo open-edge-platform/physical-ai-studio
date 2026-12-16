@@ -218,16 +218,13 @@ class SnapFlowPolicyMixin:
         inner._snapflow_lambda = lambda_  # type: ignore[assignment]  # noqa: SLF001
         inner._snapflow_num_inference_steps = num_inference_steps  # type: ignore[assignment]  # noqa: SLF001
 
-        # Config is a frozen dataclass — bypass the immutability check so the
-        # updated flags are included in checkpoint hparams. train_expert_only is
-        # set by freeze_vlm(), which owns that half of the state.
-        for key, value in (
-            ("snapflow_enabled", True),
-            ("snapflow_alpha", alpha),
-            ("snapflow_lambda", lambda_),
-            ("snapflow_num_inference_steps", num_inference_steps),
-        ):
-            object.__setattr__(self.config, key, value)  # noqa: PLC2801
+        # train_expert_only is set by freeze_vlm(), which owns that half of the state.
+        self._update_snapflow_config(
+            snapflow_enabled=True,
+            snapflow_alpha=alpha,
+            snapflow_lambda=lambda_,
+            snapflow_num_inference_steps=num_inference_steps,
+        )
 
         self.freeze_vlm()
 
@@ -236,6 +233,15 @@ class SnapFlowPolicyMixin:
         # policies. hparams["config"] is a to_dict() snapshot, not a live view,
         # so it must be refreshed explicitly.
         self._set_hparam_keys()
+
+    def _update_snapflow_config(self, **changes: Any) -> None:  # noqa: ANN401
+        """Write SnapFlow flags into the policy config.
+
+        The default bypasses the frozen dataclass in place; policies that track a
+        materialized config override this to replace it instead.
+        """
+        for key, value in changes.items():
+            object.__setattr__(self.config, key, value)  # noqa: PLC2801
 
 
 class SnapFlowModelMixin:

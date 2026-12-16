@@ -68,12 +68,14 @@ class CoreE2ETests:
     def initialized_policy(self, policy_name: str, datamodule: LeRobotDataModule) -> Policy:
         """Create first-party policy instance for export/inference."""
         train_dataset = datamodule.train_dataset
-        if policy_name == "act":
+        if policy_name in {"act", "smolvla"}:
+            kwargs = {"pretrained_name_or_path": None} if policy_name == "smolvla" else {}
             return get_policy(
                 policy_name,
                 source="physicalai",
                 input_features=list(train_dataset.observation_features.values()),
                 output_features=list(train_dataset.action_features.values()),
+                **kwargs,
             ).eval()
         return get_policy(
             policy_name,

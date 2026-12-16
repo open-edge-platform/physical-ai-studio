@@ -17,6 +17,7 @@ import pytest
 import torch
 from lightning.pytorch import LightningModule
 from lightning.pytorch import __version__ as lightning_version
+from physicalai.data import Feature, FeatureType, NormalizationParameters
 from physicalai.inference import InferenceModel
 from physicalai.policies.act import ACT
 from physicalai.policies.base import Policy
@@ -24,6 +25,35 @@ from physicalai.policies.molmoact2 import MolmoAct2
 from physicalai.policies.pi05 import Pi05, Pi05Config
 from physicalai.policies.smolvla import SmolVLA, SmolVLAConfig
 from physicalai.policies.xr0 import XR0
+
+
+def _smolvla_export_config() -> SmolVLAConfig:
+    """Return a tiny SmolVLA config with resolved features matching ``_minimal_export_stats``."""
+
+    def feature(name: str, ftype: FeatureType, shape: tuple[int, ...]) -> Feature:
+        width = shape[0]
+        return Feature(
+            name=name,
+            ftype=ftype,
+            shape=shape,
+            normalization_data=NormalizationParameters(mean=[0.0] * width, std=[1.0] * width),
+        )
+
+    return SmolVLAConfig(
+        input_features=[
+            feature("state", FeatureType.STATE, (8,)),
+            feature("image", FeatureType.VISUAL, (3, 64, 64)),
+        ],
+        output_features=[feature("action", FeatureType.ACTION, (7,))],
+        dtype="float32",
+        chunk_size=4,
+        n_action_steps=1,
+        num_vlm_layers=1,
+        num_expert_layers=1,
+        self_attn_every_n_layers=1,
+        resize_imgs_with_padding=(64, 64),
+        num_steps=1,
+    )
 
 
 def _minimal_export_stats() -> dict[str, dict[str, Any]]:
@@ -117,13 +147,19 @@ def test_act_checkpoint_loading_accepts_positional_arguments() -> None:
     assert kwargs["weights_only"] is True
 
 
-@pytest.mark.parametrize(("policy_cls", "config_cls"), [(Pi05, Pi05Config), (SmolVLA, SmolVLAConfig)])
+def test_smolvla_checkpoint_loading_skips_pretrained_path_and_features() -> None:
+    """SmolVLA rebuilds from the checkpoint alone, ignoring pretrained and eager-feature overrides."""
+    with patch.object(LightningModule, "load_from_checkpoint") as lightning_load:
+        SmolVLA.load_from_checkpoint("policy.ckpt", input_features=["stale"], output_features=["stale"])
+
+    kwargs = lightning_load.call_args.kwargs
+    assert kwargs["pretrained_name_or_path"] is None
+    assert kwargs["input_features"] is None
+    assert kwargs["output_features"] is None
+
+
 @pytest.mark.parametrize("explicit_stats", [False, True])
-def test_pretrained_policy_prefers_explicit_dataset_stats(
-    policy_cls: type[Pi05] | type[SmolVLA],
-    config_cls: type[Pi05Config] | type[SmolVLAConfig],
-    explicit_stats: bool,
-) -> None:
+def test_pretrained_policy_prefers_explicit_dataset_stats(explicit_stats: bool) -> None:
     """Use pretrained normalization only when no dataset stats are supplied."""
     base_stats = _minimal_export_stats()
     supplied_stats = _minimal_export_stats() if explicit_stats else None
@@ -133,10 +169,10 @@ def test_pretrained_policy_prefers_explicit_dataset_stats(
     weights_file = Path("base.safetensors")
 
     with (
-        patch.object(policy_cls, "_from_hf", return_value=(config_cls(), base_stats, weights_file)),
-        patch.object(policy_cls, "_initialize_model") as initialize_model,
+        patch.object(Pi05, "_from_hf", return_value=(Pi05Config(), base_stats, weights_file)),
+        patch.object(Pi05, "_initialize_model") as initialize_model,
     ):
-        policy = policy_cls(dataset_stats=supplied_stats)
+        policy = Pi05(dataset_stats=supplied_stats)
 
     initialize_model.assert_called_once_with(expected_stats, weights_file)
     assert policy.hparams["dataset_stats"] == expected_stats
@@ -197,14 +233,7 @@ def test_pi05_checkpoint_vision_keys(tmp_path: Path, legacy_vision_keys: bool, m
         (
             SmolVLA,
             SmolVLAConfig,
-            SmolVLAConfig(
-                n_action_steps=1,
-                num_vlm_layers=0,
-                load_vlm_weights=True,
-                expert_width_multiplier=0.5,
-                prefix_length=0,
-                vlm_model_name="HuggingFaceTB/SmolVLM2-500M-Instruct",
-            ),
+            _smolvla_export_config(),
         ),
     ],
 )
@@ -218,9 +247,9 @@ def test_policy_export_successful(
 ) -> None:
     """Policy should export successfully without downloading weights."""
 
-    def _fake_from_hf(self: Any, *args: object, **kwargs: object) -> tuple[Any, None, None]:
+    def _fake_from_hf(self: Any, *args: object, **kwargs: object) -> tuple[Any, ...]:
         del self, args, kwargs
-        return mock_config, None, None
+        return (mock_config, None) if policy_cls is SmolVLA else (mock_config, None, None)
 
     assert isinstance(mock_config, config_cls)
 
@@ -254,14 +283,7 @@ def test_policy_export_successful(
         (
             SmolVLA,
             SmolVLAConfig,
-            SmolVLAConfig(
-                n_action_steps=1,
-                num_vlm_layers=0,
-                load_vlm_weights=True,
-                expert_width_multiplier=0.5,
-                prefix_length=0,
-                vlm_model_name="HuggingFaceTB/SmolVLM2-500M-Instruct",
-            ),
+            _smolvla_export_config(),
         ),
     ],
 )
@@ -275,9 +297,9 @@ def test_policy_export_import_roundtrip(
 ) -> None:
     """Policy should export and re-import successfully."""
 
-    def _fake_from_hf(self: Any, *args: object, **kwargs: object) -> tuple[Any, None, None]:
+    def _fake_from_hf(self: Any, *args: object, **kwargs: object) -> tuple[Any, ...]:
         del self, args, kwargs
-        return mock_config, None, None
+        return (mock_config, None) if policy_cls is SmolVLA else (mock_config, None, None)
 
     assert isinstance(mock_config, config_cls)
 
