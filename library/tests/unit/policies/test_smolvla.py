@@ -18,7 +18,9 @@ import pytest
 import torch
 from physicalai.config import Config
 from physicalai.data import Feature, FeatureType, NormalizationParameters
+from physicalai.policies.pi05.pretrained_utils import extract_dataset_stats as extract_pi05_stats
 from physicalai.policies.smolvla import SmolVLA, SmolVLAConfig
+from physicalai.policies.smolvla.pretrained_utils import extract_dataset_stats as extract_smolvla_stats
 
 
 def _feature(name: str, ftype: FeatureType, shape: tuple[int, ...], mean: float = 0.0, std: float = 1.0) -> Feature:
@@ -1700,6 +1702,62 @@ class TestSmolVLAConfigLifecycle:
         assert normalizer.buffers_lookup["state"]["mean"].tolist() == pytest.approx([0.5] * 3)
         assert _predict(pretrained, _tiny_obs(state_dim=3, action_dim=2, cameras=("left", "right"))).shape == (2, 4, 2)
 
+    @pytest.mark.parametrize("explicit_kind", ["input", "output"])
+    @pytest.mark.parametrize("stage", ["fit", "validate"])
+    @pytest.mark.parametrize("matching", [True, False])
+    def test_partial_pretrained_features_bind_independently(
+        self, policy: SmolVLA, explicit_kind: str, stage: str, matching: bool
+    ) -> None:
+        """Only caller-supplied features are binding before dataset setup."""
+        inputs, outputs = _tiny_features(state_dim=3, action_dim=2, cameras=("left", "right"))
+        explicit_inputs, explicit_outputs = (inputs, outputs) if matching else _tiny_features()
+        kwargs = (
+            {"input_features": explicit_inputs} if explicit_kind == "input" else {"output_features": explicit_outputs}
+        )
+        with patch.object(SmolVLA, "_from_hf", return_value=(policy.config, None)):
+            pretrained = SmolVLA(pretrained_name_or_path="stub/repo", **_TINY_ARGS, **kwargs)
+        model = pretrained.model
+        _attach_dataset(pretrained, inputs, outputs)
+
+        if not matching:
+            with pytest.raises(ValueError, match="training dataset features"):
+                pretrained.setup(stage)
+            assert pretrained.model is model
+            return
+
+        with patch("physicalai.policies.smolvla.policy.reformat_dataset_to_match_policy"):
+            pretrained.setup(stage)
+        assert pretrained.model is model
+        assert pretrained.config.input_features == inputs
+        assert pretrained.config.output_features == outputs
+        assert _predict(pretrained, _tiny_obs(state_dim=3, action_dim=2, cameras=("left", "right"))).shape == (2, 4, 2)
+
+    @pytest.mark.parametrize("explicit_kind", ["input", "output"])
+    @pytest.mark.parametrize("matching", [True, False])
+    def test_partial_pretrained_features_on_checkpoint_load(
+        self, policy: SmolVLA, explicit_kind: str, matching: bool
+    ) -> None:
+        """Checkpoint compatibility honors each feature list's provenance."""
+        inputs, outputs = _tiny_features(state_dim=3, action_dim=2, cameras=("left", "right"))
+        explicit_inputs, explicit_outputs = (inputs, outputs) if matching else _tiny_features()
+        kwargs = (
+            {"input_features": explicit_inputs} if explicit_kind == "input" else {"output_features": explicit_outputs}
+        )
+        with patch.object(SmolVLA, "_from_hf", return_value=(policy.config, None)):
+            pretrained = SmolVLA(pretrained_name_or_path="stub/repo", **_TINY_ARGS, **kwargs)
+        checkpoint_config = replace(policy.config, input_features=inputs, output_features=outputs)
+        checkpoint = {"policy_config_version": 1, "policy_config": checkpoint_config.to_dict()}
+
+        if not matching:
+            with pytest.raises(ValueError, match="Checkpoint config does not match"):
+                pretrained.on_load_checkpoint(checkpoint)
+            return
+
+        pretrained.on_load_checkpoint(checkpoint)
+        assert pretrained.config.input_features == inputs
+        assert pretrained.config.output_features == outputs
+        assert _predict(pretrained, _tiny_obs(state_dim=3, action_dim=2, cameras=("left", "right"))).shape == (2, 4, 2)
+
     def test_binding_features_reject_a_mismatched_dataset(self, policy: SmolVLA) -> None:
         model = policy.model
         inputs, outputs = _tiny_features(state_dim=3)
@@ -1733,6 +1791,35 @@ class TestSmolVLAConfigLifecycle:
 
 
 class TestPretrainedResolution:
+    @pytest.mark.parametrize(("override", "expected"), [(None, 4), (2, 2)])
+    def test_local_artifact_horizon(self, tmp_path: Path, override: int | None, expected: int) -> None:
+        """Use the artifact horizon unless the caller supplies an override."""
+        (tmp_path / "config.json").write_text('{"chunk_size": 4, "n_action_steps": 4}', encoding="utf-8")
+        kwargs = {} if override is None else {"n_action_steps": override}
+
+        policy = SmolVLA(pretrained_name_or_path=tmp_path, **kwargs)
+
+        assert policy.config.n_action_steps == expected
+        assert policy.n_action_steps == expected
+        assert policy._n_action_steps == expected
+        assert policy._action_queue.maxlen == expected
+        assert policy.hparams["n_action_steps"] == expected
+
+    def test_local_artifact_rejects_excessive_horizon_override(self, tmp_path: Path) -> None:
+        """Validate an explicit horizon against the artifact chunk size."""
+        (tmp_path / "config.json").write_text('{"chunk_size": 4, "n_action_steps": 4}', encoding="utf-8")
+
+        with pytest.raises(ValueError, match="chunk size"):
+            SmolVLA(pretrained_name_or_path=tmp_path, n_action_steps=5)
+
+    def test_random_initialization_default_horizon(self) -> None:
+        """Keep the default execution horizon for random initialization."""
+        policy = SmolVLA(pretrained_name_or_path=None)
+
+        assert policy.n_action_steps == 50
+        assert policy._n_action_steps == 50
+        assert policy.hparams["n_action_steps"] == 50
+
     def test_remote_repo_requires_a_pinned_revision(self) -> None:
         with pytest.raises(ValueError, match="commit SHA"):
             SmolVLA(pretrained_name_or_path="someone/smolvla_finetune")
@@ -1753,6 +1840,19 @@ class TestPretrainedResolution:
 
         with pytest.raises(ValueError, match="Unsafe"):
             validate_hub_filename(name)
+
+    @staticmethod
+    @pytest.mark.parametrize("policy_name", ["pi05", "smolvla"])
+    def test_local_unsafe_state_file_fails_stats_extraction(policy_name: str, tmp_path: Path) -> None:
+        """Reject unsafe filenames instead of falling back to default statistics."""
+        preprocessor_file = tmp_path / "policy_preprocessor.json"
+        preprocessor_file.write_text(
+            '{"steps": [{"registry_name": "normalizer", "state_file": "../stats.safetensors"}]}', encoding="utf-8",
+        )
+        extract_stats = extract_pi05_stats if policy_name == "pi05" else extract_smolvla_stats
+
+        with pytest.raises(ValueError, match="Unsafe file name"):
+            extract_stats({}, preprocessor_file, tmp_path)
 
 
 class TestFullgraphCompilable:

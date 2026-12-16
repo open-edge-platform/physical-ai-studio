@@ -112,7 +112,7 @@ def extract_dataset_stats(
         Dataset stats dict mapping feature names to stat dicts.
 
     Raises:
-        UnsafeHubFilenameError: If the preprocessor references an unsafe state file name.
+        ValueError: If the preprocessor JSON or its statistics metadata is invalid.
     """
     stats: dict[str, dict[str, Any]] = {}
 
@@ -124,7 +124,7 @@ def extract_dataset_stats(
             stats = parse_preprocessor_stats(preproc_config, hf_config, preprocessor_dir)
             if stats:
                 return stats
-        except UnsafeHubFilenameError:
+        except ValueError:
             raise
         except Exception:  # noqa: BLE001
             msg = "Could not parse preprocessor file, falling back to config.json"
