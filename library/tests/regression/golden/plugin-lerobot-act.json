@@ -68,5 +68,66 @@
       "name": "act"
     },
     "version": "1.1"
+  },
+  "openvino.files": [
+    "act.lerobot-bundle/export.json",
+    "act.lerobot-bundle/model.bin",
+    "act.lerobot-bundle/model.xml",
+    "act.lerobot-bundle/policy_config.json",
+    "act.lerobot-bundle/test.safetensors",
+    "manifest.json"
+  ],
+  "openvino.manifest": {
+    "format": "policy_package",
+    "lerobot_bundle": {
+      "bundle_runtime": "openvino",
+      "export_backend": "openvino",
+      "policy": "act",
+      "source_framework": "lerobot",
+      "tolerance": 2e-5
+    },
+    "metadata": {
+      "created_by": "physicalai-lerobot-policy-plugin"
+    },
+    "model": {
+      "artifacts": {
+        "lerobot_bundle": "act.lerobot-bundle"
+      },
+      "input_features": [
+        {
+          "class_path": "physicalai.inference.data.features.InferenceFeature",
+          "init_args": {
+            "dtype": "float32",
+            "ftype": "STATE",
+            "name": "state",
+            "shape": [4]
+          }
+        },
+        {
+          "class_path": "physicalai.inference.data.features.InferenceFeature",
+          "init_args": {
+            "dtype": "uint8",
+            "ftype": "VISUAL",
+            "name": "images.top",
+            "shape": [32, 32, 3]
+          }
+        }
+      ],
+      "output_features": [
+        {
+          "class_path": "physicalai.inference.data.features.InferenceFeature",
+          "init_args": {
+            "dtype": "float32",
+            "ftype": "ACTION",
+            "name": "action",
+            "shape": [4, 2]
+          }
+        }
+      ]
+    },
+    "policy": {
+      "name": "act"
+    },
+    "version": "1.1"
   }
 }

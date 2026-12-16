@@ -18,10 +18,15 @@ golden recorded with ``--update-golden``.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
+import os
+import signal
 import subprocess  # nosec B404  # Runs the installed `physicalai` CLI with a fixed argument list.
 import sys
+import tempfile
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
@@ -157,6 +162,85 @@ class _Progress:
         return self.stop_after is not None and len(self.steps) >= self.stop_after
 
 
+def _proc_pids(target: int, *, session: bool = False) -> set[int]:
+    """Return live child PIDs (or pgrp/session PIDs when *session* is True) via Linux procfs."""
+    proc_root = Path("/proc")
+    pids: set[int] = set()
+    for entry in proc_root.iterdir() if proc_root.is_dir() else ():
+        if entry.name.isdigit():
+            with contextlib.suppress(OSError, ValueError):
+                raw = (entry / "stat").read_text(encoding="utf-8", errors="ignore")
+                parts = raw[raw.rfind(")") + 2 :].split()
+                ids = (int(parts[2]), int(parts[3])) if session else (int(parts[1]),)
+                if len(parts) >= 4 and parts[0] != "Z" and target in ids:
+                    pids.add(int(entry.name))
+    return pids
+
+
+def _assert_no_leaked_pids(probe: Callable[[], set[int]], *, kill_session: int | None = None) -> None:
+    """Wait up to 5s for OpenVINO telemetry's GA4 child to exit, then fail on leaked workers."""
+    deadline = time.monotonic() + 5.0
+    while (leaked := probe()) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    if leaked and kill_session is not None:
+        for pid in leaked:
+            with contextlib.suppress(OSError):
+                os.kill(pid, signal.SIGKILL)
+        with contextlib.suppress(OSError):
+            os.killpg(kill_session, signal.SIGKILL)
+    assert not leaked, f"Orphan worker process(es) leaked: {sorted(leaked)}"
+
+
+def _check_manifest(package: Path, expected_chunk_size: int) -> dict[str, Any]:
+    """Load and assert #547 manifest contract (input_features, ACTION output_features, no legacy chunk_size)."""
+    manifest: dict[str, Any] = json.loads((package / "manifest.json").read_text(encoding="utf-8"))
+    model = manifest["model"]
+    assert "chunk_size" not in model and model["input_features"]
+    action = [f for f in model["output_features"] if f.get("init_args", {}).get("ftype") == "ACTION"]
+    assert action and len(shape := action[0]["init_args"]["shape"]) == 2 and shape[0] == expected_chunk_size
+    assert shape[1] > 0
+    return manifest
+
+
+def _rollout(
+    package: Path, episodes: tuple[Any, ...], to_input: Callable[[Any], Any], device: str, chunk_size: int, **kw: Any
+) -> np.ndarray:
+    from physicalai.engine import Engine  # noqa: PLC0415
+
+    before, model = _proc_pids(os.getpid()), Engine.load(package, device=device, **kw)
+    actions: list[np.ndarray] = []
+    try:
+        assert model.chunk_size == chunk_size
+        for ep in episodes:
+            model.reset()
+            actions.extend(np.asarray(model.select_action(to_input(f))).reshape(-1) for f in ep)
+    finally:
+        model.close()
+    _assert_no_leaked_pids(lambda: _proc_pids(os.getpid()) - before)
+    return np.stack(actions)
+
+
+def _assert_bundle_torch_free(package: Path, sample_input: Mapping[str, np.ndarray], expected_chunk_size: int) -> None:
+    """Verify Tier-3 bundle imports no torch/lerobot/executorch and leaks zero workers."""
+    payload = json.dumps({k: [str(v.dtype), v.tolist()] for k, v in sample_input.items()})
+    script = (
+        "import json, sys; from pathlib import Path; import numpy as np; from physicalai.engine import Engine\n"
+        f"obs = {{k: np.asarray(v, dtype=dt) for k, (dt, v) in json.loads({payload!r}).items()}}\n"
+        f"m = Engine.load(Path({str(package)!r}), device='CPU')\n"
+        f"try:\n    assert m.chunk_size == {expected_chunk_size}\n    m.reset()\n"
+        "    assert np.isfinite(m.select_action(obs)).all()\nfinally:\n    m.close()\n"
+        "assert not (bad := sorted({'torch', 'lerobot', 'executorch'} & set(sys.modules))), f'Forbidden: {bad}'\n"
+    )
+    with tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace") as out:
+        with subprocess.Popen(  # noqa: S603  # nosec B603
+            [sys.executable, "-c", script], stdout=out, stderr=subprocess.STDOUT, shell=False, start_new_session=True
+        ) as proc:
+            rc, sid = proc.wait(), proc.pid
+        _assert_no_leaked_pids(lambda: _proc_pids(sid, session=True), kill_session=sid)
+        out.seek(0)
+        assert rc == 0, out.read()
+
+
 @pytest.mark.parametrize("name", sorted(CASES))
 def test_plugin_regression(
     name: str,
@@ -173,7 +257,9 @@ def test_plugin_regression(
     engine = Engine.get(case.engine)
 
     progress = _Progress()
-    run = engine.run(case.settings, dataset=regression_dataset, output_dir=tmp_path / "run", device="cpu", hooks=progress)
+    run = engine.run(
+        case.settings, dataset=regression_dataset, output_dir=tmp_path / "run", device="cpu", hooks=progress
+    )
     assert [(step, total) for step, total, _ in progress.steps] == [(step, STEPS) for step in range(1, STEPS + 1)]
     expected.close("losses", [metrics["loss"] for _, _, metrics in progress.steps], **case.losses)
     assert run.checkpoint is not None
@@ -193,23 +279,35 @@ def test_plugin_regression(
     for key, value in engine_weights.items():
         np.testing.assert_array_equal(value, cli_weights[key], err_msg=key)
 
+    chunk_size = int(case.settings["policy"]["n_action_steps"])
     package = engine.export(run, tmp_path / "package")
-    expected.equal("manifest", json.loads((package / "manifest.json").read_text(encoding="utf-8")))
+    expected.equal("manifest", _check_manifest(package, chunk_size))
     expected.equal("files", package_files(package))
 
-    model = Engine.load(package, device="cpu")
-    reference = case.native(run.checkpoint)
-    frames = fixed_frames()
-    runtime_actions, native_actions = [], []
+    frames, reference = fixed_frames(), case.native(run.checkpoint)
+    episodes = (frames[:5], frames[3:])
     # Four-action chunks: the policies predict at frames 0 and 4, then at frame 3 after the reset.
-    for episode in (frames[:5], frames[3:]):
-        model.reset()
+    native_actions: list[np.ndarray] = []
+    for episode in episodes:
         reference.reset()
-        for frame in episode:
-            runtime_actions.append(np.asarray(model.select_action(case.runtime_input(frame))).reshape(-1))
-            native_actions.append(reference.select_action(frame))
-    np.testing.assert_array_equal(np.stack(runtime_actions), np.stack(native_actions))
+        native_actions.extend(reference.select_action(frame) for frame in episode)
+    native_stack = np.stack(native_actions)
+    np.testing.assert_array_equal(_rollout(package, episodes, case.runtime_input, "cpu", chunk_size), native_stack)
     expected.close("actions", native_actions, **case.actions)
+
+    ov_package = engine.export(run, tmp_path / "openvino-package", backend="openvino")
+    expected.equal("openvino.manifest", _check_manifest(ov_package, chunk_size))
+    expected.equal("openvino.files", package_files(ov_package))
+    ov_stack = _rollout(
+        ov_package, episodes, case.runtime_input, "CPU", chunk_size, ov_config={"INFERENCE_PRECISION_HINT": "f32"}
+    )
+    export_json = json.loads(
+        (ov_package / f"{case.settings['policy']['type']}.lerobot-bundle" / "export.json").read_text(encoding="utf-8")
+    )
+    scale = np.asarray(export_json["action_scale"], dtype=np.float32)
+    assert float((np.abs(ov_stack - native_stack) / scale).max()) <= float(export_json["tolerance"])
+    np.testing.assert_allclose(ov_stack, native_stack, rtol=case.actions["rtol"], atol=case.actions["atol"])
+    _assert_bundle_torch_free(ov_package, case.runtime_input(frames[0]), chunk_size)
     expected.save()
 
 
@@ -233,7 +331,9 @@ def test_plugin_training_stops_in_process_when_cancelled(
     progress = _Progress(stop_after=2)
     settings = {**case.settings, **case.long_run}
     with caplog.at_level(logging.WARNING), pytest.raises(TrainingCancelledError) as cancelled:
-        Engine.get(case.engine).run(settings, dataset=regression_dataset, output_dir=tmp_path / "run", device="cpu", hooks=progress)
+        Engine.get(case.engine).run(
+            settings, dataset=regression_dataset, output_dir=tmp_path / "run", device="cpu", hooks=progress
+        )
 
     assert cancelled.value.step == progress.steps[-1][0]
     assert 2 <= cancelled.value.step < LONG_RUN
