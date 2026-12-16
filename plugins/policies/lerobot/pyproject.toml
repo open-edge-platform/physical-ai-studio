@@ -52,7 +52,7 @@ include = [
 ]
 
 [tool.uv.sources]
-physicalai = { git = "https://github.com/openvinotoolkit/physicalai.git", rev = "40400a19386c142d12ad8c255babfb5f2345084c" }
+physicalai = { git = "https://github.com/openvinotoolkit/physicalai.git", rev = "9ba3f08c60c15f42c0e5500f14d74687f34f15a5" }
 # Keep the optional train extra on this checkout's Runtime source.
 physicalai-train = { path = "../../../library", editable = true }
 
