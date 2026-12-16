@@ -17,6 +17,7 @@ if TYPE_CHECKING:
 
     from torch import Tensor, nn
     from torch.export import ExportedProgram
+    from torch.fx import Graph
 
 
 @ExportBackendConfig.register_subclass("openvino")
@@ -161,11 +162,16 @@ def _openvino_extensions() -> list[object]:
     ]
 
 
+_CUMSUM_POSITIONAL_DTYPE_INDEX = 2
+
+
 def _normalize_for_openvino(program: ExportedProgram) -> None:
     """Normalize PyTorch FX idioms not directly accepted by OpenVINO's PyTorch frontend.
 
     - ``aten.native_group_norm.default`` -> explicit ``reshape -> mean -> sub/mul/add/rsqrt``
       (work around OpenVINO CPU Snippets ``GroupNormalization`` residual SIGSEGV, ``CVS-201816``).
+    - ``aten.cumsum.default`` on ``bool`` or narrow integers without explicit ``dtype`` -> insert
+      ``aten._to_copy.default(..., dtype=torch.int64)`` (match PyTorch promotion rules missing in OV).
     - ``aten.empty_permuted.default`` -> ``aten.empty.memory_format`` (stride layout is irrelevant to IR).
     - ``aten.trunc.default(x)`` -> ``where(x >= 0, floor(x), ceil(x))`` (missing translator in OV frontend).
     - Drop 1-D empty ``(0,)`` tensors from ``aten.cat.default`` (PyTorch treats them as no-ops even when
@@ -178,7 +184,8 @@ def _normalize_for_openvino(program: ExportedProgram) -> None:
     # TODO(samet-akcay): #1578 (CVS-201816) drop once OV CPU Snippets fixes GroupNorm.  # ruff: ignore[line-contains-todo]
     decompose_group_norm(program)
     graph = program.graph
-    changed = False
+    # TODO(samet-akcay): #1618 drop once OV promotes bool/narrow-int cumsum inputs to int64.  # ruff: ignore[line-contains-todo]
+    changed = _promote_cumsum_inputs(graph)
     for node in list(graph.nodes):
         if node.op != "call_function":
             continue
@@ -220,6 +227,50 @@ def _normalize_for_openvino(program: ExportedProgram) -> None:
     if changed:
         graph.eliminate_dead_code()
         program.graph_module.recompile()
+
+
+# TODO(samet-akcay): #1618 drop once OV promotes bool/narrow-int cumsum inputs to int64.  # ruff: ignore[line-contains-todo]
+def _promote_cumsum_inputs(graph: Graph) -> bool:
+    """Promote ``bool`` and narrow integer ``aten.cumsum.default`` inputs to ``torch.int64``.
+
+    Returns:
+        ``True`` if at least one ``aten.cumsum.default`` node was rewritten.
+    """
+    import torch  # ruff: ignore[import-outside-top-level]
+
+    to_copy_op = torch.ops.aten._to_copy.default  # ruff: ignore[private-member-access]
+    narrow_int_dtypes = frozenset({torch.bool, torch.uint8, torch.int8, torch.int16, torch.int32})
+    changed = False
+    for node in list(graph.nodes):
+        if node.op != "call_function" or node.target is not torch.ops.aten.cumsum.default or not node.args:
+            continue
+        explicit_dtype = node.kwargs.get("dtype")
+        if explicit_dtype is None and len(node.args) > _CUMSUM_POSITIONAL_DTYPE_INDEX:
+            explicit_dtype = node.args[_CUMSUM_POSITIONAL_DTYPE_INDEX]
+        if explicit_dtype is not None:
+            continue
+        x = node.args[0]
+        x_meta = getattr(x, "meta", None)
+        x_val = x_meta.get("val") if isinstance(x_meta, dict) else None
+        if getattr(x_val, "dtype", None) not in narrow_int_dtypes:
+            continue
+        with graph.inserting_before(node):
+            cast = graph.call_function(
+                to_copy_op,
+                args=(x,),
+                kwargs={"dtype": torch.int64},
+            )
+            fake_mode = getattr(x_val, "fake_mode", None)
+            if fake_mode is not None:
+                with fake_mode:
+                    cast.meta["val"] = to_copy_op(x_val, dtype=torch.int64)
+            elif x_val is not None and hasattr(x_val, "to"):
+                cast.meta["val"] = x_val.to(torch.int64)
+        node.args = (cast, *node.args[1:])
+        if "dtype" in node.kwargs and node.kwargs["dtype"] is None:
+            node.kwargs = {key: value for key, value in node.kwargs.items() if key != "dtype"}
+        changed = True
+    return changed
 
 
 def _is_1d_empty_tensor(node: object) -> bool:
