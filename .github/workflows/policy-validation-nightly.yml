@@ -4,6 +4,7 @@ name: LeRobot policy validation (nightly)
 # branch (main). This PR intentionally targets feat/policy-plugins. Until it reaches main, run
 # the full suite directly on the A6000 host from the repository root:
 #   cd library
+#   export CMAKE_POLICY_VERSION_MINIMUM=3.5
 #   uv sync --frozen --extra tests --extra libero --extra policies --extra cu132 --extra lerobot
 #   unset UV_EXCLUDE_NEWER
 #   PHYSICALAI_RUN_LEROBOT_E2E=1 PHYSICALAI_LEROBOT_DEVICE=cuda MUJOCO_GL=egl \
