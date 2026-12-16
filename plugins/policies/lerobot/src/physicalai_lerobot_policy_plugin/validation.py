@@ -237,7 +237,7 @@ def _check_base_model_file(entry: Path, resolved_base: Path, blobs_pair: tuple[P
     if entry.is_symlink():
         if not _is_direct_hf_blob(entry, blobs_pair):
             raise ValueError(msg)
-    elif entry.exists():
+    else:
         try:
             if not entry.resolve(strict=True).is_relative_to(resolved_base):
                 raise ValueError(msg)
