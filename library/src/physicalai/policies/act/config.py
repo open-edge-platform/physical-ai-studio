@@ -20,7 +20,8 @@ class ACTConfig(Config):
 
         Features preserve observation and action ordering. ACT requires exactly one
         state feature, at least one camera, and exactly one action feature. Empty
-        feature lists are allowed while a policy waits for dataset setup.
+        feature lists are allowed for standalone configs, but a policy resolves
+        its config only after the feature contract is known.
         Normalization metadata travels with the features; normalization remains on
         the model. Optimizer and compilation settings belong to the policy.
 

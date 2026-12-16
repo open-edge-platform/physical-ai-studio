@@ -979,7 +979,68 @@ class TestACTConfigLifecycle:
     def test_lazy_policy_exposes_full_target_horizon(self) -> None:
         policy = ACT(chunk_size=8, n_action_steps=2, pretrained_backbone_weights=None)
         assert policy.model is None
+        with pytest.raises(RuntimeError, match="config is not initialized"):
+            _ = policy.config
         assert policy.action_delta_indices == list(range(8))
+
+    @pytest.mark.parametrize("provided", ["input", "output"])
+    def test_partial_features_keep_metadata_during_setup(self, config: ACTConfig, provided: str) -> None:
+        policy = ACT(
+            input_features=config.input_features if provided == "input" else None,
+            output_features=config.output_features if provided == "output" else None,
+            pretrained_backbone_weights=None,
+            use_imagenet_stats=False,
+        )
+        with pytest.raises(RuntimeError, match="config is not initialized"):
+            _ = policy.config
+        dataset = MagicMock(spec=Dataset)
+        dataset.tasks = []
+        dataset.observation_features = {
+            feature.name: replace(feature, normalization_data=None) for feature in config.input_features
+        }
+        dataset.action_features = {
+            feature.name: replace(feature, normalization_data=None) for feature in config.output_features
+        }
+        policy.trainer = MagicMock()
+        policy.trainer.datamodule.train_dataset = dataset
+        with patch("physicalai.policies.act.policy.reformat_dataset_to_match_policy"):
+            policy.setup("fit")
+        if provided == "input":
+            assert policy.config.input_features == config.input_features
+        else:
+            assert policy.config.output_features == config.output_features
+
+    @pytest.mark.parametrize("stage", ["fit", "validate"])
+    def test_lazy_setup_resolves_config_before_materialization(self, config: ACTConfig, stage: str) -> None:
+        policy = ACT(
+            chunk_size=config.chunk_size,
+            n_action_steps=config.n_action_steps,
+            image_size=config.image_size,
+            dim_model=config.dim_model,
+            n_heads=config.n_heads,
+            dim_feedforward=config.dim_feedforward,
+            n_encoder_layers=config.n_encoder_layers,
+            n_vae_encoder_layers=config.n_vae_encoder_layers,
+            latent_dim=config.latent_dim,
+            pretrained_backbone_weights=None,
+            use_imagenet_stats=False,
+        )
+        dataset = MagicMock(spec=Dataset)
+        dataset.tasks = config.tasks
+        dataset.observation_features = {feature.name: feature for feature in config.input_features}
+        dataset.action_features = {feature.name: feature for feature in config.output_features}
+        policy.trainer = MagicMock()
+        policy.trainer.datamodule.train_dataset = dataset
+        with patch("physicalai.policies.act.policy.reformat_dataset_to_match_policy"):
+            policy.setup(stage)
+        assert policy.config == config
+        policy.configure_model()
+        model = policy.model
+        assert model is not None
+        with patch("physicalai.policies.act.policy.reformat_dataset_to_match_policy"):
+            policy.setup(stage)
+        policy.configure_model()
+        assert policy.model is model
 
     def test_lazy_materialization_preserves_eval_mode(self, config: ACTConfig) -> None:
         policy = ACT(pretrained_backbone_weights=None).eval()

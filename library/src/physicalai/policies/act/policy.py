@@ -43,7 +43,7 @@ from physicalai.train.utils import reformat_dataset_to_match_policy
 logger = logging.getLogger(__name__)
 
 
-class ACT(ExportablePolicyMixin, Policy):
+class ACT(ExportablePolicyMixin, Policy):  # noqa: PLR0904
     """Action Chunking with Transformers (ACT) policy implementation.
 
     This class implements the ACT policy for imitation learning, which uses a transformer-based
@@ -165,41 +165,41 @@ class ACT(ExportablePolicyMixin, Policy):
         self._weights_file: Path | None = None
         self._backbone_weights: dict[str, torch.Tensor] | None = None
         self._materialized_config: ACTConfig | None = None
-
+        self._config: ACTConfig | None = None
+        self.input_features = input_features
+        self.output_features = output_features
+        self._chunk_size = chunk_size
+        self._config_settings: dict[str, Any] = {
+            "n_obs_steps": n_obs_steps,
+            "chunk_size": chunk_size,
+            "n_action_steps": n_action_steps,
+            "vision_backbone": vision_backbone,
+            "pretrained_backbone_weights": pretrained_backbone_weights,
+            "replace_final_stride_with_dilation": replace_final_stride_with_dilation,
+            "image_size": tuple(image_size),
+            "pre_norm": pre_norm,
+            "dim_model": dim_model,
+            "n_heads": n_heads,
+            "dim_feedforward": dim_feedforward,
+            "feedforward_activation": feedforward_activation,
+            "n_encoder_layers": n_encoder_layers,
+            "n_decoder_layers": n_decoder_layers,
+            "use_vae": use_vae,
+            "latent_dim": latent_dim,
+            "n_vae_encoder_layers": n_vae_encoder_layers,
+            "temporal_ensemble_coeff": temporal_ensemble_coeff,
+            "dropout": dropout,
+            "kl_weight": kl_weight,
+            "use_imagenet_stats": use_imagenet_stats,
+        }
         weights_file = None
         if pretrained_name_or_path is not None:
             self.config, weights_file = self._from_hf(
                 pretrained_name_or_path,
                 revision=pretrained_revision,
             )
-        else:
-            self.config = ACTConfig(
-                input_features=[],
-                output_features=[],
-                tasks=self.tasks,
-                n_obs_steps=n_obs_steps,
-                chunk_size=chunk_size,
-                n_action_steps=n_action_steps,
-                vision_backbone=vision_backbone,
-                pretrained_backbone_weights=pretrained_backbone_weights,
-                replace_final_stride_with_dilation=replace_final_stride_with_dilation,
-                image_size=tuple(image_size),
-                pre_norm=pre_norm,
-                dim_model=dim_model,
-                n_heads=n_heads,
-                dim_feedforward=dim_feedforward,
-                feedforward_activation=feedforward_activation,
-                n_encoder_layers=n_encoder_layers,
-                n_decoder_layers=n_decoder_layers,
-                use_vae=use_vae,
-                latent_dim=latent_dim,
-                n_vae_encoder_layers=n_vae_encoder_layers,
-                temporal_ensemble_coeff=temporal_ensemble_coeff,
-                dropout=dropout,
-                kl_weight=kl_weight,
-                use_imagenet_stats=use_imagenet_stats,
-            )
-        self.config = self._resolve_config(input_features, output_features)
+        if self._config is not None or (input_features and output_features):
+            self.config = self._resolve_config(input_features, output_features)
 
         # Save config as hyperparameters for checkpoint restoration
         self.save_hyperparameters(
@@ -219,6 +219,22 @@ class ACT(ExportablePolicyMixin, Policy):
         self._resolve_backbone_weights()
         self.configure_model()
 
+    @property
+    def config(self) -> ACTConfig:
+        """The resolved feature and architecture contract.
+
+        Raises:
+            RuntimeError: If the feature contract has not been resolved.
+        """
+        if self._config is None:
+            msg = "ACT config is not initialized."
+            raise RuntimeError(msg)
+        return self._config
+
+    @config.setter
+    def config(self, config: ACTConfig) -> None:
+        self._config = config
+
     def _resolve_config(
         self,
         input_features: list[Feature] | None,
@@ -227,11 +243,24 @@ class ACT(ExportablePolicyMixin, Policy):
         """Resolve explicit or artifact features against the current architecture config.
 
         Returns:
-            A complete config when features are available, or a lazy config otherwise.
+            A complete config when features are available.
 
         Raises:
             ValueError: If supplied features conflict with the resolved artifact contract.
         """
+        if self._config is None:
+            if not input_features or not output_features:
+                msg = "ACT requires resolved input and output features."
+                raise ValueError(msg)
+            resolved_inputs = list(input_features)
+            if self._config_settings["use_imagenet_stats"]:
+                resolved_inputs = _with_feature_imagenet_stats(resolved_inputs)
+            return ACTConfig(
+                input_features=resolved_inputs,
+                output_features=list(output_features),
+                tasks=list(self.tasks),
+                **self._config_settings,
+            )
         config = self.config
         resolved_inputs = list(config.input_features)
         resolved_outputs = list(config.output_features)
@@ -264,6 +293,8 @@ class ACT(ExportablePolicyMixin, Policy):
 
     def _resolve_backbone_weights(self) -> None:
         """Resolve optional backbone assets only when fresh model features are available."""
+        if self._config is None:
+            return
         if (
             self.model is not None
             or not self.config.input_features
@@ -460,6 +491,8 @@ class ACT(ExportablePolicyMixin, Policy):
                 msg = "Resolved ACT config does not match the initialized model."
                 raise ValueError(msg)
             return
+        if self._config is None:
+            return
         if not self.config.input_features or not self.config.output_features:
             return
         weights_file = self._weights_file
@@ -607,8 +640,8 @@ class ACT(ExportablePolicyMixin, Policy):
         input_features = list(train_dataset.observation_features.values())
         output_features = list(train_dataset.action_features.values())
         for configured, observed in (
-            (self.config.input_features, input_features),
-            (self.config.output_features, output_features),
+            (self.config.input_features if self._config is not None else self.input_features, input_features),
+            (self.config.output_features if self._config is not None else self.output_features, output_features),
         ):
             if configured and _feature_contract(configured) != _feature_contract(observed):
                 msg = "Configured ACT features do not match the training dataset features."
@@ -618,7 +651,10 @@ class ACT(ExportablePolicyMixin, Policy):
             self.tasks = tasks if len(tasks) > 1 else []
             self.hparams["tasks"] = list(self.tasks)
         if self.model is None:
-            self.config = self._resolve_config(input_features, output_features)
+            self.config = self._resolve_config(
+                self.input_features if self.input_features is not None else input_features,
+                self.output_features if self.output_features is not None else output_features,
+            )
         elif self.tasks != self.config.tasks:
             self.model.enable_task_conditioning(len(self.tasks))
             self.config = replace(self.config, tasks=self.tasks)
@@ -634,7 +670,8 @@ class ACT(ExportablePolicyMixin, Policy):
         Returns:
             The full prediction horizon rather than the execution horizon.
         """
-        return list(range(self.config.chunk_size))
+        chunk_size = self.config.chunk_size if self._config is not None else self._chunk_size
+        return list(range(chunk_size))
 
     def predict_action_chunk(self, batch: Observation) -> torch.Tensor:
         """Predict a chunk of actions from observation.
