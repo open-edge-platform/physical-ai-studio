@@ -394,7 +394,7 @@ class RuntimeSession:
             ):
                 return None
             # The session lock keeps control startup and device teardown out of this read.
-            joints = await anyio.to_thread.run_sync(_read_leader_joints, leader, store.spec.joint_names)
+            joints = await anyio.to_thread.run_sync(_read_leader_joints, leader, description.spec.joint_names)
             if (
                 joints is None
                 or self.closed.is_set()
