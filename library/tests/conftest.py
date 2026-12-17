@@ -63,12 +63,19 @@ if not libero_config_file.exists():
     libero_config_file.write_text(yaml.dump(default_config))
 
 def pytest_addoption(parser: pytest.Parser) -> None:
-    """Register options of the regression suite; they must live in the root conftest to be found."""
+    """Register suite-level options; they live in the root conftest to work from any path."""
     parser.addoption(
         "--update-golden",
         action="store_true",
         help="Rewrite tests/regression/golden/*.json from this run instead of comparing against it.",
     )
+    e2e = parser.getgroup("e2e", "Declarative E2E validation matrix options")
+    e2e.addoption("--e2e-suite", type=Path, default=None, help="Path to an E2E suite YAML (enables tests/e2e matrix).")
+    e2e.addoption("--e2e-work-dir", type=Path, default=None, help="Workspace for E2E sources, exports, and videos.")
+    e2e.addoption("--e2e-report", type=Path, default=None, help="Path to write the versioned E2E JSON report.")
+    e2e.addoption("--e2e-skip-checks", action="store_true", help="Skip optional contract and isolation checks.")
+    e2e.addoption("--e2e-skip-benchmark", action="store_true", help="Skip configured simulation benchmarks.")
+    e2e.addoption("--e2e-episodes", type=int, default=None, help="Override num_episodes on all E2E benchmark cases.")
 
 
 # Note: MUJOCO_GL and PYOPENGL_PLATFORM env vars for headless rendering

@@ -370,6 +370,7 @@ markers = [
     "requires_download: marks tests that require downloading external datasets",
     "integration: marks tests as integration tests",
     "regression: CPU, offline, seeded regression suite on the fixed dataset (see tests/regression/README.md)",
+    "e2e: declarative end-to-end validation matrix suite (see tests/e2e/README.md)",
 ]
 
 

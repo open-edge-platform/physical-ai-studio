@@ -155,9 +155,10 @@ jobs:
 
       - name: Run python regression tests
         working-directory: library
-        # First-party policies on the fixed dataset and the stand-in framework; CPU, offline, seeded.
+        # First-party policies on the fixed dataset, stand-in framework, and offline E2E contract checks.
         run: |
           uv run --no-sync pytest tests/regression -m "regression and not integration"
+          uv run --no-sync pytest tests/e2e
 
   integration-tests:
     runs-on: [self-hosted, Linux, X64, gpu]
