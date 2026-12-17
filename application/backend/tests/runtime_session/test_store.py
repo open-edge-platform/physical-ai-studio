@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import multiprocessing as mp
 import os
+import sys
 import uuid
 from multiprocessing import shared_memory
 
@@ -154,6 +155,7 @@ def test_mismatches_name_each_difference() -> None:
     ]
 
 
+@pytest.mark.skipif(sys.version_info < (3, 13), reason="Untracked orphan fixture requires Python 3.13")
 def test_sweep_removes_only_blocks_whose_creator_is_gone(store: Store) -> None:
     gone = mp.get_context("spawn").Process(target=int)
     gone.start()

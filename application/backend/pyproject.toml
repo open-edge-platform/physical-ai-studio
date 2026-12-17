@@ -3,7 +3,7 @@ name = "physicalai-studio"
 version = "0.3.0"
 description = "Physical AI Studio"
 readme = "README.md"
-requires-python = ">=3.13,<3.14"
+requires-python = ">=3.12,<3.14"
 
 dependencies = [
   "opencv-python",
@@ -64,6 +64,11 @@ exclude = [
 path = "scripts/hatch_build.py"
 
 [project.optional-dependencies]
+franka = [
+    "pylibfranka==0.21.3; python_version < '3.13'",
+    "dynamixel-sdk>=3.8",
+]
+
 # executorch enables the ExecuTorch export backend.
 # torch/torchvision caps follow lerobot (torch<2.16, torchvision<0.30): torchvision
 # 0.26-0.29.1 hard-pin torch 2.11-2.14, while 0.29.2 accepts torch>=2.14 (incl. 2.15).
