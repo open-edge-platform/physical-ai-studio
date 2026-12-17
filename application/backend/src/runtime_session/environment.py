@@ -106,7 +106,7 @@ async def describe_environment(
 
     Raises:
         ValueError: The environment does not have exactly one robot, or two
-            cameras share a store key.
+            cameras share a store key, or a robot has the opposite role.
     """
     if len(environment.robots) != 1:
         raise ValueError(
@@ -114,14 +114,21 @@ async def describe_environment(
             "a session drives exactly one robot for now"
         )
     robot = environment.robots[0].robot
+    tele_operator = environment.robots[0].tele_operator
+    leader_robot = tele_operator.robot if tele_operator.type == "robot" else None
+    # Builders may fail while resolving ports; refuse swapped wiring before either builder runs.
+    get_definition = factory.catalog_registry.get_definition
+    if getattr(get_definition(robot.type), "role", None) == "leader":
+        raise ValueError(f"{robot.name!r} is a leader and cannot be used as a follower.")
+    if leader_robot is not None and getattr(get_definition(leader_robot.type), "role", None) == "follower":
+        raise ValueError(f"{leader_robot.name!r} is a follower and cannot be used as a leader.")
+
     driver, definition = await factory.build_robot_driver(robot, factory)
     follower = RobotRecipe.from_driver(robot.id, driver)
     robot_names = {robot.id: robot.name}
-    tele_operator = environment.robots[0].tele_operator
     leader = None
-    leader_robot = getattr(tele_operator, "robot", None) if tele_operator.type == "robot" else None
     if leader_robot is not None:
-        leader_driver, _definition = await factory.build_robot_driver(leader_robot, factory)
+        leader_driver, _ = await factory.build_robot_driver(leader_robot, factory)
         leader = RobotRecipe.from_driver(leader_robot.id, leader_driver)
         robot_names[leader_robot.id] = leader_robot.name
 
