@@ -2,13 +2,18 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import AsyncExitStack, asynccontextmanager
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
+from uuid import uuid4
 
 import pytest
 
+from robots.catalog.registry import RobotCatalogRegistry
 from runtime_session.bus import publish_status
 from runtime_session.environment import _enter_concurrently, describe_environment
 from runtime_session.store import ImageSpec
+from schemas.environment import TeleoperatorAutopilotWithRobot, TeleoperatorRobotWithRobot
+from schemas.robot import RobotAdapter
 from tests.workers.fake_robot import FakeRobot
 
 
@@ -67,3 +72,62 @@ async def test_cameras_that_would_share_a_key_are_refused(test_environment, fact
     test_environment.cameras[1].name = "Grabber"
     with pytest.raises(ValueError, match="'grabber'"):
         await describe_environment(test_environment, factory)
+
+
+@pytest.mark.parametrize("bad_assignment", ["follower", "leader"])
+async def test_describe_environment_rejects_wrong_role_before_any_driver_build(
+    test_environment, factory, bad_assignment: str
+) -> None:
+    row = test_environment.robots[0]
+    if bad_assignment == "leader":
+        leader = row.robot.model_copy(update={"id": uuid4(), "name": "Teleoperator"})
+        row.tele_operator = TeleoperatorRobotWithRobot(robot_id=leader.id, robot=leader)
+    else:
+        row.robot = RobotAdapter.validate_python({**row.robot.model_dump(), "type": "SO101_Leader"})
+    role = "leader" if bad_assignment == "follower" else "follower"
+    factory.catalog_registry = RobotCatalogRegistry()
+    factory.build_robot_driver.side_effect = ValueError("Could not resolve a serial port")
+
+    with pytest.raises(ValueError, match=f"is a {role} and cannot be used as a {bad_assignment}"):
+        await describe_environment(test_environment, factory)
+    factory.build_robot_driver.assert_not_awaited()
+
+
+@pytest.mark.parametrize("definitions", ["catalog", "missing-role", "unspecified-role"])
+async def test_describe_environment_accepts_correct_or_unspecified_robot_roles(
+    test_environment, factory, definitions: str
+) -> None:
+    row = test_environment.robots[0]
+    leader = RobotAdapter.validate_python(
+        {**row.robot.model_dump(), "id": uuid4(), "name": "Teleoperator", "type": "SO101_Leader"}
+    )
+    row.tele_operator = TeleoperatorRobotWithRobot(robot_id=leader.id, robot=leader)
+    if definitions == "catalog":
+        factory.catalog_registry = RobotCatalogRegistry()
+    else:
+        factory.catalog_registry.get_definition.return_value = (
+            object() if definitions == "missing-role" else SimpleNamespace(role=None)
+        )
+
+    description = await describe_environment(test_environment, factory)
+
+    assert description.follower.robot_id == row.robot.id
+    assert description.leader is not None and description.leader.robot_id == leader.id
+    assert factory.build_robot_driver.await_count == 2
+
+
+@pytest.mark.parametrize("autopilot", [False, True])
+async def test_describe_environment_builds_only_follower_without_a_robot_teleoperator(
+    test_environment, factory, autopilot: bool
+) -> None:
+    row = test_environment.robots[0]
+    if autopilot:
+        row.tele_operator = TeleoperatorAutopilotWithRobot()
+    factory.catalog_registry = RobotCatalogRegistry()
+
+    description = await describe_environment(test_environment, factory)
+
+    assert description.follower.robot_id == row.robot.id
+    assert description.leader is None
+    assert description.autopilot is autopilot
+    factory.build_robot_driver.assert_awaited_once_with(row.robot, factory)

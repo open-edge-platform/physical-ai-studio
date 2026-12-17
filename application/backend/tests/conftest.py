@@ -30,6 +30,7 @@ import numpy as np
 import pytest
 from physicalai.runtime.callbacks.gpu_stats import GpuStatsSample
 
+from robots.catalog.registry import RobotCatalogRegistry
 from robots.robot_client_factory import RobotClientFactory
 from schemas.dataset import Dataset
 from schemas.environment import EnvironmentWithRelations
@@ -54,7 +55,10 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
 
 @pytest.fixture
 def mock_robot_client_factory():
-    return MagicMock(spec=RobotClientFactory)
+    factory = MagicMock(spec=RobotClientFactory)
+    factory.catalog_registry = MagicMock(spec=RobotCatalogRegistry)
+    factory.catalog_registry.get_definition.return_value = None
+    return factory
 
 
 @pytest.fixture
