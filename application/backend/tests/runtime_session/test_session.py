@@ -648,6 +648,52 @@ async def test_stopping_teleop_keeps_the_command_of_a_joint_the_home_pose_leaves
         await session.stop()
 
 
+@pytest.mark.parametrize("outcome", ["opened", "blocked", "stopped"])
+async def test_home_opens_hand_during_arm_move(new_session, robot_factory, tmp_path, outcome, monkeypatch) -> None:
+    from tests.workers.fake_robot import FakeRobot, sent_actions
+
+    monkeypatch.setattr("runtime_session.session._HOME_SPEED", 45.0)
+    monkeypatch.setattr("runtime_session.session._HOME_MIN_S", 0.2)
+
+    async def build(robot, _port_finder):
+        return FakeRobot(
+            str(tmp_path / f"{robot.id}.jsonl"),
+            ["shoulder_pan", "gripper"],
+            [1.0, 0.02],
+            home=[46.0, None],
+            open_on_home=True,
+            lagging=["gripper"] if outcome == "blocked" else [],
+        ), object()
+
+    robot_factory.build_robot_driver.side_effect = build
+    session = await new_session()
+    try:
+        await session.load_environment(make_environment(leader=False, cameras=0))
+        store = session.store
+        await _until(lambda: store.read(STATE) is not None)
+        events = subscribe_events(session)
+        await session.set_control(None, home=True)
+        assert store.read(ACTION).value.tolist() == [46.0, 0.08]
+        await _until(lambda: store.read(STATE).value[0] > 1.0)
+        assert store.read(STATE).value[0] < 46.0
+        actions = sent_actions(tmp_path / f"{FOLLOWER_ID}.jsonl")
+        assert all(row["action"][1] == 0.08 for row in actions if row["action"][0] > 1.0)
+        if outcome == "stopped":
+            await session.set_control(None)
+            held = store.read(ACTION).value[0]
+            await asyncio.sleep(0.2)
+            assert store.read(STATE).value[0] == pytest.approx(held)
+            return
+        if outcome == "blocked":
+            error = await _next_error(events)
+            assert error.error_code == "home_gripper_failed"
+            assert "Hand blocked" in error.message
+        await _until(lambda: store.read(STATE).value[0] == 46.0)
+        assert store.read(ACTION).value.tolist() == [46.0, 0.08]
+    finally:
+        await session.stop()
+
+
 async def test_home_without_a_home_pose_is_refused_and_holds(new_session, robot_factory, tmp_path) -> None:
     from tests.workers.fake_robot import FakeRobot
 

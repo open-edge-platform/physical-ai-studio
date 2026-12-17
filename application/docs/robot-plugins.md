@@ -235,6 +235,14 @@ actions, or `None` for no home pose. Use NaN for a joint the pose leaves where
 it is, such as a gripper. Studio never sends such a joint to a measured value:
 when a control stops or the arm goes home, it keeps its last command.
 
+For independent gripper motion, expose `pre_home_positions` (NaN for
+unchanged joints) and an async `prepare_home()` that dispatches the hand
+command and then awaits confirmation. Studio starts the trajectory without
+waiting for confirmation and reports failures without interrupting homing.
+The FR3's **Open gripper while homing** option is on by default for both
+Send To Home Pose and Auto-home. **Held objects may drop along the path.**
+Turning it off keeps the last hand command. A plain stop does not open the hand.
+
 ```python
 import numpy as np
 

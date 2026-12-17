@@ -99,7 +99,7 @@ from settings import get_settings
 from workers import dataset_worker as dataset_rpc
 from workers.base import WorkerStartupError
 from workers.dataset_worker import RecordingStatus
-from workers.robot_worker import RobotRecipe, RobotWorker
+from workers.robot_worker import PREPARE_HOME, RobotRecipe, RobotWorker
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
@@ -198,6 +198,7 @@ class RuntimeSession:
         self._camera_claims = camera_claims
         self._robot_factory = robot_factory
         self._lock = asyncio.Lock()
+        self._control_request = 0
         self._environment: Slot[LoadedEnvironment] = Slot("environment")
         self._control: Slot[Control] = Slot("control")
         """Uses the environment's store and leader, so it is unloaded before the environment."""
@@ -570,6 +571,8 @@ class RuntimeSession:
                 "Autopilot recording starts its own control: use start_autopilot_recording.",
                 error_code="invalid_session_command",
             )
+        self._control_request += 1
+        request = self._control_request
         async with self._lock:
             loaded = self._environment.require("Load an environment first.")
             if isinstance(config, ModelControlConfig):
@@ -579,12 +582,12 @@ class RuntimeSession:
                 elif config.execution.mode == "rtc":
                     raise ValueError("Load a model first")
             try:
-                await self._switch_control(loaded.environment, config, home=home)
+                await self._switch_control(loaded.environment, config, home=home, request=request)
             finally:
                 self._emit(StateMessage(data=self.state()))
 
     async def _switch_control(
-        self, environment: Environment, config: ControlConfig | None, *, home: bool = False
+        self, environment: Environment, config: ControlConfig | None, *, home: bool = False, request: int = 0
     ) -> None:
         """Hold the lock. One control at a time, by construction: the old one is joined before the next starts."""
         await self._stop_autopilot("The control was switched.")
@@ -592,17 +595,42 @@ class RuntimeSession:
         await self._stop_recording()
         await self._control.unload()
         # Hold: the follower stays where it is now, not where the old control last pointed it.
-        self._hold(environment)
+        held = self._hold(environment)
         if config is not None:
             await self._control.load(self._watched_control(config, environment))
             # Which task and settings a run used, for anyone reading the log afterwards.
             logger.info("Session {} switched to {} control: {}", self.id, config.type, _describe_control(config))
         elif home:
+            follower = environment.description.follower
+            if follower.home is not None and follower.pre_home is not None:
+                if not held:
+                    raise RuntimeSessionCommandError(
+                        "The robot has not reported its position yet.", error_code="no_robot_state"
+                    )
+                hold = environment.store.read(ACTION)
+                if hold is None or self.closed.is_set() or request != self._control_request:
+                    raise RuntimeSessionCommandError("Home request canceled.", error_code="home_canceled")
+                try:
+                    await self.bus.request(PREPARE_HOME, str(hold.timestamp), CommandDone, timeout=1.0)
+                except (BusRequestError, NoResponderError, TimeoutError) as error:
+                    reason = str(error) or type(error).__name__
+                    self._emit(
+                        ErrorMessage(
+                            component=ENVIRONMENT,
+                            message=f"Could not start gripper opening; continuing home: {reason}",
+                            error_code="home_gripper_failed",
+                            session_alive=True,
+                        )
+                    )
+                if self.closed.is_set() or request != self._control_request:
+                    raise RuntimeSessionCommandError("Home request canceled.", error_code="home_canceled")
             self._go_home(environment)
 
-    def _hold(self, environment: Environment) -> None:
+    def _hold(self, environment: Environment) -> bool:
         if (state := environment.store.read(STATE)) is not None:
             environment.store.write(ACTION, self._hold_target(environment, state.value), timestamp=time.monotonic())
+            return True
+        return False
 
     @staticmethod
     def _hold_target(environment: Environment, measured: np.ndarray) -> np.ndarray:

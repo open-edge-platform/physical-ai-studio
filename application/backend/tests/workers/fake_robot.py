@@ -6,6 +6,7 @@ every ``send_action`` appends a JSON line to ``log``.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 from dataclasses import dataclass
@@ -33,6 +34,7 @@ class FakeRobot:
         auto_home: bool = False,
         lagging: list[str] | None = None,
         gain: float = 1.0,
+        open_on_home: bool = False,
     ) -> None:
         """``home`` is a home pose, with ``None`` for a joint it leaves alone; ``auto_home`` asks for
         Auto-home to start switched on. ``lagging`` joints keep reporting their start position whatever
@@ -48,6 +50,8 @@ class FakeRobot:
         self._home = home
         self.auto_home = auto_home
         self._gain = gain
+        self.open_on_home = open_on_home
+        self._arm_moved = asyncio.Event()
         self._connected = False
         self._last: FakeObservation | None = None
 
@@ -60,6 +64,15 @@ class FakeRobot:
         if self._home is None:
             return None
         return [float("nan") if value is None else value for value in self._home]
+
+    @property
+    def pre_home_positions(self) -> list[float] | None:
+        return [float("nan"), 0.08] if self.open_on_home else None
+
+    async def prepare_home(self) -> None:
+        await asyncio.wait_for(self._arm_moved.wait(), timeout=3)
+        if self._lagging:
+            raise RuntimeError("Hand blocked")
 
     @property
     def device_ids(self) -> tuple[str, ...]:
@@ -103,6 +116,8 @@ class FakeRobot:
 
     def send_action(self, action: np.ndarray, *, goal_time: float = 0.1) -> None:
         self._position = np.asarray(action, dtype=np.float64)
+        if self.open_on_home and self._position[0] != self._start[0]:
+            self._arm_moved.set()
         with Path(self.log).open("a") as log:
             log.write(json.dumps({"action": self._position.tolist(), "goal_time": goal_time}) + "\n")
 
