@@ -97,6 +97,29 @@ async def test_leader_pose_rejects_stale_or_invalid_samples(new_session) -> None
             read.assert_called_once()
 
 
+async def test_cached_leader_preview_is_not_reused_after_reload_or_control_switch(new_session) -> None:
+    from schemas.runtime_session import TeleopControlConfig
+
+    session = await new_session()
+    await session.load_environment(make_environment(cameras=0))
+    store = session.store
+    await _until(lambda: store.read(STATE) is not None)
+    await session.refresh_leader_preview()
+    assert session.leader_preview is not None
+
+    await session.reload_environment()
+    assert session.store is store
+    assert session.leader_preview is None
+    await _until(lambda: store.read(STATE) is not None)
+    await session.refresh_leader_preview()
+    assert session.leader_preview is not None
+
+    await session.set_control(TeleopControlConfig())
+    assert session.leader_preview is None
+    await session.set_control(None)
+    assert session.leader_preview is None
+
+
 def test_preview_rejects_bimanual_so101_with_implicit_normalized_child_units() -> None:
     from physicalai.config import Config
     from physicalai_so101_plugin import SO101, BimanualSO101

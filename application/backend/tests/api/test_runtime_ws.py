@@ -5,6 +5,7 @@ import datetime
 import json
 import time
 from contextlib import asynccontextmanager
+from threading import Event
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock
@@ -129,10 +130,14 @@ class _Socket:
     def __init__(self, websocket) -> None:
         self.websocket = websocket
         self.state: dict = {}
+        self.last_leader_pose: dict | None = None
 
     def receive_until(self, predicate, limit: int = 300) -> dict:
         for _ in range(limit):
             message = self.websocket.receive()
+            if "bytes" in message:
+                self._read_leader_update(message["bytes"])
+                continue
             if "text" not in message:
                 continue
             parsed = json.loads(message["text"])
@@ -142,13 +147,19 @@ class _Socket:
                 return parsed
         raise AssertionError("message never arrived")
 
+    def _read_leader_update(self, data: bytes) -> None:
+        observation, _ = _parse_observation(data)
+        if "leader_pose" in observation:
+            self.last_leader_pose = observation["leader_pose"]
+
     def leader_pose(self, *, available: bool) -> dict | None:
         for _ in range(100):
+            # The one-shot clear may arrive before the control ack.
+            if (self.last_leader_pose is not None) == available:
+                return self.last_leader_pose
             message = self.websocket.receive()
             if "bytes" in message:
-                observation, _ = _parse_observation(message["bytes"])
-                if "leader_pose" in observation and (not available or observation["leader_pose"] is not None):
-                    return observation["leader_pose"]
+                self._read_leader_update(message["bytes"])
         raise AssertionError("no leader preview update")
 
     def ack(self, command: dict) -> dict:
@@ -236,6 +247,42 @@ def test_streams_a_leader_pose_only_before_control(client: TestClient, robot_fac
         assert socket.leader_pose(available=False) is None
         assert socket.ack({"command": "set_control", "control": None})["ok"]
         assert socket.leader_pose(available=True) == pose
+
+
+def test_slow_leader_read_does_not_delay_follower_or_camera_frames(client: TestClient, monkeypatch) -> None:
+    from runtime_session.session import _read_leader_joints
+
+    started, release, timed_out = Event(), Event(), Event()
+    started_at = 0.0
+
+    def read(leader, joint_names):
+        nonlocal started_at
+        started_at = time.monotonic()
+        started.set()
+        if not release.wait(3):
+            timed_out.set()
+        return _read_leader_joints(leader, joint_names)
+
+    monkeypatch.setattr("runtime_session.session._read_leader_joints", read)
+    with client.websocket_connect(_url()) as websocket:
+        socket = _Socket(websocket)
+        try:
+            assert socket.ack({"command": "load_environment", "environment": _draft()})["ok"]
+            assert started.wait(3)
+            for _ in range(100):
+                message = websocket.receive()
+                if "bytes" not in message:
+                    continue
+                header, frames = _parse_observation(message["bytes"])
+                if header["timestamp"] > started_at and header["state"] is not None and frames:
+                    assert not timed_out.is_set(), "live frames waited for the leader read"
+                    assert "leader_pose" not in header
+                    break
+            else:
+                pytest.fail("no live frame during the leader read")
+        finally:
+            release.set()
+        assert socket.leader_pose(available=True) is not None
 
 
 def test_bad_commands_get_a_failed_ack(client: TestClient) -> None:

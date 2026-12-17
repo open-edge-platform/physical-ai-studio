@@ -194,6 +194,7 @@ class RuntimeSession:
         self._camera_claims = camera_claims
         self._robot_factory = robot_factory
         self._lock = asyncio.Lock()
+        self._leader_preview: tuple[LeaderPose, float] | None = None
         self._environment: Slot[LoadedEnvironment] = Slot("environment")
         self._control: Slot[Control] = Slot("control")
         """Uses the environment's store and leader, so it is unloaded before the environment."""
@@ -350,6 +351,26 @@ class RuntimeSession:
         loaded = self._environment.value
         return loaded.environment.leader if loaded is not None else None
 
+    @property
+    def leader_preview(self) -> LeaderPose | None:
+        """The latest valid preview, without waiting for the leader or the session lock."""
+        loaded = self._environment.value
+        if self._leader_preview is None or loaded is None or self.closed.is_set() or self._control.value is not None:
+            return None
+        pose, sampled_at = self._leader_preview
+        if loaded.environment.failure is not None or sampled_at < loaded.environment.devices_started_at:
+            return None
+        return pose if _fresh_pose(sampled_at) else None
+
+    async def refresh_leader_preview(self) -> None:
+        """Refresh from the socket's single sampler task, independent of the live stream."""
+        store = self._store
+        if store is None or (state := store.read(STATE)) is None:
+            self._leader_preview = None
+            return
+        pose = await self.leader_pose(store, state)
+        self._leader_preview = (pose, state.timestamp) if pose is not None else None
+
     async def leader_pose(self, store: Store, state: Sample) -> LeaderPose | None:
         """Observe an already-connected leader only when teleop would use its readings directly."""
         if self._lock.locked() or self.closed.is_set():
@@ -455,6 +476,7 @@ class RuntimeSession:
                 keep_model = None
             if incompatible and not unload_incompatible:
                 raise IncompatiblePartsError(incompatible)
+            self._leader_preview = None
             await self._stop_autopilot("Another environment was loaded.")
             await self._control.unload()
             await self._environment.unload()
@@ -615,6 +637,7 @@ class RuntimeSession:
 
     async def _switch_control(self, environment: Environment, config: ControlConfig | None) -> None:
         """Hold the lock. One control at a time, by construction: the old one is joined before the next starts."""
+        self._leader_preview = None
         await self._stop_autopilot("The control was switched.")
         # An episode records one way of driving the follower; a switch mid-episode would mix two.
         await self._stop_recording()
@@ -867,6 +890,7 @@ class RuntimeSession:
                     lookup_failed(error)
                     return False
             # The control borrows the leader, and the episode records the devices being replaced.
+            self._leader_preview = None
             await self._stop_autopilot("The environment was reloaded.")
             await self._control.unload()
             await self._stop_recording()
@@ -983,6 +1007,7 @@ class RuntimeSession:
         async with self._lock:
             if (environment := self.environment) is None:
                 return
+            self._leader_preview = None
             await self._stop_autopilot("The environment was unloaded.")
             await self._control.unload()
             await self._environment.unload()

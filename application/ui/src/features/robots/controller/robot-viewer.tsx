@@ -6,7 +6,7 @@ import { OrbitControls, PerspectiveCamera } from '@react-three/drei';
 import { Canvas } from '@react-three/fiber';
 import * as THREE from 'three';
 import { degToRad } from 'three/src/math/MathUtils.js';
-import { URDFRobot } from 'urdf-loader';
+import { URDFJoint, URDFRobot } from 'urdf-loader';
 
 import { useContainerSize } from '../../../components/zoom/use-container-size';
 import { useRobotCatalogDefinitionQuery } from '../robot-catalog.hooks';
@@ -86,6 +86,30 @@ interface GhostProps {
     robot: RobotModelConfig;
 }
 
+const getDrivenJoints = (roots: URDFJoint[]) => {
+    const driven = new Set(roots);
+    for (const joint of driven) {
+        joint.mimicJoints.forEach((mimic) => driven.add(mimic));
+    }
+    return driven;
+};
+
+const hasCompleteGhostPose = (model: URDFRobot, mappedNames: string[]) => {
+    const joints = Object.values(model.joints);
+    const dependent = new Set<URDFJoint>(joints.flatMap((joint) => joint.mimicJoints));
+    const roots = mappedNames.map((name) => model.joints[name]);
+    if (
+        new Set(mappedNames).size !== mappedNames.length ||
+        roots.some((joint) => !['revolute', 'prismatic'].includes(joint?.jointType) || dependent.has(joint))
+    ) {
+        return false;
+    }
+
+    const driven = getDrivenJoints(roots);
+    // Otherwise the clone keeps part of the measured pose, not the leader pose.
+    return joints.every((joint) => joint.jointType === 'fixed' || driven.has(joint));
+};
+
 const AlignmentGhost = ({ model, angles, jointMap, robot }: GhostProps) => {
     const { overlay, material: overlayMaterial } = useMemo(() => {
         const ghost = model.clone();
@@ -95,7 +119,7 @@ const AlignmentGhost = ({ model, angles, jointMap, robot }: GhostProps) => {
             opacity: 0.32,
             depthWrite: false,
         });
-        const mappedJoints = new Set<THREE.Object3D>(
+        const drivenJoints: ReadonlySet<THREE.Object3D> = getDrivenJoints(
             Object.values(jointMap)
                 .flat()
                 .map((name) => ghost.joints[name])
@@ -104,7 +128,7 @@ const AlignmentGhost = ({ model, angles, jointMap, robot }: GhostProps) => {
             if (!(node instanceof THREE.Mesh)) return;
             // Fixed base geometry already appears on the measured model.
             let parent = node.parent;
-            while (parent && !mappedJoints.has(parent)) parent = parent.parent;
+            while (parent && !drivenJoints.has(parent)) parent = parent.parent;
             node.visible = node.visible && parent !== null;
             node.material = material;
             node.castShadow = node.receiveShadow = false;
@@ -178,8 +202,6 @@ export const RobotViewer = ({
 
     const { data: model, error, isPending } = useLoadModelQuery(robot.type);
     const ghostFeatures = Object.keys(ghostAngles ?? {});
-    const ghostJoints = ghostFeatures.flatMap((name) => jointMap[name] ?? []);
-    const mappedJoints = new Set(ghostJoints);
     const ghost =
         model &&
         ghostAngles &&
@@ -188,10 +210,10 @@ export const RobotViewer = ({
             (name) => name.endsWith('.pos') && Number.isFinite(ghostAngles[name]) && jointMap[name]?.length
         ) &&
         Object.keys(jointMap).every((name) => !jointMap[name].length || Object.hasOwn(ghostAngles, name)) &&
-        ghostJoints.every((name) => ['revolute', 'prismatic'].includes(model.joints[name]?.jointType)) &&
-        // Otherwise the clone keeps part of the measured pose, not the leader pose.
-        Object.entries(model.joints).every(([name, joint]) => joint.jointType === 'fixed' || mappedJoints.has(name)) &&
-        mappedJoints.size === ghostJoints.length
+        hasCompleteGhostPose(
+            model,
+            ghostFeatures.flatMap((name) => jointMap[name])
+        )
             ? { angles: ghostAngles, robot, jointMap }
             : undefined;
     const ref = useRef<HTMLDivElement>(null);

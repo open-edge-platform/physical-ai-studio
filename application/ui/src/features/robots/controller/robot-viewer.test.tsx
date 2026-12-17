@@ -8,6 +8,7 @@ import { QueryClientProvider } from '@tanstack/react-query';
 import { render as renderWithWrapper, screen, waitFor } from '@testing-library/react';
 import { HttpResponse } from 'msw';
 import * as THREE from 'three';
+import URDFLoader from 'urdf-loader' with { rstest: 'importActual' };
 import { URDFJoint, URDFRobot } from 'urdf-loader/src/URDFClasses.js';
 
 import { http } from '../../../api/utils';
@@ -51,7 +52,7 @@ rs.mock('urdf-loader', () => ({
 const ROBOT_TYPE = 'SO101_Follower';
 const CATALOG_JOINT = 'actuator';
 
-const mockCatalog = (urdfPath: string | null) =>
+const mockCatalog = (urdfPath: string | null, targets = [CATALOG_JOINT]) =>
     server.use(
         http.get('/api/robots/catalog', () =>
             HttpResponse.json([
@@ -61,7 +62,7 @@ const mockCatalog = (urdfPath: string | null) =>
                     role: 'follower',
                     urdf_path: urdfPath,
                     package_map: {},
-                    joint_map: urdfPath === null ? {} : { 'arm.pos': [CATALOG_JOINT] },
+                    joint_map: urdfPath === null ? {} : { 'arm.pos': targets },
                     zero_calibration: null,
                     simulation: null,
                 },
@@ -135,6 +136,60 @@ describe('RobotViewer', () => {
         expect(screen.getByTestId('robot-canvas')).toBeInTheDocument();
         expect(screen.queryByText('No 3D model for this robot')).not.toBeInTheDocument();
         expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    });
+
+    it.each([
+        { mapping: 'only the motor', targets: [CATALOG_JOINT], valid: true },
+        { mapping: 'a mimic joint', targets: [CATALOG_JOINT, 'left_finger'], valid: false },
+        { mapping: 'a duplicate motor', targets: [CATALOG_JOINT, CATALOG_JOINT], valid: false },
+        { mapping: 'an unknown joint', targets: [CATALOG_JOINT, 'missing'], valid: false },
+    ])('only drives a cloned mimic chain for a valid mapping: $mapping', async ({ targets, valid }) => {
+        mockCatalog(`/api/robots/catalog/${ROBOT_TYPE}/urdf`, targets);
+        // Both fingers are kinematic siblings of the motor, but the right finger mimics it transitively.
+        const model = new URDFLoader().parse(`
+            <robot name="gripper">
+                <link name="base" />
+                ${[CATALOG_JOINT, 'left_finger', 'right_finger']
+                    .map(
+                        (name) => `
+                        <link name="${name}_link">
+                            <visual><geometry><box size="1 1 1" /></geometry></visual>
+                        </link>
+                        <joint name="${name}" type="${name === CATALOG_JOINT ? 'revolute' : 'prismatic'}">
+                            <parent link="base" />
+                            <child link="${name}_link" />
+                            <limit lower="-1" upper="1" />
+                            ${name === 'left_finger' ? `<mimic joint="${CATALOG_JOINT}" multiplier="0.5" />` : ''}
+                            ${name === 'right_finger' ? '<mimic joint="left_finger" multiplier="-1" offset="0.1" />' : ''}
+                        </joint>`
+                    )
+                    .join('')}
+            </robot>`);
+        model.setJointValue(CATALOG_JOINT, -0.5);
+        const clone = rs.spyOn(model, 'clone');
+        load.mockImplementation((manager, url, onLoad) => {
+            manager.itemStart(url);
+            onLoad(model);
+            manager.itemEnd(url);
+        });
+
+        const { container } = render(viewer({ 'arm.pos': 75 }));
+        await waitFor(() => expect(container.querySelector('primitive')).not.toBeNull());
+        expect(container.querySelectorAll('primitive')).toHaveLength(valid ? 2 : 1);
+        if (!valid) {
+            expect(clone).not.toHaveBeenCalled();
+            return;
+        }
+
+        const ghost = clone.mock.results[0].value as URDFRobot;
+        expect(ghost.joints[CATALOG_JOINT].angle).toBeCloseTo(0.75);
+        expect(ghost.joints.left_finger.angle).toBeCloseTo(0.375);
+        expect(ghost.joints.right_finger.angle).toBeCloseTo(-0.275);
+        expect(ghost.joints.left_finger.getObjectByProperty('isMesh', true)?.visible).toBe(true);
+        expect(ghost.joints.right_finger.getObjectByProperty('isMesh', true)?.visible).toBe(true);
+        expect(model.joints[CATALOG_JOINT].angle).toBeCloseTo(-0.5);
+        expect(model.joints.left_finger.angle).toBeCloseTo(-0.25);
+        expect(model.joints.right_finger.angle).toBeCloseTo(0.35);
     });
 
     it.each(['fixed', 'revolute'] as const)('only overlays a complete pose with a %s base joint', async (baseType) => {

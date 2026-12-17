@@ -10,7 +10,6 @@ and the store is sampled at ``hz`` into one binary observation per tick. See
 """
 
 import asyncio
-import time
 from collections.abc import Callable
 from typing import Annotated, Any
 from uuid import UUID
@@ -131,6 +130,7 @@ async def runtime_session_websocket(  # noqa: PLR0913, D103 - FastAPI dependenci
                     tasks.start_soon(_forward_events, websocket, events)
                     tasks.start_soon(_forward_events, websocket, statuses)
                     tasks.start_soon(_sample_store, websocket, session, hz)
+                    tasks.start_soon(_sample_leader, session)
                     tasks.start_soon(_follow_simulations, session, simulations)
         except* (WebSocketDisconnect, _SessionEnded):
             pass
@@ -209,13 +209,20 @@ def _named(sample: Sample | None) -> dict[str, float] | None:
     return None if sample is None else sample.named_values()
 
 
+async def _sample_leader(session: RuntimeSession) -> None:
+    rate = Rate(5, name=f"leader-sampler-{session.id}")
+    while not session.closed.is_set():
+        await session.refresh_leader_preview()
+        await rate.sleep()
+
+
 async def _sample_store(websocket: WebSocket, session: RuntimeSession, hz: float) -> None:
     """Send the store at ``hz``: one observation per tick with the joints and every new camera frame."""
     from utils.jpeg import encode_jpeg_rgb
 
     rate = Rate(hz, name=f"session-sampler-{session.id}")
     sent: dict[str, float] = {}
-    leader_sampled_at = float("-inf")
+    sent_leader_pose = None
     while True:
         store = session.store
         if store is None:
@@ -241,9 +248,10 @@ async def _sample_store(websocket: WebSocket, session: RuntimeSession, hz: float
                         for (key, frame), jpeg in zip(frames.items(), jpegs, strict=True)
                     ],
                 )
-                if time.monotonic() - leader_sampled_at >= 0.2:
-                    header.leader_pose = await session.leader_pose(store, state) if state is not None else None
-                    leader_sampled_at = time.monotonic()
+                leader_pose = session.leader_preview
+                if leader_pose is not sent_leader_pose:
+                    header.leader_pose = leader_pose
+                    sent_leader_pose = leader_pose
                 await websocket.send_bytes(observation_message(header, jpegs))
                 if joints_at is not None:
                     sent[STATE] = joints_at
