@@ -1,0 +1,310 @@
+# Copyright (C) 2026 Intel Corporation
+# SPDX-License-Identifier: Apache-2.0
+
+schema_version: 1
+name: lerobot-tier-a
+description: >-
+  Pinned 12-case LeRobot Tier-A validation suite covering ACT and Diffusion on PushT,
+  plus SmolVLA and Pi0.5 on LIBERO across native, OpenVINO, and ExecuTorch/OpenVINO.
+defaults:
+  engine: lerobot
+  benchmark:
+    seed: 100000
+    observation_height: 256
+    observation_width: 256
+    record_mode: none
+  latency:
+    enabled: true
+    warmup_iters: 1
+    max_iters: 5
+    max_duration_ms: 180000
+  checks:
+    enabled: true
+    check_discovery: true
+    check_torch_free_discovery: true
+    check_environment: true
+    check_manifest: true
+    require_export_verification: false
+    check_model_io: true
+    deterministic_reset: false
+    check_worker_teardown: true
+    require_tier3: false
+    tier3_timeout_s: 120.0
+
+sources:
+  act_pusht:
+    kind: train
+    engine: lerobot
+    policy: act
+    dataset_repo_id: lerobot/pusht
+    dataset_revision: b1c3ecbae7f244acc039a3dbc255a00dad1372b9
+    episodes: [0]
+    steps: 20
+    batch_size: 4
+    seed: 42
+    device: auto
+    policy_settings:
+      pretrained_backbone_weights: null
+      use_vae: false
+      dim_model: 64
+      n_heads: 4
+      dim_feedforward: 128
+      n_encoder_layers: 1
+      n_decoder_layers: 1
+      chunk_size: 16
+      n_action_steps: 8
+
+  diffusion_pusht:
+    kind: hub
+    repo_id: lerobot/diffusion_pusht
+    revision: 046fc281b07dcb97b191aaf3d48b457347f3dabe
+
+  smolvla_libero:
+    kind: hub
+    repo_id: HuggingFaceVLA/smolvla_libero
+    revision: 6721902bc4d61e50a3bfdb11dfb4cb626f05d102
+    config_overrides:
+      n_action_steps: 25
+
+  pi05_libero:
+    kind: hub
+    repo_id: lerobot/pi05_libero_finetuned_v044
+    revision: dbf8a3f794a9c4297b44f40b752712f50073d945
+
+cases:
+  - id: act_pusht_native
+    policy: act
+    source: act_pusht
+    backend: native
+    device: auto
+    precision: fp32
+    expected_chunk_size: 8
+    benchmark: { kind: pusht, num_episodes: 50, max_steps: 300 }
+    latency: { warmup_iters: 2, max_iters: 20, max_duration_ms: 30000 }
+    checks: { deterministic_reset: true }
+    caveats:
+      - "20-step tiny anchor on episode [0]; success rate is report-only, not a high-performance claim."
+      - "Simulation uses Runtime select_action(); runtime execution-mode rollouts are outside this scope."
+
+  - id: act_pusht_openvino
+    policy: act
+    source: act_pusht
+    backend: openvino
+    device: CPU
+    precision: ov_f32
+    model_kwargs: { ov_config: { INFERENCE_PRECISION_HINT: f32 }, verify: true }
+    expected_chunk_size: 8
+    benchmark: { kind: pusht, num_episodes: 50, max_steps: 300 }
+    latency: { warmup_iters: 2, max_iters: 20, max_duration_ms: 30000 }
+    checks:
+      {
+        deterministic_reset: true,
+        require_tier3: true,
+        require_export_verification: true,
+      }
+    caveats:
+      - "20-step tiny anchor on episode [0]; success rate is report-only. OpenVINO CPU pins f32 precision."
+      - "Runtime select_action() simulation only; runtime execution-mode rollouts are outside this scope."
+
+  - id: act_pusht_executorch_openvino
+    policy: act
+    source: act_pusht
+    backend: executorch_openvino
+    device: CPU
+    precision: et_ov_default
+    model_kwargs: { verify: true }
+    expected_chunk_size: 8
+    benchmark: { kind: pusht, num_episodes: 50, max_steps: 300 }
+    latency: { warmup_iters: 2, max_iters: 20, max_duration_ms: 30000 }
+    checks: { deterministic_reset: true, require_export_verification: true }
+    caveats:
+      - "20-step tiny anchor on episode [0]; host RSS excludes any isolated worker memory."
+      - "Runtime select_action() simulation only; runtime execution-mode rollouts are outside this scope."
+
+  - id: diffusion_pusht_native
+    policy: diffusion
+    source: diffusion_pusht
+    backend: native
+    device: auto
+    precision: fp32
+    expected_chunk_size: 1
+    min_success_rate: 50.0
+    benchmark: { kind: pusht, num_episodes: 20, max_steps: 300 }
+    latency: { warmup_iters: 2, max_iters: 16, max_duration_ms: 60000 }
+    caveats:
+      - "History-bearing DDPM policy reports one action per call; no asynchronous overlap is exercised."
+      - "Success-rate floor follows the pinned Wave C native baseline (50%)."
+
+  - id: diffusion_pusht_openvino
+    policy: diffusion
+    source: diffusion_pusht
+    backend: openvino
+    device: CPU
+    precision: ov_f32
+    model_kwargs: { ov_config: { INFERENCE_PRECISION_HINT: f32 }, verify: true }
+    expected_chunk_size: 1
+    min_success_rate: 40.0
+    benchmark: { kind: pusht, num_episodes: 20, max_steps: 300 }
+    latency: { warmup_iters: 2, max_iters: 16, max_duration_ms: 60000 }
+    checks: { require_export_verification: true, require_tier3: true }
+    caveats:
+      - "Bundle parity is checked from export/load verification provenance; flow noise is stochastic."
+      - "OpenVINO CPU uses f32; latency timing includes the Runtime action queue behavior."
+
+  - id: diffusion_pusht_executorch_openvino
+    policy: diffusion
+    source: diffusion_pusht
+    backend: executorch_openvino
+    device: CPU
+    precision: et_ov_default
+    model_kwargs: { verify: true }
+    expected_chunk_size: 1
+    min_success_rate: 40.0
+    benchmark: { kind: pusht, num_episodes: 20, max_steps: 300 }
+    latency: { warmup_iters: 2, max_iters: 16, max_duration_ms: 60000 }
+    checks: { require_export_verification: true }
+    caveats:
+      - "History-bearing DDPM policy reports one action per call; worker memory is outside host RSS."
+
+  - id: smolvla_libero_native
+    policy: smolvla
+    source: smolvla_libero
+    backend: native
+    device: auto
+    precision: fp32
+    expected_chunk_size: 25
+    benchmark:
+      kind: libero
+      task_suite: libero_spatial
+      task_ids: [0, 1]
+      num_episodes: 10
+    latency:
+      task_prompt: "pick up the black bowl between the plate and the ramekin and place it on the plate"
+    caveats:
+      - "config.json pins n_action_steps=25; native evaluation covers LIBERO tasks 0 and 1."
+      - "Stochastic flow-matching success rate is report-only with a Wilson confidence interval."
+
+  - id: smolvla_libero_openvino
+    policy: smolvla
+    source: smolvla_libero
+    backend: openvino
+    device: CPU
+    precision: ov_default
+    export_options:
+      task: "pick up the black bowl between the plate and the ramekin and place it on the plate"
+    model_kwargs: { verify: true }
+    expected_chunk_size: 25
+    benchmark:
+      kind: libero
+      task_suite: libero_spatial
+      task_ids: [0]
+      num_episodes: 10
+    latency:
+      max_iters: 3
+      task_prompt: "pick up the black bowl between the plate and the ramekin and place it on the plate"
+    checks:
+      {
+        require_export_verification: true,
+        require_tier3: true,
+        tier3_timeout_s: 300.0,
+      }
+    caveats:
+      - "Single-task export evaluates LIBERO task 0; dynamic unseen task tokenization is not part of this case."
+      - "Small-N stochastic flow-matching success rate is report-only."
+
+  - id: smolvla_libero_executorch_openvino
+    policy: smolvla
+    source: smolvla_libero
+    backend: executorch_openvino
+    device: CPU
+    precision: et_ov_default
+    export_options:
+      task: "pick up the black bowl between the plate and the ramekin and place it on the plate"
+    model_kwargs: { verify: true }
+    expected_chunk_size: 25
+    benchmark:
+      kind: libero
+      task_suite: libero_spatial
+      task_ids: [0]
+      num_episodes: 10
+    latency:
+      max_iters: 3
+      task_prompt: "pick up the black bowl between the plate and the ramekin and place it on the plate"
+    checks: { require_export_verification: true }
+    caveats:
+      - "Single-task export evaluates LIBERO task 0; task-token behavior for unseen prompts is outside this case."
+      - "Stochastic flow-matching success rate is report-only; worker memory is outside host RSS."
+
+  - id: pi05_libero_native
+    policy: pi05
+    source: pi05_libero
+    backend: native
+    device: auto
+    precision: bf16
+    expected_chunk_size: 50
+    min_success_rate: 80.0
+    benchmark:
+      kind: libero
+      task_suite: libero_spatial
+      task_ids: [0, 1]
+      num_episodes: 5
+    latency:
+      task_prompt: "pick up the black bowl between the plate and the ramekin and place it on the plate"
+    caveats:
+      - "Pinned bf16 checkpoint with chunk_size=50; evaluates LIBERO tasks 0 and 1."
+      - "Runtime select_action() simulation only; deployment safety is not evaluated."
+
+  - id: pi05_libero_openvino
+    policy: pi05
+    source: pi05_libero
+    backend: openvino
+    device: CPU
+    precision: ov_default
+    export_options:
+      task: "pick up the black bowl between the plate and the ramekin and place it on the plate"
+    model_kwargs: { verify: true }
+    expected_chunk_size: 50
+    min_success_rate: 80.0
+    benchmark:
+      kind: libero
+      task_suite: libero_spatial
+      task_ids: [0, 1]
+      num_episodes: 5
+    latency:
+      max_iters: 3
+      max_duration_ms: 600000
+      task_prompt: "pick up the black bowl between the plate and the ramekin and place it on the plate"
+    checks:
+      {
+        require_export_verification: true,
+        require_tier3: true,
+        tier3_timeout_s: 600.0,
+      }
+    caveats:
+      - "The pinned export task and dynamic prompt path are exercised by the package/runtime contract."
+      - "Quality floor (80%) follows the pinned Wave C LIBERO baseline."
+
+  - id: pi05_libero_executorch_openvino
+    policy: pi05
+    source: pi05_libero
+    backend: executorch_openvino
+    device: CPU
+    precision: et_ov_default
+    export_options:
+      task: "pick up the black bowl between the plate and the ramekin and place it on the plate"
+    model_kwargs: { verify: true }
+    expected_chunk_size: 50
+    min_success_rate: 80.0
+    benchmark:
+      kind: libero
+      task_suite: libero_spatial
+      task_ids: [0, 1]
+      num_episodes: 5
+    latency:
+      max_iters: 3
+      max_duration_ms: 600000
+      task_prompt: "pick up the black bowl between the plate and the ramekin and place it on the plate"
+    checks: { require_export_verification: true }
+    caveats:
+      - "Task 1 covers dynamic tokenization of a prompt outside the baked task."
+      - "Quality floor follows the pinned Wave C baseline; worker memory is outside host RSS."
