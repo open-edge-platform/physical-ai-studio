@@ -607,6 +607,47 @@ async def test_home_moves_the_follower_to_its_home_pose_and_a_hold_stops_it(
         await session.stop()
 
 
+@pytest.mark.parametrize("with_home", [False, True])
+async def test_stopping_teleop_keeps_the_command_of_a_joint_the_home_pose_leaves_alone(
+    new_session, robot_factory, tmp_path, monkeypatch, with_home
+) -> None:
+    from schemas.runtime_session import TeleopControlConfig
+    from tests.workers.fake_robot import FakeRobot
+
+    async def build(robot, _port_finder):
+        if robot.id == LEADER_ID:
+            return FakeRobot(str(tmp_path / f"{robot.id}.jsonl"), ["shoulder_pan", "gripper"], [5.0, 6.0]), object()
+        # The gripper still reports 2.0 after being commanded to 6.0, as a hand does while it opens.
+        driver = FakeRobot(
+            str(tmp_path / f"{robot.id}.jsonl"),
+            ["shoulder_pan", "gripper"],
+            [1.0, 2.0],
+            home=[46.0, None] if with_home else None,
+            lagging=["gripper"],
+        )
+        if not with_home:
+            driver.hold_command_mask = (False, True)
+        return driver, object()
+
+    robot_factory.build_robot_driver.side_effect = build
+    monkeypatch.setattr("runtime_session.session._HOME_MIN_S", 0.2)
+    session = await new_session()
+    await session.load_environment(make_environment(cameras=0))
+    store = session.store
+    try:
+        await session.set_control(TeleopControlConfig(hz=50, grace_s=0.2))
+        await _until(lambda: store.read(STATE).value.tolist() == [5.0, 2.0])
+
+        await session.set_control(None)
+        assert store.read(ACTION).value.tolist() == [5.0, 6.0]  # not back to the stale 2.0
+
+        if with_home:
+            await session.set_control(None, home=True)
+            assert store.read(ACTION).value.tolist() == [46.0, 6.0]
+    finally:
+        await session.stop()
+
+
 async def test_home_without_a_home_pose_is_refused_and_holds(new_session, robot_factory, tmp_path) -> None:
     from tests.workers.fake_robot import FakeRobot
 

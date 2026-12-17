@@ -225,10 +225,15 @@ to the arm, so stop any session using it first.
 
 ## Offer A Home Pose
 
+For joints such as a slow gripper, expose `hold_command_mask` with one boolean
+per joint in driver order. A true entry keeps the last command when control
+stops, even when no home pose is configured.
+
 A driver can give its robot a home pose by exposing `home_positions`: one value
 per entry of `joint_names`, in the same order and units as its observations and
 actions, or `None` for no home pose. Use NaN for a joint the pose leaves where
-it is, such as a gripper.
+it is, such as a gripper. Studio never sends such a joint to a measured value:
+when a control stops or the arm goes home, it keeps its last command.
 
 ```python
 import numpy as np
