@@ -14,10 +14,13 @@ const socket = {
     receive: (_message: object) => {},
 };
 
+const sendJsonMessage = (message: (typeof socket.sent)[number]) => socket.sent.push(message);
+
 rs.mock('react-use-websocket', () => ({
     default: (_url: string, options: { onMessage: (event: MessageEvent) => void }) => {
-        socket.receive = (message) => options.onMessage({ data: JSON.stringify(message) } as MessageEvent);
-        return { sendJsonMessage: (message: (typeof socket.sent)[number]) => socket.sent.push(message) };
+        socket.receive = (message) =>
+            options.onMessage({ data: message instanceof Blob ? message : JSON.stringify(message) } as MessageEvent);
+        return { sendJsonMessage };
     },
 }));
 
@@ -91,5 +94,82 @@ describe('RuntimeSessionProvider environment loads', () => {
 
         act(() => socket.receive({ type: 'ack', request_id: socket.sent[1].request_id, ok: true }));
         expect(session.environmentLoad).toEqual({ draft: draft('A'), error: null });
+    });
+
+    it('drops old or mismatched leader poses and expires a silent stream', async () => {
+        socket.sent = [];
+        rs.useFakeTimers();
+        try {
+            render(
+                <RuntimeSessionProvider project_id='project-1' environment={null}>
+                    <Probe
+                        onSession={(value) => {
+                            session = value;
+                        }}
+                    />
+                </RuntimeSessionProvider>
+            );
+            const environment = { robot_id: 'follower', leader_id: 'leader' };
+            const current = { session_id: 'session', environment, control: null };
+            const pose = {
+                session_id: 'session',
+                robot_id: 'follower',
+                leader_id: 'leader',
+                joints: { 'arm.pos': 40 },
+            };
+            const frame = (leader_pose: typeof pose) => {
+                const header = JSON.stringify({ type: 'observation', timestamp: 1, frames: [], leader_pose });
+                const length = new Uint8Array(4);
+                new DataView(length.buffer).setUint32(0, header.length);
+                return new Blob([length, header]);
+            };
+            act(() => socket.receive({ type: 'state', data: current }));
+            // Finish the provider's automatic unload for an empty initial draft.
+            const [{ request_id }] = socket.sent;
+            await act(async () => socket.receive({ type: 'ack', request_id, ok: true }));
+            await act(async () => socket.receive(frame(pose)));
+            expect(session.leaderPose.value).toEqual(pose);
+
+            await act(async () => {
+                socket.receive(frame(pose)); // still decoding as the same pair starts reloading
+                socket.receive({ type: 'status', component: 'environment', state: 'starting' });
+            });
+            expect(session.leaderPose.value).toBeNull();
+            act(() => socket.receive({ type: 'status', component: 'environment', state: 'running' }));
+            await act(async () => socket.receive(frame({ ...pose, leader_id: 'previous-leader' })));
+            expect(session.leaderPose.value).toBeNull();
+
+            await act(async () => socket.receive(frame(pose)));
+            expect(session.leaderPose.value).toEqual(pose);
+            // A newer reading arrives before expiry, but its Blob header finishes decoding after expiry.
+            const nextPose = { ...pose, joints: { 'arm.pos': 50 } };
+            const delayed = frame(nextPose);
+            const headerLength = delayed.slice(0, 4);
+            let releaseHeader!: (value: ArrayBuffer) => void;
+            rs.spyOn(headerLength, 'arrayBuffer').mockReturnValue(
+                new Promise((resolve) => {
+                    releaseHeader = resolve;
+                })
+            );
+            const slice = delayed.slice.bind(delayed);
+            rs.spyOn(delayed, 'slice').mockImplementation((start, end, type) =>
+                start === 0 && end === 4 ? headerLength : slice(start, end, type)
+            );
+            await act(async () => rs.advanceTimersByTimeAsync(500));
+            act(() => socket.receive(delayed));
+            await act(async () => rs.advanceTimersByTimeAsync(251));
+            expect(session.leaderPose.value).toBeNull();
+            const length = await slice(0, 4).arrayBuffer();
+            await act(async () => releaseHeader(length));
+            expect(session.leaderPose.value).toEqual(nextPose);
+
+            await act(async () => socket.receive(frame(pose)));
+            act(() => socket.receive({ type: 'state', data: { ...current, control: { type: 'teleop' } } }));
+            expect(session.leaderPose.value).toBeNull();
+            await act(async () => socket.receive(frame(pose)));
+            expect(session.leaderPose.value).toBeNull();
+        } finally {
+            rs.useRealTimers();
+        }
     });
 });

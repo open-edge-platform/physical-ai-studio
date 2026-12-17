@@ -142,6 +142,15 @@ class _Socket:
                 return parsed
         raise AssertionError("message never arrived")
 
+    def leader_pose(self, *, available: bool) -> dict | None:
+        for _ in range(100):
+            message = self.websocket.receive()
+            if "bytes" in message:
+                observation, _ = _parse_observation(message["bytes"])
+                if "leader_pose" in observation and (not available or observation["leader_pose"] is not None):
+                    return observation["leader_pose"]
+        raise AssertionError("no leader preview update")
+
     def ack(self, command: dict) -> dict:
         self.websocket.send_json({**command, "request_id": command["command"]})
         return self.receive_until(lambda m: m["type"] == "ack" and m["request_id"] == command["command"])
@@ -167,7 +176,7 @@ def test_observation_message_layout() -> None:
         timestamp=2.0, state={"a.pos": 1.0}, action=None, frames=[ObservationFrame(key="cam 0", timestamp=2.0, size=4)]
     )
     parsed, frames = _parse_observation(observation_message(header, [b"jpeg"]))
-    assert parsed == header.model_dump(mode="json")
+    assert parsed == header.model_dump(mode="json", exclude={"leader_pose"})
     assert frames == {"cam 0": b"jpeg"}
 
 
@@ -200,6 +209,33 @@ def test_load_stream_and_unload(client: TestClient, registry) -> None:
         assert socket.ack({"command": "unload_environment"})["ok"]
     assert registry.sessions() == []
     assert registry.holder_of_robot(FOLLOWER_ID) is None
+
+
+def test_streams_a_leader_pose_only_before_control(client: TestClient, robot_factory, tmp_path) -> None:
+    from tests.workers.fake_robot import FakeRobot
+
+    async def build(robot, _port_finder):
+        position = [20.0, -6.0] if robot.id == LEADER_ID else [1.0, 2.0]
+        return FakeRobot(str(tmp_path / str(robot.id)), ["base", "tool"], position), object()
+
+    robot_factory.build_robot_driver.side_effect = build
+    with client.websocket_connect(_url()) as websocket:
+        session_id = websocket.receive_json()["data"]["session_id"]
+        socket = _Socket(websocket)
+        assert socket.ack({"command": "load_environment", "environment": _draft()})["ok"]
+        pose = socket.leader_pose(available=True)
+        assert pose == {
+            "session_id": session_id,
+            "robot_id": str(FOLLOWER_ID),
+            "leader_id": str(LEADER_ID),
+            "joints": {"base.pos": 20.0, "tool.pos": -6.0},
+        }
+        assert not (tmp_path / str(LEADER_ID)).exists()  # a fake send_action would create the log
+
+        assert socket.ack({"command": "set_control", "control": {"type": "teleop"}})["ok"]
+        assert socket.leader_pose(available=False) is None
+        assert socket.ack({"command": "set_control", "control": None})["ok"]
+        assert socket.leader_pose(available=True) == pose
 
 
 def test_bad_commands_get_a_failed_ack(client: TestClient) -> None:

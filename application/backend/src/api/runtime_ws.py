@@ -10,6 +10,7 @@ and the store is sampled at ``hz`` into one binary observation per tick. See
 """
 
 import asyncio
+import time
 from collections.abc import Callable
 from typing import Annotated, Any
 from uuid import UUID
@@ -214,6 +215,7 @@ async def _sample_store(websocket: WebSocket, session: RuntimeSession, hz: float
 
     rate = Rate(hz, name=f"session-sampler-{session.id}")
     sent: dict[str, float] = {}
+    leader_sampled_at = float("-inf")
     while True:
         store = session.store
         if store is None:
@@ -239,6 +241,9 @@ async def _sample_store(websocket: WebSocket, session: RuntimeSession, hz: float
                         for (key, frame), jpeg in zip(frames.items(), jpegs, strict=True)
                     ],
                 )
+                if time.monotonic() - leader_sampled_at >= 0.2:
+                    header.leader_pose = await session.leader_pose(store, state) if state is not None else None
+                    leader_sampled_at = time.monotonic()
                 await websocket.send_bytes(observation_message(header, jpegs))
                 if joints_at is not None:
                     sent[STATE] = joints_at
@@ -248,5 +253,6 @@ async def _sample_store(websocket: WebSocket, session: RuntimeSession, hz: float
 
 def observation_message(header: ObservationMessage, jpegs: list[bytes]) -> bytes:
     """``[u32 big-endian header length][header JSON][jpeg bytes, in the order of header.frames]``."""
-    encoded = header.model_dump_json().encode()
+    exclude = None if "leader_pose" in header.model_fields_set else {"leader_pose"}
+    encoded = header.model_dump_json(exclude=exclude).encode()
     return len(encoded).to_bytes(4, "big") + encoded + b"".join(jpegs)
