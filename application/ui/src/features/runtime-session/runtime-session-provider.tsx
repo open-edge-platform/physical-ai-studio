@@ -152,6 +152,12 @@ interface RuntimeSessionContextValue {
     send: (command: Command) => Promise<SchemaAckMessage>;
     /** Load what the page asked for again, after it was refused (a device a closing session still held, say). */
     retry: () => void;
+    /**
+     * Whether switching teleoperation off sends the follower to its home pose. Starts as the follower's
+     * configuration asks, and from then on is what the user last chose for that follower on this page.
+     */
+    autoHome: boolean;
+    setAutoHome: (enabled: boolean) => void;
 }
 
 const RuntimeSessionContext = createContext<RuntimeSessionContextValue | null>(null);
@@ -227,6 +233,21 @@ const ProjectRuntimeSession = ({
     const latestLoad = useRef<string | null>(null);
     const [attempt, setAttempt] = useState(0);
     const retry = useCallback(() => setAttempt((previous) => previous + 1), []);
+    // What the user chose for a follower; any other follower starts from its own default.
+    const [autoHomeChoice, setAutoHomeChoice] = useState<{ robot_id: string; enabled: boolean } | null>(null);
+    const follower_id = state?.environment?.robot_id ?? null;
+    const autoHome =
+        autoHomeChoice !== null && autoHomeChoice.robot_id === follower_id
+            ? autoHomeChoice.enabled
+            : state?.environment?.auto_home === true;
+    const setAutoHome = useCallback(
+        (enabled: boolean) => {
+            if (follower_id !== null) {
+                setAutoHomeChoice({ robot_id: follower_id, enabled });
+            }
+        },
+        [follower_id]
+    );
     const observations = useRef(new Channel<SchemaObservationMessage>()).current;
     const frames = useRef(new Map<string, Channel<Blob>>()).current;
     const pending = useRef(new Map<string, (ack: SchemaAckMessage) => void>()).current;
@@ -409,8 +430,23 @@ const ProjectRuntimeSession = ({
             frame,
             send,
             retry,
+            autoHome,
+            setAutoHome,
         }),
-        [draft, environmentLoad, state, error, statuses, loading, observations, frame, send, retry]
+        [
+            draft,
+            environmentLoad,
+            state,
+            error,
+            statuses,
+            loading,
+            observations,
+            frame,
+            send,
+            retry,
+            autoHome,
+            setAutoHome,
+        ]
     );
 
     return <RuntimeSessionContext.Provider value={value}>{children}</RuntimeSessionContext.Provider>;

@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Button, Flex, Item, Picker, Slider, Text, TextArea, toast } from '@geti-ui/ui';
 
 import { SchemaModelControlConfig } from '../../../api/openapi-spec';
+import { HomeButton } from '../cells/robot-cell';
 import { ERROR_TOAST, failureOf, useRuntimeSession } from '../runtime-session-provider';
 import { clampHorizon, ExecutionConfigFields } from './execution-config-fields';
 import { ExecutionConfig, ExecutionMode, HZ_RANGE, useInferenceSettings } from './inference-settings';
@@ -22,7 +23,7 @@ const RTC_UNCHECKED =
     'For a PyTorch checkpoint Studio cannot check that the policy uses them; ' +
     'if it was exported with RTC by mistake, export it again without RTC.';
 
-/** Inference mode's side bar: the task, the action rate and how chunks are requested, then play / stop. */
+/** Inference mode's side bar: task, execution settings, play / stop and manual homing. */
 export const InferenceMode = () => {
     const { state, statuses, send } = useRuntimeSession();
     // Held above this panel, which unmounts on every mode switch.
@@ -69,7 +70,7 @@ export const InferenceMode = () => {
     const setControl = async (control: SchemaModelControlConfig | null) => {
         setIsPending(true);
         try {
-            const ack = await send({ command: 'set_control', control });
+            const ack = await send({ command: 'set_control', control, home: false });
             if (!ack.ok) {
                 toast.negative(ack.error?.message ?? 'Could not run the model.', ERROR_TOAST);
             }
@@ -160,6 +161,7 @@ export const InferenceMode = () => {
                     Play
                 </Button>
             )}
+            {!isRunning && !isPending && <HomeButton />}
         </Flex>
     );
 };

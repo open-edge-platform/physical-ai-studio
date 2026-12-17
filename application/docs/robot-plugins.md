@@ -223,6 +223,46 @@ confirms the pose, and checks that every joint reads within
 step for an arm that is already calibrated. Calibration needs exclusive access
 to the arm, so stop any session using it first.
 
+## Offer A Home Pose
+
+A driver can give its robot a home pose by exposing `home_positions`: one value
+per entry of `joint_names`, in the same order and units as its observations and
+actions, or `None` for no home pose. Use NaN for a joint the pose leaves where
+it is, such as a gripper.
+
+```python
+import numpy as np
+
+
+class MyRobot:
+    @property
+    def home_positions(self) -> np.ndarray | None:
+        return np.array([0.0, -45.0, 90.0, np.nan])
+```
+
+Studio reads it from the driver `robot_builder` returns, so take the pose from
+the robot's payload to let users set it in the robot form. For a follower with a
+home pose, the session shows an **Auto-home** switch under **Teleoperate**.
+While it is on, switching teleoperation off moves the follower to the pose
+instead of holding it where it is; switching Auto-home off stops a move that is
+under way. The record screen's **Send To Home Pose** button starts the same move
+at any time outside an episode, and ends teleoperation if it is on.
+
+The switch starts switched off. A driver that also exposes `auto_home` as `True`
+has it start switched on, so take that from the robot's payload as well to let
+users choose the default in the robot form:
+
+```python
+class MyRobot:
+    @property
+    def auto_home(self) -> bool:
+        return True
+```
+
+The move is a straight line in joint space with no collision checking, slow
+enough that the joint with the furthest to go moves 15 units a second. Choose a
+pose the robot can reach safely from anywhere in its workspace.
+
 ## Using A Robot Plugin With The Physical AI Runtime
 
 A Studio plugin builds and returns a standard `physicalai.robot.interface.Robot`

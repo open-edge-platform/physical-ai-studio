@@ -260,6 +260,10 @@ def test_set_control_is_acked_and_reported_in_state(client: TestClient) -> None:
         assert socket.ack({"command": "set_control", "control": None})["ok"]
         assert socket.until_state(lambda data: data["control"] is None)["control"] is None
 
+        # ``home`` reaches the session: this follower has no home pose to move to.
+        refused = socket.ack({"command": "set_control", "control": None, "home": True})
+        assert refused["error"]["error_code"] == "no_home_pose"
+
 
 def test_recording_commands_over_the_socket(client: TestClient) -> None:
     from pathlib import Path

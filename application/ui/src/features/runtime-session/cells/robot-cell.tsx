@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef } from 'react';
 
-import { Flex, ProgressCircle, Switch, toast, View } from '@geti-ui/ui';
+import { Button, Flex, ProgressCircle, Switch, toast, View } from '@geti-ui/ui';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 
 import { $api } from '../../../api/client';
@@ -29,14 +29,15 @@ import {
  */
 export const TELEOP_CONTROL = { type: 'teleop', hz: 100, grace_s: 2 } as const satisfies SchemaTeleopControlConfig;
 
-/** Drive the follower from the leader, or hold it where it is. */
+/** Drive the follower from the leader, or hold it where it is; with Auto-home on, switching off sends it home. */
 export const TeleopSwitch = () => {
-    const { state, statuses, send } = useRuntimeSession();
+    const { state, statuses, send, autoHome } = useRuntimeSession();
     const { mutate: setTeleop, isPending } = useMutation({
         mutationFn: async (teleoperate: boolean) => {
             const ack = await send({
                 command: 'set_control',
                 control: teleoperate ? TELEOP_CONTROL : null,
+                home: !teleoperate && autoHome && state?.environment?.can_home === true,
             });
             if (!ack.ok) {
                 toast.negative(ack.error?.message ?? 'Could not switch teleoperation.', ERROR_TOAST);
@@ -55,6 +56,71 @@ export const TeleopSwitch = () => {
         >
             Teleoperate
         </Switch>
+    );
+};
+
+/** Whether switching teleoperation off sends the follower to its home pose. Only for a follower that has one. */
+export const AutoHomeSwitch = () => {
+    const { state, statuses, send, autoHome, setAutoHome } = useRuntimeSession();
+
+    if (state?.environment?.can_home !== true) {
+        return null;
+    }
+
+    const onChange = (enabled: boolean) => {
+        setAutoHome(enabled);
+        // With nothing driving the follower, a hold also stops a move home that is under way.
+        if (!enabled && state.control == null) {
+            void send({ command: 'set_control', control: null, home: false });
+        }
+    };
+
+    return (
+        <Switch
+            isEmphasized
+            isSelected={autoHome}
+            // A hold mid-episode discards the episode.
+            isDisabled={failureOf(statuses, 'environment') !== null || state.dataset?.is_recording}
+            onChange={onChange}
+        >
+            Auto-home
+        </Switch>
+    );
+};
+
+/** The Teleoperate switch, with Auto-home under it for a follower that has a home pose. */
+export const TeleopSwitches = () => (
+    <Flex direction='column' gap='size-50'>
+        <TeleopSwitch />
+        <AutoHomeSwitch />
+    </Flex>
+);
+
+/** Send the follower to its home pose now, which also ends teleoperation. Only for a follower that has one. */
+export const HomeButton = () => {
+    const { state, statuses, send } = useRuntimeSession();
+    const { mutate: sendHome, isPending } = useMutation({
+        mutationFn: async () => {
+            const ack = await send({ command: 'set_control', control: null, home: true });
+            if (!ack.ok) {
+                toast.negative(ack.error?.message ?? 'Could not send the robot to its home pose.', ERROR_TOAST);
+            }
+        },
+    });
+
+    if (state?.environment?.can_home !== true) {
+        return null;
+    }
+
+    return (
+        <Button
+            variant='secondary'
+            // A failed environment has nothing to move; switching the control mid-episode discards the episode.
+            isDisabled={isPending || failureOf(statuses, 'environment') !== null || state.dataset?.is_recording}
+            onPress={() => sendHome()}
+        >
+            Send To Home Pose
+        </Button>
     );
 };
 
@@ -174,10 +240,10 @@ const SimulatedRobot = ({ robot, showTeleop }: { robot: AvailableSchemaRobot; sh
 
     const hasLeader = state?.environment?.robot_id === robot.id && state.environment.leader_id !== null;
 
-    return <SimulationViewer robot={robot} actions={showTeleop && hasLeader ? <TeleopSwitch /> : undefined} />;
+    return <SimulationViewer robot={robot} actions={showTeleop && hasLeader ? <TeleopSwitches /> : undefined} />;
 };
 
-/** The session's follower. ``showTeleop`` puts the Teleoperate switch on it, for pages without a side bar. */
+/** The session's follower. ``showTeleop`` puts the teleoperation switches on it, for pages without a side bar. */
 export const RobotCell = ({ follower_id, showTeleop = true }: { follower_id: string; showTeleop?: boolean }) => {
     const { project_id } = useProjectId();
     const { state, error, isLoading } = useRuntimeSession();
@@ -219,7 +285,7 @@ export const RobotCell = ({ follower_id, showTeleop = true }: { follower_id: str
                 <LiveRobot robot={robot} />
                 {showTeleop && state.environment.leader_id !== null && (
                     <View position={'absolute'} right={0} top={0} padding='size-100'>
-                        <TeleopSwitch />
+                        <TeleopSwitches />
                     </View>
                 )}
             </View>

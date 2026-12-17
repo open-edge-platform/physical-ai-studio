@@ -46,17 +46,33 @@ class RobotRecipe:
     joint_names: tuple[str, ...]
     """Store names (``<joint>.pos``), in the driver's order."""
     device_ids: tuple[str, ...]
+    home: tuple[float, ...] | None = None
+    """The driver's home pose in the order of ``joint_names``, NaN for a joint it leaves alone; ``None`` without one."""
+    auto_home: bool = False
+    """Whether the driver asks for Auto-home to start switched on."""
 
     @classmethod
     def from_driver(cls, robot_id: UUID, driver: Robot) -> RobotRecipe:
-        """Describe a driver that was built but not connected."""
+        """Describe a driver that was built but not connected.
+
+        Raises:
+            ValueError: The driver's home pose does not have one value per joint.
+        """
         from physicalai.config import Config
 
+        joint_names = tuple(feature_names(list(driver.joint_names)))
+        # Optional: a driver without ``home_positions`` has no home pose.
+        home = getattr(driver, "home_positions", None)
+        if home is not None and len(home) != len(joint_names):
+            raise ValueError(f"The robot's home pose has {len(home)} values for its {len(joint_names)} joints")
         return cls(
             robot_id=robot_id,
             driver=Config.from_instance(driver).to_dict(),
-            joint_names=tuple(feature_names(list(driver.joint_names))),
+            joint_names=joint_names,
             device_ids=tuple(driver.device_ids),
+            home=None if home is None else tuple(float(value) for value in home),
+            # Optional, like the home pose it needs.
+            auto_home=bool(getattr(driver, "auto_home", False)),
         )
 
     @property

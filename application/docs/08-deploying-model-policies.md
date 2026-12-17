@@ -13,6 +13,9 @@ On the Models screen, click Run model for a trained policy, then select the infe
 When you start the model, Studio loads the environment used to record the dataset the model was trained on.
 After the environment and model load, you will see a screen similar to the recording view. Pick the task the model should perform and click Play.
 
+If the follower has a home pose, **Send To Home Pose** appears below **Play**.
+Stop inference before using it. The button moves the follower to its configured home pose.
+
 ## Next
 
 - For training, see [Training Policies](./06-training-policies.md).
