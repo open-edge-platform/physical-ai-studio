@@ -38,7 +38,17 @@ describe('parseRobotObservationMessage', () => {
         });
     });
 
-    it('treats a connected state frame as readiness, not joint data', () => {
-        expect(parseRobotObservationMessage({ event: 'state', data: { connected: true } })).toEqual({ type: 'state' });
+    it('does not grant control before the server reports readiness', () => {
+        expect(parseRobotObservationMessage({ event: 'state', data: { connected: false, control: true } })).toEqual({
+            type: 'state',
+            control: false,
+        });
+    });
+
+    it.each([undefined, false, 'true', true])('requires explicit control permission (%s)', (control) => {
+        expect(parseRobotObservationMessage({ event: 'state', data: { connected: true, control } })).toEqual({
+            type: 'state',
+            control: control === true,
+        });
     });
 });

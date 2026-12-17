@@ -46,6 +46,7 @@ class RobotRecipe:
     joint_names: tuple[str, ...]
     """Store names (``<joint>.pos``), in the driver's order."""
     device_ids: tuple[str, ...]
+    passive_connect: bool = False
 
     @classmethod
     def from_driver(cls, robot_id: UUID, driver: Robot) -> RobotRecipe:
@@ -57,6 +58,7 @@ class RobotRecipe:
             driver=Config.from_instance(driver).to_dict(),
             joint_names=tuple(feature_names(list(driver.joint_names))),
             device_ids=tuple(driver.device_ids),
+            passive_connect=callable(getattr(driver, "connect_observer", None)),
         )
 
     @property
@@ -101,8 +103,8 @@ class RobotWorker(ProcessWorker["Robot"]):
     """Drive one robot from the store, or only observe it.
 
     ``observe_only`` never sends an action, for the robot form's live view.
-    Connecting still applies the driver's own setup (an SO-101 follower
-    enables torque), as attaching a ``SharedRobot`` did.
+    Drivers can opt into a passive connection with ``connect_observer``.
+    Other drivers still use their normal connection setup.
     """
 
     stop_timeout_s = 40.0
@@ -139,7 +141,15 @@ class RobotWorker(ProcessWorker["Robot"]):
         try:
             with Bus.join(self.session_id) if self.session_id else nullcontext() as self._bus:
                 driver = cast("Robot", instantiate(self.recipe.driver))
-                driver.connect()
+                if self.should_stop():
+                    raise RuntimeError("Robot worker stopped before connecting.")
+                if self.observe_only and self.recipe.passive_connect:
+                    connect_observer = getattr(driver, "connect_observer", None)
+                    if not callable(connect_observer):
+                        raise RuntimeError("The rebuilt driver does not support passive observation.")
+                    connect_observer()
+                else:
+                    driver.connect()
                 try:
                     self._check_joint_order(driver)
                     if not self.observe_only:

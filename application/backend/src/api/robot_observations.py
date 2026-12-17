@@ -1,10 +1,10 @@
 """Joint observation stream for the robot detail page and form.
 
 A ``RobotWorker`` reads the robot into a one-robot store and this socket streams
-it. By default it is observe-only and never sends an action; with ``control``
-the socket also takes joint targets from the client and the worker drives the
-robot to them. A robot something else holds (a session or a calibration) is
-refused with ``robot_device_already_owned``.
+it. Drivers that provide a passive observer always use it here. For other
+drivers, ``control`` lets the client send joint targets to the robot. A robot
+something else holds (a session or a calibration) is refused with
+``robot_device_already_owned``.
 """
 
 import math
@@ -66,7 +66,9 @@ async def _stream_joint_observations(websocket: WebSocket, store: Store, worker:
         sample = store.read(STATE)
         if sample is not None and sample.timestamp != sent_at:
             if not sent_ready:
-                await websocket.send_json({"event": "state", "data": {"connected": True}})
+                await websocket.send_json(
+                    {"event": "state", "data": {"connected": True, "control": not worker.observe_only}}
+                )
                 sent_ready = True
             await websocket.send_json(ObservationEvent(data=sample.named_values()).model_dump(mode="json"))
             sent_at = sample.timestamp
@@ -85,11 +87,15 @@ def _write_target(store: Store, target: dict[str, float]) -> None:
     store.write(ACTION, goal, timestamp=time.monotonic() + abs(goal - state.value).max() / MAX_SPEED)
 
 
-async def _receive_commands(websocket: WebSocket, store: Store) -> None:
-    """Write each valid ``action`` message from the client to the store; skip anything else."""
-    names = set(store.spec.joint_names)
+async def _receive_messages(websocket: WebSocket, command_store: Store | None) -> None:
+    """Watch for disconnects even without fresh samples; only control sockets accept actions."""
+    names = set(command_store.spec.joint_names) if command_store is not None else set()
     while True:
-        raw = await websocket.receive_text()
+        message = await websocket.receive()
+        if message["type"] == "websocket.disconnect":
+            raise WebSocketDisconnect(message["code"])
+        if command_store is None or (raw := message.get("text")) is None:
+            continue
         try:
             command = ActionCommand.model_validate_json(raw)
         except ValueError as error:
@@ -99,7 +105,7 @@ async def _receive_commands(websocket: WebSocket, store: Store) -> None:
         if unknown or not all(map(math.isfinite, command.data.values())):
             logger.warning("Ignoring robot command with unknown joints {} or non-finite values", sorted(unknown))
             continue
-        _write_target(store, command.data)
+        _write_target(command_store, command.data)
 
 
 @router.get(
@@ -113,7 +119,7 @@ async def robot_observations_websocket_openapi(
     robot_id: UUID,  # noqa: ARG001
     fps: Annotated[int, Query(ge=1, description="Display rate in frames per second")] = 30,  # noqa: ARG001
     control: Annotated[  # noqa: ARG001
-        bool, Query(description="Also accept `{event: 'action', data: {joint: value}}` targets and drive the robot")
+        bool, Query(description="Request joint target control; ignored for drivers with a passive observer")
     ] = False,
 ) -> Response:
     """This endpoint requires a WebSocket connection. Use `wss://` to connect."""
@@ -131,29 +137,28 @@ async def robot_observations_websocket(  # noqa: PLR0913, PLR0917 - FastAPI inje
     fps: Annotated[int, Query(ge=1)] = 30,
     control: Annotated[bool, Query()] = False,
 ) -> None:
-    """Stream named joint positions; with ``control``, also drive the robot to the client's targets."""
+    """Stream named joint positions and allow targets only for legacy control connections."""
     await websocket.accept()
     try:
         robot = await robot_service.get_robot_by_id(project_id, robot_id)
         registry.require_robot_free(robot.id, robot.name)
         driver, _definition = await robot_client_factory.build_robot_driver(robot, robot_client_factory)
         recipe = RobotRecipe.from_driver(robot.id, driver)
+        # A reconnecting detail socket must never activate an observer-capable driver.
+        control = control and not recipe.passive_connect
         with claim_robot(recipe):
             store = Store.create(recipe.spec, uuid4().hex)
             try:
-                async with RobotWorker(recipe, store.name, store.spec, hz=fps, observe_only=not control) as worker:
-                    if not control:
+                # anyio, not asyncio.TaskGroup: Starlette cancels through anyio scopes, which asyncio leaks.
+                async with anyio.create_task_group() as tasks:
+                    tasks.start_soon(_receive_messages, websocket, store if control else None)
+                    async with RobotWorker(recipe, store.name, store.spec, hz=fps, observe_only=not control) as worker:
                         await _stream_joint_observations(websocket, store, worker, fps)
-                    else:
-                        # anyio, not asyncio.TaskGroup: Starlette cancels through anyio scopes, which asyncio leaks.
-                        async with anyio.create_task_group() as tasks:
-                            tasks.start_soon(_stream_joint_observations, websocket, store, worker, fps)
-                            tasks.start_soon(_receive_commands, websocket, store)
             finally:
                 store.unlink()
     except WebSocketDisconnect:
         pass
-    except ExceptionGroup as group:  # from the control task group: either task ending ends both
+    except ExceptionGroup as group:  # either socket task ending cancels the other
         if not group.subgroup(WebSocketDisconnect):
             await _send_error_and_close(websocket, group.exceptions[0])
     except Exception as exc:

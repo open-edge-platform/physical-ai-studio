@@ -42,6 +42,23 @@ provides input for teleoperation.
 [//]: # "Screenshot suggestion: Robot type picker showing a newly available plugin robot after restart."
 [//]: # "Screenshot suggestion: Plugin-provided robot configuration form with a connection selector and advanced options."
 
+### Read-only robot detail preview
+
+To opt into a passive detail preview, the driver returned by the robot builder
+(and reconstructed from its config) must expose `connect_observer()`. That
+method must open only the observation path, without enabling control or moving
+hardware, and support the usual `get_observation()` and `disconnect()` calls.
+`disconnect()` must also leave hardware undisturbed after a passive connection.
+If `connect_observer()` fails partway through, it must clean up before raising.
+
+Studio uses that connection for the detail view even if a WebSocket client
+requests control. An observer connection failure is reported without retrying
+with the driver's normal `connect()`. Drivers without `connect_observer()`
+retain their existing detail connection and joint-control behavior with the
+updated backend and UI. The UI displays measurements but disables sliders
+against older backends that don't explicitly grant control. Use the updated
+backend for passive previews; older backends still use the normal `connect()`.
+
 ## Install An Unofficial Plugin
 
 An unofficial plugin can be installed directly into the backend environment.

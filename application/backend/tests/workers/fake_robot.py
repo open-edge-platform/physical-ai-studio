@@ -64,5 +64,31 @@ class FakeRobot:
             log.write(json.dumps({"action": self._position.tolist(), "goal_time": goal_time}) + "\n")
 
 
+@export_config
+class PassiveRobot(FakeRobot):
+    """Record connection transitions across spawned worker lifetimes."""
+
+    def __init__(self, log: str, joints: list[str], start: list[float], fail_connect: bool = False) -> None:
+        super().__init__(log, joints, start, fail_connect)
+
+    def _record(self, event: str) -> None:
+        with Path(f"{self.log}.events").open("a") as stream:
+            stream.write(event + "\n")
+
+    def connect_observer(self) -> None:
+        self._record("observe")
+        if self._fail_connect:
+            raise ConnectionError("Passive observer unavailable")
+        self._connected = True
+
+    def connect(self) -> None:
+        self._record("control")
+        super().connect()
+
+    def disconnect(self) -> None:
+        self._record("disconnect")
+        super().disconnect()
+
+
 def sent_actions(log: Path) -> list[dict]:
     return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []

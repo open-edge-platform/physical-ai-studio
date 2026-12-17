@@ -1,6 +1,6 @@
 import { useCallback, useRef, useState } from 'react';
 
-import useWebSocket from 'react-use-websocket';
+import useWebSocket, { ReadyState } from 'react-use-websocket';
 
 import { fetchClient } from '../../api/client';
 
@@ -22,7 +22,7 @@ const getNewJointState = (newJoints: Record<string, number>): JointsState => {
 
 export type ParsedRobotObservationMessage =
     | { type: 'observation'; joints: JointsState }
-    | { type: 'state' }
+    | { type: 'state'; control: boolean }
     | { type: 'error'; message: string; errorCode: string }
     | { type: 'ignored' };
 
@@ -41,7 +41,17 @@ export const parseRobotObservationMessage = (payload: unknown): ParsedRobotObser
     }
 
     if (message.event === 'state') {
-        return { type: 'state' };
+        const data = message.data;
+        return {
+            type: 'state',
+            control:
+                typeof data === 'object' &&
+                data !== null &&
+                'connected' in data &&
+                data.connected === true &&
+                'control' in data &&
+                data.control === true,
+        };
     }
 
     if (message.event === 'error') {
@@ -61,11 +71,12 @@ const observationSocketUrl = (project_id: string, robot_id: string): string =>
         params: { path: { project_id, robot_id } },
     })}/observations/ws`;
 
-/** With `control`, the robot holds its pose and `sendAction` moves joints (by feature name) toward a target. */
+/** Request `control`; `sendAction` is available only when the server grants it. */
 export const useRobotObservations = (project_id: string, robot_id: string, { control = false } = {}) => {
     const [joints, setJoints] = useState<JointsState>([]);
     const [error, setError] = useState<string | null>(null);
     const [errorCode, setErrorCode] = useState<string | null>(null);
+    const [controlGranted, setControlGranted] = useState(false);
     const hasErrorFrame = useRef(false);
 
     const handleMessage = useCallback((event: WebSocketEventMap['message']) => {
@@ -74,10 +85,12 @@ export const useRobotObservations = (project_id: string, robot_id: string, { con
             if (parsed.type === 'observation') {
                 setJoints(parsed.joints);
             } else if (parsed.type === 'state') {
+                setControlGranted(parsed.control);
                 hasErrorFrame.current = false;
                 setError(null);
                 setErrorCode(null);
             } else if (parsed.type === 'error') {
+                setControlGranted(false);
                 hasErrorFrame.current = true;
                 setError(parsed.message);
                 setErrorCode(parsed.errorCode);
@@ -87,7 +100,7 @@ export const useRobotObservations = (project_id: string, robot_id: string, { con
         }
     }, []);
 
-    const { sendJsonMessage } = useWebSocket(observationSocketUrl(project_id, robot_id), {
+    const { sendJsonMessage, readyState } = useWebSocket(observationSocketUrl(project_id, robot_id), {
         queryParams: {
             fps: 30,
             control: String(control),
@@ -99,6 +112,7 @@ export const useRobotObservations = (project_id: string, robot_id: string, { con
         onMessage: handleMessage,
         onError: (wsError) => console.error('WebSocket error:', wsError),
         onClose: (event) => {
+            setControlGranted(false);
             if (event.code !== 1000 && !hasErrorFrame.current) {
                 setError(`Connection closed unexpectedly (code ${event.code})`);
                 setErrorCode('connection_closed');
@@ -107,9 +121,14 @@ export const useRobotObservations = (project_id: string, robot_id: string, { con
     });
 
     const sendAction = useCallback(
-        (name: string, value: number) => sendJsonMessage({ event: 'action', data: { [name]: value } }),
+        (name: string, value: number) => sendJsonMessage({ event: 'action', data: { [name]: value } }, false),
         [sendJsonMessage]
     );
 
-    return { joints, error, errorCode, sendAction };
+    return {
+        joints,
+        error,
+        errorCode,
+        sendAction: control && controlGranted && readyState === ReadyState.OPEN ? sendAction : undefined,
+    };
 };

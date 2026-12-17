@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import time
 import uuid
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -13,7 +14,7 @@ from runtime_session.store import ACTION, STATE, FeatureSpec, Store
 from workers.base import WorkerStartupError
 from workers.robot_worker import RobotRecipe, RobotWorker, claim_robot
 
-from .fake_robot import FakeRobot, sent_actions
+from .fake_robot import FakeRobot, PassiveRobot, sent_actions
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -100,6 +101,25 @@ async def test_a_connect_failure_fails_startup(log: Path, store: Store) -> None:
     recipe = _recipe(log, fail_connect=True)
     with pytest.raises(WorkerStartupError, match="Failed to open serial port"):
         async with RobotWorker(recipe, store.name, store.spec, hz=HZ):
+            pass
+
+
+async def test_stopped_worker_does_not_open_passive_connection(log: Path, store: Store) -> None:
+    recipe = RobotRecipe.from_driver(uuid.uuid4(), PassiveRobot(str(log), JOINTS, [1.0, 2.0]))
+    worker = RobotWorker(recipe, store.name, store.spec, hz=HZ, observe_only=True)
+    worker.request_stop()
+
+    with pytest.raises(WorkerStartupError, match="stopped before connecting"):
+        async with worker:
+            pass
+
+    assert not log.with_suffix(".jsonl.events").exists()
+
+
+async def test_passive_recipe_fails_closed_when_rebuilt_driver_has_no_observer(log: Path, store: Store) -> None:
+    recipe = replace(_recipe(log), passive_connect=True)
+    with pytest.raises(WorkerStartupError, match="rebuilt driver does not support passive observation"):
+        async with RobotWorker(recipe, store.name, store.spec, hz=HZ, observe_only=True):
             pass
 
 

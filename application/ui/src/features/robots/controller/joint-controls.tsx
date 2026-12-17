@@ -24,7 +24,7 @@ type JointsState = Array<JointState>;
 const Joint = ({ joint, onChange }: { joint: JointState; onChange?: (value: number) => void }) => {
     // While dragging, show the target, not the arm still easing toward it.
     const [target, setTarget] = useState<number | null>(null);
-    const value = target ?? joint.value;
+    const value = (onChange && target) ?? joint.value;
 
     return (
         <li>
@@ -43,10 +43,13 @@ const Joint = ({ joint, onChange }: { joint: JointState; onChange?: (value: numb
                             minValue={joint.rangeMin}
                             maxValue={joint.rangeMax}
                             step={(joint.rangeMax - joint.rangeMin) / 1000}
-                            onChange={(next) => {
-                                setTarget(next);
-                                onChange?.(next);
-                            }}
+                            onChange={
+                                onChange &&
+                                ((next) => {
+                                    setTarget(next);
+                                    onChange(next);
+                                })
+                            }
                             onChangeEnd={() => setTarget(null)}
                             flexGrow={1}
                             isDisabled={onChange === undefined}
@@ -110,6 +113,7 @@ const useRobotJointsState = () => {
     const { data: definition } = useRobotCatalogDefinitionQuery(robot.type);
 
     const { project_id, robot_id } = useRobotId();
+    // Request legacy slider control; the socket grants it only for non-passive drivers.
     const { joints, error, errorCode, sendAction } = useRobotObservations(project_id, robot_id, { control: true });
     useSynchronizeModelJoints(joints, robot);
 
@@ -139,7 +143,7 @@ const EnabledJointControls = ({ isExpanded }: { isExpanded: boolean }) => {
     }
 
     if (isExpanded) {
-        return <Joints joints={joints} onChange={sendAction} />;
+        return <Joints key={sendAction ? 'control' : 'observe'} joints={joints} onChange={sendAction} />;
     }
 
     return null;
@@ -163,6 +167,7 @@ export const JointControls = ({
     setIsConnected: Dispatch<SetStateAction<boolean>>;
 }) => {
     const [isExpanded, setIsExpanded] = useState(true);
+    const { project_id, robot_id } = useRobotId();
 
     return (
         <View
@@ -198,7 +203,7 @@ export const JointControls = ({
                     </Switch>
                 </Flex>
                 {isConnected ? (
-                    <EnabledJointControls isExpanded={isExpanded} />
+                    <EnabledJointControls key={`${project_id}/${robot_id}`} isExpanded={isExpanded} />
                 ) : (
                     <DisabledJointsControls isExpanded={isExpanded} />
                 )}
