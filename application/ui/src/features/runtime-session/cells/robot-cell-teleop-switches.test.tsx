@@ -2,9 +2,10 @@ import { rs } from '@rstest/core';
 import { fireEvent, screen, waitFor } from '@testing-library/react';
 
 import { render } from '../../../test-utils/render';
+import { getEffectiveBindings } from '../../hotkeys/key-combo';
 import { InferenceMode } from '../workspace/inference-mode';
 import { InferenceSettingsProvider } from '../workspace/inference-settings';
-import { HomeButton, TeleopSwitches } from './robot-cell';
+import { HomeButton, TELEOP_CONTROL, TeleopSwitches } from './robot-cell';
 
 const send = rs.fn(async (_command: unknown) => ({ ok: true }));
 const setAutoHome = rs.fn();
@@ -44,6 +45,47 @@ describe('TeleopSwitches', () => {
     beforeEach(() => {
         send.mockClear();
         setAutoHome.mockClear();
+    });
+
+    it('engages with Space but ignores typing, focused buttons and repeated keys', async () => {
+        session = sessionWith({ control: null, autoHome: true, canHome: true });
+        render(
+            <>
+                <TeleopSwitches hotkey={getEffectiveBindings()['recording.toggle_teleop']} />
+                <textarea />
+                <button>Other action</button>
+            </>
+        );
+
+        await screen.findByText('Spacebar');
+        fireEvent.keyDown(screen.getByRole('textbox'), { key: ' ' });
+        fireEvent.keyDown(screen.getByRole('button'), { key: ' ' });
+        fireEvent.keyDown(window, { key: ' ', repeat: true });
+        fireEvent.keyDown(window, { key: ' ' });
+
+        await waitFor(() =>
+            expect(send).toHaveBeenCalledWith({ command: 'set_control', control: TELEOP_CONTROL, home: false })
+        );
+        expect(send).toHaveBeenCalledTimes(1);
+    });
+
+    it('uses the configured shortcut and respects Auto-home when disengaging', async () => {
+        session = sessionWith({ control: { type: 'teleop' }, autoHome: true, canHome: true });
+        render(<TeleopSwitches hotkey='T' />);
+        await screen.findByText('T');
+        fireEvent.keyDown(window, { key: ' ' });
+        fireEvent.keyDown(window, { key: 't' });
+
+        await waitFor(() => expect(send).toHaveBeenCalledWith({ command: 'set_control', control: null, home: true }));
+        expect(send).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not switch control during recording', async () => {
+        session = sessionWith({ control: { type: 'teleop' }, autoHome: true, canHome: true, isRecording: true });
+        render(<TeleopSwitches hotkey=' ' />);
+        await screen.findByText('Spacebar');
+        fireEvent.keyDown(window, { key: ' ' });
+        expect(send).not.toHaveBeenCalled();
     });
 
     it('sends the follower home when teleoperation is switched off with Auto-home on', async () => {

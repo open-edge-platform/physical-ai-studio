@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useRef } from 'react';
 
-import { Button, Flex, ProgressCircle, Switch, toast, View } from '@geti-ui/ui';
+import { Button, Flex, Keyboard, ProgressCircle, Switch, toast, View } from '@geti-ui/ui';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 
 import { $api } from '../../../api/client';
 import { getRobotConnectionErrorTitle } from '../../../api/errors';
 import { SchemaErrorMessage, SchemaTeleopControlConfig } from '../../../api/openapi-spec';
+import { formatKeyCombo } from '../../hotkeys/key-combo';
+import { useHotkey } from '../../hotkeys/use-hotkey';
 import { useProjectId } from '../../projects/use-project';
 import { RobotViewer, UnavailableRobotViewer } from '../../robots/controller/robot-viewer';
 import { RobotModelsProvider } from '../../robots/robot-models-context';
@@ -23,6 +25,8 @@ import {
     useSessionJoints,
 } from '../runtime-session-provider';
 
+import classes from '../workspace/record-mode.module.css';
+
 /**
  * Teleoperation as the UI starts it. The leader is read at 100 Hz, each reading one command, and on every
  * start the follower takes 3 s to reach the leader instead of jumping to it.
@@ -30,7 +34,7 @@ import {
 export const TELEOP_CONTROL = { type: 'teleop', hz: 100, grace_s: 2 } as const satisfies SchemaTeleopControlConfig;
 
 /** Drive the follower from the leader, or hold it where it is; with Auto-home on, switching off sends it home. */
-export const TeleopSwitch = () => {
+export const TeleopSwitch = ({ hotkey }: { hotkey?: string }) => {
     const { state, statuses, send, autoHome } = useRuntimeSession();
     const { mutate: setTeleop, isPending } = useMutation({
         mutationFn: async (teleoperate: boolean) => {
@@ -45,15 +49,13 @@ export const TeleopSwitch = () => {
         },
     });
 
+    const active = state?.control?.type === 'teleop';
+    // Switching control mid-episode discards the episode.
+    const disabled = isPending || failureOf(statuses, 'environment') !== null || !!state?.dataset?.is_recording;
+    useHotkey(hotkey, () => setTeleop(!active), !disabled && (active || state?.control === null));
+
     return (
-        <Switch
-            isEmphasized
-            isSelected={state?.control?.type === 'teleop'}
-            // A failed environment stays loaded until it is loaded again, with nothing to drive;
-            // switching the control mid-episode discards the episode.
-            isDisabled={isPending || failureOf(statuses, 'environment') !== null || state?.dataset?.is_recording}
-            onChange={setTeleop}
-        >
+        <Switch isEmphasized isSelected={active} isDisabled={disabled} onChange={setTeleop}>
             Teleoperate
         </Switch>
     );
@@ -89,9 +91,12 @@ export const AutoHomeSwitch = () => {
 };
 
 /** The Teleoperate switch, with Auto-home under it for a follower that has a home pose. */
-export const TeleopSwitches = () => (
+export const TeleopSwitches = ({ hotkey }: { hotkey?: string }) => (
     <Flex direction='column' gap='size-50'>
-        <TeleopSwitch />
+        <Flex alignItems='center' gap='size-100'>
+            <TeleopSwitch hotkey={hotkey} />
+            {hotkey && <Keyboard UNSAFE_className={classes.hotkey}>{formatKeyCombo(hotkey)}</Keyboard>}
+        </Flex>
         <AutoHomeSwitch />
     </Flex>
 );

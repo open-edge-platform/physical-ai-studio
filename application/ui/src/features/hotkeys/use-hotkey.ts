@@ -20,14 +20,19 @@ const isTypingTarget = (target: EventTarget | null): boolean => {
  * pressed anywhere in the document, while `enabled`. Ignores keystrokes into text
  * inputs/content-editable elements and key-repeat events.
  */
-export const useHotkey = (combo: string, handler: () => void, enabled = true): void => {
+export const useHotkey = (combo: string | undefined, handler: () => void, enabled = true): void => {
     useEffect(() => {
-        if (!enabled) {
+        if (!enabled || !combo) {
             return;
         }
 
         const onKeyDown = (e: KeyboardEvent) => {
-            if (e.repeat || isTypingTarget(e.target)) {
+            if (e.repeat || e.defaultPrevented || e.isComposing || isTypingTarget(e.target)) {
+                return;
+            }
+
+            // Space belongs to the focused control, not a second action in the workspace.
+            if (e.key === ' ' && e.target instanceof Element && e.target.closest('button, a, [role], [tabindex]')) {
                 return;
             }
 

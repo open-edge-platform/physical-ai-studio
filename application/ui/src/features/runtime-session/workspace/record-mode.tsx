@@ -265,6 +265,9 @@ export const RecordMode = () => {
 
     const { data: settings } = $api.useSuspenseQuery('get', '/api/settings');
     const bindings = getEffectiveBindings(settings.hotkeys.bindings);
+    const toggleKey = bindings['recording.toggle_teleop'];
+    // Do not turn an existing custom Start shortcut into a robot command.
+    const teleopKey = toggleKey === bindings['recording.start_episode'] ? undefined : toggleKey;
 
     const isRecording = dataset?.is_recording ?? false;
     const environment = state?.environment ?? null;
@@ -313,7 +316,7 @@ export const RecordMode = () => {
     return (
         <Flex direction='column' gap='size-200'>
             {environment !== null && <TeleoperatorChoice environment={environment} />}
-            {environment?.leader_id != null && <TeleopSwitches />}
+            {environment?.leader_id != null && <TeleopSwitches hotkey={isPending ? undefined : teleopKey} />}
             <Form validationBehavior='native' onSubmit={onStart}>
                 <Flex direction='column' gap='size-150'>
                     <TextArea
