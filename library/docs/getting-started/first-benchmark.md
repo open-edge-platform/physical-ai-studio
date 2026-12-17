@@ -1,3 +1,7 @@
+---
+sidebar_position: 3
+---
+
 # First Benchmark
 
 Evaluate your trained policy on standardized simulation environments.
@@ -242,7 +246,7 @@ physicalai benchmark --config configs/benchmark/my_eval.yaml
 
 - Happy with results? [Deploy your policy](first-deployment.md)
 - Results poor? Train longer or tune hyperparameters
-- [How-To Guides](../how-to/) for advanced benchmark configurations
+- [How-To Guides](../how-to/README.md) for advanced benchmark configurations
 
 ## Troubleshooting
 

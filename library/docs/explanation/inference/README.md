@@ -208,11 +208,15 @@ each chunk before re-planning. `inference_delay` ($d$) is how many actions the
 robot will consume while the next inference is still running, derived from
 measured latency:
 
-$$d = \lceil \text{max latency}_s \cdot \text{fps} \rceil$$
+$$
+d = \lceil \text{max latency}_s \cdot \text{fps} \rceil
+$$
 
 Together they define the prefix weight for action index $i$ in the chunk:
 
-$$w_i = \mathrm{clamp}\!\left(\frac{H - i}{H - \min(d, H) + 1},\; 0,\; 1\right)$$
+$$
+w_i = \mathrm{clamp}\!\left(\frac{H - i}{H - \min(d, H) + 1},\; 0,\; 1\right)
+$$
 
 Reading it off:
 
@@ -331,5 +335,5 @@ Common errors: `ImportError` (backend not installed), `ValueError`
 ## See Also
 
 - [Export Design](../export/README.md) - How models are exported
-- [Policy Design](../policy/overview.md) - Policy architecture
-- [Export & Inference Guide](../../guides/export_inference.md) - Usage examples
+- [Policy Design](../policy/README.md) - Policy architecture
+- [Export & Inference Guide](../../how-to/export-inference.md) - Usage examples

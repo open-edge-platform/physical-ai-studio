@@ -1,4 +1,8 @@
-<!-- markdownlint-disable MD013 -->
+---
+sidebar_label: Dummy Policy
+---
+
+{/* markdownlint-disable MD013 */}
 
 # Dummy
 

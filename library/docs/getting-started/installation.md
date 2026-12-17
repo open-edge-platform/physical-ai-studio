@@ -1,3 +1,7 @@
+---
+sidebar_position: 1
+---
+
 # Installation
 
 This guide covers all installation methods for PhysicalAI Library.

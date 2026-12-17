@@ -1,48 +1,45 @@
-# PhysicalAI Library Documentation
+---
+sidebar_position: 1
+---
 
-Welcome to the PhysicalAI Library documentation. This library helps you train and deploy Vision-Language-Action (VLA) policies for robotic imitation learning.
+# Physical AI Learning
 
-## Quick Links
+`physicalai-train` is the training and evaluation library for Vision-Language-Action (VLA) policies in robot imitation learning. It depends on the runtime package, which owns the top-level `physicalai` executable: [Physical AI Studio](https://github.com/open-edge-platform/physical-ai-studio/blob/main/application/docs/index.md) contributes training and benchmark subcommands via entry points, and [Physical AI Runtime](https://github.com/openvinotoolkit/physicalai/blob/main/docs/index.md) provides shared configuration, data, and inference. The user-facing commands stay the same across all three.
 
-| I want to...             | Go to                                           |
-| ------------------------ | ----------------------------------------------- |
-| Get started quickly      | [Quickstart](getting-started/quickstart.md)     |
-| Install the library      | [Installation](getting-started/installation.md) |
-| Train my first policy    | [Getting Started](getting-started/)             |
-| Solve a specific problem | [How-To Guides](how-to/)                        |
-| Understand how it works  | [Explanation](explanation/)                     |
+## Quick Start
+
+```bash
+# Install
+pip install physicalai-train
+
+# Train
+physicalai fit --config configs/physicalai/act/pusht/default.yaml
+
+# Benchmark
+physicalai benchmark \
+    --benchmark physicalai.benchmark.gyms.LiberoBenchmark \
+    --policy physicalai.policies.ACT \
+    --ckpt_path ./checkpoints/model.ckpt
+
+# Export
+policy.export("./exports", backend="openvino")
+```
 
 ## Getting Started
 
-New to PhysicalAI? Start here:
+New to PhysicalAI? Follow the tutorials in order:
 
 1. **[Installation](getting-started/installation.md)** - Install the library
 2. **[Quickstart](getting-started/quickstart.md)** - Train your first policy in 5 minutes
 3. **[First Benchmark](getting-started/first-benchmark.md)** - Evaluate your trained policy
 4. **[First Deployment](getting-started/first-deployment.md)** - Export and deploy to production
 
-## Documentation Structure
+Then go deeper:
 
-This documentation follows the [Diátaxis framework](https://diataxis.fr/):
-
-```text
-docs/
-├── getting-started/    # Tutorials - learning-oriented
-├── how-to/             # How-to guides - goal-oriented
-└── explanation/        # Explanation - understanding-oriented
-```
-
-### [Getting Started](getting-started/)
-
-**Learning-oriented tutorials** that take you through a series of steps to complete a project. Start here if you're new.
-
-### [How-To Guides](how-to/)
-
-**Goal-oriented guides** that show you how to solve specific problems. Use these when you know what you want to do.
-
-### [Explanation](explanation/)
-
-**Understanding-oriented** discussion of concepts and design decisions. Read this to understand why things work the way they do.
+- **[How-To Guides](how-to/README.md)** - Goal-oriented guides for specific tasks
+- **[Policies](policies/README.md)** - First-party policies and third-party LeRobot wrappers
+- **[Explanation](explanation/README.md)** - Concepts, architecture, and design decisions
+- **[Development](development/README.md)** - Contributor rules for `library/`, including required security rules
 
 ## Workflow Overview
 
@@ -58,16 +55,21 @@ graph LR
 
 ## Supported Policies
 
-| Policy                                       | Description                                                     | Reference                                                |
-| -------------------------------------------- | --------------------------------------------------------------- | -------------------------------------------------------- |
-| **ACT**                                      | Action Chunking with Transformers                               | [Zhao et al. 2023](https://arxiv.org/abs/2304.13705)     |
-| **SmolVLA**                                  | Lightweight vision-language-action model                        | [Cadene et al. 2025](https://arxiv.org/abs/2506.01844)   |
-| **Pi0.5**                                    | Vision-Language-Action model with open-world generalization     | [Black et al. 2025](https://arxiv.org/pdf/2504.16054)    |
-| **RLDX-1**                                   | Flow-matching VLA with a Qwen3-VL backbone and MSAT action head | [RLWRLD RLDX-1](https://huggingface.co/RLWRLD/RLDX-1-PT) |
-| [**Cosmos3**](explanation/policy/cosmos3.md) | World Action Model policy                                       | [NVIDIA et al. 2026](https://arxiv.org/abs/2606.02800)   |
+| Policy                        | Description                                                     | Reference                                                    |
+| ----------------------------- | --------------------------------------------------------------- | ------------------------------------------------------------ |
+| [**ACT**](policies/act.md)                                     | Action Chunking with Transformers                               | [Zhao et al. 2023](https://arxiv.org/abs/2304.13705)         |
+| [**SmolVLA**](policies/smolvla.md)                             | Lightweight vision-language-action model                        | [Cadene et al. 2025](https://arxiv.org/abs/2506.01844)       |
+| [**Pi0.5**](policies/pi05.md)                                  | Vision-Language-Action model with open-world generalization     | [Black et al. 2025](https://arxiv.org/pdf/2504.16054)        |
+| [**MolmoAct2**](policies/molmoact2.md)                         | Vision-language-action policy from the Allen Institute for AI   | [MolmoAct2 2026](https://arxiv.org/abs/2605.02881)           |
+| [**RLDX-1**](policies/rldx1.md)                                | Flow-matching VLA with a Qwen3-VL backbone and MSAT action head | [RLWRLD RLDX-1](https://huggingface.co/RLWRLD/RLDX-1-PT)     |
+| [**XR0**](policies/xr0.md)                                     | Xiaomi Robotics-0 flow-matching VLA                             | —                                                            |
+| [**Cosmos3**](policies/cosmos3.md)                             | World Action Model policy                                       | [NVIDIA et al. 2026](https://arxiv.org/abs/2606.02800)       |
+| [**PatchPolicy**](policies/patch-policy.md)                    | Vision-encoder patch policy with diffusion or VQ-BeT heads      | [Patch Policy 2026](https://arxiv.org/abs/2607.18236)        |
 
-Additional policies (Pi0, Pi0-FAST, GR00T, X-VLA) are also available
-through the LeRobot wrapper via `get_policy(..., source="lerobot")`.
+Additional policies (ACT, Diffusion, SmolVLA, Pi0, Pi0.5, Pi0-FAST, GR00T, and
+X-VLA) are also available through the LeRobot wrapper via
+`get_policy(..., source="lerobot")`. See [Policies](policies/README.md) for the
+full list and details.
 
 ## Native Framework Engines
 
@@ -77,4 +79,4 @@ Use [`physicalai.engine`](explanation/policy/engine-and-frameworks.md) to run a 
 
 - **Bug reports**: [GitHub Issues](https://github.com/open-edge-platform/physical-ai-studio/issues)
 - **Questions**: [GitHub Discussions](https://github.com/open-edge-platform/physical-ai-studio/discussions)
-- **Contributing**: [Contribution Guide](../../CONTRIBUTING.md)
+- **Contributing**: [Contribution Guide](https://github.com/open-edge-platform/physical-ai-studio/blob/main/CONTRIBUTING.md)

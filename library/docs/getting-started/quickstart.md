@@ -1,3 +1,7 @@
+---
+sidebar_position: 2
+---
+
 # Quickstart
 
 Setup your training pipeline within 5 minutes.
@@ -79,7 +83,7 @@ experiments/lightning_logs/version_0/
 tensorboard --logdir experiments/lightning_logs
 ```
 
-Open http://localhost:<port> in your browser.
+Open `http://localhost:<port>` in your browser.
 
 ## What's Happening?
 

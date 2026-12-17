@@ -1,8 +1,12 @@
+---
+sidebar_position: 5
+---
+
 # Runtime Session Architecture
 
 Studio drives a physical robot in a few ways: previewing it, teleoperating it by hand, recording a dataset and running a trained policy. All of them run in one **runtime session**. The session belongs to a websocket, holds what that page has loaded (an environment, a dataset, a model) and runs one **control** that decides what the follower does.
 
-This page covers the decisions and constraints you cannot read off the code, especially the traps. For what the code does, read `backend/src/runtime_session/` and `backend/src/workers/`. For how it was built and why in this order, see [the runtime inhousing plan](../feature_plans/runtime-inhousing-plan.md).
+This page covers the decisions and constraints you cannot read off the code, especially the traps. For what the code does, read `application/backend/src/runtime_session/` and `application/backend/src/workers/`.
 
 ## Contents
 

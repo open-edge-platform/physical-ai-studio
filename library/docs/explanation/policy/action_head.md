@@ -22,7 +22,7 @@ from physicalai.policies.components import ActionHead, DiffusionActionHead, Iter
 [Diffusion Policy](https://arxiv.org/abs/2303.04137) (Chi et al. 2023). It owns
 the noise schedule, the training loss and the sampler. A policy supplies only
 `denoise`, the network that predicts the noise, and the context it conditions
-on. The [diffusion head README](../../../src/physicalai/policies/components/action_heads/diffusion/README.md) has the arguments, a runnable tiny
+on. The [diffusion head README](https://github.com/open-edge-platform/physical-ai-studio/blob/main/library/src/physicalai/policies/components/action_heads/diffusion/README.md) has the arguments, a runnable tiny
 head, and measured timings, dtypes and graph replay.
 
 ### Why diffusion for actions
@@ -39,12 +39,16 @@ Actions are normalized to `[-1, 1]`. Training corrupts a clean chunk $x_0$
 with Gaussian noise over $T$ steps (`num_train_timesteps`). Step $t$ adds
 noise with variance $\beta_t$:
 
-$$q(x_t \mid x_{t-1}) = \mathcal{N}\left(\sqrt{1 - \beta_t}\, x_{t-1},\; \beta_t I\right)$$
+$$
+q(x_t \mid x_{t-1}) = \mathcal{N}\left(\sqrt{1 - \beta_t}\, x_{t-1},\; \beta_t I\right)
+$$
 
 With $\alpha_t = 1 - \beta_t$ and $\bar\alpha_t = \prod_{s \le t} \alpha_s$,
 the steps compose into a closed form, so training can jump to any $t$ directly:
 
-$$x_t = \sqrt{\bar\alpha_t}\, x_0 + \sqrt{1 - \bar\alpha_t}\, \epsilon, \qquad \epsilon \sim \mathcal{N}(0, I)$$
+$$
+x_t = \sqrt{\bar\alpha_t}\, x_0 + \sqrt{1 - \bar\alpha_t}\, \epsilon, \qquad \epsilon \sim \mathcal{N}(0, I)
+$$
 
 $\sqrt{\bar\alpha_t}$ scales the signal and $\sqrt{1 - \bar\alpha_t}$ scales the
 noise. At $t = 0$ the chunk is almost clean. At $t = T - 1$ it is almost pure
@@ -67,7 +71,9 @@ slowly at the start than the linear one.
 `compute_loss(actions, context)` draws a random $t$ per sample, noises the
 actions and regresses the target:
 
-$$\mathcal{L} = \left\lVert \epsilon - \epsilon_\theta(x_t, t, c) \right\rVert^2$$
+$$
+\mathcal{L} = \left\lVert \epsilon - \epsilon_\theta(x_t, t, c) \right\rVert^2
+$$
 
 ```python
 noise = torch.randn_like(actions)
@@ -84,7 +90,9 @@ padded action steps with `reduce_losses`.
 
 Both prediction types give an estimate of the clean chunk:
 
-$$\hat x_0 = \frac{x_t - \sqrt{1 - \bar\alpha_t}\, \hat\epsilon}{\sqrt{\bar\alpha_t}}$$
+$$
+\hat x_0 = \frac{x_t - \sqrt{1 - \bar\alpha_t}\, \hat\epsilon}{\sqrt{\bar\alpha_t}}
+$$
 
 With `clip_sample=True`, $\hat x_0$ is clamped to
 `[-clip_sample_range, clip_sample_range]`. The noise estimate is then
@@ -92,9 +100,13 @@ recomputed from the clamped $\hat x_0$, so the two terms of the update agree.
 Each step moves from $t$ to an earlier $t'$ with the DDIM update
 (Song et al. 2020):
 
-$$x_{t'} = \sqrt{\bar\alpha_{t'}}\, \hat x_0 + \sqrt{1 - \bar\alpha_{t'} - \sigma^2}\, \hat\epsilon + \sigma z, \qquad z \sim \mathcal{N}(0, I)$$
+$$
+x_{t'} = \sqrt{\bar\alpha_{t'}}\, \hat x_0 + \sqrt{1 - \bar\alpha_{t'} - \sigma^2}\, \hat\epsilon + \sigma z, \qquad z \sim \mathcal{N}(0, I)
+$$
 
-$$\sigma^2 = \eta^2 \, \frac{1 - \bar\alpha_{t'}}{1 - \bar\alpha_t} \left(1 - \frac{\bar\alpha_t}{\bar\alpha_{t'}}\right)$$
+$$
+\sigma^2 = \eta^2 \, \frac{1 - \bar\alpha_{t'}}{1 - \bar\alpha_t} \left(1 - \frac{\bar\alpha_t}{\bar\alpha_{t'}}\right)
+$$
 
 The first term is the current estimate of the data. The second keeps part of
 the predicted noise. The third adds fresh noise. `eta` selects the sampler:
@@ -120,7 +132,7 @@ part:
 store a leading $\bar\alpha = 1$, so timestep `t` is read at index `t + 1`.
 The lookup uses `index_select`, never `buffer[t]`: indexing with a 0-d tensor
 calls `.item()`, which syncs with the device and breaks
-[graph replay](../../../src/physicalai/policies/components/action_heads/diffusion/README.md#graph-replay).
+[graph replay](https://github.com/open-edge-platform/physical-ai-studio/blob/main/library/src/physicalai/policies/components/action_heads/diffusion/README.md#graph-replay).
 
 The defaults (`T = 100`, cosine schedule, noise prediction, clipping, DDPM)
 match LeRobot's Diffusion Policy. The unit tests check the maths with a
@@ -150,7 +162,7 @@ schedule entry. The head avoids both without any float32 promotion:
   its buffers follow the module like any buffer, so `head.to(torch.bfloat16)`
   runs the network, the schedule and `step` all in bf16.
 - Timesteps are `torch.long`. Convert them to float32 before scaling inside
-  `denoise`, as the [example head](../../../src/physicalai/policies/components/action_heads/diffusion/README.md#define) does.
+  `denoise`, as the [example head](https://github.com/open-edge-platform/physical-ai-studio/blob/main/library/src/physicalai/policies/components/action_heads/diffusion/README.md#define) does.
 
 Both low precisions work. fp16 has 10 mantissa bits to bf16's 7 and is about
 10x more accurate on the example head, but its range stops at 65504, so a
