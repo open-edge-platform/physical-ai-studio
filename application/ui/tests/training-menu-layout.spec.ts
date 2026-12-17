@@ -99,6 +99,16 @@ for (const policy of policies) {
         await expect(lora).toHaveCount(policy.lora ? 1 : 0);
         await expect(snapflow).toHaveCount(policy.snapflow ? 1 : 0);
         await dialog.screenshot({ path: testInfo.outputPath('training-menu.png') });
+
+        const augmentation = dialog.getByRole('checkbox', { name: 'Augment images', exact: true });
+        const transforms = dialog.getByRole('list', { name: 'Image transforms' });
+        await expect(transforms).toBeHidden();
+        await augmentation.check();
+        await expect(transforms).toBeVisible();
+        await dialog.screenshot({ path: testInfo.outputPath('training-menu-augmentations.png') });
+        await augmentation.uncheck();
+        await expect(transforms).toBeHidden();
+
         if (policy.lora) {
             await lora.check();
             await expect(dialog.getByRole('textbox', { name: 'LoRA rank', exact: true })).toBeVisible();

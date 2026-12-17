@@ -1914,6 +1914,43 @@ describe('TrainModelDialog', () => {
     });
 
     describe('image augmentation', () => {
+        it('shows the default transforms only when augmentation is enabled', async () => {
+            const user = userEvent.setup();
+            mockProjectWithRemoteTrainer();
+            renderDialog();
+
+            await user.click(await screen.findByRole('button', { name: /select…/i }));
+            await user.click(await screen.findByRole('option', { name: 'Test dataset' }));
+            await user.click(screen.getByRole('button', { name: 'Next' }));
+
+            const checkbox = await screen.findByRole('checkbox', { name: 'Augment images' });
+            expect(checkbox).not.toBeChecked();
+            expect(screen.queryByRole('list', { name: 'Image transforms' })).not.toBeInTheDocument();
+            expect(screen.queryByText('3 of 6 per image')).not.toBeInTheDocument();
+
+            await user.click(checkbox);
+            expect(checkbox).toBeChecked();
+            expect(screen.getByText('3 of 6 per image')).toBeInTheDocument();
+            const transforms = screen.getByRole('list', { name: 'Image transforms' });
+            expect(
+                within(transforms)
+                    .getAllByRole('listitem')
+                    .map((item) => item.textContent)
+            ).toEqual([
+                'Brightness0.8×–1.2×',
+                'Contrast0.8×–1.2×',
+                'Saturation0.5×–1.5×',
+                'Hue±5%',
+                'Sharpness0.5×–1.5×',
+                'Rotation & shift±5°, ±5%',
+            ]);
+
+            await user.click(checkbox);
+            expect(checkbox).not.toBeChecked();
+            expect(screen.queryByRole('list', { name: 'Image transforms' })).not.toBeInTheDocument();
+            expect(screen.queryByText('3 of 6 per image')).not.toBeInTheDocument();
+        });
+
         const submitAndCapturePayload = async (toggle: boolean) => {
             const user = userEvent.setup();
             let body: Record<string, unknown> | undefined;

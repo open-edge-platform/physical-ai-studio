@@ -1,7 +1,7 @@
 import { Flex, TextField } from '@geti-ui/ui';
 
+import { ImageAugmentationOptions } from './image-augmentation-options';
 import { LoraOptions } from './lora-options';
-import { OptionToggle } from './option-toggle';
 import { PerformanceOptions } from './performance-options';
 import { SnapflowOptions } from './snapflow-options';
 import { TrainingScheduleSection } from './training-schedule-section';
@@ -35,22 +35,10 @@ export const TrainingParameters = ({ name, onNameChange, config }: TrainingParam
             <TrainingScheduleSection config={config} />
 
             <section className={classes.trainingOptions} aria-label='Training options'>
-                <OptionToggle
-                    asCard
-                    label='Augment images'
+                <ImageAugmentationOptions
                     isSelected={state.augmentImages}
                     onChange={(value) => dispatch({ type: 'setAugmentImages', value })}
-                    helpText={
-                        help['augment_images'] ?? (
-                            <>
-                                Randomly varies brightness, contrast, saturation, hue, sharpness and small rotations on
-                                training images, so the policy is less tied to the exact lighting and camera placement
-                                it was recorded under. This could help when your dataset is small or was recorded in one
-                                fixed setup but the robot will run somewhere more varied. It does not always improve
-                                results and makes each epoch slightly slower. Validation images are left untouched.
-                            </>
-                        )
-                    }
+                    helpText={help['augment_images']}
                 />
                 <LoraOptions config={config} />
                 <SnapflowOptions config={config} />
