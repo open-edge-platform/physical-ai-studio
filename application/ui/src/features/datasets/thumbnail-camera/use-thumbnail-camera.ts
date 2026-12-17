@@ -1,15 +1,11 @@
 // Copyright (C) 2025-2026 Intel Corporation
 // SPDX-License-Identifier: Apache-2.0
 
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect } from 'react';
 
+import { parseString } from '../../../components/storage/browser-storage';
+import { useLocalStorage } from '../../../components/storage/use-storage';
 import { useDatasetCameras, type DatasetCamera } from '../use-dataset-cameras';
-import { clearThumbnailCamera, getThumbnailCamera, setThumbnailCamera } from './thumbnail-camera-storage';
-
-interface ThumbnailCameraState {
-    datasetId: string;
-    cameraKey: string | undefined;
-}
 
 interface UseThumbnailCameraResult {
     cameras: DatasetCamera[];
@@ -21,43 +17,26 @@ interface UseThumbnailCameraResult {
 export const useThumbnailCamera = (datasetId: string): UseThumbnailCameraResult => {
     const { cameras, isLoading, isEmpty } = useDatasetCameras(datasetId);
 
-    const [state, setState] = useState<ThumbnailCameraState>(() => ({
-        datasetId,
-        cameraKey: getThumbnailCamera(datasetId),
-    }));
-
-    if (state.datasetId !== datasetId) {
-        setState({ datasetId, cameraKey: getThumbnailCamera(datasetId) });
-    }
+    const [cameraKey, setCameraKey] = useLocalStorage<string | null>(`thumbnailCamera:${datasetId}`, null, parseString);
 
     const camerasLoaded = !isLoading && !isEmpty && cameras.length > 0;
-    const isStale =
-        camerasLoaded && state.cameraKey !== undefined && !cameras.some(({ key }) => key === state.cameraKey);
+    const isStale = camerasLoaded && cameraKey !== null && !cameras.some(({ key }) => key === cameraKey);
 
     useEffect(() => {
         if (!isStale) {
             return;
         }
 
-        clearThumbnailCamera(datasetId);
-        setState({ datasetId, cameraKey: undefined });
-    }, [isStale, datasetId]);
+        setCameraKey(null);
+    }, [isStale, setCameraKey]);
 
-    const storedCamera = isStale ? undefined : state.cameraKey;
+    const storedCamera = isStale ? null : cameraKey;
     const thumbnailCamera = storedCamera ?? cameras.at(0)?.key;
-
-    const changeThumbnailCamera = useCallback(
-        (cameraKey: string) => {
-            setThumbnailCamera(datasetId, cameraKey);
-            setState({ datasetId, cameraKey });
-        },
-        [datasetId]
-    );
 
     return {
         cameras,
         isLoading,
         thumbnailCamera,
-        changeThumbnailCamera,
+        changeThumbnailCamera: setCameraKey,
     };
 };

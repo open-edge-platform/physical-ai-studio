@@ -1,6 +1,8 @@
 // Copyright (C) 2025-2026 Intel Corporation
 // SPDX-License-Identifier: Apache-2.0
 
+import { rs } from '@rstest/core';
+
 import {
     clearPendingRecordedEpisodes,
     getPendingRecordedEpisodes,
@@ -10,7 +12,10 @@ import {
 const DATASET_ID = 'dataset-1';
 
 describe('pending recorded episodes', () => {
-    afterEach(() => window.sessionStorage.clear());
+    afterEach(() => {
+        rs.restoreAllMocks();
+        window.sessionStorage.clear();
+    });
 
     it('returns the expected episode count stored for a dataset', () => {
         setPendingRecordedEpisodes(DATASET_ID, 3);
@@ -23,5 +28,24 @@ describe('pending recorded episodes', () => {
         clearPendingRecordedEpisodes(DATASET_ID);
 
         expect(getPendingRecordedEpisodes(DATASET_ID)).toBeUndefined();
+    });
+
+    it.each(['not JSON', 'null', '[]', '{}', '{"expectedEpisodeCount":"3"}'])('ignores invalid data: %s', (raw) => {
+        const key = `physicalai:pending-recorded-episodes:${DATASET_ID}`;
+        window.sessionStorage.setItem(key, raw);
+        expect(getPendingRecordedEpisodes(DATASET_ID)).toBeUndefined();
+        expect(window.sessionStorage.getItem(key)).toBe(raw);
+    });
+
+    it('does not interrupt recording flows when browser storage is blocked', () => {
+        const blocked = () => {
+            throw new DOMException('blocked', 'SecurityError');
+        };
+        rs.spyOn(Storage.prototype, 'getItem').mockImplementation(blocked);
+        rs.spyOn(Storage.prototype, 'setItem').mockImplementation(blocked);
+        rs.spyOn(Storage.prototype, 'removeItem').mockImplementation(blocked);
+        expect(() => setPendingRecordedEpisodes(DATASET_ID, 3)).not.toThrow();
+        expect(getPendingRecordedEpisodes(DATASET_ID)).toBeUndefined();
+        expect(() => clearPendingRecordedEpisodes(DATASET_ID)).not.toThrow();
     });
 });

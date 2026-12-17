@@ -1,43 +1,31 @@
 // Copyright (C) 2025-2026 Intel Corporation
 // SPDX-License-Identifier: Apache-2.0
 
-const PENDING_RECORDED_EPISODES_KEY_PREFIX = 'physicalai.pending-recorded-episodes';
+import { sessionStorageStore } from '../../components/storage/browser-storage';
 
 export type PendingRecordedEpisodes = {
     expectedEpisodeCount: number;
 };
 
-const getStorageKey = (dataset_id: string) => `${PENDING_RECORDED_EPISODES_KEY_PREFIX}:${dataset_id}`;
+const getStorageKey = (dataset_id: string) => `pending-recorded-episodes:${dataset_id}`;
+
+const parsePending = (value: unknown): PendingRecordedEpisodes | undefined =>
+    typeof value === 'object' &&
+    value !== null &&
+    'expectedEpisodeCount' in value &&
+    typeof value.expectedEpisodeCount === 'number' &&
+    Number.isFinite(value.expectedEpisodeCount)
+        ? { expectedEpisodeCount: value.expectedEpisodeCount }
+        : undefined;
 
 export const setPendingRecordedEpisodes = (dataset_id: string, expectedEpisodeCount: number) => {
-    window.sessionStorage.setItem(
-        getStorageKey(dataset_id),
-        JSON.stringify({
-            expectedEpisodeCount,
-        } satisfies PendingRecordedEpisodes)
-    );
+    sessionStorageStore.setItem(getStorageKey(dataset_id), { expectedEpisodeCount });
 };
 
 export const getPendingRecordedEpisodes = (dataset_id: string): PendingRecordedEpisodes | undefined => {
-    const storageKey = getStorageKey(dataset_id);
-    const stored = window.sessionStorage.getItem(storageKey);
-    if (stored === null) {
-        return undefined;
-    }
-
-    try {
-        const pending = JSON.parse(stored) as PendingRecordedEpisodes;
-        if (typeof pending.expectedEpisodeCount !== 'number' || !Number.isFinite(pending.expectedEpisodeCount)) {
-            window.sessionStorage.removeItem(storageKey);
-            return undefined;
-        }
-        return pending;
-    } catch {
-        window.sessionStorage.removeItem(storageKey);
-        return undefined;
-    }
+    return sessionStorageStore.getItem(getStorageKey(dataset_id), parsePending).value;
 };
 
 export const clearPendingRecordedEpisodes = (dataset_id: string) => {
-    window.sessionStorage.removeItem(getStorageKey(dataset_id));
+    sessionStorageStore.removeItem(getStorageKey(dataset_id));
 };

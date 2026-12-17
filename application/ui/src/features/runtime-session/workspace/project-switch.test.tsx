@@ -97,7 +97,10 @@ const played = async (project: string) => {
     return command?.control?.task;
 };
 
-const storedTask = (project: string) => window.sessionStorage.getItem(`physicalai:inferenceSettings:${project}:task`);
+const storedTask = (project: string): string | null => {
+    const raw = window.sessionStorage.getItem(`physicalai:inferenceSettings:${project}`);
+    return raw === null ? null : (JSON.parse(raw) as { task: string }).task;
+};
 
 beforeEach(() => {
     window.sessionStorage.clear();
@@ -132,7 +135,7 @@ describe('Inference settings across an in-place project change', () => {
         async ({ previous, shown }) => {
             render(<Workspace />, { route: '/projects/project-1/inference', path: '/projects/:project_id/inference' });
             report('project-1', previous);
-            await waitFor(() => expect(storedTask('project-1')).toBe(JSON.stringify(shown)));
+            await waitFor(() => expect(storedTask('project-1')).toBe(shown));
             expect(await played('project-1')).toBe(shown);
 
             fireEvent.click(screen.getByRole('button', { name: 'Open project-2' }));
@@ -146,7 +149,7 @@ describe('Inference settings across an in-place project change', () => {
                 expect(await screen.findByRole('textbox', { name: 'Task' })).toHaveValue('Stack the plates')
             );
             expect(await played('project-2')).toBe('Stack the plates');
-            expect(storedTask('project-2')).toBe(JSON.stringify('Stack the plates'));
+            expect(storedTask('project-2')).toBe('Stack the plates');
         }
     );
 });
