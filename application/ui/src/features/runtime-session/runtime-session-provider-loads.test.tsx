@@ -8,15 +8,32 @@ import { act, render, screen } from '@testing-library/react';
 
 import { RuntimeSessionProvider, useRuntimeSession } from './runtime-session-provider';
 
-/** The socket as the provider sees it: what it sent, and a way to answer as the server. */
+/** The socket as the provider sees it: what it sent, query params, and callbacks. */
 const socket = {
     sent: [] as Array<{ command: string; request_id: string; environment?: { name: string } }>,
+    queryParams: undefined as Record<string, number> | undefined,
     receive: (_message: object) => {},
+    open: () => {},
+    close: () => {},
+    reconnectStop: () => {},
 };
 
 rs.mock('react-use-websocket', () => ({
-    default: (_url: string, options: { onMessage: (event: MessageEvent) => void }) => {
+    default: (
+        _url: string,
+        options: {
+            queryParams?: Record<string, number>;
+            onOpen?: () => void;
+            onClose?: () => void;
+            onReconnectStop?: (attempts: number) => void;
+            onMessage: (event: MessageEvent) => void;
+        }
+    ) => {
+        socket.queryParams = options.queryParams;
         socket.receive = (message) => options.onMessage({ data: JSON.stringify(message) } as MessageEvent);
+        socket.open = () => options.onOpen?.();
+        socket.close = () => options.onClose?.();
+        socket.reconnectStop = () => options.onReconnectStop?.(5);
         return { sendJsonMessage: (message: (typeof socket.sent)[number]) => socket.sent.push(message) };
     },
 }));
@@ -91,5 +108,59 @@ describe('RuntimeSessionProvider environment loads', () => {
 
         act(() => socket.receive({ type: 'ack', request_id: socket.sent[1].request_id, ok: true }));
         expect(session.environmentLoad).toEqual({ draft: draft('A'), error: null });
+    });
+
+    it('auto-loads on the first session and stays idle after a dropped socket', () => {
+        socket.sent = [];
+        render(
+            <RuntimeSessionProvider project_id='project-1' environment={draft('Bench')}>
+                <Probe onSession={(value) => (session = value)} />
+            </RuntimeSessionProvider>
+        );
+        const sendState = (environment: object | null = null) =>
+            socket.receive({ type: 'state', data: { session_id: 's1', environment, dataset: null, model: null } });
+
+        act(() => {
+            socket.open();
+            sendState();
+        });
+        expect(socket.sent.some((m) => m.command === 'unload_environment')).toBe(true);
+
+        socket.sent = [];
+        act(() => socket.close());
+        expect(session.connection).toBe('reconnecting');
+        expect(session.loading).toBeNull();
+        expect(session.sessionLost).toBe(true);
+
+        act(() => {
+            socket.open();
+            sendState();
+        });
+        expect(socket.sent).toEqual([]);
+        expect(session.sessionLost).toBe(true);
+
+        act(() => sendState({ environment_id: 'e1', name: 'Bench', robot_id: 'r1', cameras: [] }));
+        expect(session.sessionLost).toBe(false);
+        expect(socket.sent).toEqual([]);
+    });
+
+    it('stops on reconnect stop and opens a fresh socket on reconnect', () => {
+        render(
+            <RuntimeSessionProvider project_id='project-1' environment={null}>
+                <Probe onSession={(value) => (session = value)} />
+            </RuntimeSessionProvider>
+        );
+        act(() => {
+            socket.close();
+            socket.reconnectStop();
+        });
+        expect(session.connection).toBe('closed');
+        expect(session.error?.error_code).toBe('connection_lost');
+
+        const before = socket.queryParams;
+        act(() => session.reconnect());
+        expect(session.connection).toBe('reconnecting');
+        expect(session.error).toBeNull();
+        expect(socket.queryParams).not.toEqual(before);
     });
 });

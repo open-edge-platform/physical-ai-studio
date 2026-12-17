@@ -136,6 +136,9 @@ export interface EnvironmentLoad {
 /** The parts a session loads: the environment, and what records from it or runs on it. */
 export type SessionPartName = 'environment' | 'dataset' | 'model';
 
+/** The session's socket: ``open``, closed and trying again (``reconnecting``), or ``closed`` for good. */
+export type SessionConnection = 'connecting' | 'open' | 'reconnecting' | 'closed';
+
 interface RuntimeSessionContextValue {
     /** What the page asked the session to load, which ``retry`` loads again. */
     draft: SchemaEnvironmentDraft | null;
@@ -152,6 +155,11 @@ interface RuntimeSessionContextValue {
     send: (command: Command) => Promise<SchemaAckMessage>;
     /** Load what the page asked for again, after it was refused (a device a closing session still held, say). */
     retry: () => void;
+    connection: SessionConnection;
+    /** True after a session socket dropped, until the user loads an environment again. */
+    sessionLost: boolean;
+    /** Open a new socket once ``connection`` is ``closed``. */
+    reconnect: () => void;
 }
 
 const RuntimeSessionContext = createContext<RuntimeSessionContextValue | null>(null);
@@ -178,6 +186,16 @@ export const parseObservation = async (
         offset += size;
     }
     return { observation, frames };
+};
+
+const CONNECTION_LOST: SchemaErrorMessage = {
+    type: 'error',
+    component: 'session',
+    message:
+        "Lost the connection to the runtime session, and it did not come back. The robot's state is unknown: " +
+        'check the robot before you reconnect.',
+    error_code: 'connection_lost',
+    session_alive: false,
 };
 
 const commandError = (ack: SchemaAckMessage): SchemaErrorMessage => ({
@@ -226,7 +244,24 @@ const ProjectRuntimeSession = ({
     const [environmentLoad, setEnvironmentLoad] = useState<EnvironmentLoad | null>(null);
     const latestLoad = useRef<string | null>(null);
     const [attempt, setAttempt] = useState(0);
-    const retry = useCallback(() => setAttempt((previous) => previous + 1), []);
+    const [connection, setConnection] = useState<SessionConnection>('connecting');
+    const [connectAttempt, setConnectAttempt] = useState(0);
+    const [sessionLost, setSessionLost] = useState(false);
+    // Auto-load only on the page's very first session; after any drop, wait for the user.
+    const hadSession = useRef(false);
+    const suppressAutoLoad = useRef(false);
+    const retry = useCallback(() => {
+        setSessionLost(false);
+        suppressAutoLoad.current = false;
+        setAttempt((previous) => previous + 1);
+    }, []);
+    const reconnect = useCallback(() => {
+        sessionClosed.current = false;
+        setError(null);
+        setConnection('reconnecting');
+        // Another query string opens a fresh socket in react-use-websocket.
+        setConnectAttempt((previous) => previous + 1);
+    }, []);
     const observations = useRef(new Channel<SchemaObservationMessage>()).current;
     const frames = useRef(new Map<string, Channel<Blob>>()).current;
     const pending = useRef(new Map<string, (ack: SchemaAckMessage) => void>()).current;
@@ -246,14 +281,24 @@ const ProjectRuntimeSession = ({
     );
 
     const { sendJsonMessage } = useWebSocket(sessionSocketUrl(project_id), {
-        queryParams: { hz: SESSION_HZ },
-        // A new socket is a new session; the load effect below loads it again.
+        queryParams: connectAttempt > 0 ? { hz: SESSION_HZ, connect: connectAttempt } : { hz: SESSION_HZ },
         shouldReconnect: () => !sessionClosed.current,
         reconnectAttempts: 5,
         reconnectInterval: 3000,
+        onOpen: () => setConnection('open'),
+        onReconnectStop: () => {
+            setConnection('closed');
+            setError(CONNECTION_LOST);
+        },
         onClose: () => {
+            setConnection(sessionClosed.current ? 'closed' : 'reconnecting');
+            if (hadSession.current) {
+                setSessionLost(true);
+                suppressAutoLoad.current = true;
+            }
             latestState.current = null;
             setState(null);
+            setLoading(null);
             setEnvironmentLoad(null);
             setStatuses({});
             pending.forEach((resolve, request_id) =>
@@ -277,8 +322,12 @@ const ProjectRuntimeSession = ({
             const message = JSON.parse(event.data) as JsonServerMessage;
             switch (message.type) {
                 case 'state':
+                    hadSession.current = true;
                     latestState.current = message.data;
                     setState(message.data);
+                    if (message.data.environment != null) {
+                        setSessionLost(false);
+                    }
                     break;
                 case 'error':
                     sessionClosed.current = !message.session_alive;
@@ -330,12 +379,12 @@ const ProjectRuntimeSession = ({
         [pending, sendJsonMessage]
     );
 
-    // Reload whenever the environment changes, and on every new socket (a new session).
+    // Auto-load on the first session and when the page's environment changes; never by itself after a dropped socket.
     const environmentKey = JSON.stringify(environment);
     const modelKey = JSON.stringify(model ?? null);
     const hasSession = state !== null;
     useEffect(() => {
-        if (!hasSession) {
+        if (!hasSession || suppressAutoLoad.current) {
             return;
         }
         let cancelled = false;
@@ -409,8 +458,25 @@ const ProjectRuntimeSession = ({
             frame,
             send,
             retry,
+            connection,
+            sessionLost,
+            reconnect,
         }),
-        [draft, environmentLoad, state, error, statuses, loading, observations, frame, send, retry]
+        [
+            draft,
+            environmentLoad,
+            state,
+            error,
+            statuses,
+            loading,
+            observations,
+            frame,
+            send,
+            retry,
+            connection,
+            sessionLost,
+            reconnect,
+        ]
     );
 
     return <RuntimeSessionContext.Provider value={value}>{children}</RuntimeSessionContext.Provider>;
