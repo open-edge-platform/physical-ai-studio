@@ -20,7 +20,7 @@ rs.mock('dockview-react', () => ({ DockviewReact: () => <div>Dock</div> }));
 
 const loadEnvironmentDraft = rs.fn();
 rs.mock('./workspace/part-controls', () => ({
-    usePartControls: () => ({ pendingPart: null, act: rs.fn(), loadEnvironmentDraft }),
+    usePartControls: () => ({ pendingParts: new Set(), act: rs.fn(), loadEnvironmentDraft }),
 }));
 
 const retry = rs.fn();

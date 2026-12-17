@@ -109,7 +109,7 @@ const StartSimulation = ({
 }) => {
     const { project_id } = useProjectId();
     const { draft, retry, isLoading } = useRuntimeSession();
-    const { loadEnvironmentDraft, pendingPart } = usePartControls();
+    const { loadEnvironmentDraft, pendingParts } = usePartControls();
     const { data: simulation } = useRobotSimulation(project_id, robot.id);
     const { data: studioSimulation } = useSimulation();
     const compact = cancelHref === undefined;
@@ -173,7 +173,7 @@ const StartSimulation = ({
                 }
             />
         );
-    } else if (isLoading || pendingPart === 'environment') {
+    } else if (isLoading || pendingParts.has('environment')) {
         content = (
             <Flex width='100%' height='100%' alignItems='center' justifyContent='center'>
                 <Heading level={2}>
@@ -240,9 +240,9 @@ const FailedSimulationBar = () => {
 /** What the environment is doing, or a way to load one when the session has none. */
 const InitializingStatus = ({ cancelHref }: { cancelHref: string }) => {
     const { state, error, statuses, loading, retry } = useRuntimeSession();
-    const { pendingPart, act } = usePartControls();
+    const { pendingParts, act } = usePartControls();
     const failure = failureOf(statuses, 'environment');
-    const isIdle = state !== null && state.environment == null && loading === null && pendingPart === null;
+    const isIdle = state !== null && state.environment == null && loading === null && pendingParts.size === 0;
 
     return (
         <Flex width='100%' height={'100%'} alignItems={'center'} justifyContent={'center'} direction={'column'}>

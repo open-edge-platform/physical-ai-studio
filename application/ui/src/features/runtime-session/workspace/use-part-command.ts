@@ -12,7 +12,7 @@ export type SessionCommand = Parameters<Send>[0];
 /** A load that would unload incompatible parts, waiting for the user to confirm. */
 export interface PendingConfirmation {
     parts: SchemaIncompatiblePart[];
-    confirm: () => void;
+    confirm: () => Promise<boolean>;
     cancel: () => void;
 }
 
@@ -37,7 +37,7 @@ export const usePartCommand = () => {
                     parts: ack.error.parts ?? [],
                     confirm: () => {
                         setConfirmation(null);
-                        void run({ ...command, unload_incompatible: true });
+                        return run({ ...command, unload_incompatible: true });
                     },
                     cancel: () => setConfirmation(null),
                 });
