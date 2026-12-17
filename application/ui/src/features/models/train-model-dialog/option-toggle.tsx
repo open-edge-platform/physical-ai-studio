@@ -15,7 +15,6 @@ interface OptionToggleProps {
     isDisabled?: boolean;
     disabledReason?: string;
     summary?: string;
-    asCard?: boolean;
     bodyClassName?: string;
     onChange: (value: boolean) => void;
     children?: ReactNode;
@@ -29,15 +28,11 @@ export const OptionToggle = ({
     isDisabled = false,
     disabledReason,
     summary,
-    asCard = false,
     bodyClassName = classes.optionCardBody,
     onChange,
     children,
 }: OptionToggleProps) => {
-    const isExpandable = children !== undefined;
-    const renderAsCard = asCard || isExpandable;
-
-    if (!renderAsCard) {
+    if (children === undefined) {
         return (
             <Flex direction='column' gap='size-75' width='100%'>
                 <Flex direction='row' gap='size-100' alignItems='center'>
@@ -74,15 +69,13 @@ export const OptionToggle = ({
                 onClick={handleHeaderClick}
             >
                 <Flex direction='row' gap='size-100' alignItems='center'>
-                    {isExpandable && (
-                        <span
-                            className={classes.optionCardChevron}
-                            data-expanded={isSelected || undefined}
-                            aria-hidden='true'
-                        >
-                            <ChevronRight />
-                        </span>
-                    )}
+                    <span
+                        className={classes.optionCardChevron}
+                        data-expanded={isSelected || undefined}
+                        aria-hidden='true'
+                    >
+                        <ChevronRight />
+                    </span>
                     <Checkbox isEmphasized isSelected={isSelected} isDisabled={isDisabled} onChange={onChange}>
                         <span className={classes.optionCardTitle}>{label}</span>
                     </Checkbox>
@@ -92,7 +85,7 @@ export const OptionToggle = ({
                     <FieldHelp title={helpTitle}>{helpText}</FieldHelp>
                 </Flex>
             </div>
-            {isExpandable && isSelected && <div className={bodyClassName}>{children}</div>}
+            {isSelected && <div className={bodyClassName}>{children}</div>}
         </div>
     );
 };
