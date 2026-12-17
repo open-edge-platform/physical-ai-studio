@@ -13,7 +13,12 @@ from typing import Any
 logger = logging.getLogger(__name__)
 
 
-def load_policy(policy_path: str, ckpt_path: str | None, device: str = "auto") -> tuple[Any, str]:
+def load_policy(
+    policy_path: str,
+    ckpt_path: str | None,
+    device: str = "auto",
+    torch_device: str | None = None,
+) -> tuple[Any, str]:
     """Load a policy from a class path and optional checkpoint.
 
     Args:
@@ -21,6 +26,8 @@ def load_policy(policy_path: str, ckpt_path: str | None, device: str = "auto") -
         ckpt_path: Path to checkpoint file or export directory.
         device: ``InferenceModel`` device (e.g. ``"GPU"``, ``"CPU"``).
             ``"auto"`` lets the backend pick (OpenVINO picks CPU).
+        torch_device: Torch device for Lightning policies. ``None`` picks the
+            best available accelerator.
 
     Returns:
         Tuple of instantiated policy and selected device string.
@@ -50,7 +57,7 @@ def load_policy(policy_path: str, ckpt_path: str | None, device: str = "auto") -
         policy = InferenceModel(ckpt_path, device=device)
         return policy, policy.device
 
-    device = get_available_device()
+    device = torch_device or get_available_device()
     if ckpt_path:
         # Without map_location the tensors land on the saving device and the model is copied there twice.
         policy = policy_class.load_from_checkpoint(ckpt_path, map_location="cpu")

@@ -70,7 +70,8 @@ def run(parser: ArgumentParser, cfg: Namespace) -> int:
     """
     del parser
     configure_console_logging()
-    policy, device = load_policy(cfg.policy, cfg.ckpt_path)
+    # Export only traces; an accelerator copy just adds memory (an iGPU shares system RAM).
+    policy, device = load_policy(cfg.policy, cfg.ckpt_path, torch_device="cpu")
     if not hasattr(policy, "export"):
         msg = f"Policy '{cfg.policy}' does not support export()."
         raise TypeError(msg)
