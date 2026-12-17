@@ -38,8 +38,10 @@ from training.job import (
     _build_validation_cadence_callback,
     _load_policy_from_checkpoint,
     build_policy,
+    is_valid_wandb_run_url,
     resolve_checkpoint,
     run_training_job,
+    sanitize_extra_info_wandb_url,
 )
 
 JOB = "training.job"
@@ -528,12 +530,21 @@ class TestRunTrainingJob:
         report.assert_any_call(0, None, {"wandb_run_url": url})
         assert report.call_args_list[-1].args[2]["wandb_run_url"] == url
         assert "WANDB_API_KEY" not in os.environ
-        wandb_cls.assert_called_once_with(
-            project="physical-ai-studio",
-            name="act",
-            save_dir=tmp_path / "cache" / "job",
-            log_model=False,
-        )
+        wandb_cls.assert_called_once()
+        wandb_kwargs = wandb_cls.call_args.kwargs
+        assert wandb_kwargs["project"] == "physical-ai-studio"
+        assert wandb_kwargs["name"] == "act"
+        assert wandb_kwargs["log_model"] is False
+        assert not Path(wandb_kwargs["save_dir"]).is_relative_to(tmp_path / "cache" / "job")
+        assert not Path(wandb_kwargs["save_dir"]).exists()
+        wandb_settings = wandb_kwargs["settings"]
+        assert wandb_settings.console == "off"
+        assert wandb_settings.disable_code is True
+        assert wandb_settings.disable_git is True
+        assert wandb_settings.save_code is False
+        assert wandb_settings.x_disable_meta is True
+        assert wandb_settings.x_disable_machine_info is True
+        assert wandb_settings.x_disable_stats is True
         loggers = trainer_class.call_args.kwargs["logger"]
         assert isinstance(loggers, list) and len(loggers) == 2 and loggers[1] is fake_wandb_logger
         wandb_finish.assert_called_once_with(exit_code=exit_code)
@@ -545,6 +556,30 @@ class TestRunTrainingJob:
 
         wandb_cls.assert_not_called()
         assert not isinstance(trainer_class.call_args.kwargs["logger"], list)
+
+    @pytest.mark.parametrize(
+        ("url", "expected"),
+        [
+            ("https://wandb.ai/team/project/runs/123", True),
+            ("https://team.wandb.ai/team/project/runs/123", True),
+            ("https://forge.coreweave.com/wandb/team/project/runs/123", True),
+            ("http://wandb.ai/team/project/runs/123", False),
+            ("https://user:pass@wandb.ai/team/project/runs/123", False),
+            ("https://evil.example.com/runs/123", False),
+            ("https://evil-wandb.ai/runs/123", False),
+            ("javascript:alert(1)", False),
+            (None, False),
+        ],
+    )
+    def test_wandb_run_url_validation(self, url: object, expected: bool) -> None:
+        assert is_valid_wandb_run_url(url) is expected
+        sanitized = sanitize_extra_info_wandb_url({"train/loss_step": 0.5, "wandb_run_url": url})
+        assert sanitized is not None
+        assert sanitized["train/loss_step"] == 0.5
+        if expected:
+            assert sanitized["wandb_run_url"] == url
+        else:
+            assert "wandb_run_url" not in sanitized
 
     def test_trainer_is_configured_from_the_spec(self, tmp_path: Path) -> None:
         spec = TrainingJobSpec(

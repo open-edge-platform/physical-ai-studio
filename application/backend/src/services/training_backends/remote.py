@@ -33,6 +33,7 @@ from services.training_backends._transfer_progress import TransferProgressLogger
 from services.training_backends.artifacts import extract_training_artifact
 from services.training_backends.base import TrainingCanceledError, TrainingSuspendedError
 from settings import get_settings
+from training.job import sanitize_extra_info_wandb_url
 from training.log_format import render_progress_log
 
 if TYPE_CHECKING:
@@ -624,7 +625,7 @@ class RemoteTrainingBackend:
         if size > _MAX_EXTRA_INFO_BYTES:
             self._log.warning("Dropping oversized extra_info from trainer state ({} bytes)", size)
             return None
-        return raw_extra
+        return sanitize_extra_info_wandb_url(raw_extra)
 
     @staticmethod
     def _parse_state(payload: object) -> dict[str, Any]:

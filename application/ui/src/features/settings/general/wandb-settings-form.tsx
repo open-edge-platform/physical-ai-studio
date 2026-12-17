@@ -45,8 +45,12 @@ export const WandbSettingsForm = ({ wandb }: WandbSettingsFormProps) => {
     };
 
     const description =
-        'API key used to log training runs to Weights & Biases. Sent with every training job - ' +
-        'local and remote. Leave unset to disable Weights & Biases tracking.';
+        'API key used to log training runs to Weights & Biases. Stored in plaintext in the backend ' +
+        'settings.json file and sent with every training job (local and remote). ' +
+        'For AWS Batch jobs, the key is passed in plaintext container environment overrides and may be ' +
+        'visible to anyone with read access to Batch jobs or in CloudTrail logs. ' +
+        'When unset, remote targets do not receive a key from Studio; local runs still fall back to ' +
+        'WANDB_API_KEY in the backend environment if set.';
 
     return (
         <SettingsSection

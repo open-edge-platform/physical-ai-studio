@@ -34,8 +34,10 @@ import gc
 import logging
 import os
 import shutil
+import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 
@@ -365,12 +367,36 @@ def _hf_token_env(token: SecretStr | None):
     return _scoped_env("HF_TOKEN", token)
 
 
+_ALLOWED_WANDB_RUN_HOSTS = frozenset({"wandb.ai", "forge.coreweave.com"})
+
+
+def is_valid_wandb_run_url(url: object) -> bool:
+    """Return True if ``url`` is an HTTPS link to a trusted W&B web host."""
+    if not isinstance(url, str):
+        return False
+    parsed = urlsplit(url)
+    host = parsed.hostname
+    if parsed.scheme != "https" or not host or parsed.username or parsed.password:
+        return False
+    host = host.lower().rstrip(".")
+    return host in _ALLOWED_WANDB_RUN_HOSTS or host.endswith(".wandb.ai")
+
+
+def sanitize_extra_info_wandb_url(extra_info: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Strip ``wandb_run_url`` from ``extra_info`` if it is not a trusted HTTPS W&B URL."""
+    if extra_info is None or "wandb_run_url" not in extra_info:
+        return extra_info
+    if is_valid_wandb_run_url(extra_info["wandb_run_url"]):
+        return extra_info
+    return {key: value for key, value in extra_info.items() if key != "wandb_run_url"}
+
+
 def _wandb_api_key_env(api_key: SecretStr | None):
     """Scope ``WANDB_API_KEY`` to one training run, restoring whatever was there before."""
     return _scoped_env("WANDB_API_KEY", api_key)
 
 
-def _build_loggers(spec: TrainingJobSpec, cache_dir: Path) -> list[Any]:
+def _build_loggers(spec: TrainingJobSpec, cache_dir: Path, wandb_dir: Path) -> list[Any]:
     """Build the Lightning loggers for a run: always CSVLogger, plus WandbLogger when configured."""
     from lightning.pytorch.loggers import CSVLogger
 
@@ -381,11 +407,25 @@ def _build_loggers(spec: TrainingJobSpec, cache_dir: Path) -> list[Any]:
     from lightning.pytorch.loggers import WandbLogger
 
     try:
+        import wandb
+
+        # Keep W&B to metrics only: avoid capturing the Studio process's console,
+        # git/code state, or host metadata, and store local W&B files outside cache_dir.
+        wandb_settings = wandb.Settings(
+            console="off",
+            disable_code=True,
+            disable_git=True,
+            save_code=False,
+            x_disable_meta=True,
+            x_disable_machine_info=True,
+            x_disable_stats=True,
+        )
         wandb_logger = WandbLogger(
             project=os.environ.get("WANDB_PROJECT") or "physical-ai-studio",
             name=spec.policy,
-            save_dir=cache_dir,
+            save_dir=wandb_dir,
             log_model=False,
+            settings=wandb_settings,
         )
     except ModuleNotFoundError:
         logger.warning("WANDB_API_KEY is set, but wandb is not installed; skipping Weights & Biases logging")
@@ -540,35 +580,36 @@ def run_training_job(
             else {"check_val_every_n_epoch": 1}
         )
 
-        loggers = _build_loggers(spec, cache_dir)
-        if len(loggers) > 1:
-            wandb_logger = loggers[1]
+        with tempfile.TemporaryDirectory(prefix="physicalai-wandb-") as wandb_tmp:
+            loggers = _build_loggers(spec, cache_dir, Path(wandb_tmp))
+            if len(loggers) > 1:
+                wandb_logger = loggers[1]
 
-            class ReportWandbRun(Callback):
-                def on_fit_start(self, trainer: LightningTrainer, pl_module: LightningModule) -> None:  # noqa: ARG002
-                    nonlocal wandb_run_url
-                    if trainer.is_global_zero:
-                        wandb_run_url = wandb_logger.experiment.url
-                        if wandb_run_url:
-                            report_progress(0, None, {})
+                class ReportWandbRun(Callback):
+                    def on_fit_start(self, trainer: LightningTrainer, pl_module: LightningModule) -> None:  # noqa: ARG002
+                        nonlocal wandb_run_url
+                        if trainer.is_global_zero:
+                            wandb_run_url = wandb_logger.experiment.url
+                            if wandb_run_url:
+                                report_progress(0, None, {})
 
-            callbacks.append(ReportWandbRun())
+                callbacks.append(ReportWandbRun())
 
-        trainer = Trainer(
-            logger=loggers[0] if len(loggers) == 1 else loggers,
-            callbacks=callbacks,
-            accelerator=accelerator,
-            strategy=resolve_strategy(accelerator, spec.device_index),
-            devices=resolve_devices(spec.device_index),
-            max_epochs=spec.max_epochs if spec.max_epochs is not None else -1,
-            max_steps=spec.max_steps if spec.max_steps is not None else -1,
-            auto_scale_batch_size=spec.auto_scale_batch_size,
-            precision=spec.precision,
-            **validation,
-        )
+            trainer = Trainer(
+                logger=loggers[0] if len(loggers) == 1 else loggers,
+                callbacks=callbacks,
+                accelerator=accelerator,
+                strategy=resolve_strategy(accelerator, spec.device_index),
+                devices=resolve_devices(spec.device_index),
+                max_epochs=spec.max_epochs if spec.max_epochs is not None else -1,
+                max_steps=spec.max_steps if spec.max_steps is not None else -1,
+                auto_scale_batch_size=spec.auto_scale_batch_size,
+                precision=spec.precision,
+                **validation,
+            )
 
-        report_progress(0, "Training model", {})
-        _fit_and_finish_wandb(trainer, policy, datamodule, loggers)
+            report_progress(0, "Training model", {})
+            _fit_and_finish_wandb(trainer, policy, datamodule, loggers)
         if should_stop():
             logger.info("Training canceled; skipping checkpoint and export")
             return

@@ -3,11 +3,20 @@ import { LinkOut } from '@geti-ui/ui/icons';
 
 import classes from './wandb-run-link.module.css';
 
+const ALLOWED_WANDB_HOSTS = new Set(['wandb.ai', 'forge.coreweave.com']);
+
+const isAllowedWandbHost = (hostname: string): boolean => {
+    const normalized = hostname.toLowerCase().replace(/\.$/, '');
+    return ALLOWED_WANDB_HOSTS.has(normalized) || normalized.endsWith('.wandb.ai');
+};
+
 export const WandbRunLink = ({ url }: { url: unknown }) => {
     if (typeof url !== 'string' || !URL.canParse(url)) return null;
 
     const parsed = new URL(url);
-    if (!['https:', 'http:'].includes(parsed.protocol) || parsed.username || parsed.password) return null;
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password || !isAllowedWandbHost(parsed.hostname)) {
+        return null;
+    }
 
     return (
         // Keep clicks from toggling the expandable row.

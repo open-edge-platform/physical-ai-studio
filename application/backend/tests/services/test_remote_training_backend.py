@@ -398,6 +398,18 @@ class TestRemoteTrainingBackend:
         assert "wandb_api_key" not in body
 
     @pytest.mark.anyio
+    async def test_submit_does_not_forward_host_wandb_env_var(self, tmp_path, monkeypatch):
+        local_settings = MagicMock()
+        local_settings.huggingface.hf_token = None
+        local_settings.wandb.api_key = None
+        monkeypatch.delenv("HF_TOKEN", raising=False)
+        monkeypatch.setenv("WANDB_API_KEY", "host-wandb-secret")
+        with patch(f"{LOCAL}.get_settings", return_value=local_settings):
+            body = await _submitted_body(_settings(), _context(tmp_path))
+
+        assert "wandb_api_key" not in body
+
+    @pytest.mark.anyio
     async def test_submit_sends_wandb_api_key_as_top_level_field(self, tmp_path):
         local_settings = MagicMock()
         local_settings.huggingface.hf_token = None

@@ -22,7 +22,7 @@ from schemas.dataset import Snapshot
 from schemas.job import LocalTrainJobPayload, TrainingDevice, TrainingPrecision, TrainJobPayload
 from schemas.model import Model
 from services.training_backends.base import TrainingContext
-from services.training_backends.local import LocalTrainingBackend, build_spec
+from services.training_backends.local import LocalTrainingBackend, build_spec, resolve_wandb_api_key
 from training import TrainingJobSpec
 from training.budget import DEFAULT_MAX_EPOCHS
 from training.job import CHECKPOINT_NAME
@@ -312,6 +312,16 @@ class TestLocalTrainingBackend:
         api_key = mock_run.call_args.args[0].run_options.wandb_api_key
         assert api_key is not None
         assert api_key.get_secret_value() == "wandb-env"
+
+    def test_resolve_wandb_api_key_ignores_env_by_default(self, monkeypatch):
+        settings = MagicMock()
+        settings.wandb.api_key = None
+        monkeypatch.setenv("WANDB_API_KEY", "wandb-env")
+
+        with patch(f"{LOCAL}.get_settings", return_value=settings):
+            assert resolve_wandb_api_key() is None
+            resolved = resolve_wandb_api_key(allow_env_fallback=True)
+        assert resolved is not None and resolved.get_secret_value() == "wandb-env"
 
     @pytest.mark.anyio
     async def test_train_without_a_snapshot_is_rejected(self, tmp_path):

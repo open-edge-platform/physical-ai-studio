@@ -11,6 +11,7 @@ from schemas.base_job import JobStatus, JobType
 from schemas.job import RemoteJobReference, RemoteTrainJobPayload, TrainingTarget, remote_job_reference
 from services.event_processor import EventType
 from services.job_service import JobService
+from training.job import sanitize_extra_info_wandb_url
 from workers.base import ThreadWorker
 
 
@@ -53,7 +54,7 @@ class TrainingTrackingDispatcher(ThreadWorker[None]):
 
     def report(self, progress: int, *, message: str | None = None, extra_info: dict | None = None) -> None:
         """`ProgressReporter`-compatible entry point used by training backends."""
-        self.queue.put((progress, message, extra_info))
+        self.queue.put((progress, message, sanitize_extra_info_wandb_url(extra_info)))
 
 
 class TrainingService:

@@ -550,6 +550,11 @@ describe('TrainingRow', () => {
 
     it.each([
         { url: 'https://wandb.ai/team/physical-ai-studio/runs/123', showsLink: true },
+        { url: 'https://team.wandb.ai/team/physical-ai-studio/runs/123', showsLink: true },
+        { url: 'https://forge.coreweave.com/wandb/team/physical-ai-studio/runs/123', showsLink: true },
+        { url: 'http://wandb.ai/team/physical-ai-studio/runs/123', showsLink: false },
+        { url: 'https://evil.example.com/runs/123', showsLink: false },
+        { url: 'https://evil-wandb.ai/runs/123', showsLink: false },
         { url: 'javascript:alert(1)', showsLink: false },
         { url: undefined, showsLink: false },
     ])('shows a W&B link under the trainer only for a valid run URL ($url)', ({ url, showsLink }) => {

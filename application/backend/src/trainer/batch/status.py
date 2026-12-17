@@ -11,9 +11,10 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from loguru import logger
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from trainer.schemas import TrainerJobStatus
+from training.job import sanitize_extra_info_wandb_url
 from training.log_format import render_progress_log
 
 if TYPE_CHECKING:
@@ -31,6 +32,11 @@ class BatchJobStatus(BaseModel):
     message: str | None = None
     extra_info: dict[str, Any] | None = None
     updated_at: datetime
+
+    @field_validator("extra_info")
+    @classmethod
+    def _sanitize_extra_info(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
+        return sanitize_extra_info_wandb_url(value)
 
 
 class StatusReporter:
