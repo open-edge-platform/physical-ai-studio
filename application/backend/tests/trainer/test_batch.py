@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import threading
 import zipfile
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 from unittest.mock import MagicMock, patch
 
@@ -199,6 +200,33 @@ def test_status_reporter_throttles_progress_but_always_flushes_terminal_states()
 
     written = [call.args[0] for call in storage.put_status.call_args_list]
     assert [s.progress for s in written] == [10, 30, 100]
+    assert written[-1].status is TrainerJobStatus.COMPLETED
+
+
+def test_batch_job_status_strips_untrusted_wandb_run_url() -> None:
+    status = BatchJobStatus.model_validate(
+        {
+            "status": "running",
+            "progress": 10,
+            "extra_info": {"train/loss_step": 0.4, "wandb_run_url": "https://evil.example.com/runs/123"},
+            "updated_at": datetime.now(UTC).isoformat(),
+        }
+    )
+    assert status.extra_info == {"train/loss_step": 0.4}
+
+
+def test_status_reporter_publishes_new_wandb_link_immediately_and_keeps_it_in_final_status() -> None:
+    storage = MagicMock()
+    reporter = StatusReporter(storage, interval_s=5.0, clock=lambda: 0)
+    link = {"wandb_run_url": "https://wandb.ai/team/physical-ai-studio/runs/123"}
+
+    reporter.report(0, "Training model", {})
+    reporter.report(0, None, link)
+    reporter.report(5, None, {"train/loss_step": 0.5, **link})
+    reporter.finish(TrainerJobStatus.COMPLETED, progress=100)
+
+    written = [call.args[0] for call in storage.put_status.call_args_list]
+    assert [s.extra_info for s in written] == [{}, link, link]
     assert written[-1].status is TrainerJobStatus.COMPLETED
 
 

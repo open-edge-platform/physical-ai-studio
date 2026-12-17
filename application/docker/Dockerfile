@@ -238,13 +238,6 @@ WORKDIR /app/application/backend
 RUN --mount=type=cache,id=uv-base,target=/root/.cache/uv \
     uv sync --frozen --no-dev --no-editable --no-install-local --no-install-package av
 
-# FIXME: Remove this block after upgrading lerobot to >=0.5.2.
-# lerobot==0.5.1 declares wandb <0.25.0 as an unconditional runtime dependency, which
-# pulls in wandb-core a Go binary with several CVEs.
-# Until the pin in application/backend/pyproject.toml is bumped to >=0.5.2,
-# we delete the binary here to keep it out of the runtime image.
-RUN find .venv -name "wandb-core" -delete
-
 # ===========================================================================
 # Stage 4a: CPU builder
 # ===========================================================================

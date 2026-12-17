@@ -1,0 +1,9 @@
+.wandbRunLink {
+    font-size: var(--spectrum-global-dimension-font-size-75);
+}
+
+.content {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--spectrum-global-dimension-size-50);
+}

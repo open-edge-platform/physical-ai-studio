@@ -167,6 +167,14 @@ class SubmitJobRequest(BaseModel):
             "lifetime of the job (see `JobStore.stash_secret`/`take_secret`)."
         ),
     )
+    wandb_api_key: SecretStr | None = Field(
+        default=None,
+        exclude=True,
+        description=(
+            "Weights & Biases API key for experiment tracking during training. "
+            "Excluded from serialization and kept in memory only, like ``hf_token``."
+        ),
+    )
 
 
 class SubmitJobResponse(BaseModel):

@@ -196,6 +196,10 @@ Studio uploads the dataset snapshot to S3, submits the Batch job, streams logs a
 
 ## Security Model and Known Limitations
 
+### Plaintext training credentials in AWS Batch job overrides
+
+When a Hugging Face token or Weights & Biases API key is configured in Studio, AWS Batch jobs receive `HF_TOKEN` and `WANDB_API_KEY` in plaintext through `containerOverrides.environment`. Anyone with read-only access to the AWS Batch job record can read those values, and they may also be logged in CloudTrail.
+
 ### Local file permissions on the robot private key
 
 `install-greengrass-snap.sh` sets permissions `0644` on `/var/snap/aws-iot-greengrass/common/greengrass/v2/private.pem.key` so non-root processes on the robot (such as the Studio backend) can use the certificate to request AWS credentials. Any local user or process on that host can read the file and obtain temporary `StudioRole` credentials while the certificate is active.

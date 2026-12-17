@@ -11,9 +11,10 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from loguru import logger
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from trainer.schemas import TrainerJobStatus
+from training.job import sanitize_extra_info_wandb_url
 from training.log_format import render_progress_log
 
 if TYPE_CHECKING:
@@ -32,6 +33,11 @@ class BatchJobStatus(BaseModel):
     extra_info: dict[str, Any] | None = None
     updated_at: datetime
 
+    @field_validator("extra_info")
+    @classmethod
+    def _sanitize_extra_info(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
+        return sanitize_extra_info_wandb_url(value)
+
 
 class StatusReporter:
     """Throttle progress writes to ``status.json``; terminal states always flush."""
@@ -48,6 +54,7 @@ class StatusReporter:
         self._interval_s = interval_s
         self._clock = clock
         self._last_write: float | None = None
+        self._wandb_run_url: str | None = None
         self._lock = threading.Lock()
         self._metrics_paths = metrics_paths
 
@@ -72,6 +79,12 @@ class StatusReporter:
         force: bool,
     ) -> None:
         with self._lock:
+            url = (extra_info or {}).get("wandb_run_url")
+            if isinstance(url, str) and url:
+                force = force or self._wandb_run_url != url
+                self._wandb_run_url = url
+            if self._wandb_run_url:
+                extra_info = {**(extra_info or {}), "wandb_run_url": self._wandb_run_url}
             now = self._clock()
             if not force and self._last_write is not None and now - self._last_write < self._interval_s:
                 return
