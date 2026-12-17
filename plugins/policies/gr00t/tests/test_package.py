@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import subprocess  # ruff: ignore[suspicious-subprocess-import]  # Fixed clean-interpreter import-isolation probe.
+import sys
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -367,3 +369,150 @@ def test_symlinked_processor_files_are_rejected_in_openvino_package(
             environment=OPENVINO,
         )
     assert not (tmp_path / "openvino").exists()
+
+
+def test_manifest_populates_input_and_output_features_for_native_and_openvino(
+    checkpoint: Path,
+    dataset: Path,
+    tmp_path: Path,
+) -> None:
+    io = IoSpec.from_modality_json(dataset / "meta" / "modality.json")
+    (checkpoint / "config.json").write_text(
+        json.dumps({"model_type": "Gr00tN1d7", "image_target_size": [224, 224], "action_horizon": 40}),
+        encoding="utf-8",
+    )
+    (checkpoint / "processor" / "processor_config.json").write_text(
+        json.dumps({
+            "processor_kwargs": {
+                "modality_configs": {
+                    "libero_sim": {
+                        "video": {"delta_indices": [0], "modality_keys": ["image", "wrist_image"]},
+                        "action": {"delta_indices": list(range(16)), "modality_keys": list(io.action)},
+                    },
+                },
+            },
+        }),
+        encoding="utf-8",
+    )
+
+    # Native package resolves embodiment alias (LIBERO_PANDA -> libero_sim) and action delta_indices horizon.
+    native_pkg = packaging.write_native_package(
+        checkpoint,
+        tmp_path / "native_alias",
+        io=io,
+        run_info={"embodiment_tag": "LIBERO_PANDA"},
+        environment=NATIVE,
+    )
+    native_manifest = json.loads((native_pkg / "manifest.json").read_text(encoding="utf-8"))
+    assert [f["init_args"] for f in native_manifest["model"]["input_features"]] == [
+        {"ftype": "VISUAL", "shape": [224, 224, 3], "name": "images.image", "dtype": "uint8"},
+        {"ftype": "VISUAL", "shape": [224, 224, 3], "name": "images.wrist_image", "dtype": "uint8"},
+        {"ftype": "STATE", "shape": [8], "name": "state", "dtype": "float32"},
+        {"ftype": "LANGUAGE", "shape": [], "name": "task", "dtype": "string"},
+    ]
+    assert [f["init_args"] for f in native_manifest["model"]["output_features"]] == [
+        {"ftype": "ACTION", "shape": [16, 7], "name": "action", "dtype": "float32"},
+    ]
+
+    # OpenVINO package applies n_action_steps clamping (< horizon -> 8; > horizon -> stays 16).
+    def fake_ov_export(ov_dir: Path) -> dict[str, Any]:
+        (ov_dir / "config").mkdir(parents=True)
+        (ov_dir / "model_fp16.xml").write_text("<net/>", encoding="utf-8")
+        return {"precision": "fp16"}
+
+    for steps, expected_chunk in ((8, 8), (32, 16)):
+        ov_pkg = packaging.write_openvino_package(
+            fake_ov_export,
+            tmp_path / f"ov_{steps}",
+            checkpoint=checkpoint,
+            io=io,
+            run_info=packaging.read_run(checkpoint),
+            environment=OPENVINO,
+            n_action_steps=steps,
+        )
+        ov_manifest = json.loads((ov_pkg / "manifest.json").read_text(encoding="utf-8"))
+        assert ov_manifest["model"]["output_features"][0]["init_args"]["shape"] == [expected_chunk, 7]
+        assert ov_manifest["model"]["input_features"] == native_manifest["model"]["input_features"]
+
+    # Fallbacks: config.json action_horizon + shortest_image_edge; default 256x256; horizon-less action_dim.
+    (checkpoint / "processor" / "processor_config.json").write_text("{}", encoding="utf-8")
+    (checkpoint / "config.json").write_text(
+        json.dumps({"model_type": "Gr00tN1d7", "shortest_image_edge": 192, "action_horizon": 12}),
+        encoding="utf-8",
+    )
+    fallback_pkg = packaging.write_native_package(
+        checkpoint,
+        tmp_path / "fallback",
+        io=io,
+        run_info=packaging.read_run(checkpoint),
+        environment=NATIVE,
+    )
+    fb_manifest = json.loads((fallback_pkg / "manifest.json").read_text(encoding="utf-8"))
+    assert fb_manifest["model"]["input_features"][0]["init_args"]["shape"] == [192, 192, 3]
+    assert fb_manifest["model"]["output_features"][0]["init_args"]["shape"] == [12, 7]
+
+    (checkpoint / "config.json").write_text('{"model_type": "Gr00tN1d7"}', encoding="utf-8")
+    minimal_pkg = packaging.write_native_package(
+        checkpoint,
+        tmp_path / "minimal",
+        io=io,
+        run_info=packaging.read_run(checkpoint),
+        environment=NATIVE,
+    )
+    min_manifest = json.loads((minimal_pkg / "manifest.json").read_text(encoding="utf-8"))
+    assert min_manifest["model"]["input_features"][0]["init_args"]["shape"] == [256, 256, 3]
+    assert min_manifest["model"]["output_features"][0]["init_args"]["shape"] == [7]
+
+    # Without an authoritative checkpoint horizon, n_action_steps is only a trim cap and must not fabricate chunk_size.
+    trimmed_minimal = packaging.write_native_package(
+        checkpoint,
+        tmp_path / "trimmed_minimal",
+        io=io,
+        run_info=packaging.read_run(checkpoint),
+        environment=NATIVE,
+        n_action_steps=6,
+    )
+    tm_manifest = json.loads((trimmed_minimal / "manifest.json").read_text(encoding="utf-8"))
+    assert tm_manifest["model"]["output_features"][0]["init_args"]["shape"] == [7]
+
+    # Symlinked processor_config.json / config.json are never followed by _manifest_features.
+    outside_cfg = tmp_path / "outside_cfg.json"
+    outside_cfg.write_text(json.dumps({"image_target_size": [64, 64], "action_horizon": 99}), encoding="utf-8")
+    sym_ckpt = tmp_path / "sym_ckpt"
+    sym_ckpt.mkdir()
+    (sym_ckpt / "config.json").symlink_to(outside_cfg)
+    (sym_ckpt / "processor_config.json").symlink_to(outside_cfg)
+    sym_in, sym_out = packaging._manifest_features(sym_ckpt, io=io, embodiment_tag="libero_sim", n_action_steps=None)
+    assert sym_in[0].init_args["shape"] == (256, 256, 3)
+    assert sym_out[0].init_args["shape"] == (7,)
+
+
+def test_gr00t_discovery_and_packaging_stay_torch_lerobot_and_worker_free(
+    checkpoint: Path,
+    dataset: Path,
+    tmp_path: Path,
+) -> None:
+    out_dir = tmp_path / "isolated_pkg"
+    script = (
+        "import json, sys; from pathlib import Path; "
+        "from physicalai.engine import Engine; "
+        "from physicalai_gr00t_policy_plugin.engine import Gr00tEngine; "
+        "engine_cls = Engine.get('gr00t'); "
+        "assert engine_cls is Gr00tEngine; "
+        "assert engine_cls.policies() == ['gr00t_n1d7']; "
+        "assert engine_cls.capabilities('gr00t_n1d7').export_formats == ('native', 'openvino'); "
+        f"pkg = Gr00tEngine.export_native(Path({str(checkpoint)!r}), Path({str(out_dir)!r}), "
+        f"dataset_path=Path({str(dataset)!r}), embodiment_tag='libero_sim', n_action_steps=8); "
+        "manifest = json.loads((pkg / 'manifest.json').read_text(encoding='utf-8')); "
+        "assert manifest['model']['input_features'] and manifest['model']['output_features']; "
+        "forbidden = ('torch', 'lerobot', 'lightning', 'gr00t', 'physicalai_gr00t_policy_plugin.worker'); "
+        "bad = [m for m in sys.modules if any(m == f or m.startswith(f + '.') for f in forbidden)]; "
+        "assert not bad, bad"
+    )
+    res = subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true]  # Fixed local isolation probe.
+        [sys.executable, "-P", "-c", script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, res.stderr + res.stdout

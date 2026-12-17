@@ -47,6 +47,11 @@ _PEFT_REVISION_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 _IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
+def is_valid_policy_name(policy_type: object) -> bool:
+    """Return whether *policy_type* is a syntactically valid LeRobot policy identifier."""
+    return isinstance(policy_type, str) and _POLICY_NAME_RE.fullmatch(policy_type.strip()) is not None
+
+
 def require_supported_policy(policy_type: object) -> str:
     """Validate *policy_type* syntax for training, native packaging, and inference.
 

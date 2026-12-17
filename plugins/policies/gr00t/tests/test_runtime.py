@@ -16,6 +16,7 @@ from unittest.mock import Mock
 
 import numpy as np
 import pytest
+from physicalai.benchmark.performance.inference_benchmark import InferenceLatencyBenchmark
 from physicalai.inference.adapters.base import RuntimeAdapter
 from physicalai.inference.manifest import Manifest, ModelSpec, PolicySpec
 from physicalai.inference.model import InferenceModel
@@ -23,6 +24,7 @@ from physicalai.inference.utils import pack_action_chunk, split_observation
 from physicalai.isolate import Environment
 
 from physicalai_gr00t_policy_plugin import envs
+from physicalai_gr00t_policy_plugin.engine import Gr00tEngine
 from physicalai_gr00t_policy_plugin.runtime import adapter as adapter_mod
 from physicalai_gr00t_policy_plugin.runtime import descriptor as descriptor_mod
 from physicalai_gr00t_policy_plugin.runtime.descriptor import IoSpec
@@ -524,3 +526,79 @@ assert "gr00t" in adapter_registry.names(), adapter_registry.names()
     )
     assert completed.returncode == 0, f"stdout={completed.stdout!r}\nstderr={completed.stderr!r}"
     assert "Failed to load adapter provider entry point 'gr00t'" not in completed.stderr
+
+
+def test_exported_gr00t_package_exposes_chunk_size_and_runs_latency_benchmark(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    dataset = tmp_path / "dataset"
+    (dataset / "meta").mkdir(parents=True)
+    modality = {
+        "state": {"x": {"start": 0, "end": 1}, "gripper": {"start": 1, "end": 3}},
+        "action": {"x": {"start": 0, "end": 1}, "gripper": {"start": 1, "end": 2}},
+        "video": {
+            "image": {"original_key": "observation.images.front"},
+            "wrist_image": {"original_key": "observation.images.wrist"},
+        },
+        "annotation": {"human.action.task_description": {"original_key": "task_index"}},
+    }
+    (dataset / "meta" / "modality.json").write_text(json.dumps(modality), encoding="utf-8")
+
+    checkpoint = tmp_path / "checkpoint"
+    (checkpoint / "processor").mkdir(parents=True)
+    (checkpoint / "config.json").write_text(
+        json.dumps({"model_type": "Gr00tN1d7", "image_target_size": [16, 16], "action_horizon": 16}),
+        encoding="utf-8",
+    )
+    (checkpoint / "processor" / "processor_config.json").write_text(
+        json.dumps({
+            "processor_kwargs": {
+                "modality_configs": {
+                    "libero_sim": {
+                        "video": {"delta_indices": [0], "modality_keys": ["image", "wrist_image"]},
+                        "action": {"delta_indices": [0, 1], "modality_keys": ["x", "gripper"]},
+                    },
+                },
+            },
+        }),
+        encoding="utf-8",
+    )
+
+    full_pkg = Gr00tEngine.export_native(
+        checkpoint,
+        tmp_path / "pkg_full",
+        dataset_path=dataset,
+        embodiment_tag="LIBERO_PANDA",
+    )
+    trimmed_pkg = Gr00tEngine.export_native(
+        checkpoint,
+        tmp_path / "pkg_trimmed",
+        dataset_path=dataset,
+        embodiment_tag="LIBERO_PANDA",
+        n_action_steps=1,
+    )
+
+    adapter_cls = _standin_adapter_class(tmp_path, monkeypatch)
+    monkeypatch.setattr(adapter_mod.Gr00tRuntimeAdapter, "entrypoint", adapter_cls.entrypoint)
+    checkout = tmp_path / "checkout"
+
+    with InferenceModel(full_pkg, device="cpu", interpreter=sys.executable, project=checkout, seed=7) as model:
+        assert model.chunk_size == 2
+        assert [f.name for f in model.input_features] == ["images.front", "images.wrist", "state", "task"]
+        metrics = InferenceLatencyBenchmark(max_iters=2, warmup_iters=1).run(model)
+        assert metrics["num_iters"] == 2
+        assert metrics["median_iter_time"] >= 0.0
+        assert metrics["p95_iter_time"] >= 0.0
+
+    with InferenceModel(trimmed_pkg, device="cpu", interpreter=sys.executable, project=checkout, seed=7) as trimmed:
+        assert trimmed.chunk_size == 1
+        chunk = trimmed.predict_action_chunk({
+            "images": {
+                "front": np.zeros((16, 16, 3), dtype=np.uint8),
+                "wrist": np.zeros((16, 16, 3), dtype=np.uint8),
+            },
+            "state": np.zeros(3, dtype=np.float32),
+            "task": "stack the cups",
+        })
+        assert chunk.shape == (1, 2)
