@@ -177,6 +177,8 @@ robot supports discovery, identification, or online-status checks.
 - `robot_payload`: Pydantic model defining configuration data.
 - `robot_builder`: async callable that returns a Physical AI robot driver.
 - `probe`: optional discovery, identification, and online-status implementation.
+  Studio passes a refreshed port scanner to `is_online` for both direct catalog
+  checks and project robot listings.
 - `asset`: optional URDF, mesh, and joint-map information.
 - `adapter_options`: optional control and effort-forwarding behavior.
 - `zero_calibration`: optional zero-pose calibration Studio runs when the robot is added.

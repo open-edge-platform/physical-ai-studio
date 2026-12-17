@@ -205,11 +205,13 @@ async def identify_robot(
 async def check_robot_online(
     definition: RobotDefinitionDep,
     payload: ProbePayloadDep,
+    robot_manager: RobotConnectionManagerDep,
 ) -> bool:
     """Check if a robot is currently online/reachable."""
     if definition.probe is None:
         return False
-    return await definition.probe.is_online(payload)
+    await robot_manager.find_robots()
+    return await definition.probe.is_online(payload, robot_manager)
 
 
 @functools.lru_cache(maxsize=1024)
