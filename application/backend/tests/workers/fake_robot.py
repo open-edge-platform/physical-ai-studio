@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
-from physicalai.config import export_config
+from physicalai.config import Config, export_config
 
 
 @dataclass
@@ -32,10 +32,12 @@ class FakeRobot:
         home: list[float | None] | None = None,
         auto_home: bool = False,
         lagging: list[str] | None = None,
+        gain: float = 1.0,
     ) -> None:
         """``home`` is a home pose, with ``None`` for a joint it leaves alone; ``auto_home`` asks for
         Auto-home to start switched on. ``lagging`` joints keep reporting their start position whatever
-        is commanded, like a gripper whose reading runs behind its motion.
+        is commanded, like a gripper whose reading runs behind its motion. ``gain`` is a setting the
+        driver can change while it is connected; see :func:`gains`.
         """
         self.log = log
         self._joints = joints
@@ -45,6 +47,7 @@ class FakeRobot:
         self._fail_connect = fail_connect
         self._home = home
         self.auto_home = auto_home
+        self._gain = gain
         self._connected = False
         self._last: FakeObservation | None = None
 
@@ -65,6 +68,7 @@ class FakeRobot:
     def connect(self) -> None:
         if self._fail_connect:
             raise ConnectionError("Failed to open serial port /dev/fake")
+        self._record_gain()
         self._connected = True
 
     def disconnect(self) -> None:
@@ -72,6 +76,20 @@ class FakeRobot:
 
     def is_connected(self) -> bool:
         return self._connected
+
+    def apply_settings(self, config: dict) -> bool:
+        """Take the settings of a FakeRobot configured as ``config`` when they differ in ``gain`` at most."""
+        own = Config.from_instance(self).to_dict()["init_args"]
+        new = config["init_args"]
+        if {**own, "gain": None} != {**new, "gain": None}:
+            return False
+        self._gain = new.get("gain", 1.0)
+        self._record_gain()
+        return True
+
+    def _record_gain(self) -> None:
+        with Path(f"{self.log}.gain").open("a") as log:
+            log.write(f"{self._gain}\n")
 
     def get_observation(self) -> FakeObservation:
         # A test freezes the robot, as a SharedRobot whose owner is gone returns its last state, by
@@ -91,3 +109,9 @@ class FakeRobot:
 
 def sent_actions(log: Path) -> list[dict]:
     return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+
+
+def gains(log: Path) -> list[float]:
+    """Every ``gain`` the driver ran with: one for each connect, and one for each change while connected."""
+    path = Path(f"{log}.gain")
+    return [float(line) for line in path.read_text().splitlines()] if path.exists() else []

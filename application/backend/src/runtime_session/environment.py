@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import AsyncExitStack, asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Self, cast
 from uuid import UUID
 
@@ -28,12 +28,20 @@ from loguru import logger
 
 from exceptions import RuntimeSessionCommandError
 from robots.features import sanitize_camera_name
-from runtime_session.bus import Bus, Subscription, publish_status, status_key
+from runtime_session.bus import Bus, BusRequestError, NoResponderError, Subscription, publish_status, status_key
 from runtime_session.store import FeatureSpec, Store
-from schemas.runtime_session import CommandDone, ReloadEnvironment, SessionCamera, SessionEnvironment, StatusMessage
+from schemas.runtime_session import (
+    ApplyRobotSettings,
+    CommandDone,
+    ReloadEnvironment,
+    RobotSettingsApplied,
+    SessionCamera,
+    SessionEnvironment,
+    StatusMessage,
+)
 from workers.base import WorkerStartupError
 from workers.camera_worker import CameraWorker, camera_image_spec
-from workers.robot_worker import DEFAULT_ROBOT_HZ, RobotRecipe, RobotWorker, claim_robot
+from workers.robot_worker import DEFAULT_ROBOT_HZ, SETTINGS, RobotRecipe, RobotWorker, claim_robot
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Collection, Mapping
@@ -175,6 +183,9 @@ COMPONENT = "environment"
 RELOAD = "rpc/environment/reload"
 """Where the environment takes a request to reconnect its devices."""
 
+_SETTINGS_S = 5.0
+"""How long a connected follower gets to take new settings; it answers between two ticks."""
+
 
 class Environment:
     """An environment's devices, writing to the session's store.
@@ -187,7 +198,8 @@ class Environment:
     """
 
     def __init__(self, description: EnvironmentDescription, session_id: str, store: Store) -> None:
-        self.description = description
+        self._activate(description)
+        self._next_description = description
         self.session_id = session_id
         self.store = store
         self.leader: Robot | None = None
@@ -237,6 +249,53 @@ class Environment:
             raise RuntimeSessionCommandError(_reason(error), error_code="device_connection_failed") from error
         return CommandDone()
 
+    def _activate(self, description: EnvironmentDescription) -> None:
+        self.description = description
+        self.state = description.session_environment()
+
+    @property
+    def next_description(self) -> EnvironmentDescription:
+        """The devices to connect on reload, not necessarily the active devices."""
+        return self._next_description
+
+    def stage_reload(self, description: EnvironmentDescription) -> None:
+        """Replace the pending saved settings with a freshly resolved environment."""
+        self._next_description = description
+
+    def discard_pending(self, current: RobotRecipe) -> None:
+        """A reverted or invalid save supersedes any earlier pending recipe for this robot."""
+        if current.robot_id == self.description.follower.robot_id:
+            self._next_description = replace(self._next_description, follower=current)
+        else:
+            self._next_description = replace(self._next_description, leader=current)
+
+    async def use(self, recipe: RobotRecipe, *, live: bool) -> bool:
+        """Connect ``recipe``'s robot as it describes from now on.
+
+        With ``live``, a connected follower is asked to change now: its driver takes what it can while
+        connected and says whether that was everything. A leader is only ever reconnected.
+
+        Returns:
+            Whether what is connected now runs as ``recipe`` describes. If not, a reload makes it so.
+        """
+        description = self._next_description
+        if recipe.robot_id != description.follower.robot_id:
+            self._next_description = replace(description, leader=recipe)
+            return False
+        self._next_description = replace(description, follower=recipe)
+        if not live or self._devices is None:
+            return False
+        try:
+            reply = await self.bus.request(
+                SETTINGS, ApplyRobotSettings(driver=recipe.driver), RobotSettingsApplied, timeout=_SETTINGS_S
+            )
+        except (BusRequestError, NoResponderError, TimeoutError) as error:
+            logger.warning("Environment {!r}: the follower did not take its new settings: {}", description.name, error)
+            return False
+        if reply.applied:
+            self._activate(replace(self.description, follower=recipe))
+        return reply.applied
+
     async def _connect(self) -> None:
         """Connect every device; on any failure, release what was acquired, report it and raise.
 
@@ -244,7 +303,7 @@ class Environment:
             RobotDeviceAlreadyOwnedError: Something outside Studio's sessions holds a robot.
             WorkerStartupError: A device failed to connect.
         """
-        description, store = self.description, self.store
+        description, store = self._next_description, self.store
         self.failure = None
         publish_status(self.bus, COMPONENT, "starting")
         async with AsyncExitStack() as stack:
@@ -280,6 +339,7 @@ class Environment:
             stack.callback(handler.cancel)
             self.leader = started.get("leader")
             self._devices = stack.pop_all()
+            self._activate(description)
         publish_status(self.bus, COMPONENT, "running")
 
     async def _disconnect(self) -> None:

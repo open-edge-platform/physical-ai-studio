@@ -145,6 +145,20 @@ class ReloadEnvironment(BaseModel):
     """What the session asks the environment, on ``rpc/environment/reload``."""
 
 
+class ApplyRobotSettings(BaseModel):
+    """What the environment asks its follower's worker, on ``rpc/environment/follower/settings``."""
+
+    driver: dict[str, Any]
+    """The ``physicalai.config`` dict of a driver built with the robot's saved settings."""
+
+
+class RobotSettingsApplied(BaseModel):
+    """The worker's reply to :class:`ApplyRobotSettings`."""
+
+    applied: bool
+    """Whether the connected driver now runs with them; if not, it has to be reconnected."""
+
+
 class LoadModelCommand(BaseModel):
     """Load one of a model's exports to run. Needs an environment whose joints and cameras fit it."""
 

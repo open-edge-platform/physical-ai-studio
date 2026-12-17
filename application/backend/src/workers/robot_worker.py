@@ -24,16 +24,21 @@ from exceptions import RobotDeviceAlreadyOwnedError
 from robots.features import feature_names
 from runtime_session.bus import Bus, publish_status
 from runtime_session.store import ACTION, STATE, FeatureSpec, Store
+from schemas.runtime_session import ApplyRobotSettings, RobotSettingsApplied
 from workers.base import ProcessWorker
 from workers.rate import Rate
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Iterator
+    from contextlib import AbstractContextManager
     from uuid import UUID
 
     from physicalai.robot import Robot
 
 DEFAULT_ROBOT_HZ = 100.0
+
+SETTINGS = "rpc/environment/follower/settings"
+"""Where a session's follower takes newly saved settings: :class:`ApplyRobotSettings`."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -167,11 +172,25 @@ class RobotWorker(ProcessWorker["Robot"]):
                     if not self.observe_only:
                         observation = driver.get_observation()
                         self._store.write(ACTION, observation.joint_positions, timestamp=observation.timestamp)
-                    yield driver
+                    with self._serve_settings(driver):
+                        yield driver
                 finally:
                     driver.disconnect()
         finally:
             self._store.close()
+
+    def _serve_settings(self, driver: Robot) -> AbstractContextManager[object]:
+        """Answer ``SETTINGS`` while the driver is connected: only a session's follower is asked."""
+        if self._bus is None or self.observe_only:
+            return nullcontext()
+
+        def apply(request: ApplyRobotSettings) -> RobotSettingsApplied:
+            # Optional: a driver without ``apply_settings`` changes nothing while it is connected.
+            take = getattr(driver, "apply_settings", None)
+            return RobotSettingsApplied(applied=take is not None and bool(take(request.driver)))
+
+        # Answered on this loop, between two ticks of ``_drive``.
+        return self._bus.serve(SETTINGS, ApplyRobotSettings, apply)
 
     def _check_joint_order(self, driver: Robot) -> None:
         """The store's vectors follow the spec's order; a different robot would get the wrong joints."""

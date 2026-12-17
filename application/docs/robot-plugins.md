@@ -268,6 +268,35 @@ The move is a straight line in joint space with no collision checking, slow
 enough that the joint with the furthest to go moves 15 units a second. Choose a
 pose the robot can reach safely from anywhere in its workspace.
 
+## Apply Saved Settings While Connected
+
+When a robot is saved while a runtime session uses it, the session builds a
+driver from the saved settings and compares it with the one that is running.
+Deferred settings, including the home pose, stay separate from the active
+robot until a successful reload. Saving the original settings cancels a
+pending change. A follower can
+take some of them sooner, without reconnecting, by exposing `apply_settings`:
+
+```python
+from collections.abc import Mapping
+from typing import Any
+
+
+class MyRobot:
+    def apply_settings(self, config: Mapping[str, Any]) -> bool:
+        ...
+```
+
+`config` is the `physicalai.config` dictionary of the driver built from the
+saved settings: its `class_path` and `init_args`. Return `True` once the
+connected driver runs with all of them. Return `False`, having changed nothing,
+if it has to be reconnected; the session then asks the user to reload the
+environment. A driver without the method is always reconnected.
+
+Studio only calls it while nothing moves the follower: no control is running
+and it is not on its way home. It is called in the robot worker, between two
+ticks of its loop, so keep it short.
+
 ## Using A Robot Plugin With The Physical AI Runtime
 
 A Studio plugin builds and returns a standard `physicalai.robot.interface.Robot`

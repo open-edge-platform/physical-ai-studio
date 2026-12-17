@@ -27,7 +27,7 @@ import asyncio
 import datetime
 import time
 from contextlib import asynccontextmanager, contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Self, cast
 from uuid import UUID, uuid4
 
@@ -99,7 +99,7 @@ from settings import get_settings
 from workers import dataset_worker as dataset_rpc
 from workers.base import WorkerStartupError
 from workers.dataset_worker import RecordingStatus
-from workers.robot_worker import RobotWorker
+from workers.robot_worker import RobotRecipe, RobotWorker
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
@@ -117,6 +117,7 @@ if TYPE_CHECKING:
     from schemas.dataset import Dataset
     from schemas.environment import EnvironmentWithRelations
     from schemas.model import Model
+    from schemas.robot import ReadableRobot
     from schemas.runtime_session import ControlConfig, EnvironmentDraft
     from services.camera_claims import CameraClaimRegistry
     from workers.base import ThreadWorker
@@ -169,7 +170,6 @@ class Resolvers:
 @dataclass(frozen=True, slots=True)
 class LoadedEnvironment:
     environment: Environment
-    state: SessionEnvironment
     robot_type: str
     """The follower's type, which a new dataset records."""
 
@@ -342,7 +342,7 @@ class RuntimeSession:
     @property
     def environment(self) -> SessionEnvironment | None:
         loaded = self._environment.value
-        return loaded.state if loaded is not None else None
+        return loaded.environment.state if loaded is not None else None
 
     @property
     def store(self) -> Store | None:
@@ -516,7 +516,6 @@ class RuntimeSession:
             async with Environment(description, self.id, store) as held:
                 yield LoadedEnvironment(
                     environment=held,
-                    state=description.session_environment(),
                     robot_type=environment.robots[0].robot.type,
                 )
 
@@ -892,7 +891,7 @@ class RuntimeSession:
             # What the old devices left must not pass for what the new ones measure.
             loaded.environment.store.invalidate_all()
             try:
-                run = self._run_now(loaded.environment.description)
+                run = self._run_now(loaded.environment.next_description)
                 await self.bus.request(RELOAD, ReloadEnvironment(), CommandDone, timeout=_RELOAD_S)
                 self._note_connected(loaded.environment.description, run)
             except BusRequestError as error:
@@ -914,8 +913,7 @@ class RuntimeSession:
                 f"Environment {held.name!r} changed since it was loaded; load it again.",
                 error_code="environment_changed",
             )
-        loaded.environment.description = description
-        self._environment.value = replace(loaded, state=description.session_environment())
+        loaded.environment.stage_reload(description)
 
     async def follow_simulation(self, robot_id: UUID, http_url: str, run: str) -> None:
         """The simulation of *robot_id* runs at *http_url*: follow it there if the environment drives that robot.
@@ -993,6 +991,66 @@ class RuntimeSession:
     def _recording_open(self) -> bool:
         recording = self._dataset.value
         return recording is not None and recording.status.is_recording
+
+    async def apply_saved_robot(self, robot: ReadableRobot) -> None:
+        """Take a robot's newly saved settings, if the loaded environment uses that robot.
+
+        A follower that nothing is moving takes what its driver can change while connected.
+        Whatever is left is used the next time the robot connects, and the socket is told to
+        reload the environment. Settings that cannot be used are reported the same way, and the
+        environment keeps running as it is. Nothing is raised: the robot is saved either way.
+        """
+        async with self._lock:
+            loaded = self._environment.value
+            if loaded is None or self.closed.is_set():
+                return
+            environment = loaded.environment
+            description = environment.description
+            current = next(
+                (
+                    recipe
+                    for recipe in (description.follower, description.leader)
+                    if recipe is not None and recipe.robot_id == robot.id
+                ),
+                None,
+            )
+            if current is None:
+                return
+            environment.discard_pending(current)
+            try:
+                driver, _definition = await self._robot_factory.build_robot_driver(robot, self._robot_factory)
+                recipe = RobotRecipe.from_driver(robot.id, driver)
+            except Exception as error:  # whatever a plugin's builder raises is reported, not raised
+                self._report_robot_settings(
+                    f"The saved settings of robot {robot.name!r} cannot be used: {error}", "robot_settings_invalid"
+                )
+                return
+            if recipe.driver == current.driver:
+                return
+            if recipe.joint_names != current.joint_names:
+                # The store is laid out for the joints the environment was loaded with.
+                self._report_robot_settings(
+                    f"Robot {robot.name!r} was saved with other joints. Load the environment again to use it.",
+                    "environment_load_required",
+                )
+                return
+            live = current is description.follower and self._follower_at_rest(environment)
+            if await environment.use(recipe, live=live):
+                logger.info("Session {} applied the saved settings of robot {!r}", self.id, robot.name)
+            else:
+                self._report_robot_settings(
+                    f"Robot {robot.name!r} has new settings. Reload the environment to apply them.",
+                    "environment_reload_required",
+                )
+            self._emit(StateMessage(data=self.state()))
+
+    def _follower_at_rest(self, environment: Environment) -> bool:
+        """Whether nothing is moving the follower: no control runs, and it is not on its way home."""
+        action = environment.store.read(ACTION)
+        return self._control.value is None and (action is None or action.timestamp <= time.monotonic())
+
+    def _report_robot_settings(self, message: str, error_code: str) -> None:
+        self._emit(ErrorMessage(component=ENVIRONMENT, message=message, error_code=error_code, session_alive=True))
 
     async def unload_environment(self) -> None:
         """Stop the control and disconnect the environment. A no-op when none is loaded.

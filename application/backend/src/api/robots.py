@@ -71,6 +71,7 @@ async def update_project_robot(
     robot_service: Annotated[RobotService, Depends(get_robot_service)],
     simulations: SimulationManagerDep,
     robot: Robot,
+    registry: RuntimeSessionRegistryDep,
 ) -> Robot:
     """Set robot.
 
@@ -87,7 +88,11 @@ async def update_project_robot(
             if isinstance(stored_url, str):
                 payload = robot.payload.model_copy(update={"http_url": stored_url})
                 robot_with_id = robot_with_id.model_copy(update={"payload": payload})
-        return await robot_service.update_robot(project_id, robot_with_id)
+        saved = await robot_service.update_robot(project_id, robot_with_id)
+    # A session using the robot takes the new settings, or tells its socket that it needs a reload.
+    if (holder := registry.holder_of_robot(robot_id)) is not None:
+        await holder.apply_saved_robot(saved)
+    return saved
 
 
 @router.delete("/{robot_id}", status_code=status.HTTP_204_NO_CONTENT)
