@@ -18,13 +18,16 @@ from api.dependencies import (
 )
 from api.utils import safe_archive_name
 from exceptions import ResourceInUseError, ResourceType
+from internal_datasets.dataset_client import EpisodeNotFoundError
 from internal_datasets.lerobot.lerobot_dataset import InternalLeRobotDataset
 from internal_datasets.mutations.delete_episode_mutation import DeleteEpisodesMutation
 from internal_datasets.mutations.edit_episode_task_mutation import EditEpisodeTaskMutation
 from internal_datasets.utils import get_internal_read_dataset
 from runtime_session.dataset import editing, is_being_edited
 from schemas import Dataset, Episode, EpisodeInfo
+from schemas.dataset_review import EpisodeReview, EpisodeReviewUpdate
 from services import DatasetDownloadService, DatasetService, EpisodeThumbnailService
+from services.dataset_review import InvalidFrameRangeError, discard_reviews, get_episode_reviews, save_episode_review
 
 router = APIRouter(prefix="/api/dataset", tags=["Dataset"])
 
@@ -61,6 +64,69 @@ async def get_single_episode_of_dataset(
     return internal_dataset.find_episode(episode_index)
 
 
+def _require_available_dataset(dataset: Dataset, registry: RuntimeSessionRegistryDep) -> None:
+    if (holder := registry.holder_of_dataset(dataset.id)) is not None:
+        # The session records into a copy of the dataset and copies it back when it unloads, undoing the edit.
+        raise ResourceInUseError(
+            ResourceType.DATASET,
+            dataset.id,
+            message=f"Dataset {dataset.name!r} is loaded in {holder}. Unload it there, then try again.",
+        )
+    if is_being_edited(dataset.id):
+        raise ResourceInUseError(
+            ResourceType.DATASET,
+            dataset.id,
+            message=f"Dataset {dataset.name!r} is being edited. Try again in a moment.",
+        )
+
+
+_review_scans: dict[UUID, asyncio.Task[list[EpisodeReview]]] = {}
+
+
+async def _scan_reviews(dataset: Dataset, registry: RuntimeSessionRegistryDep) -> list[EpisodeReview]:
+    try:
+        _require_available_dataset(dataset, registry)
+        with editing(dataset.id):
+            return await asyncio.to_thread(get_episode_reviews, dataset)
+    finally:
+        _review_scans.pop(dataset.id, None)
+
+
+@router.get("/{dataset_id}/review")
+async def get_dataset_review(
+    dataset_id: UUID,
+    dataset_service: Annotated[DatasetService, Depends(get_dataset_service)],
+    registry: RuntimeSessionRegistryDep,
+) -> list[EpisodeReview]:
+    """Review episode quality without opening any videos."""
+    dataset = await dataset_service.get_dataset_by_id(dataset_id)
+    # Opening a dataset navigates to its first selected episode while the initial scan may still run.
+    scan = _review_scans.get(dataset_id)
+    if scan is None:
+        scan = _review_scans[dataset_id] = asyncio.create_task(_scan_reviews(dataset, registry))
+    return await asyncio.shield(scan)
+
+
+@router.put("/{dataset_id}/episodes/{episode_index}/review")
+async def update_episode_review(
+    dataset_id: UUID,
+    episode_index: int,
+    payload: EpisodeReviewUpdate,
+    dataset_service: Annotated[DatasetService, Depends(get_dataset_service)],
+    registry: RuntimeSessionRegistryDep,
+) -> EpisodeReview:
+    """Approve a contiguous kept frame range, or mark the episode reviewed without trimming."""
+    dataset = await dataset_service.get_dataset_by_id(dataset_id)
+    _require_available_dataset(dataset, registry)
+    with editing(dataset.id):
+        try:
+            return await asyncio.to_thread(save_episode_review, dataset, episode_index, payload.kept_range)
+        except EpisodeNotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        except InvalidFrameRangeError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+
 class EpisodeTaskUpdate(BaseModel):
     task: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
@@ -75,19 +141,7 @@ async def update_episode_task(
 ) -> Episode:
     """Change the task an episode was recorded with."""
     dataset = await dataset_service.get_dataset_by_id(dataset_id)
-    if (holder := registry.holder_of_dataset(dataset.id)) is not None:
-        # The session records into a copy of the dataset and copies it back when it unloads, undoing the edit.
-        raise ResourceInUseError(
-            ResourceType.DATASET,
-            dataset.id,
-            message=f"Dataset {dataset.name!r} is loaded in {holder}. Unload it there, then try again.",
-        )
-    if is_being_edited(dataset.id):
-        raise ResourceInUseError(
-            ResourceType.DATASET,
-            dataset.id,
-            message=f"Dataset {dataset.name!r} is being edited. Try again in a moment.",
-        )
+    _require_available_dataset(dataset, registry)
     # Checked and marked on the event loop, so no recording opens the dataset and no other edit starts until it is done.
     with editing(dataset.id):
         episode = await asyncio.to_thread(
@@ -147,14 +201,17 @@ async def get_episode_thumbnail(  # noqa: PLR0913
 async def delete_episodes_of_dataset(
     dataset_id: UUID,
     episode_indices: list[int],
+    registry: RuntimeSessionRegistryDep,
     dataset_service: Annotated[DatasetService, Depends(get_dataset_service)],
 ) -> list[Episode]:
     """Get dataset episodes of dataset by id."""
     dataset = await dataset_service.get_dataset_by_id(dataset_id)
-    dataset_client = get_internal_read_dataset(dataset)
-    mutation = DeleteEpisodesMutation(dataset_client)
-    result = mutation.delete_episodes(episode_indices)
-    return result.get_episodes()
+    _require_available_dataset(dataset, registry)
+    with editing(dataset.id):
+        dataset_client = get_internal_read_dataset(dataset)
+        mutation = DeleteEpisodesMutation(dataset_client)
+        result = mutation.delete_episodes(episode_indices, before_reindex=lambda: discard_reviews(dataset))
+        return result.get_episodes()
 
 
 @router.get("/{dataset_id}/video/{video_path:path}")
@@ -238,4 +295,5 @@ async def delete_dataset(
     remove_files: bool = False,
 ) -> None:
     """Delete dataset by id and optionally remove dataset files."""
-    await dataset_service.delete_dataset(dataset_id=dataset_id, remove_files=remove_files)
+    with editing(dataset_id):
+        await dataset_service.delete_dataset(dataset_id=dataset_id, remove_files=remove_files)

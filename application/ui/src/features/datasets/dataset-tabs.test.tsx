@@ -1,9 +1,12 @@
 import { rs } from '@rstest/core';
-import { screen } from '@testing-library/react';
+import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { HttpResponse } from 'msw';
 import { Tabs } from 'react-aria-components';
 
 import { SchemaDatasetOutput } from '../../api/openapi-spec';
+import { http } from '../../api/utils';
+import { server } from '../../msw-node-setup';
 import { render } from '../../test-utils/render';
 import { DatasetTabs } from './dataset-tabs';
 
@@ -77,6 +80,56 @@ describe('DatasetTabs', () => {
             '_blank',
             'noopener,noreferrer'
         );
+    });
+
+    it('asks before creating a separate dataset from approved trims', async () => {
+        const user = userEvent.setup();
+        renderDatasetTabs();
+        const selectedTab = await screen.findByRole('tab', { name: /first dataset/i });
+        const trigger = selectedTab.querySelector('[aria-haspopup="true"]');
+        if (!trigger) throw new Error('Missing dataset action menu');
+        await user.click(trigger);
+        await user.click(await screen.findByRole('menuitem', { name: 'Create cleaned copy' }));
+        expect(await screen.findByRole('button', { name: 'Create copy' })).toBeVisible();
+        await user.click(screen.getByRole('button', { name: 'Cancel' }));
+        await waitFor(() => expect(screen.queryByRole('button', { name: 'Create copy' })).toBeNull());
+    });
+
+    it('creates a cleaned copy and supports replacing in place with error feedback', async () => {
+        const user = userEvent.setup();
+        const requests: string[] = [];
+        const cleanedCopy: SchemaDatasetOutput = {
+            ...datasets[0],
+            id: 'cleaned-dataset-id',
+            name: 'First dataset (cleaned)',
+        };
+        server.use(
+            http.post('/api/dataset/{dataset_id}/cleaned-copy', ({ request }) => {
+                requests.push(new URL(request.url).search);
+                if (requests.length === 1) {
+                    return HttpResponse.json({ message: 'A training job is active for this dataset.' } as never, {
+                        status: 409,
+                    });
+                }
+                return HttpResponse.json(cleanedCopy, { status: 201 });
+            })
+        );
+
+        renderDatasetTabs();
+        const selectedTab = await screen.findByRole('tab', { name: /first dataset/i });
+        const trigger = selectedTab.querySelector('[aria-haspopup="true"]');
+        if (!trigger) throw new Error('Missing dataset action menu');
+        await user.click(trigger);
+        await user.click(await screen.findByRole('menuitem', { name: 'Create cleaned copy' }));
+
+        await user.click(await screen.findByRole('checkbox', { name: 'Replace original dataset in place' }));
+        await user.click(screen.getByRole('button', { name: 'Replace dataset' }));
+        expect(await screen.findByRole('alert')).toHaveTextContent('A training job is active for this dataset.');
+
+        await user.click(screen.getByRole('checkbox', { name: 'Replace original dataset in place' }));
+        await user.click(screen.getByRole('button', { name: 'Create copy' }));
+        await waitFor(() => expect(screen.queryByRole('button', { name: 'Create copy' })).toBeNull());
+        expect(requests).toEqual(['?replace=true', '?replace=false']);
     });
 
     it('opens the add and import menu', async () => {

@@ -1,7 +1,7 @@
 import { createContext, ReactNode, useContext } from 'react';
 
 import { SchemaEnvironmentWithRelations, SchemaEpisode } from '../../../api/openapi-spec';
-import { Player, usePlayer } from './use-player';
+import { FrameSeek, Player, usePlayer } from './use-player';
 
 type EpisodeViewerContextValue = null | {
     player: Player;
@@ -13,12 +13,13 @@ const EpisodeViewerContext = createContext<EpisodeViewerContextValue>(null);
 
 interface EpisodeViewerProviderProps {
     children: ReactNode;
+    frameSeek?: FrameSeek;
     episode: SchemaEpisode;
     environment: SchemaEnvironmentWithRelations;
 }
 
-export const EpisodeViewerProvider = ({ children, episode, environment }: EpisodeViewerProviderProps) => {
-    const player = usePlayer(episode);
+export const EpisodeViewerProvider = ({ children, episode, environment, frameSeek }: EpisodeViewerProviderProps) => {
+    const player = usePlayer(episode, frameSeek);
 
     return (
         <EpisodeViewerContext.Provider

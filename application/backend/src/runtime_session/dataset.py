@@ -19,7 +19,7 @@ from contextlib import AsyncExitStack, contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Self
 
-from exceptions import RuntimeSessionCommandError
+from exceptions import ResourceInUseError, ResourceType, RuntimeSessionCommandError
 from runtime_session.bus import Bus, publish_status, until_serving
 from runtime_session.store import FeatureSpec, ImageSpec
 from schemas.runtime_session import SessionDataset
@@ -60,6 +60,10 @@ def is_being_edited(dataset_id: UUID) -> bool:
 @contextmanager
 def editing(dataset_id: UUID) -> Iterator[None]:
     """Keep recordings from opening ``dataset_id`` while it is edited in place."""
+    if is_being_edited(dataset_id):
+        raise ResourceInUseError(
+            ResourceType.DATASET, dataset_id, message="Dataset is being edited. Try again shortly."
+        )
     _EDITING.add(dataset_id)
     try:
         yield

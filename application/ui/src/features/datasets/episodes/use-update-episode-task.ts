@@ -3,6 +3,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { $api } from '../../../api/client';
 import { getQueryKey } from '../../../query-client/query-client.interface';
 import { getEpisodesQueryKey } from './episodes-query-key';
+import { getReviewQueryKey } from './use-episode-review';
 
 export const useUpdateEpisodeTask = (dataset_id: string, episode_index: number) => {
     const queryClient = useQueryClient();
@@ -16,7 +17,7 @@ export const useUpdateEpisodeTask = (dataset_id: string, episode_index: number) 
         meta: {
             // Invalidating the episode cancels a fetch that started before the save finished, which would bring
             // back the old task, and starts a new one.
-            invalidates: [getEpisodesQueryKey(dataset_id), episodeQueryKey],
+            invalidates: [getEpisodesQueryKey(dataset_id), getReviewQueryKey(dataset_id), episodeQueryKey],
             // Resolve only once the viewer shows the new task, so the editor closes onto it.
             awaits: [episodeQueryKey],
         },

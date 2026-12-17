@@ -33,3 +33,29 @@
 .episodeCheckbox {
     padding-right: var(--spectrum-global-dimension-size-50);
 }
+
+.reviewFlagButton {
+    min-width: 0;
+    height: auto;
+    padding: 1px var(--spectrum-global-dimension-size-75);
+    border-radius: var(--spectrum-global-dimension-size-50);
+    background-color: rgba(230, 134, 25, 0.16);
+    color: var(--spectrum-global-color-orange-700);
+    font-size: var(--spectrum-global-dimension-font-size-75);
+    font-weight: 500;
+}
+
+.reviewFlagButton:hover {
+    background-color: rgba(230, 134, 25, 0.28);
+}
+
+.reviewFlagLabel {
+    white-space: nowrap;
+}
+
+.statusBadge {
+    padding: 1px var(--spectrum-global-dimension-size-75);
+    border-radius: var(--spectrum-global-dimension-size-50);
+    background-color: var(--spectrum-global-color-gray-100);
+    font-size: var(--spectrum-global-dimension-font-size-75);
+}

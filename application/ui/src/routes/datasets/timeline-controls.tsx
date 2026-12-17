@@ -9,9 +9,8 @@ import { toMMSS } from '../../utils';
 interface TimelineControlsProps {
     player: Player;
 }
-export const TimelineControls = ({
-    player: { isPlaying, isSeeking, rewind, pause, play, duration, timeRef },
-}: TimelineControlsProps) => {
+export const TimelineControls = ({ player }: TimelineControlsProps) => {
+    const { isPlaying, rewind, pause, play, duration, timeRef } = player;
     const [timeText, setTimeText] = useState<string>(`00:00/${toMMSS(duration)}`);
 
     const updateTime = useCallback(() => {
@@ -19,22 +18,14 @@ export const TimelineControls = ({
     }, [setTimeText, timeRef, duration]);
 
     useEffect(() => {
+        updateTime();
         if (isPlaying) {
             const interval = setInterval(() => {
                 updateTime();
             }, 1000);
             return () => clearInterval(interval);
         }
-    }, [isPlaying, updateTime]);
-
-    useEffect(() => {
-        if (isSeeking) {
-            const interval = setInterval(() => {
-                updateTime();
-            }, 1000 / 60);
-            return () => clearInterval(interval);
-        }
-    }, [isSeeking, updateTime]);
+    }, [player, isPlaying, updateTime]);
 
     return (
         <Flex direction={'row'}>

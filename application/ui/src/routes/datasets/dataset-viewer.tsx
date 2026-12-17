@@ -1,23 +1,28 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 
 import {
     ActionButton,
     AlertDialog,
     Button,
     Content,
+    DialogContainer,
     DialogTrigger,
     Flex,
     Heading,
     IllustratedMessage,
     Loading,
     Text,
+    ToggleButton,
     View,
 } from '@geti-ui/ui';
-import { Add, Delete, SortUpDown } from '@geti-ui/ui/icons';
+import { Add, Delete, Filter, SortUpDown } from '@geti-ui/ui/icons';
 import { keepPreviousData } from '@tanstack/react-query';
 import { Group, Panel, Separator, useDefaultLayout } from 'react-resizable-panels';
+import { useNavigate } from 'react-router';
 
 import { $api } from '../../api/client';
+import { CleanedCopyDialog } from '../../features/datasets/cleaned-copy-dialog';
+import { needsReview, useEpisodeReviews } from '../../features/datasets/episodes/use-episode-review';
 import { useDeleteEpisodeQuery } from '../../features/datasets/episodes/use-episodes';
 import { ThumbnailCameraMenu } from '../../features/datasets/thumbnail-camera/thumbnail-camera-menu';
 import { useThumbnailCamera } from '../../features/datasets/thumbnail-camera/use-thumbnail-camera';
@@ -36,10 +41,41 @@ import classes from './dataset-viewer.module.css';
 export const DatasetViewer = () => {
     const { dataset, episodes, selectedEpisodes, setSelectedEpisodes } = useDataset();
     const { project_id } = useProjectId();
+    const navigate = useNavigate();
 
     const { deleteEpisodes, isPending } = useDeleteEpisodeQuery(dataset.id!);
     const [activeEpisodeIndex, setActiveEpisodeIndex] = useActiveEpisode();
     const [sortOrder, setSortOrder] = useState<'newest' | 'oldest'>('newest');
+    const [reviewOnly, setReviewOnly] = useState(false);
+    const [showCleanDialog, setShowCleanDialog] = useState(false);
+    const [frameSeek, setFrameSeek] = useState<{ datasetId: string; episodeIndex: number; frame: number }>();
+    const reviews = useEpisodeReviews(dataset.id!, episodes.length);
+    const reviewsByIndex = new Map(reviews.data?.map((row) => [row.episode_index, row] as const));
+    const trimmedCount = reviews.data?.filter((row) => row.kept_range !== null).length ?? 0;
+    const sortedEpisodes = useMemo(
+        () =>
+            [...episodes].sort((a, b) =>
+                sortOrder === 'newest' ? b.episode_index - a.episode_index : a.episode_index - b.episode_index
+            ),
+        [episodes, sortOrder]
+    );
+    const flagged = sortedEpisodes.filter((episode) => needsReview(reviewsByIndex.get(episode.episode_index)));
+    const filteringReview = reviewOnly && Boolean(reviews.data);
+    const selectedForDelete = filteringReview
+        ? selectedEpisodes.filter((index) => needsReview(reviewsByIndex.get(index)))
+        : selectedEpisodes;
+    const next =
+        flagged.find(
+            (episode) =>
+                activeEpisodeIndex === null ||
+                (sortOrder === 'newest'
+                    ? episode.episode_index < activeEpisodeIndex
+                    : episode.episode_index > activeEpisodeIndex)
+        ) ?? flagged.find((episode) => episode.episode_index !== activeEpisodeIndex);
+    const selectEpisode = (episodeIndex: number, frame?: number) => {
+        setFrameSeek(frame === undefined ? undefined : { datasetId: dataset.id!, episodeIndex, frame });
+        setActiveEpisodeIndex(episodeIndex);
+    };
     const {
         cameras,
         thumbnailCamera,
@@ -125,6 +161,22 @@ export const DatasetViewer = () => {
                         <Loading />
                     ) : (
                         <EpisodeViewer
+                            review={reviewsByIndex.get(selectedEpisode.episode_index)}
+                            frameSeek={
+                                frameSeek?.datasetId === dataset.id &&
+                                frameSeek?.episodeIndex === selectedEpisode.episode_index
+                                    ? frameSeek
+                                    : undefined
+                            }
+                            onReviewNext={
+                                next
+                                    ? () =>
+                                          selectEpisode(
+                                              next.episode_index,
+                                              reviewsByIndex.get(next.episode_index)?.reasons[0]?.frame
+                                          )
+                                    : undefined
+                            }
                             episode={selectedEpisode}
                             dataset={dataset}
                             environment={environment}
@@ -135,7 +187,7 @@ export const DatasetViewer = () => {
                 <Separator className={classes.separator} />
                 <Panel id='episode-list' defaultSize='35%' minSize='250px' maxSize='70%' className={classes.listPanel}>
                     <Flex justifyContent='space-between' alignItems='center' gap='size-100' marginBottom='size-200'>
-                        {selectedEpisodes.length === 0 ? (
+                        {selectedForDelete.length === 0 ? (
                             <Button
                                 href={hasCameras ? recordPath : undefined}
                                 isDisabled={!hasCameras}
@@ -155,7 +207,7 @@ export const DatasetViewer = () => {
                                     </ActionButton>
                                     <AlertDialog
                                         onPrimaryAction={async () => {
-                                            const deletePromise = deleteEpisodes(selectedEpisodes);
+                                            const deletePromise = deleteEpisodes(selectedForDelete);
                                             setSelectedEpisodes([]);
 
                                             await deletePromise;
@@ -165,13 +217,30 @@ export const DatasetViewer = () => {
                                         primaryActionLabel='Delete'
                                         isPrimaryActionDisabled={isPending}
                                     >
-                                        Are you sure you want to delete {selectedEpisodes.length} selected{' '}
-                                        {pluralize(selectedEpisodes.length, 'episode', 'episodes')}?
+                                        Are you sure you want to delete {selectedForDelete.length} selected{' '}
+                                        {pluralize(selectedForDelete.length, 'episode', 'episodes')}? Deleting episodes
+                                        renumbers them and clears the review decisions and approved trims for this
+                                        dataset.
                                     </AlertDialog>
                                 </DialogTrigger>
                             </Flex>
                         )}
-                        <Flex alignItems='center'>
+                        <Flex alignItems='center' gap='size-50'>
+                            <ToggleButton
+                                isEmphasized
+                                isQuiet={!reviewOnly}
+                                isSelected={reviewOnly}
+                                isDisabled={!reviews.data && !reviewOnly}
+                                onChange={(value) => {
+                                    setReviewOnly(value);
+                                    setSelectedEpisodes([]);
+                                }}
+                            >
+                                <Flex alignItems='center' gap='size-75' marginX='size-50'>
+                                    <Filter />
+                                    <Text>{reviews.data ? `Needs review (${flagged.length})` : 'Needs review'}</Text>
+                                </Flex>
+                            </ToggleButton>
                             <ThumbnailCameraMenu
                                 cameras={cameras}
                                 selectedKey={thumbnailCamera}
@@ -194,11 +263,40 @@ export const DatasetViewer = () => {
                             </InlineAlert>
                         </View>
                     )}
+                    {trimmedCount > 0 && (
+                        <Flex marginBottom='size-100'>
+                            <ActionButton onPress={() => setShowCleanDialog(true)}>
+                                Create cleaned copy ({trimmedCount} trimmed)
+                            </ActionButton>
+                        </Flex>
+                    )}
+                    <DialogContainer onDismiss={() => setShowCleanDialog(false)}>
+                        {showCleanDialog && (
+                            <CleanedCopyDialog
+                                dataset={dataset}
+                                onDone={(created) => {
+                                    setShowCleanDialog(false);
+                                    if (created?.id) {
+                                        navigate(paths.project.datasets.show({ project_id, dataset_id: created.id }));
+                                    }
+                                }}
+                            />
+                        )}
+                    </DialogContainer>
+                    {reviews.isLoading && <div role='status'>Checking episodes for review…</div>}
+                    {reviews.isError && (
+                        <InlineAlert variant='warning'>
+                            Could not load episode reviews.{' '}
+                            <ActionButton onPress={() => void reviews.refetch()}>Retry</ActionButton>
+                        </InlineAlert>
+                    )}
+                    {filteringReview && !flagged.length && <Text>No episodes need review.</Text>}
                     <EpisodeList
-                        episodes={episodes}
-                        onSelect={setActiveEpisodeIndex}
+                        episodes={filteringReview ? flagged : sortedEpisodes}
+                        reviews={reviewsByIndex}
+                        onSelectReason={selectEpisode}
+                        onSelect={selectEpisode}
                         currentEpisode={activeEpisodeIndex}
-                        sortOrder={sortOrder}
                         thumbnailCamera={thumbnailCamera}
                         isThumbnailCameraLoading={isThumbnailCameraLoading}
                     />
