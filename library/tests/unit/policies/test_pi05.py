@@ -247,9 +247,9 @@ class TestPi05Policy:
         with pytest.raises(ValueError, match="not initialized"):
             getattr(policy, method)(dummy_obs)
 
+    @pytest.mark.usefixtures("tiny_pi05_backbone")
     def test_eager_initialization_with_features(self) -> None:
         """Explicit features materialize the model eagerly."""
-        # Use smallest variants to keep memory usage low in CI (~300M params instead of ~2.6B)
         policy = Pi05(
             pretrained_name_or_path=None,
             input_features=_tiny_input_features(),
@@ -263,6 +263,7 @@ class TestPi05Policy:
         assert policy._preprocessor is not None
         assert policy._postprocessor is not None
 
+    @pytest.mark.usefixtures("tiny_pi05_backbone")
     def test_config_passed_through(self) -> None:
         """Test all config parameters are passed through to config object."""
         policy = Pi05(
@@ -1084,14 +1085,13 @@ class TestPi05FineTuning:
         policy = Pi05(pretrained_name_or_path=None, compile_model=True)
         assert "compile_model" not in policy.hparams
 
+    @pytest.mark.usefixtures("tiny_pi05_backbone")
     def test_bind_features_reuses_the_model(self) -> None:
         """New dataset features rebuild the processors and action width, not the model."""
         policy = Pi05(
             pretrained_name_or_path=None,
             input_features=_tiny_input_features(),
             output_features=_tiny_output_features(),
-            paligemma_variant="gemma_300m",
-            action_expert_variant="gemma_300m",
         )
         model, old_preprocessor = policy.model, policy._preprocessor
 
