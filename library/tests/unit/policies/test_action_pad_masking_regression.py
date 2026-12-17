@@ -109,7 +109,7 @@ def _pi05_loss(action_is_pad: torch.Tensor) -> float:
     }
     stub = SimpleNamespace(
         _snapflow_enabled=False,
-        _dataset_stats={ACTION: {"shape": (ACTION_DIM,)}},
+        action_dim=ACTION_DIM,
         sample_noise=lambda shape, _device: torch.zeros(shape),
         sample_time=lambda b, _device: torch.full((b,), 0.5),
         embed_prefix=lambda *_a, **_kw: (None, None, None),

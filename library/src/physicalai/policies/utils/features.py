@@ -11,12 +11,21 @@ from typing import TYPE_CHECKING, Any
 import torch
 
 from physicalai.data import Feature, FeatureType, NormalizationParameters
+from physicalai.policies.utils.normalization import NormalizationType
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
 # Checked in order; the first stat vector present determines the inferred shape.
 _SHAPE_INFERENCE_STAT_KEYS = ("mean", "std", "q01", "q99", "min", "max")
+
+# Statistics each normalization mode reads, in the order normalizer buffers store them.
+NORMALIZATION_STATS: dict[NormalizationType, tuple[str, ...]] = {
+    NormalizationType.MEAN_STD: ("mean", "std"),
+    NormalizationType.MIN_MAX: ("min", "max"),
+    NormalizationType.QUANTILES: ("q01", "q99"),
+    NormalizationType.IDENTITY: (),
+}
 
 FeatureContract = list[tuple[str | None, FeatureType | None, tuple[int, ...] | None]]
 
@@ -36,21 +45,63 @@ def validate_features(features: list[Feature]) -> None:
         raise ValueError(msg)
 
 
-def features_from_stats(stats: Mapping[str, Any]) -> list[Feature]:
+def features_from_stats(
+    stats: Mapping[str, Any],
+    mode: NormalizationType = NormalizationType.MEAN_STD,
+) -> list[Feature]:
     """Translate legacy ``dataset_stats`` metadata without changing its iteration order.
 
+    Args:
+        stats: Legacy ``dataset_stats`` mapping.
+        mode: Normalization mode whose statistics are kept.
+
     Returns:
-        Ordered features including their mean/std normalization metadata.
+        Ordered features including the statistics ``mode`` reads.
     """
     return [
         Feature(
             name=stat["name"],
             ftype=FeatureType(stat["type"]),
             shape=tuple(stat["shape"]),
-            normalization_data=NormalizationParameters(mean=stat.get("mean"), std=stat.get("std")),
+            normalization_data=NormalizationParameters(**{key: stat.get(key) for key in NORMALIZATION_STATS[mode]}),
         )
         for stat in stats.values()
     ]
+
+
+def with_normalization_mode(feature: Feature, mode: NormalizationType) -> Feature:
+    """Keep only the statistics (and mask) a normalization mode reads.
+
+    Returns:
+        A copy of ``feature`` whose normalization data holds only ``mode``'s statistics.
+    """
+    norm = feature.normalization_data
+    if norm is None:
+        return feature
+    return replace(
+        feature,
+        normalization_data=NormalizationParameters(
+            **{key: getattr(norm, key) for key in NORMALIZATION_STATS[mode]},
+            mask=norm.mask,
+        ),
+    )
+
+
+def normalization_stats(feature: Feature, mode: NormalizationType) -> dict[str, Any]:
+    """Return the statistics an exported normalizer for ``mode`` consumes.
+
+    Raises:
+        ValueError: If the feature lacks any statistic the mode reads.
+    """
+    norm = feature.normalization_data
+    stats = {key: getattr(norm, key, None) for key in NORMALIZATION_STATS[mode]}
+    missing = [key for key, value in stats.items() if value is None]
+    if missing:
+        msg = f"Feature {feature.name!r} has no {'/'.join(missing)} statistics for {mode} normalization."
+        raise ValueError(msg)
+    if norm is not None and norm.mask is not None:
+        stats["mask"] = norm.mask
+    return stats
 
 
 def canonical_feature_name(feature: Feature) -> str | None:
@@ -85,16 +136,23 @@ def without_normalization(features: list[Feature]) -> list[Feature]:
     return [replace(feature, normalization_data=None) for feature in features]
 
 
-def closest_feature(saved: Feature, actual: Feature) -> Feature:
+def closest_feature(
+    saved: Feature,
+    actual: Feature,
+    mode: NormalizationType = NormalizationType.MEAN_STD,
+) -> Feature:
     """Keep saved statistics unless they differ from the tensors beyond float32 rounding.
 
+    Only the statistics ``mode`` reads are compared.
+
     Returns:
-        ``saved`` when its mean/std match ``actual``, otherwise ``actual``.
+        ``saved`` when its statistics match ``actual``, otherwise ``actual``.
     """
     saved_norm, actual_norm = saved.normalization_data, actual.normalization_data
     if saved_norm is None or actual_norm is None:
         return actual
-    for saved_values, actual_values in ((saved_norm.mean, actual_norm.mean), (saved_norm.std, actual_norm.std)):
+    for key in NORMALIZATION_STATS[mode]:
+        saved_values, actual_values = getattr(saved_norm, key), getattr(actual_norm, key)
         if saved_values is None or actual_values is None:
             return actual
         saved_tensor = torch.as_tensor(saved_values, dtype=torch.float32).reshape(-1)
@@ -104,23 +162,28 @@ def closest_feature(saved: Feature, actual: Feature) -> Feature:
     return saved
 
 
-def feature_from_normalizer(feature: Feature, key: str, normalizer: Any) -> Feature:  # noqa: ANN401
-    """Copy a ``FeatureNormalizeTransform``'s mean/std buffers into the feature metadata.
+def feature_from_normalizer(
+    feature: Feature,
+    key: str,
+    normalizer: Any,  # noqa: ANN401
+    mode: NormalizationType = NormalizationType.MEAN_STD,
+) -> Feature:
+    """Copy a ``FeatureNormalizeTransform``'s statistic buffers into the feature metadata.
 
     Returns:
-        The feature with normalization values read from the normalizer.
+        The feature with ``mode``'s normalization values read from the normalizer.
 
     Raises:
-        RuntimeError: If the normalizer lacks mean or standard deviation buffers.
+        RuntimeError: If the normalizer lacks a buffer ``mode`` reads.
     """
+    stat_keys = NORMALIZATION_STATS[mode]
     buffers = normalizer.buffers_lookup.get(key)
-    if buffers is None or "mean" not in buffers or "std" not in buffers:
-        msg = f"Normalizer is missing mean/std buffers for feature {feature.name!r}."
+    if buffers is None or any(stat not in buffers for stat in stat_keys):
+        msg = f"Normalizer is missing {'/'.join(stat_keys)} buffers for feature {feature.name!r}."
         raise RuntimeError(msg)
     mask = buffers["mask"].detach().cpu().reshape(-1).tolist() if "mask" in buffers else None
     normalization = NormalizationParameters(
-        mean=buffers["mean"].detach().cpu().reshape(-1).tolist(),
-        std=buffers["std"].detach().cpu().reshape(-1).tolist(),
+        **{stat: buffers[stat].detach().cpu().reshape(-1).tolist() for stat in stat_keys},
         mask=mask,
     )
     return replace(feature, normalization_data=normalization)

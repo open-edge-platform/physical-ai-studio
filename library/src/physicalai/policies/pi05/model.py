@@ -596,7 +596,7 @@ class Pi05Model(PeftModelMixin, SnapFlowModelMixin, RTCModelMixin, Model):
 
     def __init__(  # noqa: PLR0913
         self,
-        dataset_stats: dict[str, dict[str, list[float] | str | tuple[int, ...]]],
+        action_dim: int,
         *,
         paligemma_variant: Literal["gemma_300m", "gemma_2b"] = "gemma_2b",
         action_expert_variant: Literal["gemma_300m", "gemma_2b"] = "gemma_300m",
@@ -626,8 +626,7 @@ class Pi05Model(PeftModelMixin, SnapFlowModelMixin, RTCModelMixin, Model):
         """Initialize Pi05Model.
 
         Args:
-            dataset_stats: Dictionary containing dataset statistics for normalization
-                and action dimension inference.
+            action_dim: Unpadded action width; predictions and losses are trimmed to it.
             paligemma_variant: Gemma variant for the VLM backbone.
             action_expert_variant: Gemma variant for the action expert.
             dtype: Precision for model weights.
@@ -664,7 +663,7 @@ class Pi05Model(PeftModelMixin, SnapFlowModelMixin, RTCModelMixin, Model):
         self._max_action_dim = max_action_dim
         self._n_action_steps = n_action_steps
         self._num_inference_steps = num_inference_steps
-        self._dataset_stats = dataset_stats
+        self.action_dim = action_dim
         self._time_sampling_beta_alpha = time_sampling_beta_alpha
         self._time_sampling_beta_beta = time_sampling_beta_beta
         self._time_sampling_scale = time_sampling_scale
@@ -720,10 +719,6 @@ class Pi05Model(PeftModelMixin, SnapFlowModelMixin, RTCModelMixin, Model):
             compile_mode = "default"
             self.sample_actions = torch.compile(self.sample_actions, mode=compile_mode)  # type: ignore[method-assign]
             self.forward = torch.compile(self.forward, mode=compile_mode)  # type: ignore[method-assign]
-
-    def set_dataset_stats(self, dataset_stats: dict) -> None:
-        """Update dataset statistics used for normalization."""
-        self._dataset_stats = dataset_stats
 
     @property
     def reward_delta_indices(self) -> None:
@@ -1147,8 +1142,7 @@ class Pi05Model(PeftModelMixin, SnapFlowModelMixin, RTCModelMixin, Model):
         bound = in_episode_bound(batch, cd_idx)
 
         # Truncate losses to actual action dimensions to avoid dilution from padding
-        original_action_dim = int(self._dataset_stats[ACTION]["shape"][-1])
-        losses = losses[:, :, :original_action_dim]
+        losses = losses[:, :, : self.action_dim]
 
         loss = reduce_losses(losses, bound)
         # Detached tensor, not `.item()` float: see Model.compute_loss docstring.
@@ -1180,9 +1174,8 @@ class Pi05Model(PeftModelMixin, SnapFlowModelMixin, RTCModelMixin, Model):
         predicted = self.predict_action_chunk(batch)
 
         # Compare in the original (unpadded) action space
-        original_action_dim = int(self._dataset_stats[ACTION]["shape"][-1])
-        gt_trimmed = gt_actions[:, :, :original_action_dim]
-        pred_trimmed = predicted[:, :, :original_action_dim]
+        gt_trimmed = gt_actions[:, :, : self.action_dim]
+        pred_trimmed = predicted[:, :, : self.action_dim]
 
         # Align chunk lengths (predicted may be clipped by n_action_steps)
         min_len = min(gt_trimmed.shape[1], pred_trimmed.shape[1])
@@ -1242,8 +1235,7 @@ class Pi05Model(PeftModelMixin, SnapFlowModelMixin, RTCModelMixin, Model):
         )
 
         # Unpad actions to actual action dimension
-        original_action_dim = int(self._dataset_stats[ACTION]["shape"][-1])
-        actions = actions[:, :, :original_action_dim]
+        actions = actions[:, :, : self.action_dim]
 
         # Clip to n_action_steps so the action queue receives the first N actions,
         # not the last N (deque maxlen silently discards earlier items on extend).

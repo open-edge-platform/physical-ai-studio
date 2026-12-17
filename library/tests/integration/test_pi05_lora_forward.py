@@ -32,7 +32,7 @@ from pathlib import Path
 
 import pytest
 import torch
-from physicalai.data import Observation
+from physicalai.data import Feature, FeatureType, NormalizationParameters, Observation
 from physicalai.policies.mixins.peft import is_lora_injected, merged_lora_scope
 from physicalai.policies.pi05 import Pi05
 
@@ -42,23 +42,17 @@ class TestPi05LoRAForward:
 
     @staticmethod
     def _stats() -> dict:
+        def bounds(width: int) -> NormalizationParameters:
+            return NormalizationParameters(q01=[-1.0] * width, q99=[1.0] * width)
+
         return {
-            "observation.state": {
-                "name": "observation.state",
-                "shape": (8,),
-                "mean": [0.0] * 8,
-                "std": [1.0] * 8,
-                "q01": [-1.0] * 8,
-                "q99": [1.0] * 8,
-            },
-            "action": {
-                "name": "action",
-                "shape": (7,),
-                "mean": [0.0] * 7,
-                "std": [1.0] * 7,
-                "q01": [-1.0] * 7,
-                "q99": [1.0] * 7,
-            },
+            "input_features": [
+                Feature(name="state", ftype=FeatureType.STATE, shape=(8,), normalization_data=bounds(8)),
+                Feature(name="0", ftype=FeatureType.VISUAL, shape=(3, 224, 224)),
+            ],
+            "output_features": [
+                Feature(name="action", ftype=FeatureType.ACTION, shape=(7,), normalization_data=bounds(7)),
+            ],
         }
 
     @pytest.mark.slow
@@ -66,7 +60,7 @@ class TestPi05LoRAForward:
         """Test that merging DoRA adapters (like LoRA) preserves model predictions."""
         policy = Pi05(
             pretrained_name_or_path=None,
-            dataset_stats=self._stats(),
+            **self._stats(),
             paligemma_variant="gemma_2b",
             action_expert_variant="gemma_300m",
             dtype="float32",
@@ -113,7 +107,7 @@ class TestPi05LoRAForward:
         """
         policy = Pi05(
             pretrained_name_or_path=None,
-            dataset_stats=self._stats(),
+            **self._stats(),
             paligemma_variant="gemma_2b",
             action_expert_variant="gemma_300m",
             dtype="bfloat16",
@@ -146,7 +140,7 @@ class TestPi05LoRAForward:
         """
         policy = Pi05(
             pretrained_name_or_path=None,
-            dataset_stats=self._stats(),
+            **self._stats(),
             paligemma_variant="gemma_2b",
             action_expert_variant="gemma_300m",
             dtype="float32",
@@ -187,7 +181,7 @@ class TestPi05LoRAForward:
         """Test LoRA adapter weights survive a Lightning checkpoint save/load cycle."""
         policy = Pi05(
             pretrained_name_or_path=None,
-            dataset_stats=self._stats(),
+            **self._stats(),
             paligemma_variant="gemma_2b",
             action_expert_variant="gemma_300m",
             dtype="float32",
@@ -213,6 +207,7 @@ class TestPi05LoRAForward:
             "epoch": 0,
             "global_step": 0,
         }
+        policy.on_save_checkpoint(checkpoint)
 
         with tempfile.TemporaryDirectory() as tmp_dir:
             ckpt_path = Path(tmp_dir) / "pi05_lora.ckpt"

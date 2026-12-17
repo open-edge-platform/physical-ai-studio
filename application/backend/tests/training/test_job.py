@@ -945,7 +945,7 @@ class TestLoadPolicyFromCheckpoint:
     def test_pi05_normalizes_max_autotune_to_default(self, tmp_path: Path) -> None:
         forward_fn = MagicMock()
         policy = MagicMock()
-        policy.config = SimpleNamespace(compile_mode="max-autotune")
+        policy.compile_mode = "max-autotune"
         policy.forward = forward_fn
 
         spec = TrainingJobSpec(policy="pi05", compile_model=True)

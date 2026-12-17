@@ -56,6 +56,36 @@ def _smolvla_export_config() -> SmolVLAConfig:
     )
 
 
+def _pi05_export_config() -> Pi05Config:
+    """Return a Pi05 config with resolved features matching ``_minimal_export_stats``."""
+
+    def feature(name: str, ftype: FeatureType, shape: tuple[int, ...]) -> Feature:
+        width = shape[0]
+        return Feature(
+            name=name,
+            ftype=ftype,
+            shape=shape,
+            normalization_data=NormalizationParameters(mean=[0.0] * width, std=[1.0] * width),
+        )
+
+    return Pi05Config(
+        input_features=[
+            feature("state", FeatureType.STATE, (8,)),
+            Feature(name="image", ftype=FeatureType.VISUAL, shape=(3, 224, 224)),
+        ],
+        output_features=[feature("action", FeatureType.ACTION, (7,))],
+        normalization_mode="MEAN_STD",
+        empty_cameras=1,
+        n_action_steps=1,
+    )
+
+
+def _pi05_from_hf_result(config: Pi05Config) -> tuple[dict[str, Any], list[Feature], list[Feature], None]:
+    """Return what ``Pi05._from_hf`` resolves for an artifact described by ``config``."""
+    settings = {k: v for k, v in config.to_dict().items() if k not in {"input_features", "output_features"}}
+    return settings, config.input_features, config.output_features, None
+
+
 def _minimal_export_stats() -> dict[str, dict[str, Any]]:
     """Return minimal dataset statistics required by export preprocessors."""
     return {
@@ -158,37 +188,30 @@ def test_smolvla_checkpoint_loading_skips_pretrained_path_and_features() -> None
     assert kwargs["output_features"] is None
 
 
-@pytest.mark.parametrize("explicit_stats", [False, True])
-def test_pretrained_policy_prefers_explicit_dataset_stats(explicit_stats: bool) -> None:
-    """Use pretrained normalization only when no dataset stats are supplied."""
-    base_stats = _minimal_export_stats()
-    supplied_stats = _minimal_export_stats() if explicit_stats else None
-    if supplied_stats is not None:
-        supplied_stats["action"]["mean"] = [1.0] * 7
-    expected_stats = supplied_stats if supplied_stats is not None else base_stats
-    weights_file = Path("base.safetensors")
+@pytest.mark.parametrize("explicit_outputs", [False, True])
+def test_pretrained_features_are_provisional(explicit_outputs: bool) -> None:
+    """Explicit features replace the artifact's features; the rest stay provisional."""
+    pretrained = _pi05_export_config()
+    explicit = [Feature(name="action", ftype=FeatureType.ACTION, shape=(5,))]
 
     with (
-        patch.object(Pi05, "_from_hf", return_value=(Pi05Config(), base_stats, weights_file)),
-        patch.object(Pi05, "_initialize_model") as initialize_model,
+        patch.object(Pi05, "_from_hf", return_value=_pi05_from_hf_result(pretrained)),
+        patch.object(Pi05, "configure_model"),
     ):
-        policy = Pi05(dataset_stats=supplied_stats)
+        policy = Pi05(output_features=explicit if explicit_outputs else None)
 
-    initialize_model.assert_called_once_with(expected_stats, weights_file)
-    assert policy.hparams["dataset_stats"] == expected_stats
+    assert policy.input_features == pretrained.input_features
+    assert policy.output_features == (explicit if explicit_outputs else pretrained.output_features)
+    assert policy._provisional_inputs is True  # noqa: SLF001
+    assert policy._provisional_outputs is not explicit_outputs  # noqa: SLF001
 
 
 @pytest.mark.parametrize("legacy_vision_keys", [False, True])
 @pytest.mark.parametrize("missing_key", [False, True])
+@pytest.mark.usefixtures("tiny_pi05_backbone")
 def test_pi05_checkpoint_vision_keys(tmp_path: Path, legacy_vision_keys: bool, missing_key: bool) -> None:
-    """Load old and current vision keys strictly without allocating model weights."""
-    with torch.device("meta"):
-        policy = Pi05(
-            pretrained_name_or_path=None,
-            dataset_stats=_minimal_export_stats(),
-            paligemma_variant="gemma_300m",
-            action_expert_variant="gemma_300m",
-        )
+    """Load old and current vision keys strictly."""
+    policy = Pi05.from_config(_pi05_export_config())
     expected = policy.state_dict()
     state_dict = {
         key.replace(".vision_tower.", ".vision_tower.vision_model.") if legacy_vision_keys else key: value
@@ -196,23 +219,21 @@ def test_pi05_checkpoint_vision_keys(tmp_path: Path, legacy_vision_keys: bool, m
     }
     if missing_key:
         del state_dict["model.action_in_proj.weight"]
+    checkpoint: dict[str, Any] = {
+        "state_dict": state_dict,
+        "hyper_parameters": dict(policy.hparams),
+        "pytorch-lightning_version": lightning_version,
+    }
+    policy.on_save_checkpoint(checkpoint)
+    checkpoint["rtc_enabled"] = True
     checkpoint_path = tmp_path / "pi05.ckpt"
-    torch.save(
-        {
-            "state_dict": state_dict,
-            "hyper_parameters": dict(policy.hparams),
-            "pytorch-lightning_version": lightning_version,
-            "rtc_enabled": True,
-        },
-        checkpoint_path,
-    )
+    torch.save(checkpoint, checkpoint_path)
 
-    with torch.device("meta"):
-        if missing_key:
-            with pytest.raises(RuntimeError, match="model.action_in_proj.weight"):
-                Pi05.load_from_checkpoint(checkpoint_path, map_location="meta")
-            return
-        loaded = Pi05.load_from_checkpoint(checkpoint_path, map_location="meta")
+    if missing_key:
+        with pytest.raises(RuntimeError, match="model.action_in_proj.weight"):
+            Pi05.load_from_checkpoint(checkpoint_path)
+        return
+    loaded = Pi05.load_from_checkpoint(checkpoint_path)
 
     assert loaded.state_dict().keys() == expected.keys()
     assert loaded.rtc_enabled
@@ -224,11 +245,7 @@ def test_pi05_checkpoint_vision_keys(tmp_path: Path, legacy_vision_keys: bool, m
         (
             Pi05,
             Pi05Config,
-            Pi05Config(
-                normalization_mode="MEAN_STD",
-                empty_cameras=1,
-                n_action_steps=1,
-            ),
+            _pi05_export_config(),
         ),
         (
             SmolVLA,
@@ -240,16 +257,19 @@ def test_pi05_checkpoint_vision_keys(tmp_path: Path, legacy_vision_keys: bool, m
 @pytest.mark.parametrize("backend", ["torch"])
 def test_policy_export_successful(
     tmp_path: Path,
+    request: pytest.FixtureRequest,
     policy_cls: type,
     config_cls: type,
     mock_config: Any,
     backend: str,
 ) -> None:
     """Policy should export successfully without downloading weights."""
+    if policy_cls is Pi05:
+        request.getfixturevalue("tiny_pi05_backbone")
 
     def _fake_from_hf(self: Any, *args: object, **kwargs: object) -> tuple[Any, ...]:
         del self, args, kwargs
-        return (mock_config, None) if policy_cls is SmolVLA else (mock_config, None, None)
+        return _pi05_from_hf_result(mock_config) if policy_cls is Pi05 else (mock_config, None)
 
     assert isinstance(mock_config, config_cls)
 
@@ -274,11 +294,7 @@ def test_policy_export_successful(
         (
             Pi05,
             Pi05Config,
-            Pi05Config(
-                normalization_mode="MEAN_STD",
-                empty_cameras=1,
-                n_action_steps=1,
-            ),
+            _pi05_export_config(),
         ),
         (
             SmolVLA,
@@ -290,16 +306,19 @@ def test_policy_export_successful(
 @pytest.mark.parametrize("backend", ["torch"])
 def test_policy_export_import_roundtrip(
     tmp_path: Path,
+    request: pytest.FixtureRequest,
     policy_cls: type,
     config_cls: type,
     mock_config: Any,
     backend: str,
 ) -> None:
     """Policy should export and re-import successfully."""
+    if policy_cls is Pi05:
+        request.getfixturevalue("tiny_pi05_backbone")
 
     def _fake_from_hf(self: Any, *args: object, **kwargs: object) -> tuple[Any, ...]:
         del self, args, kwargs
-        return (mock_config, None) if policy_cls is SmolVLA else (mock_config, None, None)
+        return _pi05_from_hf_result(mock_config) if policy_cls is Pi05 else (mock_config, None)
 
     assert isinstance(mock_config, config_cls)
 

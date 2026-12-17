@@ -330,26 +330,29 @@ class TestSampleInputRtc:
 
     @staticmethod
     def _call_sample_input_rtc(
-        dataset_stats: dict, chunk_size: int = 50, max_action_dim: int = 32, *, rtc: bool = True
+        action_dim: int = 7, chunk_size: int = 50, max_action_dim: int = 32, *, rtc: bool = True
     ) -> dict:
         """Invoke the Pi05.sample_input property on a minimal stub, with RTC on by default."""
-        from physicalai.policies.pi05 import Pi05
+        from physicalai.data import Feature, FeatureType
+        from physicalai.policies.pi05 import Pi05, Pi05Config
 
         class _ModelStub:
             enable_rtc = rtc
             paligemma_with_expert = torch.nn.Linear(1, 1)
 
-        class _ConfigStub:
-            def __init__(self) -> None:
-                self.chunk_size = chunk_size
-                self.max_action_dim = max_action_dim
-                self.use_random_input_noise = True
-
         class _Stub:
             def __init__(self) -> None:
-                self._dataset_stats = dataset_stats
                 self.model = _ModelStub()
-                self.config = _ConfigStub()
+                self.config = Pi05Config(
+                    input_features=[
+                        Feature(name="state", ftype=FeatureType.STATE, shape=(8,)),
+                        Feature(name="image", ftype=FeatureType.VISUAL, shape=(3, 224, 224)),
+                    ],
+                    output_features=[Feature(name="action", ftype=FeatureType.ACTION, shape=(action_dim,))],
+                    chunk_size=chunk_size,
+                    n_action_steps=chunk_size,
+                    max_action_dim=max_action_dim,
+                )
                 self.rtc_enabled = rtc
 
         stub = _Stub()
@@ -361,24 +364,14 @@ class TestSampleInputRtc:
         """Exports take the start noise as an input, so the runtime can draw it per call."""
         from physicalai.data.constants import NOISE
 
-        stats = {
-            "observation.state": {"name": "state", "shape": (8,), "type": "STATE"},
-            "observation.image": {"name": "image", "shape": (3, 224, 224), "type": "VISUAL"},
-            "action": {"name": "action", "shape": (7,), "type": "ACTION"},
-        }
-        sample = self._call_sample_input_rtc(stats, chunk_size=20, max_action_dim=32, rtc=rtc)
+        sample = self._call_sample_input_rtc(chunk_size=20, max_action_dim=32, rtc=rtc)
 
         assert sample[NOISE].shape == (1, 20, 32)
         assert sample[NOISE].dtype == torch.float32
 
     def test_contains_rtc_keys(self) -> None:
         """RTC sample input contains the four RTC-specific keys."""
-        stats = {
-            "observation.state": {"name": "state", "shape": (8,), "type": "STATE"},
-            "observation.image": {"name": "image", "shape": (3, 224, 224), "type": "VISUAL"},
-            "action": {"name": "action", "shape": (7,), "type": "ACTION"},
-        }
-        sample_input = self._call_sample_input_rtc(stats)
+        sample_input = self._call_sample_input_rtc()
         assert "prev_chunk_left_over" in sample_input
         assert "inference_delay" in sample_input
         assert "max_guidance_weight" in sample_input
@@ -387,23 +380,13 @@ class TestSampleInputRtc:
     def test_prev_chunk_left_over_shape(self) -> None:
         """prev_chunk_left_over has shape (1, chunk_size, action_dim)."""
         action_dim = 7
-        stats = {
-            "observation.state": {"name": "state", "shape": (8,), "type": "STATE"},
-            "observation.image": {"name": "image", "shape": (3, 224, 224), "type": "VISUAL"},
-            "action": {"name": "action", "shape": (action_dim,), "type": "ACTION"},
-        }
         chunk_size = 50
-        sample_input = self._call_sample_input_rtc(stats, chunk_size=chunk_size)
+        sample_input = self._call_sample_input_rtc(action_dim, chunk_size=chunk_size)
         assert sample_input["prev_chunk_left_over"].shape == (1, chunk_size, action_dim)
 
     def test_rtc_scalar_dtypes(self) -> None:
         """RTC scalar inputs have correct dtypes."""
-        stats = {
-            "observation.state": {"name": "state", "shape": (8,), "type": "STATE"},
-            "observation.image": {"name": "image", "shape": (3, 224, 224), "type": "VISUAL"},
-            "action": {"name": "action", "shape": (7,), "type": "ACTION"},
-        }
-        sample_input = self._call_sample_input_rtc(stats)
+        sample_input = self._call_sample_input_rtc()
         assert sample_input["inference_delay"].dtype == torch.long
         assert sample_input["max_guidance_weight"].dtype == torch.float32
         assert sample_input["execution_horizon"].dtype == torch.long
@@ -413,12 +396,7 @@ class TestSampleInputRtc:
         """RTC sample input also contains the standard model inputs."""
         from physicalai.data.observation import IMAGES, STATE, TASK
 
-        stats = {
-            "observation.state": {"name": "state", "shape": (8,), "type": "STATE"},
-            "observation.image": {"name": "image", "shape": (3, 224, 224), "type": "VISUAL"},
-            "action": {"name": "action", "shape": (7,), "type": "ACTION"},
-        }
-        sample_input = self._call_sample_input_rtc(stats)
+        sample_input = self._call_sample_input_rtc()
         assert STATE in sample_input
         assert IMAGES in sample_input
         assert TASK in sample_input
@@ -457,32 +435,9 @@ class TestSampleActionsRTC:
             else:
                 self_inner.paligemma.model.multi_modal_projector = nn.Linear(in_features, hidden_size)
 
-        dataset_stats = {
-            "observation.state": {
-                "name": "observation.state",
-                "shape": (8,),
-                "mean": [0.0] * 8,
-                "std": [1.0] * 8,
-                "q01": [-1.0] * 8,
-                "q99": [1.0] * 8,
-            },
-            "action": {
-                "name": "action",
-                "shape": (7,),
-                "mean": [0.0] * 7,
-                "std": [1.0] * 7,
-                "q01": [-1.0] * 7,
-                "q99": [1.0] * 7,
-            },
-            "observation.image": {
-                "name": "observation.image",
-                "shape": (3, 224, 224),
-                "type": "VISUAL",
-            },
-        }
         with patch.object(PaliGemmaWithExpertModel, "__init__", _patched_init):
             model = Pi05Model(
-                dataset_stats=dataset_stats,
+                7,
                 paligemma_variant="gemma_300m",
                 action_expert_variant="gemma_300m",
                 dtype="float32",
@@ -685,32 +640,9 @@ class TestPredictActionChunkRTC:
             else:
                 self_inner.paligemma.model.multi_modal_projector = nn.Linear(in_features, hidden_size)
 
-        dataset_stats = {
-            "observation.state": {
-                "name": "observation.state",
-                "shape": (8,),
-                "mean": [0.0] * 8,
-                "std": [1.0] * 8,
-                "q01": [-1.0] * 8,
-                "q99": [1.0] * 8,
-            },
-            "action": {
-                "name": "action",
-                "shape": (7,),
-                "mean": [0.0] * 7,
-                "std": [1.0] * 7,
-                "q01": [-1.0] * 7,
-                "q99": [1.0] * 7,
-            },
-            "observation.image": {
-                "name": "observation.image",
-                "shape": (3, 224, 224),
-                "type": "VISUAL",
-            },
-        }
         with patch.object(PaliGemmaWithExpertModel, "__init__", _patched_init):
             model = Pi05Model(
-                dataset_stats=dataset_stats,
+                7,
                 paligemma_variant="gemma_300m",
                 action_expert_variant="gemma_300m",
                 dtype="float32",
