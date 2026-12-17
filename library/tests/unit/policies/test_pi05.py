@@ -821,6 +821,29 @@ class TestPi05Preprocessor:
             f"{IMAGES}.a",
         ]
 
+    def test_unnamed_image_only_matches_a_single_camera(self) -> None:
+        from physicalai.policies.pi05.preprocessor import Pi05Preprocessor
+
+        assert Pi05Preprocessor(camera_names=["top"])._ordered_camera_keys([IMAGES]) == [IMAGES]
+        with pytest.raises(ValueError, match="expects cameras"):
+            Pi05Preprocessor(camera_names=["top", "wrist"])._ordered_camera_keys([IMAGES])
+
+    @pytest.mark.parametrize("mode", ["MEAN_STD", "QUANTILES"])
+    def test_shape_only_features_normalize_as_identity(self, mode: str) -> None:
+        from dataclasses import replace
+
+        from physicalai.data.observation import ACTION
+        from physicalai.policies.pi05.preprocessor import make_pi05_preprocessors
+
+        state, top = _tiny_input_features()
+        (action,) = _tiny_output_features()
+        features = [replace(f, normalization_data=None) for f in (state, top, action)]
+
+        _, postprocessor = make_pi05_preprocessors(features=features, normalization_mode=mode)
+
+        actions = torch.randn(1, 2, 7)
+        torch.testing.assert_close(postprocessor({ACTION: actions})[ACTION], actions)
+
 
 # ============================================================================ #
 # Feature Normalization Tests                                                  #
@@ -2109,6 +2132,62 @@ class TestPi05ConfigLifecycle:
             policy.on_load_checkpoint({"policy_config": policy.config.to_dict(), "policy_config_version": 2})
         with pytest.raises(TypeError, match="dataset_stats"):
             policy.on_load_checkpoint({"hyper_parameters": {"config": {}}})
+
+    def test_checkpoint_loads_from_a_stream(self, policy: Pi05, tmp_path: Path) -> None:
+        import io
+
+        _save(policy, tmp_path / "policy.ckpt")
+
+        restored = Pi05.load_from_checkpoint(io.BytesIO((tmp_path / "policy.ckpt").read_bytes()), chunk_size=50)
+
+        assert restored.config.chunk_size == 60
+        _assert_same_tensors(restored, policy)
+
+    def test_legacy_stats_skip_environment_and_require_cameras(self, policy: Pi05) -> None:
+        from physicalai.policies.pi05.policy import _legacy_checkpoint_config
+
+        config = {k: v for k, v in policy.config.to_dict().items() if k not in {"input_features", "output_features"}}
+        state_stats = {"type": "STATE", "shape": (6,), "q01": [-1.0] * 6, "q99": [1.0] * 6}
+        stats: dict[str, Any] = {
+            "observation.state": {"name": "observation.state", **state_stats},
+            "observation.environment_state": {"name": "observation.environment_state", **state_stats, "type": "ENV"},
+            "action": {"name": "action", "type": "ACTION", "shape": (4,), "q01": [-1.0] * 4, "q99": [1.0] * 4},
+        }
+        checkpoint = {"hyper_parameters": {"config": config, "dataset_stats": stats}}
+
+        with pytest.raises(TypeError, match="camera statistics"):
+            _legacy_checkpoint_config(checkpoint)
+
+        stats["observation.top"] = {"name": "top", "type": "VISUAL", "shape": (3, 32, 32)}
+        restored = _legacy_checkpoint_config(checkpoint)
+        assert [f.name for f in restored.input_features] == ["observation.state", "top"]
+
+    def test_setup_rejects_unsupported_dataset_inputs(self) -> None:
+        policy = Pi05(pretrained_name_or_path=None)
+        inputs, outputs = _lifecycle_features()
+        environment = Feature(name="environment_state", ftype=FeatureType.ENV, shape=(2,))
+        _attach_dataset(policy, [*inputs, environment], outputs)
+
+        with pytest.raises(ValueError, match="environment_state"):
+            policy.setup("fit")
+        assert policy.model is None
+
+    def test_shape_only_features_adopt_dataset_statistics_on_fit(self) -> None:
+        from dataclasses import replace
+
+        inputs, outputs = _lifecycle_features()
+        policy = Pi05(
+            pretrained_name_or_path=None,
+            input_features=[replace(f, normalization_data=None) for f in inputs],
+            output_features=[replace(f, normalization_data=None) for f in outputs],
+        )
+        assert policy.model is not None
+
+        _attach_dataset(policy, *_lifecycle_features(bound=0.7))
+        with patch("physicalai.policies.pi05.policy.reformat_dataset_to_match_policy"):
+            policy.setup("fit")
+
+        assert _normalizer_bounds(policy, STATE) == pytest.approx([0.7] * 6)
 
     def test_pretrained_features_are_replaced_by_the_dataset(self, policy: Pi05) -> None:
         artifact = (policy.config.to_dict(), policy.config.input_features, policy.config.output_features, None)

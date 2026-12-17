@@ -646,11 +646,10 @@ class Pi05(PeftPolicyMixin, SnapFlowPolicyMixin, RTCPolicyMixin, ExportablePolic
             msg = f"Expected physicalai Dataset, got {type(train_dataset)}"
             raise TypeError(msg)
 
-        observed_inputs = [
-            feature
-            for feature in train_dataset.observation_features.values()
-            if feature.ftype in {FeatureType.STATE, FeatureType.VISUAL}
-        ]
+        observed_inputs = list(train_dataset.observation_features.values())
+        if unsupported := [f.name for f in observed_inputs if f.ftype not in {FeatureType.STATE, FeatureType.VISUAL}]:
+            msg = f"Pi05 only supports state and camera inputs, but the training dataset also provides {unsupported}."
+            raise ValueError(msg)
         observed_outputs = list(train_dataset.action_features.values())
         resolved: list[list[Feature]] = []
         for configured, observed, provisional in (
@@ -1265,6 +1264,9 @@ def _legacy_checkpoint_config(checkpoint: Mapping[str, Any]) -> Pi05Config:
         raise TypeError(msg)
     config = Pi05Config.from_dict(config_data)
     features = features_from_stats(_typed_legacy_stats(stats), NormalizationType(config.normalization_mode))
+    if not any(f.ftype is FeatureType.VISUAL for f in features):
+        msg = "Legacy Pi05 checkpoint is missing camera statistics required to reconstruct its visual features."
+        raise TypeError(msg)
     return replace(
         config,
         input_features=[f for f in features if f.ftype in {FeatureType.STATE, FeatureType.VISUAL}],
@@ -1278,10 +1280,13 @@ def _typed_legacy_stats(stats: Mapping[str, Any]) -> dict[str, Any]:
     Returns:
         The state, camera and action entries with a valid ``type``.
     """
+    supported = {FeatureType.STATE.value, FeatureType.VISUAL.value, FeatureType.ACTION.value}
     typed: dict[str, Any] = {}
     for key, stat in stats.items():
         ftype = str(stat.get("type", ""))
-        if ftype not in {FeatureType.STATE.value, FeatureType.VISUAL.value, FeatureType.ACTION.value}:
+        if ftype in {f.value for f in FeatureType} - supported:
+            continue
+        if ftype not in supported:
             if "image" in key:
                 ftype = FeatureType.VISUAL.value
             elif ACTION in key:

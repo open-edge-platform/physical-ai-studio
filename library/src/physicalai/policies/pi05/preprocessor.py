@@ -23,10 +23,10 @@ import numpy as np
 import torch
 import torch.nn.functional as F  # noqa: N812
 
-from physicalai.data import Feature, FeatureType
+from physicalai.data import Feature, FeatureType, NormalizationParameters
 from physicalai.data.constants import IMAGE_MASKS, TOKENIZED_PROMPT, TOKENIZED_PROMPT_MASK
 from physicalai.data.observation import ACTION, IMAGES, STATE, TASK, Observation
-from physicalai.policies.utils.features import with_normalization_mode
+from physicalai.policies.utils.features import NORMALIZATION_STATS
 from physicalai.policies.utils.normalization import (
     FeatureNormalizeTransform,
     NormalizationType,
@@ -34,101 +34,6 @@ from physicalai.policies.utils.normalization import (
 )
 
 logger = logging.getLogger(__name__)
-
-
-def _norm_map_for_mode(mode: str) -> dict[FeatureType, NormalizationType]:
-    """Return the normalization type mapping for the given mode string.
-
-    Args:
-        mode: ``"MEAN_STD"`` or ``"QUANTILES"``.
-
-    Returns:
-        Mapping from ``FeatureType`` to ``NormalizationType``.
-    """
-    norm_type = NormalizationType(mode)
-    return {
-        FeatureType.STATE: norm_type,
-        FeatureType.ACTION: norm_type,
-    }
-
-
-def _pad_vector(vector: torch.Tensor, new_dim: int) -> torch.Tensor:
-    """Pad the last dimension of a vector to new_dim with zeros.
-
-    Returns:
-        Padded vector tensor.
-    """
-    if vector.shape[-1] >= new_dim:
-        return vector
-    return F.pad(vector, (0, new_dim - vector.shape[-1]))
-
-
-def _resize_with_pad_torch(  # noqa: PLR0914
-    images: torch.Tensor,
-    height: int,
-    width: int,
-    mode: str = "bilinear",
-) -> torch.Tensor:
-    """Resize images with padding to target dimensions without distortion.
-
-    Args:
-        images: Tensor of shape [*b, h, w, c] or [*b, c, h, w].
-        height: Target height.
-        width: Target width.
-        mode: Interpolation mode.
-
-    Returns:
-        Resized and padded tensor.
-
-    Raises:
-        ValueError: If image dtype is unsupported.
-    """
-    channels_last = images.shape[-1] <= 4  # noqa: PLR2004
-    if channels_last:
-        if images.dim() == 3:  # noqa: PLR2004
-            images = images.unsqueeze(0)
-        images = images.permute(0, 3, 1, 2)
-    elif images.dim() == 3:  # noqa: PLR2004
-        images = images.unsqueeze(0)
-
-    _, _, cur_height, cur_width = images.shape
-
-    ratio = max(cur_width / width, cur_height / height)
-    resized_height = int(cur_height / ratio)
-    resized_width = int(cur_width / ratio)
-
-    resized_images = F.interpolate(
-        images,
-        size=(resized_height, resized_width),
-        mode=mode,
-        align_corners=False if mode == "bilinear" else None,
-    )
-
-    if images.dtype == torch.uint8:
-        resized_images = torch.round(resized_images).clamp(0, 255).to(torch.uint8)
-    elif images.dtype == torch.float32:
-        resized_images = resized_images.clamp(0.0, 1.0)
-    else:
-        msg = f"Unsupported image dtype: {images.dtype}"
-        raise ValueError(msg)
-
-    pad_h0, remainder_h = divmod(height - resized_height, 2)
-    pad_h1 = pad_h0 + remainder_h
-    pad_w0, remainder_w = divmod(width - resized_width, 2)
-    pad_w1 = pad_w0 + remainder_w
-
-    constant_value = 0 if images.dtype == torch.uint8 else 0.0
-    padded_images = F.pad(
-        resized_images,
-        (pad_w0, pad_w1, pad_h0, pad_h1),
-        mode="constant",
-        value=constant_value,
-    )
-
-    if channels_last:
-        padded_images = padded_images.permute(0, 2, 3, 1)
-
-    return padded_images
 
 
 class Pi05Preprocessor(torch.nn.Module):
@@ -312,7 +217,7 @@ class Pi05Preprocessor(torch.nn.Module):
         Raises:
             ValueError: If the batch cameras differ from the configured ones.
         """
-        if self.camera_names is None or keys == [IMAGES]:
+        if self.camera_names is None or (keys == [IMAGES] and len(self.camera_names) == 1):
             return keys
         by_name = {key.removeprefix(f"{IMAGES}."): key for key in keys}
         if set(by_name) != set(self.camera_names):
@@ -426,8 +331,9 @@ def make_pi05_preprocessors(
     mode = NormalizationType(normalization_mode)
     # Keyed by batch field, not feature name, so any state/action column name is normalized.
     batch_keys = {FeatureType.STATE: STATE, FeatureType.ACTION: ACTION}
+    # Shape-only features get identity statistics until setup() binds the dataset's.
     normalized = {
-        batch_keys[feature.ftype]: replace(with_normalization_mode(feature, mode), name=batch_keys[feature.ftype])
+        batch_keys[feature.ftype]: replace(_with_identity_defaults(feature, mode), name=batch_keys[feature.ftype])
         for feature in features or []
         if feature.ftype in batch_keys
     }
@@ -448,3 +354,116 @@ def make_pi05_preprocessors(
     )
 
     return preprocessor, postprocessor
+
+
+# Statistic values under which each normalization mode leaves inputs unchanged.
+_IDENTITY_STATS = {"mean": 0.0, "std": 1.0, "q01": -1.0, "q99": 1.0}
+
+
+def _with_identity_defaults(feature: Feature, mode: NormalizationType) -> Feature:
+    """Keep only ``mode``'s statistics, filling missing ones with identity values.
+
+    Returns:
+        A copy of ``feature`` whose normalization data holds every statistic ``mode`` reads.
+    """
+    norm = feature.normalization_data
+    stats = {}
+    for key in NORMALIZATION_STATS[mode]:
+        value = getattr(norm, key, None)
+        stats[key] = torch.full(feature.shape or (), _IDENTITY_STATS[key]).tolist() if value is None else value
+    return replace(feature, normalization_data=NormalizationParameters(**stats, mask=getattr(norm, "mask", None)))
+
+
+def _norm_map_for_mode(mode: str) -> dict[FeatureType, NormalizationType]:
+    """Return the normalization type mapping for the given mode string.
+
+    Args:
+        mode: ``"MEAN_STD"`` or ``"QUANTILES"``.
+
+    Returns:
+        Mapping from ``FeatureType`` to ``NormalizationType``.
+    """
+    norm_type = NormalizationType(mode)
+    return {
+        FeatureType.STATE: norm_type,
+        FeatureType.ACTION: norm_type,
+    }
+
+
+def _pad_vector(vector: torch.Tensor, new_dim: int) -> torch.Tensor:
+    """Pad the last dimension of a vector to new_dim with zeros.
+
+    Returns:
+        Padded vector tensor.
+    """
+    if vector.shape[-1] >= new_dim:
+        return vector
+    return F.pad(vector, (0, new_dim - vector.shape[-1]))
+
+
+def _resize_with_pad_torch(  # noqa: PLR0914
+    images: torch.Tensor,
+    height: int,
+    width: int,
+    mode: str = "bilinear",
+) -> torch.Tensor:
+    """Resize images with padding to target dimensions without distortion.
+
+    Args:
+        images: Tensor of shape [*b, h, w, c] or [*b, c, h, w].
+        height: Target height.
+        width: Target width.
+        mode: Interpolation mode.
+
+    Returns:
+        Resized and padded tensor.
+
+    Raises:
+        ValueError: If image dtype is unsupported.
+    """
+    channels_last = images.shape[-1] <= 4  # noqa: PLR2004
+    if channels_last:
+        if images.dim() == 3:  # noqa: PLR2004
+            images = images.unsqueeze(0)
+        images = images.permute(0, 3, 1, 2)
+    elif images.dim() == 3:  # noqa: PLR2004
+        images = images.unsqueeze(0)
+
+    _, _, cur_height, cur_width = images.shape
+
+    ratio = max(cur_width / width, cur_height / height)
+    resized_height = int(cur_height / ratio)
+    resized_width = int(cur_width / ratio)
+
+    resized_images = F.interpolate(
+        images,
+        size=(resized_height, resized_width),
+        mode=mode,
+        align_corners=False if mode == "bilinear" else None,
+    )
+
+    if images.dtype == torch.uint8:
+        resized_images = torch.round(resized_images).clamp(0, 255).to(torch.uint8)
+    elif images.dtype == torch.float32:
+        resized_images = resized_images.clamp(0.0, 1.0)
+    else:
+        msg = f"Unsupported image dtype: {images.dtype}"
+        raise ValueError(msg)
+
+    pad_h0, remainder_h = divmod(height - resized_height, 2)
+    pad_h1 = pad_h0 + remainder_h
+    pad_w0, remainder_w = divmod(width - resized_width, 2)
+    pad_w1 = pad_w0 + remainder_w
+
+    constant_value = 0 if images.dtype == torch.uint8 else 0.0
+    padded_images = F.pad(
+        resized_images,
+        (pad_w0, pad_w1, pad_h0, pad_h1),
+        mode="constant",
+        value=constant_value,
+    )
+
+    if channels_last:
+        padded_images = padded_images.permute(0, 2, 3, 1)
+
+    return padded_images

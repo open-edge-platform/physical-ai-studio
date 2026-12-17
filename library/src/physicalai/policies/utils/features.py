@@ -99,6 +99,8 @@ def normalization_stats(feature: Feature, mode: NormalizationType) -> dict[str, 
     if missing:
         msg = f"Feature {feature.name!r} has no {'/'.join(missing)} statistics for {mode} normalization."
         raise ValueError(msg)
+    if norm is not None and norm.mask is not None:
+        stats["mask"] = norm.mask
     return stats
 
 

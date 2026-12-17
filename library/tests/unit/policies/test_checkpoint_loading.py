@@ -80,6 +80,12 @@ def _pi05_export_config() -> Pi05Config:
     )
 
 
+def _pi05_from_hf_result(config: Pi05Config) -> tuple[dict[str, Any], list[Feature], list[Feature], None]:
+    """Return what ``Pi05._from_hf`` resolves for an artifact described by ``config``."""
+    settings = {k: v for k, v in config.to_dict().items() if k not in {"input_features", "output_features"}}
+    return settings, config.input_features, config.output_features, None
+
+
 def _minimal_export_stats() -> dict[str, dict[str, Any]]:
     """Return minimal dataset statistics required by export preprocessors."""
     return {
@@ -189,13 +195,13 @@ def test_pretrained_features_are_provisional(explicit_outputs: bool) -> None:
     explicit = [Feature(name="action", ftype=FeatureType.ACTION, shape=(5,))]
 
     with (
-        patch.object(Pi05, "_from_hf", return_value=(pretrained, Path("base.safetensors"))),
+        patch.object(Pi05, "_from_hf", return_value=_pi05_from_hf_result(pretrained)),
         patch.object(Pi05, "configure_model"),
     ):
         policy = Pi05(output_features=explicit if explicit_outputs else None)
 
-    assert policy.config.input_features == pretrained.input_features
-    assert policy.config.output_features == (explicit if explicit_outputs else pretrained.output_features)
+    assert policy.input_features == pretrained.input_features
+    assert policy.output_features == (explicit if explicit_outputs else pretrained.output_features)
     assert policy._provisional_inputs is True  # noqa: SLF001
     assert policy._provisional_outputs is not explicit_outputs  # noqa: SLF001
 
@@ -263,7 +269,7 @@ def test_policy_export_successful(
 
     def _fake_from_hf(self: Any, *args: object, **kwargs: object) -> tuple[Any, ...]:
         del self, args, kwargs
-        return (mock_config, None)
+        return _pi05_from_hf_result(mock_config) if policy_cls is Pi05 else (mock_config, None)
 
     assert isinstance(mock_config, config_cls)
 
@@ -312,7 +318,7 @@ def test_policy_export_import_roundtrip(
 
     def _fake_from_hf(self: Any, *args: object, **kwargs: object) -> tuple[Any, ...]:
         del self, args, kwargs
-        return (mock_config, None)
+        return _pi05_from_hf_result(mock_config) if policy_cls is Pi05 else (mock_config, None)
 
     assert isinstance(mock_config, config_cls)
 

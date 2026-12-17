@@ -337,8 +337,15 @@ class TestDispatch:
         kwargs = trainer_method.call_args.kwargs
         assert kwargs["ckpt_path"] == str(checkpoint)
         model = kwargs["model"]
-        chunk_size = model.chunk_size if policy_name in {"MolmoAct2", "SmolVLA"} else model.config.chunk_size
-        optimizer_lr = model.optimizer_lr if policy_name in {"MolmoAct2", "SmolVLA"} else model.config.optimizer_lr
+        if policy_name == "Pi05":
+            chunk_size = model._config_settings["chunk_size"]  # noqa: SLF001
+        elif policy_name in {"MolmoAct2", "SmolVLA"}:
+            chunk_size = model.chunk_size
+        else:
+            chunk_size = model.config.chunk_size
+        optimizer_lr = (
+            model.optimizer_lr if policy_name in {"MolmoAct2", "SmolVLA", "Pi05"} else model.config.optimizer_lr
+        )
         assert chunk_size == hparams["chunk_size"]
         assert optimizer_lr == pytest.approx(7e-6)
         if policy_name in {"SmolVLA", "Pi05"}:
