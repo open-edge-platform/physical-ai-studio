@@ -107,7 +107,7 @@ class VLAJEPAConfig(PeftConfigMixin, Config):
         if self.format_version != 2:
             msg = f"Unsupported VLA-JEPA config version: {self.format_version}"
             raise ValueError(msg)
-        if self.dtype not in {"bfloat16", "float16", "float32"}:
+        if self.dtype not in {"bfloat16", "float32"}:
             msg = f"Unsupported model dtype: {self.dtype}"
             raise ValueError(msg)
         positive = (

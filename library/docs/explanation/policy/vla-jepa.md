@@ -214,16 +214,17 @@ model = InferenceModel("./exports/vla-jepa-ov", backend="openvino", device="CPU"
 The CLI accepts `--backend openvino` with the same checkpoint and policy arguments.
 The package contains `vlajepa.xml`, `vlajepa.bin`, `tokenizer.json`, and
 `manifest.json`. The graph runs the vision encoder, language decoder, and all
-flow-matching steps. It normalizes the raw state and returns denormalized
-actions. It excludes the world encoder and predictor even when exporting a
-joint-training checkpoint.
+flow-matching steps, taking normalized state and returning normalized actions. It
+excludes the world encoder and predictor even when exporting a joint-training
+checkpoint.
 
-The manifest uses Runtime's `vla_jepa` preprocessor, which resizes and
-patchifies the cameras, fills the baked chat prompt with the task, and tokenizes
-it with `tokenizer.json`. The inference environment needs only the Runtime
-package (`physicalai`), not `physicalai-train` or PyTorch. Inference supports
-batch size one; cameras may have any resolution and either channel layout, and
-task length can vary between calls.
+The manifest uses Runtime's `normalize` and `denormalize` components for state
+and actions, plus the `vla_jepa` preprocessor, which resizes and patchifies the
+cameras, fills the baked chat prompt with the task, and tokenizes it with
+`tokenizer.json`. The inference environment needs only the Runtime package
+(`physicalai`), not `physicalai-train` or PyTorch. Inference supports batch size
+one; cameras may have any resolution and either channel layout, and task length
+can vary between calls.
 
 Qwen3's residual activations exceed the f16 range, so the export marks the
 language model to stay in f32 when a device compiles at f16, as Intel GPUs do by

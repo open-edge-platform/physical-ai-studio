@@ -5,6 +5,7 @@
 """Temporal dataset configuration before Lightning starts loader workers."""
 
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -105,3 +106,58 @@ def test_temporal_offsets_precede_worker_start(
         else:
             assert "observation.images.front" not in dataset.delta_indices
         assert dataset.delta_indices["action"] == list(range(config.chunk_size))
+
+
+@pytest.mark.parametrize("via_checkpoint", [False, True])
+def test_standalone_validate_sets_temporal_offsets(
+    tiny_config: VLAJEPAConfig,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    via_checkpoint: bool,
+) -> None:
+    """Standalone Trainer.validate configures action windows before loader workers start."""
+    monkeypatch.setenv("TOKENIZERS_PARALLELISM", "false")
+    trained = VLAJEPA.from_config(tiny_config)
+    ckpt_path: str | None = None
+    if via_checkpoint:
+        fit_trainer = Trainer(
+            accelerator="cpu",
+            devices=1,
+            max_epochs=1,
+            limit_train_batches=1,
+            limit_val_batches=0,
+            logger=False,
+            enable_checkpointing=False,
+            enable_model_summary=False,
+            enable_progress_bar=False,
+        )
+        fit_trainer.fit(
+            trained,
+            datamodule=DataModule(train_dataset=TemporalDataset(tiny_config), train_batch_size=2, num_workers=0),
+        )
+        checkpoint = tmp_path / "vla_jepa.ckpt"
+        fit_trainer.save_checkpoint(checkpoint)
+        ckpt_path = str(checkpoint)
+        policy = VLAJEPA(pretrained_name_or_path=None)
+    else:
+        policy = trained
+
+    validation = TemporalDataset(tiny_config)
+    datamodule = DataModule(
+        train_dataset=TemporalDataset(tiny_config),
+        val_eval_dataset=validation,
+        train_batch_size=2,
+        num_workers=0,
+    )
+    val_trainer = Trainer(
+        accelerator="cpu",
+        devices=1,
+        limit_val_batches=1,
+        logger=False,
+        enable_checkpointing=False,
+        enable_model_summary=False,
+        enable_progress_bar=False,
+    )
+    val_trainer.validate(policy, datamodule=datamodule, ckpt_path=ckpt_path)
+    assert validation.delta_indices["action"] == list(range(tiny_config.chunk_size))

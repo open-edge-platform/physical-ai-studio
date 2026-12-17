@@ -19,10 +19,13 @@ from physicalai.cli import export as export_cli
 from physicalai.data import FeatureType, Observation
 from physicalai.policies.mixins.peft import is_lora_injected
 from physicalai.policies.vla_jepa import VLAJEPA, VLAJEPAConfig
-from physicalai.policies.vla_jepa.export_openvino import VLAJEPAOpenVINOModel
+from physicalai.policies.vla_jepa.export import VLAJEPAOpenVINOModel
 
 
-@pytest.mark.parametrize("mode", ["plain", "identity", "lora", "dora", "joint_stateless", "no_state_feature"])
+@pytest.mark.parametrize(
+    "mode",
+    ["plain", "identity", "unclipped_identity", "lora", "dora", "joint_stateless", "no_state_feature"],
+)
 def test_openvino_runtime_parity(
     tiny_config: VLAJEPAConfig,
     jepa_config: VLAJEPAConfig,
@@ -32,19 +35,33 @@ def test_openvino_runtime_parity(
 ) -> None:
     """Vary task length and pixels after export; preserve normalized state and action units."""
     stats = tiny_config.output_features[0].normalization_data
-    if mode != "identity":
+    state_stats = tiny_config.input_features[1].normalization_data
+    if mode not in {"identity", "unclipped_identity"}:
         stats = replace(stats, min=[0.0, -2.0, 10.0], max=[2.0, 2.0, 20.0])
+        state_stats = replace(state_stats, mean=[0.5, -1.0], std=[2.0, 0.5])
     base = jepa_config if mode == "joint_stateless" else tiny_config
+    inputs_with_stats = [
+        replace(feature, normalization_data=state_stats) if feature.ftype == FeatureType.STATE else feature
+        for feature in base.input_features
+    ]
     config = replace(
         base,
+        input_features=inputs_with_stats,
         output_features=[replace(base.output_features[0], normalization_data=stats)],
         lora_enabled=mode in {"lora", "dora"},
         lora_use_dora=mode == "dora",
         lora_rank=2,
-        pre_snap_gripper=mode != "identity",
-        binarize_gripper=mode != "identity",
+        pre_snap_gripper=mode not in {"identity", "unclipped_identity"},
+        binarize_gripper=mode not in {"identity", "unclipped_identity"},
         gripper_dim=2,
     )
+    if mode == "unclipped_identity":
+        config = replace(
+            config,
+            state_normalization="IDENTITY",
+            action_normalization="IDENTITY",
+            clip_normalized_actions=False,
+        )
     if mode == "joint_stateless":
         config = replace(
             config,
@@ -75,6 +92,18 @@ def test_openvino_runtime_parity(
     # Runtime must not import the training library to run the export.
     for spec in [*manifest.model.preprocessors, *manifest.model.postprocessors]:
         assert not (spec.class_path or "").startswith("physicalai.policies")
+    pre_types = [spec.type for spec in manifest.model.preprocessors]
+    post_types = [spec.type for spec in manifest.model.postprocessors]
+    has_state_norm = (
+        any(f.ftype == FeatureType.STATE for f in config.input_features) and config.state_normalization != "IDENTITY"
+    )
+    assert pre_types == (["normalize", "vla_jepa"] if has_state_norm else ["vla_jepa"])
+    expected_post = (
+        (["denormalize"] if config.action_normalization != "IDENTITY" else [])
+        + (["binary_gripper"] if config.binarize_gripper else [])
+        + (["action_chunk_trimmer"] if config.n_action_steps != config.chunk_size else [])
+    )
+    assert post_types == expected_post
     assert policy.config == config
     for name, tensor in policy.state_dict().items():
         torch.testing.assert_close(tensor, before[name], rtol=0, atol=0)
@@ -97,9 +126,11 @@ def test_openvino_runtime_parity(
         processed["noise"] = noise
         with torch.no_grad():
             expected = policy._postprocessor(policy.model.predict_action_chunk(processed, noise=noise))
-            # The graph normalizes raw state itself.
-            graph_inputs = {**processed, "state": raw["state"]} if "state" in raw else processed
-            torch.testing.assert_close(wrapper(graph_inputs), expected, rtol=1e-5, atol=1e-5)
+            # The graph takes normalized state and returns clipped normalized actions.
+            graph_inputs = {**processed, "state": processed["state"].squeeze(1)} if "state" in processed else processed
+            graph_actions = wrapper(graph_inputs)
+            if config.action_normalization == "IDENTITY" and not (config.pre_snap_gripper or config.binarize_gripper):
+                torch.testing.assert_close(graph_actions, expected, rtol=1e-5, atol=1e-5)
         inputs = {name: value.numpy() if isinstance(value, torch.Tensor) else value for name, value in raw.items()}
         actual = runtime({**inputs, "task": np.array([task]), "noise": noise.numpy()})["action"]
         np.testing.assert_allclose(actual, expected[:, : config.n_action_steps].numpy(), rtol=1e-4, atol=1e-4)

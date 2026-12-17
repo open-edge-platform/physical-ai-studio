@@ -38,6 +38,7 @@ def test_config_round_trip(tiny_config: VLAJEPAConfig) -> None:
         {"action_dim": 4},
         {"state_dim": 3},
         {"state_normalization": "invalid"},
+        {"dtype": "float16"},
         {"pre_snap_gripper": True, "gripper_dim": 99},
         {"noise_beta_alpha": 0.0},
     ],

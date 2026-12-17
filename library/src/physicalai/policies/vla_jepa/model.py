@@ -26,7 +26,7 @@ if TYPE_CHECKING:
     from .config import VLAJEPAConfig
 
 logger = logging.getLogger(__name__)
-_DTYPES = {"bfloat16": torch.bfloat16, "float32": torch.float32, "float16": torch.float16}
+_DTYPES = {"bfloat16": torch.bfloat16, "float32": torch.float32}
 _PROJECTIONS = {
     "action_model.action_encoder.layer1.weight",
     "action_model.action_decoder.layer2.weight",
