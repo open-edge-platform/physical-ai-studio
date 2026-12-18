@@ -278,7 +278,7 @@ class TestDeviceMemoryUtilization:
     def test_skips_logging_outside_training(self):
         """Test that no metrics are logged when not in the training loop."""
         callback = DeviceMemoryUtilization(log_every_n_steps=1)
-        trainer = MagicMock(spec=L.Trainer, training=False)
+        trainer = MagicMock(spec=L.Trainer, training=False, global_step=0)
         pl_module = MagicMock(spec=L.LightningModule)
 
         callback.on_train_batch_end(trainer, pl_module, None, None, 0)
@@ -286,9 +286,9 @@ class TestDeviceMemoryUtilization:
         pl_module.log.assert_not_called()
 
     def test_skips_logging_off_cadence(self):
-        """Test that metrics are only logged on the configured step cadence."""
+        """Test that metrics are only logged on the configured optimizer-step cadence."""
         callback = DeviceMemoryUtilization(log_every_n_steps=5)
-        trainer = MagicMock(spec=L.Trainer, training=True)
+        trainer = MagicMock(spec=L.Trainer, training=True, global_step=4)
         pl_module = MagicMock(spec=L.LightningModule)
         pl_module.device = torch.device("cpu")
 
@@ -296,10 +296,37 @@ class TestDeviceMemoryUtilization:
 
         pl_module.log.assert_not_called()
 
+    @patch.object(DeviceMemoryUtilization, "_get_memory_metrics", return_value={"xpu/test": 1.0})
+    def test_logs_on_global_step_across_short_epochs(self, _get_metrics):
+        """Test short epochs do not prevent optimizer-step memory logging."""
+        callback = DeviceMemoryUtilization(log_every_n_steps=20, reset_peak_stats_each_log=False)
+        trainer = MagicMock(spec=L.Trainer, training=True, global_step=20)
+        pl_module = MagicMock(spec=L.LightningModule)
+        pl_module.device = torch.device("xpu", 0)
+
+        callback.on_train_batch_end(trainer, pl_module, None, None, batch_idx=0)
+
+        pl_module.log.assert_called_once_with(
+            "xpu/test", 1.0, on_step=True, on_epoch=False, prog_bar=False, sync_dist=False
+        )
+
+    @patch.object(DeviceMemoryUtilization, "_get_memory_metrics", return_value={"xpu/test": 1.0})
+    def test_does_not_duplicate_accumulated_optimizer_step(self, _get_metrics):
+        """Test repeated batch-end hooks do not log one optimizer step twice."""
+        callback = DeviceMemoryUtilization(log_every_n_steps=20, reset_peak_stats_each_log=False)
+        trainer = MagicMock(spec=L.Trainer, training=True, global_step=20)
+        pl_module = MagicMock(spec=L.LightningModule)
+        pl_module.device = torch.device("xpu", 0)
+
+        callback.on_train_batch_end(trainer, pl_module, None, None, batch_idx=3)
+        callback.on_train_batch_end(trainer, pl_module, None, None, batch_idx=4)
+
+        pl_module.log.assert_called_once()
+
     def test_skips_logging_on_cpu(self):
         """Test that CPU devices (neither CUDA nor XPU) are skipped."""
         callback = DeviceMemoryUtilization(log_every_n_steps=1)
-        trainer = MagicMock(spec=L.Trainer, training=True)
+        trainer = MagicMock(spec=L.Trainer, training=True, global_step=1)
         pl_module = MagicMock(spec=L.LightningModule)
         pl_module.device = torch.device("cpu")
 
@@ -311,7 +338,7 @@ class TestDeviceMemoryUtilization:
     def test_logs_cuda_memory_metrics_on_cadence(self):
         """Test that CUDA memory metrics are logged on the configured cadence."""
         callback = DeviceMemoryUtilization(log_every_n_steps=2, reset_peak_stats_each_log=False)
-        trainer = MagicMock(spec=L.Trainer, training=True)
+        trainer = MagicMock(spec=L.Trainer, training=True, global_step=2)
         pl_module = MagicMock(spec=L.LightningModule)
         pl_module.device = torch.device("cuda", 0)
 
@@ -333,7 +360,7 @@ class TestDeviceMemoryUtilization:
     def test_resets_peak_stats_after_logging(self):
         """Test that peak stats are reset after logging when enabled."""
         callback = DeviceMemoryUtilization(log_every_n_steps=1, reset_peak_stats_each_log=True)
-        trainer = MagicMock(spec=L.Trainer, training=True)
+        trainer = MagicMock(spec=L.Trainer, training=True, global_step=1)
         pl_module = MagicMock(spec=L.LightningModule)
         pl_module.device = torch.device("cuda", 0)
 

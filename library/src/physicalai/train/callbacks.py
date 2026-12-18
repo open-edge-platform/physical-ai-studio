@@ -955,6 +955,7 @@ class DeviceMemoryUtilization(Callback):
 
         self.log_every_n_steps = log_every_n_steps
         self.reset_peak_stats_each_log = reset_peak_stats_each_log
+        self._last_logged_step = -1
 
     @staticmethod
     def _bytes_to_mb(value: float) -> float:
@@ -1023,10 +1024,15 @@ class DeviceMemoryUtilization(Callback):
         _batch: object,
         batch_idx: int,
     ) -> None:
-        """Log accelerator memory usage every ``log_every_n_steps``."""
+        """Log accelerator memory usage every ``log_every_n_steps`` optimizer steps."""
+        del batch_idx
         if not trainer.training:
             return
-        if (batch_idx + 1) % self.log_every_n_steps != 0:
+
+        global_step = trainer.global_step
+        if global_step <= 0 or global_step % self.log_every_n_steps != 0:
+            return
+        if global_step == self._last_logged_step:
             return
 
         metrics = self._get_memory_metrics(pl_module.device)
@@ -1035,6 +1041,7 @@ class DeviceMemoryUtilization(Callback):
 
         for key, value in metrics.items():
             pl_module.log(key, value, on_step=True, on_epoch=False, prog_bar=False, sync_dist=False)
+        self._last_logged_step = global_step
 
         if self.reset_peak_stats_each_log:
             backend = getattr(torch, pl_module.device.type, None)
