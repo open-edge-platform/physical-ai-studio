@@ -148,6 +148,8 @@ class ReloadEnvironment(BaseModel):
 class ApplyRobotSettings(BaseModel):
     """What the environment asks its follower's worker, on ``rpc/environment/follower/settings``."""
 
+    deadline: float
+    """Monotonic time after which the worker must not start applying the settings."""
     driver: dict[str, Any]
     """The ``physicalai.config`` dict of a driver built with the robot's saved settings."""
 
@@ -324,6 +326,8 @@ class SessionCamera(BaseModel):
 
 
 class SessionEnvironment(BaseModel):
+    settings_notice: str | None = None
+    """Unresolved saved robot settings, separate from device failures."""
     environment_id: UUID | None
     """The saved environment, or ``None`` for an unsaved one from the form."""
     name: str

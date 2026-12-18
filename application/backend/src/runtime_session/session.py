@@ -62,7 +62,7 @@ from runtime_session.controls.model import check_execution
 from runtime_session.dataset import COMPONENT as DATASET
 from runtime_session.dataset import Recording, dataset_spec
 from runtime_session.environment import COMPONENT as ENVIRONMENT
-from runtime_session.environment import RELOAD, Environment, describe_environment
+from runtime_session.environment import RELOAD, Environment, check_robot_role, describe_environment
 from runtime_session.model import COMPONENT as MODEL
 from runtime_session.model import ProcessModel, model_inputs
 from runtime_session.rerun import RerunObserver
@@ -575,6 +575,8 @@ class RuntimeSession:
         request = self._control_request
         async with self._lock:
             loaded = self._environment.require("Load an environment first.")
+            if config is not None or home:
+                loaded.environment.require_confirmed_settings()
             if isinstance(config, ModelControlConfig):
                 # Validate before stopping the active control or open episode.
                 if self._model.value is not None:
@@ -745,6 +747,7 @@ class RuntimeSession:
         """
         async with self._lock:
             loaded = self._environment.require("Load an environment first.")
+            loaded.environment.require_confirmed_settings()
             description, endpoint = self._autopilot_preconditions(loaded, command)
             try:
                 recording = AutopilotRecording(
@@ -1059,18 +1062,25 @@ class RuntimeSession:
                 return
             environment.discard_pending(current)
             try:
+                check_robot_role(robot, self._robot_factory, follower=current is description.follower)
                 driver, _definition = await self._robot_factory.build_robot_driver(robot, self._robot_factory)
                 recipe = RobotRecipe.from_driver(robot.id, driver)
             except Exception as error:  # whatever a plugin's builder raises is reported, not raised
                 self._report_robot_settings(
-                    f"The saved settings of robot {robot.name!r} cannot be used: {error}", "robot_settings_invalid"
+                    environment,
+                    robot.id,
+                    f"The saved settings of robot {robot.name!r} cannot be used: {error}",
+                    "robot_settings_invalid",
                 )
                 return
             if recipe.driver == current.driver:
+                self._report_robot_settings(environment, robot.id)
                 return
             if recipe.joint_names != current.joint_names:
                 # The store is laid out for the joints the environment was loaded with.
                 self._report_robot_settings(
+                    environment,
+                    robot.id,
                     f"Robot {robot.name!r} was saved with other joints. Load the environment again to use it.",
                     "environment_load_required",
                 )
@@ -1078,20 +1088,27 @@ class RuntimeSession:
             live = current is description.follower and self._follower_at_rest(environment)
             if await environment.use(recipe, live=live):
                 logger.info("Session {} applied the saved settings of robot {!r}", self.id, robot.name)
+                self._report_robot_settings(environment, robot.id)
             else:
                 self._report_robot_settings(
+                    environment,
+                    robot.id,
                     f"Robot {robot.name!r} has new settings. Reload the environment to apply them.",
                     "environment_reload_required",
                 )
-            self._emit(StateMessage(data=self.state()))
 
     def _follower_at_rest(self, environment: Environment) -> bool:
         """Whether nothing is moving the follower: no control runs, and it is not on its way home."""
         action = environment.store.read(ACTION)
         return self._control.value is None and (action is None or action.timestamp <= time.monotonic())
 
-    def _report_robot_settings(self, message: str, error_code: str) -> None:
-        self._emit(ErrorMessage(component=ENVIRONMENT, message=message, error_code=error_code, session_alive=True))
+    def _report_robot_settings(
+        self, environment: Environment, robot_id: UUID, message: str | None = None, error_code: str | None = None
+    ) -> None:
+        environment.set_settings_notice(robot_id, message)
+        if message and error_code:
+            self._emit(ErrorMessage(component=ENVIRONMENT, message=message, error_code=error_code, session_alive=True))
+        self._emit(StateMessage(data=self.state()))
 
     async def unload_environment(self) -> None:
         """Stop the control and disconnect the environment. A no-op when none is loaded.

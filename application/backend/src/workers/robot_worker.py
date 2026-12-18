@@ -202,6 +202,8 @@ class RobotWorker(ProcessWorker["Robot"]):
             return nullcontext()
 
         def apply(request: ApplyRobotSettings) -> RobotSettingsApplied:
+            if time.monotonic() >= request.deadline:
+                return RobotSettingsApplied(applied=False)
             # Optional: a driver without ``apply_settings`` changes nothing while it is connected.
             take = getattr(driver, "apply_settings", None)
             return RobotSettingsApplied(applied=take is not None and bool(take(request.driver)))
