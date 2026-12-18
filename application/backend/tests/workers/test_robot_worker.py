@@ -50,6 +50,21 @@ def test_recipe_names_joints_like_the_dataset(log: Path) -> None:
     recipe = _recipe(log)
     assert recipe.joint_names == ("shoulder_pan.pos", "gripper.pos")
     assert recipe.device_ids == (f"fake:{log}",)
+    assert recipe.home is None
+    assert not recipe.auto_home
+
+
+def test_recipe_carries_the_drivers_home_pose(log: Path) -> None:
+    robot = FakeRobot(str(log), JOINTS, [1.0, 2.0], home=[3.0, None], auto_home=True)
+    recipe = RobotRecipe.from_driver(uuid.uuid4(), robot)
+    assert recipe.auto_home
+    home = recipe.home
+    assert home is not None
+    assert home[0] == 3.0
+    assert np.isnan(home[1])
+
+    with pytest.raises(ValueError, match="1 values for its 2 joints"):
+        RobotRecipe.from_driver(uuid.uuid4(), FakeRobot(str(log), JOINTS, [1.0, 2.0], home=[3.0]))
 
 
 async def test_observe_only_measures_and_never_sends(log: Path, store: Store) -> None:

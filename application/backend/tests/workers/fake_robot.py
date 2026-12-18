@@ -23,17 +23,40 @@ class FakeObservation:
 
 @export_config
 class FakeRobot:
-    def __init__(self, log: str, joints: list[str], start: list[float], fail_connect: bool = False) -> None:
+    def __init__(
+        self,
+        log: str,
+        joints: list[str],
+        start: list[float],
+        fail_connect: bool = False,
+        home: list[float | None] | None = None,
+        auto_home: bool = False,
+        lagging: list[str] | None = None,
+    ) -> None:
+        """``home`` is a home pose, with ``None`` for a joint it leaves alone; ``auto_home`` asks for
+        Auto-home to start switched on. ``lagging`` joints keep reporting their start position whatever
+        is commanded, like a gripper whose reading runs behind its motion.
+        """
         self.log = log
         self._joints = joints
         self._position = np.asarray(start, dtype=np.float64)
+        self._lagging = [joints.index(name) for name in lagging or []]
+        self._start = self._position.copy()
         self._fail_connect = fail_connect
+        self._home = home
+        self.auto_home = auto_home
         self._connected = False
         self._last: FakeObservation | None = None
 
     @property
     def joint_names(self) -> list[str]:
         return self._joints
+
+    @property
+    def home_positions(self) -> list[float] | None:
+        if self._home is None:
+            return None
+        return [float("nan") if value is None else value for value in self._home]
 
     @property
     def device_ids(self) -> tuple[str, ...]:
@@ -55,7 +78,9 @@ class FakeRobot:
         # touching ``<log>.freeze``.
         if self._last is not None and Path(f"{self.log}.freeze").exists():
             return self._last
-        self._last = FakeObservation(self._position.copy(), time.monotonic())
+        position = self._position.copy()
+        position[self._lagging] = self._start[self._lagging]
+        self._last = FakeObservation(position, time.monotonic())
         return self._last
 
     def send_action(self, action: np.ndarray, *, goal_time: float = 0.1) -> None:

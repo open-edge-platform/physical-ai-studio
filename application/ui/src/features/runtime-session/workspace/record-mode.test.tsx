@@ -136,6 +136,8 @@ describe('whyNotRecordable', () => {
         robot_id: 'r',
         leader_id: null,
         autopilot: false,
+        can_home: false,
+        auto_home: false,
         joint_names: [],
         cameras: [CAMERA],
         environment_id: null,

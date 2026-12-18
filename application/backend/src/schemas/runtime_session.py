@@ -257,6 +257,8 @@ class SetControlCommand(BaseModel):
     command: Literal["set_control"] = "set_control"
     request_id: str
     control: ControlConfig | None
+    home: bool = False
+    """With no ``control``: move the follower to its home pose instead of holding it where it is."""
 
 
 RuntimeSessionCommand = Annotated[
@@ -317,6 +319,10 @@ class SessionEnvironment(BaseModel):
     """Whether the simulation's autopilot leads the follower: it leads only while autopilot recording runs."""
     joint_names: list[str]
     cameras: list[SessionCamera]
+    can_home: bool = False
+    """Whether the follower has a home pose to move to."""
+    auto_home: bool = False
+    """Whether Auto-home starts switched on, as the follower's configuration asks. Never without ``can_home``."""
 
 
 class SessionDataset(BaseModel):

@@ -32,6 +32,7 @@ from typing import TYPE_CHECKING, Any, Self, cast
 from uuid import UUID, uuid4
 
 import anyio
+import numpy as np
 from loguru import logger
 from pydantic import BaseModel
 
@@ -134,6 +135,12 @@ _COMMAND_WAIT_S = 600.0
 
 _CONTROL = "control"
 """What the session reports a control as: a control is a thread in the session, not on the bus itself."""
+
+_HOME_SPEED = 15.0
+"""Maximum approach speed in driver units per second."""
+
+_HOME_MIN_S = 2.0
+"""Minimum duration of a move home."""
 
 _MANUAL_EPISODE_COMMANDS = frozenset({"start_episode", "save_episode", "discard_episode"})
 """A client's commands to the dataset worker that autopilot recording refuses while it runs."""
@@ -275,7 +282,7 @@ class RuntimeSession:
             ),
             "unload_environment": (UnloadEnvironmentCommand, lambda _command: self.unload_environment()),
             "reload_environment": (ReloadEnvironmentCommand, lambda _command: self.reload_environment()),
-            "set_control": (SetControlCommand, lambda command: self.set_control(command.control)),
+            "set_control": (SetControlCommand, lambda command: self.set_control(command.control, home=command.home)),
             "start_autopilot_recording": (StartAutopilotRecordingCommand, self.start_autopilot_recording),
             "stop_autopilot_recording": (
                 StopAutopilotRecordingCommand,
@@ -547,13 +554,15 @@ class RuntimeSession:
         finally:
             self._registry.release_robots(self)
 
-    async def set_control(self, config: ControlConfig | None) -> None:
+    async def set_control(self, config: ControlConfig | None, *, home: bool = False) -> None:
         """Stop the running control, hold the follower where it is, then start ``config``.
 
         Autopilot recording stops first, if it runs.
+        With no ``config`` and ``home``, the follower moves to its home pose instead of holding.
 
         Raises:
-            RuntimeSessionCommandError: No environment is loaded.
+            RuntimeSessionCommandError: No environment is loaded, or the follower has no home
+                pose to move to; it holds then.
             ValueError: The environment cannot run ``config`` (no leader, or no model loaded).
             WorkerStartupError: The control failed to start; the follower holds.
         """
@@ -571,22 +580,70 @@ class RuntimeSession:
                 elif config.execution.mode == "rtc":
                     raise ValueError("Load a model first")
             try:
-                await self._switch_control(loaded.environment, config)
+                await self._switch_control(loaded.environment, config, home=home)
             finally:
                 self._emit(StateMessage(data=self.state()))
 
-    async def _switch_control(self, environment: Environment, config: ControlConfig | None) -> None:
+    async def _switch_control(
+        self, environment: Environment, config: ControlConfig | None, *, home: bool = False
+    ) -> None:
         """Hold the lock. One control at a time, by construction: the old one is joined before the next starts."""
         await self._stop_autopilot("The control was switched.")
         # An episode records one way of driving the follower; a switch mid-episode would mix two.
         await self._stop_recording()
         await self._control.unload()
         # Hold: the follower stays where it is now, not where the old control last pointed it.
-        _hold(environment.store)
+        self._hold(environment)
         if config is not None:
             await self._control.load(self._watched_control(config, environment))
             # Which task and settings a run used, for anyone reading the log afterwards.
             logger.info("Session {} switched to {} control: {}", self.id, config.type, _describe_control(config))
+        elif home:
+            self._go_home(environment)
+
+    def _hold(self, environment: Environment) -> None:
+        if (state := environment.store.read(STATE)) is not None:
+            environment.store.write(ACTION, self._hold_target(environment, state.value), timestamp=time.monotonic())
+
+    @staticmethod
+    def _hold_target(environment: Environment, measured: np.ndarray) -> np.ndarray:
+        """Hold measured positions except for command-retaining joints and those left alone by home.
+
+        Such a joint (a gripper, say) is never sent to a measured value. Its reading can run behind
+        its motion, and a command for where it was a moment ago would move it back there.
+        """
+        follower = environment.description.follower
+        command = environment.store.read(ACTION)
+        if command is None:
+            return measured
+        retain = np.asarray(follower.hold_command or (False,) * len(measured))
+        if follower.home is not None:
+            retain |= np.isnan(follower.home)
+        return np.where(retain, command.value, measured)
+
+    def _go_home(self, environment: Environment) -> None:
+        """Point the follower at its home pose, due late enough for a slow approach.
+
+        The robot worker steps towards an action stamped in the future, so this one write is the
+        whole move; the next control, or a hold, replaces it.
+
+        Raises:
+            RuntimeSessionCommandError: The follower has no home pose, or has not said where it is.
+        """
+        home = environment.description.follower.home
+        if home is None:
+            raise RuntimeSessionCommandError("This robot has no home pose configured.", error_code="no_home_pose")
+        state = environment.store.read(STATE)
+        if state is None:
+            raise RuntimeSessionCommandError(
+                "The robot has not reported its position yet.", error_code="no_robot_state"
+            )
+        # NaN leaves a joint as it is, a gripper, say: it keeps its command and does not set the pace.
+        left_alone = np.isnan(home)
+        target = np.where(left_alone, self._hold_target(environment, state.value), home)
+        duration = max(_HOME_MIN_S, float(np.abs(target - state.value)[~left_alone].max(initial=0.0)) / _HOME_SPEED)
+        environment.store.write(ACTION, target, timestamp=time.monotonic() + duration)
+        logger.info("Session {} moves the follower to its home pose over {:.1f} s", self.id, duration)
 
     @asynccontextmanager
     async def _watched_control(self, config: ControlConfig, environment: Environment) -> AsyncIterator[Control]:
@@ -666,7 +723,7 @@ class RuntimeSession:
             control = await recording.open()
             self._autopilot_shown = recording
             await self._control.unload()
-            _hold(loaded.environment.store)
+            self._hold(loaded.environment)
             try:
                 await self._control.load(self._autopilot_control(control))
             except Exception:
@@ -1214,12 +1271,6 @@ def _describe_control(config: ControlConfig) -> str:
     fields = config.model_dump(exclude={"type"})
     fields.update(fields.pop("execution", {}))
     return ", ".join(f"{name}={value!r}" for name, value in fields.items())
-
-
-def _hold(store: Store) -> None:
-    """Command the follower to stay where it is now, not where the last control pointed it."""
-    if (state := store.read(STATE)) is not None:
-        store.write(ACTION, state.value, timestamp=time.monotonic())
 
 
 def _model_mismatch(model: ProcessModel, spec: FeatureSpec) -> str | None:
