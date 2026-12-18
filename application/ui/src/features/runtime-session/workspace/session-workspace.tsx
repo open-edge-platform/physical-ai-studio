@@ -81,7 +81,7 @@ export const SessionWorkspace = ({ initialMode, cancelHref }: { initialMode: Mod
             return;
         }
         // Each mode drives the follower its own way; hold it while switching.
-        void send({ command: 'set_control', control: null });
+        void send({ command: 'set_control', control: null, home: false });
         setModeKey(key);
     };
 

@@ -7,9 +7,10 @@ import time
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
+import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 
@@ -23,9 +24,10 @@ from api.dependencies import (
     get_runtime_session_registry,
     get_simulation_manager,
 )
-from api.runtime_ws import _follow_simulations, observation_message
+from api.runtime_ws import _follow_simulations, _sample_store, observation_message
 from main import app
 from robots.catalog.registry import RobotCatalogRegistry
+from runtime_session.store import ACTION, STATE, Sample
 from schemas.runtime_session import ObservationFrame, ObservationMessage
 from schemas.simulation import Simulation, SimulationStatus, simulation_run
 from tests.runtime_session.fixtures import FOLLOWER_ID, LEADER_ID, make_environment
@@ -163,6 +165,27 @@ def _parse_observation(data: bytes) -> tuple[dict, dict[str, bytes]]:
     return header, frames
 
 
+async def test_camera_less_homing_streams_measurements_before_arrival(monkeypatch) -> None:
+    store = Mock()
+    store.spec.observations = {}
+    measured = {STATE: 1.0, ACTION: 10.0}
+    store.read.side_effect = lambda key: Sample(np.array([measured[key]]), ("a.pos",), measured[key])
+    socket = AsyncMock()
+    session = Mock(store=store)
+
+    async def tick():
+        if measured[STATE] == 2.0:
+            raise asyncio.CancelledError
+        measured[STATE] = 2.0
+
+    monkeypatch.setattr("api.runtime_ws.Rate", Mock(return_value=SimpleNamespace(sleep=tick)))
+    with pytest.raises(asyncio.CancelledError):
+        await _sample_store(socket, session, 20)
+    headers = [_parse_observation(call.args[0])[0] for call in socket.send_bytes.await_args_list]
+    assert [header["state"]["a.pos"] for header in headers] == [1.0, 2.0]
+    assert [header["action"]["a.pos"] for header in headers] == [10.0, 10.0]
+
+
 def test_observation_message_layout() -> None:
     header = ObservationMessage(
         timestamp=2.0, state={"a.pos": 1.0}, action=None, frames=[ObservationFrame(key="cam 0", timestamp=2.0, size=4)]
@@ -259,6 +282,10 @@ def test_set_control_is_acked_and_reported_in_state(client: TestClient) -> None:
 
         assert socket.ack({"command": "set_control", "control": None})["ok"]
         assert socket.until_state(lambda data: data["control"] is None)["control"] is None
+
+        # ``home`` reaches the session: this follower has no home pose to move to.
+        refused = socket.ack({"command": "set_control", "control": None, "home": True})
+        assert refused["error"]["error_code"] == "no_home_pose"
 
 
 def test_recording_commands_over_the_socket(client: TestClient) -> None:

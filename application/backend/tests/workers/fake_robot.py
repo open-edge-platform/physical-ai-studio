@@ -23,17 +23,36 @@ class FakeObservation:
 
 @export_config
 class FakeRobot:
-    def __init__(self, log: str, joints: list[str], start: list[float], fail_connect: bool = False) -> None:
+    def __init__(
+        self,
+        log: str,
+        joints: list[str],
+        start: list[float],
+        fail_connect: bool = False,
+        home: list[float | None] | None = None,
+        auto_home: bool = False,
+    ) -> None:
+        """``home`` is a home pose, with ``None`` for a joint it leaves alone; ``auto_home`` asks for
+        Auto-home to start switched on.
+        """
         self.log = log
         self._joints = joints
         self._position = np.asarray(start, dtype=np.float64)
         self._fail_connect = fail_connect
+        self._home = home
+        self.auto_home = auto_home
         self._connected = False
         self._last: FakeObservation | None = None
 
     @property
     def joint_names(self) -> list[str]:
         return self._joints
+
+    @property
+    def home_positions(self) -> list[float] | None:
+        if self._home is None:
+            return None
+        return [float("nan") if value is None else value for value in self._home]
 
     @property
     def device_ids(self) -> tuple[str, ...]:
