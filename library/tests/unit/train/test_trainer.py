@@ -4,7 +4,8 @@ import pytest
 from lightning.pytorch.callbacks import BatchSizeFinder
 from lightning.pytorch.plugins import MixedPrecision, Precision
 from physicalai.devices.xpu.strategy import SingleXPUStrategy
-from physicalai.train.trainer import Trainer, _configure_xpu_precision
+from physicalai.train.trainer import Trainer
+from physicalai.train.utils import configure_xpu_precision
 
 
 class TestTrainer:
@@ -16,7 +17,7 @@ class TestTrainer:
         scaler = object()
         monkeypatch.setattr("torch.amp.GradScaler", lambda device: scaler)
 
-        plugin_precision, plugins = _configure_xpu_precision("xpu", precision, None)
+        plugin_precision, plugins = configure_xpu_precision("xpu", precision, None)
 
         assert plugin_precision is None
         assert len(plugins) == 1
@@ -28,7 +29,7 @@ class TestTrainer:
         """An explicit precision plugin remains authoritative."""
         plugin = Precision()
 
-        precision, plugins = _configure_xpu_precision("xpu", "bf16-mixed", [plugin])
+        precision, plugins = configure_xpu_precision("xpu", "bf16-mixed", [plugin])
 
         assert precision == "bf16-mixed"
         assert plugins == [plugin]
@@ -37,7 +38,7 @@ class TestTrainer:
         """CUDA and CPU precision selection stays with Lightning."""
         plugins = object()
 
-        assert _configure_xpu_precision("cuda", "bf16-mixed", plugins) == ("bf16-mixed", plugins)
+        assert configure_xpu_precision("cuda", "bf16-mixed", plugins) == ("bf16-mixed", plugins)
 
     def test_trainer_is_lightning_subclass(self):
         """Verify Trainer is a subclass of Lightning Trainer."""

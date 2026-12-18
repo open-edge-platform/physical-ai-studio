@@ -15,31 +15,13 @@ import lightning
 import torch
 from lightning.pytorch.callbacks import BatchSizeFinder, LearningRateMonitor
 from lightning.pytorch.loggers import Logger  # noqa: TC002
-from lightning.pytorch.plugins import MixedPrecision, Precision
 from lightning.pytorch.strategies import DDPStrategy
 from lightning.pytorch.utilities.rank_zero import rank_zero_info
 
 from physicalai.config import instantiate
 from physicalai.engine import Capabilities, Enablement, Environment, Run, TrainHooks, TrainingEngine
 from physicalai.train.callbacks import PolicyDatasetInteraction
-
-
-def _configure_xpu_precision(accelerator: str | Any, precision: Any, plugins: Any) -> tuple[Any, Any]:
-    """Use XPU autocast and scaling for mixed-precision training.
-
-    Returns:
-        The precision flag and plugins passed to Lightning.
-    """
-    accelerator_name = accelerator if isinstance(accelerator, str) else getattr(accelerator, "name", None)
-    if accelerator_name != "xpu" or precision not in {"16-mixed", "bf16-mixed"}:
-        return precision, plugins
-
-    normalized_plugins = [] if plugins is None else list(plugins) if isinstance(plugins, (list, tuple)) else [plugins]
-    if any(isinstance(plugin, Precision) for plugin in normalized_plugins):
-        return precision, plugins
-
-    normalized_plugins.append(MixedPrecision(precision, device="xpu"))
-    return None, normalized_plugins
+from physicalai.train.utils import configure_xpu_precision
 
 
 class Trainer(TrainingEngine, lightning.Trainer):
@@ -228,7 +210,7 @@ class Trainer(TrainingEngine, lightning.Trainer):
         if cudnn_benchmark:
             torch.backends.cudnn.benchmark = True
 
-        precision, plugins = _configure_xpu_precision(accelerator, precision, plugins)
+        precision, plugins = configure_xpu_precision(accelerator, precision, plugins)
 
         # When using auto strategy with multiple GPUs, default to DDP with
         # find_unused_parameters=True. Policies like Pi05 freeze large portions
