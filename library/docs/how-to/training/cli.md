@@ -170,6 +170,30 @@ trainer:
   max_epochs: 200
 ```
 
+### Intel XPU
+
+Run the default ACT/PushT recipe on one XPU:
+
+```bash
+physicalai fit \
+    --config configs/physicalai/act/pusht/default.yaml \
+    --trainer.accelerator=xpu \
+    --trainer.strategy=xpu_single
+```
+
+Run it across multiple XPUs:
+
+```bash
+physicalai fit \
+    --config configs/physicalai/act/pusht/default.yaml \
+    --trainer.accelerator=xpu \
+    --trainer.strategy=xpu_ddp \
+    --trainer.devices=4
+```
+
+For multi-XPU launch requirements and oneCCL environment settings, see
+[Distributed Training (XPU)](distributed_xpu.md).
+
 ### Multi-GPU Training
 
 ```bash

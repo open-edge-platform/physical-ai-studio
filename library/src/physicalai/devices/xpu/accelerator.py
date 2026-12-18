@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from contextlib import suppress
 from typing import Any
 
 import torch
@@ -55,8 +56,9 @@ class XPUAccelerator(Accelerator):
 
         Args:
             devices (int | str | list | torch.device): Device specification that can be:
-                - An integer representing the number of devices (e.g., 4 to use indices [0, 1, 2, 3])
-                - A string representing a single device (e.g., 'cuda:0', 'cpu')
+                - An integer or numeric string representing the number of devices
+                  (e.g., 4 or "4" to use indices [0, 1, 2, 3])
+                - A string representing a single device (e.g., 'xpu:0')
                 - A list of device specifications or indices
                 - A torch.device object
 
@@ -65,16 +67,46 @@ class XPUAccelerator(Accelerator):
                 it is returned as-is. Otherwise, the input is wrapped in a list.
 
         Raises:
-            ValueError: If an integer device count is less than 1.
+            ValueError: If an integer device count is less than 1 or exceeds the available devices.
         """
-        if isinstance(devices, int):
-            if devices < 1:
+        device_count: int | None = None
+        if isinstance(devices, str):
+            with suppress(ValueError):
+                device_count = int(devices)
+        elif isinstance(devices, int):
+            device_count = devices
+        if device_count is not None:
+            if device_count < 1:
                 msg = "XPU device count must be at least 1"
                 raise ValueError(msg)
-            return list(range(devices))
-        if isinstance(devices, list):
-            return devices
-        return [devices]
+            devices = list(range(device_count))
+
+        parsed_devices = devices if isinstance(devices, list) else [devices]
+        XPUAccelerator._validate_device_indices(parsed_devices)
+        return parsed_devices
+
+    @staticmethod
+    def _validate_device_indices(devices: list[int | str | torch.device]) -> None:
+        """Validate normalized XPU indices when the runtime can report availability.
+
+        Raises:
+            ValueError: If an index is outside the available XPU range.
+        """
+        if not torch.xpu.is_available():
+            return
+
+        available = torch.xpu.device_count()
+        for device in devices:
+            if isinstance(device, torch.device):
+                index = device.index if device.index is not None else 0
+            elif isinstance(device, str):
+                parsed = torch.device(device)
+                index = parsed.index if parsed.index is not None else 0
+            else:
+                index = device
+            if index < 0 or index >= available:
+                msg = f"XPU device index {index} is out of range; {available} device(s) available"
+                raise ValueError(msg)
 
     @staticmethod
     def get_parallel_devices(devices: list[int | str | torch.device]) -> list[torch.device]:

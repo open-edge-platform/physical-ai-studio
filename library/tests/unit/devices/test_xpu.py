@@ -24,10 +24,25 @@ class TestXPUAccelerator:
         """Test parse_devices expands an integer count into XPU device indexes."""
         assert XPUAccelerator.parse_devices(2) == [0, 1]
 
-    def test_parse_devices_rejects_non_positive_integer_count(self):
+    def test_parse_devices_returns_device_indexes_for_numeric_string_count(self):
+        """Test CLI numeric device-count strings resolve to XPU device indexes."""
+        assert XPUAccelerator.parse_devices("4") == [0, 1, 2, 3]
+
+    @pytest.mark.parametrize("devices", [0, -1, "0", "-1"])
+    def test_parse_devices_rejects_non_positive_integer_count(self, devices):
         """Test parse_devices rejects non-positive integer device counts."""
         with pytest.raises(ValueError, match="at least 1"):
-            XPUAccelerator.parse_devices(0)
+            XPUAccelerator.parse_devices(devices)
+
+    @pytest.mark.parametrize("devices", [3, "3", [2], ["xpu:2"], [torch.device("xpu", 2)]])
+    def test_parse_devices_rejects_out_of_range_selection(self, devices):
+        """Test parse_devices rejects counts and indices beyond the available XPUs."""
+        with (
+            patch("torch.xpu.is_available", return_value=True),
+            patch("torch.xpu.device_count", return_value=2),
+            pytest.raises(ValueError, match="out of range"),
+        ):
+            XPUAccelerator.parse_devices(devices)
 
     def test_get_parallel_devices_from_indexes(self):
         """Test get_parallel_devices maps integer indexes to xpu torch.device objects."""

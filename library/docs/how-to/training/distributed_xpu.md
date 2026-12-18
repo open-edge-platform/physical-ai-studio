@@ -16,9 +16,11 @@ that configure this correctly:
 Both are registered as soon as `physicalai.devices.xpu` is imported (the
 `physicalai.train` package does this for you).
 
-## Required environment variables
+## PCIe compatibility environment
 
-Source these before launching `torchrun` (or `accelerate`) on Intel XPU:
+The following settings force oneCCL and libfabric through a PCIe-friendly path.
+Source them before launching `torchrun` (or `accelerate`) on Intel XPU when the
+host does not provide direct peer-to-peer access between cards:
 
 ```bash
 # Force oneCCL to handle rank synchronization via torchrun's rendezvous env-vars
@@ -41,7 +43,8 @@ export CCL_ZE_SHARED_DEV_POOL=1
 ```
 
 These are collected in [`library/scripts/intel_env_combo.sh`](../../../scripts/intel_env_combo.sh); source it directly
-instead of retyping them:
+instead of retyping them. Some driver and topology combinations work without the
+overrides, but using the script is the reproducible starting point for PCIe hosts.
 
 ```bash
 source library/scripts/intel_env_combo.sh
@@ -87,28 +90,18 @@ torchrun --nproc_per_node=2 path/to/your_training_script.py \
     [any other arguments...]
 ```
 
-## Known limitation: cap multi-XPU training at 2 devices
+## Validate the target topology
 
-More than 2 ranks over `xccl` currently hangs or fails to initialize on
-PCIe-only B-series cards. This traces to unresolved bugs in oneCCL /
-`torch-xpu-ops`, not to anything in this repo:
+Earlier XCCL and `torch-xpu-ops` releases had reports of hangs and initialization
+failures above two ranks, including [intel/torch-xpu-ops#2700](https://github.com/intel/torch-xpu-ops/issues/2700),
+[#2701](https://github.com/intel/torch-xpu-ops/issues/2701), and
+[#2702](https://github.com/intel/torch-xpu-ops/issues/2702). The current locked
+stack uses PyTorch `2.15.0+xpu` and oneCCL `2022.1.2`; run a short distributed
+smoke test on the target host before launching a full job because PCIe topology,
+driver, firmware, and oneCCL transport behavior can still differ by system.
 
-- [intel/torch-xpu-ops#2700](https://github.com/intel/torch-xpu-ops/issues/2700) - root-caused to a oneCCL hang in
-  `batch_isend_irecv` when send/recv order is reversed. A fix landed in oneCCL master in July 2026, but a
-  follow-up report from the same month shows a new failure (`onecclCommInitRank failed with code 11`), and a
-  separate report reproduces the original 4-rank timeout on a 4-card BMG system specifically.
-- [intel/torch-xpu-ops#2701](https://github.com/intel/torch-xpu-ops/issues/2701) and
-  [#2702](https://github.com/intel/torch-xpu-ops/issues/2702) - barrier/monitored-barrier timeouts, worked around
-  upstream with `TORCH_DISTRIBUTED_DEBUG=DETAIL`. The real fix depends on XCCL changes that were staged in a fork
-  (`daisyden/pytorch`) since deprecated; re-upstreaming is tracked in
-  [pytorch/pytorch#183620](https://github.com/pytorch/pytorch/pull/183620).
-
-Separately, our `uv.lock` currently pins `oneccl==2021.17.2` (via the `torch==2.11.0+xpu` wheel), predating all of
-the above fixes; PyPI has since moved to the `2022.x` series. Bumping torch/oneCCL is a prerequisite for revisiting
-this, not just a driver update.
-
-**Until upstream and our pin catch up, limit multi-XPU training to `devices: 2`.** If you hit hangs even at 2
-devices, try adding `TORCH_DISTRIBUTED_DEBUG=DETAIL` to your environment before filing an issue.
+For a distributed hang, retry with `TORCH_DISTRIBUTED_DEBUG=DETAIL` to collect a
+more useful failure trace before filing an issue.
 
 ## Memory limits for large policies
 
@@ -118,13 +111,10 @@ Training larger policy networks (e.g. **Pi0.5**, 4.14B parameters) on 32 GB B70 
 (`UR_RESULT_ERROR_DEVICE_LOST` / `UR_RESULT_ERROR_OUT_OF_DEVICE_MEMORY`). Freeze the vision-language backbone and
 train only the expert heads (693M params) instead:
 
-```python
+```python test="skip" reason="requires a configured Pi05 import and model environment"
 model = Pi05(
     pretrained_name_or_path="lerobot/pi05_base",
     dtype="bfloat16",
     train_expert_only=True,  # keep this True to stay under 32 GB VRAM
 )
 ```
-
-</content>
-</invoke>

@@ -167,10 +167,12 @@ class TrainingJobSpec(BaseModel):
         default=None,
         description="Accelerator to train on ('xpu', 'cuda', 'cpu', ...). None auto-detects.",
     )
-    device_index: int | None = Field(
+    device_index: int | list[int] | None = Field(
         default=None,
-        ge=0,
-        description="Zero-based index of the accelerator to train on. None lets Lightning pick one.",
+        description=(
+            "Zero-based accelerator index, or a list of indices for multi-device training. "
+            "None lets Lightning pick one."
+        ),
     )
     lora_enabled: bool = Field(
         default=False,
@@ -206,6 +208,22 @@ class TrainingJobSpec(BaseModel):
         budget = TrainingBudget.from_limits(self.max_epochs, self.max_steps)
         self.max_epochs = budget.teacher_count if budget.unit == "epochs" else None
         self.max_steps = budget.teacher_count if budget.unit == "steps" else None
+        return self
+
+    @model_validator(mode="after")
+    def validate_device_index(self) -> TrainingJobSpec:
+        """Require concrete, unique device indices supported by the selected accelerator."""
+        if isinstance(self.device_index, list):
+            if self.device_type not in {None, "cuda", "xpu"}:
+                raise ValueError("device_index lists are only supported for CUDA and XPU")
+            if not self.device_index:
+                raise ValueError("device_index list cannot be empty")
+            if any(index < 0 for index in self.device_index):
+                raise ValueError("device_index values must be non-negative")
+            if len(set(self.device_index)) != len(self.device_index):
+                raise ValueError("device_index values must be unique")
+        elif self.device_index is not None and self.device_index < 0:
+            raise ValueError("device_index must be non-negative")
         return self
 
     @model_validator(mode="after")

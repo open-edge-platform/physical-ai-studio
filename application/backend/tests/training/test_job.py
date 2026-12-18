@@ -85,6 +85,22 @@ class TestTrainingJobSpec:
 
         assert TrainingJobSpec.model_validate_json(spec.model_dump_json()) == spec
 
+    def test_multi_device_spec_round_trips_through_json(self) -> None:
+        """A remote training request may explicitly select multiple XPUs."""
+        spec = TrainingJobSpec(policy="act", device_type="xpu", device_index=[0, 1, 2, 3])
+
+        assert TrainingJobSpec.model_validate_json(spec.model_dump_json()) == spec
+
+    @pytest.mark.parametrize("device_index", [[], [-1, 0], [0, 0]])
+    def test_invalid_device_lists_are_rejected(self, device_index: list[int]) -> None:
+        with pytest.raises(ValidationError):
+            TrainingJobSpec(policy="act", device_index=device_index)
+
+    @pytest.mark.parametrize("device_type", ["cpu", "mps"])
+    def test_device_lists_are_rejected_for_non_gpu_accelerators(self, device_type: str) -> None:
+        with pytest.raises(ValidationError, match="only supported for CUDA and XPU"):
+            TrainingJobSpec(policy="act", device_type=device_type, device_index=[0, 1])
+
     def test_step_budget_round_trips_without_default_epochs(self) -> None:
         spec = TrainingJobSpec(policy="act", max_steps=100)
         assert spec.max_epochs is None
@@ -598,6 +614,19 @@ class TestRunTrainingJob:
         assert kwargs["precision"] == "32-true"
         assert kwargs["auto_scale_batch_size"] is True
         assert (kwargs["accelerator"], kwargs["strategy"], kwargs["devices"]) == ("cpu", "auto", [1])
+
+    def test_four_xpus_use_ddp_and_all_selected_devices(self, tmp_path: Path) -> None:
+        spec = TrainingJobSpec(policy="act", device_type="xpu", device_index=[0, 1, 2, 3])
+
+        with patch("torch.xpu.is_available", return_value=True):
+            trainer_class = _run(spec, tmp_path)
+
+        kwargs = trainer_class.call_args.kwargs
+        assert (kwargs["accelerator"], kwargs["strategy"], kwargs["devices"]) == (
+            "xpu",
+            "xpu_ddp",
+            [0, 1, 2, 3],
+        )
 
     @pytest.mark.parametrize("device_type", ["xpu", None])
     @pytest.mark.parametrize("device_index", [None, 0, 1])
