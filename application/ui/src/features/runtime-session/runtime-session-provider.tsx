@@ -302,6 +302,15 @@ const ProjectRuntimeSession = ({
                     setState(message.data);
                     break;
                 case 'error':
+                    // Recoverable save notices travel with the environment until resolved.
+                    if (
+                        message.session_alive &&
+                        ['robot_settings_invalid', 'environment_load_required', 'environment_reload_required'].includes(
+                            message.error_code
+                        )
+                    ) {
+                        break;
+                    }
                     sessionClosed.current = !message.session_alive;
                     setError(message);
                     break;

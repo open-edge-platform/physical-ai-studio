@@ -356,6 +356,9 @@ export const SessionViewer = ({ toolbar, cancelHref }: { toolbar?: ReactNode; ca
             >
                 <Flex direction={'column'} height={'100%'} gap='size-100'>
                     {toolbar}
+                    {environment.settings_notice && (
+                        <InlineAlert variant='warning'>{environment.settings_notice}</InlineAlert>
+                    )}
                     {/* An environment the workspace could not load over this one, for its simulation does not run. */}
                     <Suspense fallback={null}>
                         <FailedSimulationBar />
