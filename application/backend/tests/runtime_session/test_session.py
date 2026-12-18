@@ -701,6 +701,20 @@ async def test_expired_home_does_not_open_the_hand_or_move_the_arm(new_session, 
     assert session.store.read(ACTION).value.tolist() == [1.0, 0.02]
 
 
+async def test_hand_timeout_does_not_cancel_an_unexpired_home(
+    new_session, robot_factory, tmp_path, monkeypatch
+) -> None:
+    from unittest.mock import AsyncMock
+
+    session = await new_session()
+    await _load_opening_hand(session, robot_factory, tmp_path)
+    events = subscribe_events(session)
+    monkeypatch.setattr(session.bus, "request_in_loop", AsyncMock(side_effect=TimeoutError))
+    await session.set_control(None, home=True)
+    assert (await _next_error(events)).error_code == "home_gripper_failed"
+    assert session.store.read(ACTION).value.tolist() == [46.0, 0.02]
+
+
 @pytest.mark.parametrize("stopped", [False, True])
 @pytest.mark.parametrize("blocked", [False, True])
 async def test_home_opens_hand_during_arm_move(

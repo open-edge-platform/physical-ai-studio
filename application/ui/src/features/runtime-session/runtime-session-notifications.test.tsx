@@ -20,6 +20,21 @@ const SessionStatus = () => {
     return <div>{error ? 'Connection error' : (state?.environment?.settings_notice ?? 'Ready')}</div>;
 };
 
+it('reports a failed hand opening without hiding the controls during homing', async () => {
+    const notify = rs.spyOn(toast, 'negative').mockReturnValue(rs.fn());
+    render(
+        <RuntimeSessionProvider project_id='project' environment={null}>
+            <SessionStatus />
+        </RuntimeSessionProvider>
+    );
+    await screen.findByText('Ready');
+    const onMessage = rs.mocked(useWebSocket).mock.calls.at(-1)?.[1]?.onMessage;
+    const message = { type: 'error', error_code: 'home_gripper_failed', message: 'Hand blocked', session_alive: true };
+    act(() => onMessage?.(new MessageEvent('message', { data: JSON.stringify(message) })));
+    expect(notify).toHaveBeenCalledWith(message.message, ERROR_TOAST);
+    expect(screen.getByText('Ready')).toBeInTheDocument();
+});
+
 it.each(['robot_settings_invalid', 'environment_load_required', 'environment_reload_required'])(
     'keeps the viewer connected for %s and clears the notice with the next resolved state',
     async (error_code) => {

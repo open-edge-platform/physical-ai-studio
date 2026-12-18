@@ -623,9 +623,10 @@ class RuntimeSession:
                     ):
                         # Invalidate the stamp a delayed worker would use to start opening.
                         self._hold(environment)
-                        raise RuntimeSessionCommandError(
-                            "Home preparation did not finish in time", error_code="command_timeout"
-                        ) from error
+                        if deadline is not None and time.monotonic() >= deadline:
+                            raise RuntimeSessionCommandError(
+                                "Home request expired.", error_code="command_timeout"
+                            ) from error
                     reason = str(error) or type(error).__name__
                     self._emit(
                         ErrorMessage(

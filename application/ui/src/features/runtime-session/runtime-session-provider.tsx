@@ -299,6 +299,10 @@ const ProjectRuntimeSession = ({
                     setState(message.data);
                     break;
                 case 'error':
+                    if (message.session_alive && message.error_code === 'home_gripper_failed') {
+                        toast.negative(message.message, ERROR_TOAST);
+                        break;
+                    }
                     // Recoverable save notices travel with the environment until resolved.
                     if (
                         message.session_alive &&
