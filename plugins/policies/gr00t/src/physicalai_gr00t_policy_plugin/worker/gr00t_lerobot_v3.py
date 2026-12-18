@@ -16,33 +16,29 @@ episodes before it, which its start time times the frame rate counts. A v2.1
 dataset takes the upstream path unchanged. Both still need GR00T's
 ``meta/modality.json``.
 
+It also computes the statistics GR00T normalizes with over the whole dataset, in
+``meta/gr00t_stats.json``. LeRobot's ``meta/stats.json`` cannot supply them: its
+q01 and q99 combine the quantiles of single episodes, which are not the
+dataset's quantiles, and GR00T clips every state and action outside them.
+
 The functions before `install` need only pandas and pyarrow, so the host's
 tests run them without GR00T.
 """
 
 from __future__ import annotations
 
-import contextlib
 import json
 import operator
 import tempfile
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import numpy as np
 import pandas as pd
 import pyarrow.parquet as pq
 
-try:
-    import fcntl
-except ImportError:  # pragma: no cover - non-POSIX fallback (Windows).
-    fcntl = None  # type: ignore[assignment]
-
-if TYPE_CHECKING:
-    from collections.abc import Generator
-
-STATISTICS = ("mean", "std", "min", "max", "q01", "q99")
-"""Statistics GR00T normalizes with; LeRobot's ``meta/stats.json`` has them since LeRobot added quantiles."""
+GR00T_STATS = "gr00t_stats.json"
+"""File in ``meta/`` with the whole-dataset statistics GR00T normalizes with, beside LeRobot's ``stats.json``."""
 
 _FRAME_TOLERANCE = 0.01  # In frames; LeRobot itself reads frames within 0.1 ms of their time.
 _INSTALLED = "_physicalai_lerobot_v3"
@@ -152,84 +148,66 @@ def frame_indices(
     return path, first + np.asarray(indices, dtype=np.int64)
 
 
-def missing_statistics(dataset_path: str | Path) -> list[str]:
-    """Return the float features whose ``meta/stats.json`` entry lacks a statistic GR00T needs.
+def float_features(dataset_path: str | Path) -> list[str]:
+    """Return the dataset's float features, the ones upstream computes statistics for.
 
     Returns:
         Feature names, in ``meta/info.json`` order.
     """
-    root = Path(dataset_path)
-    features = [name for name, spec in read_info(root).get("features", {}).items() if "float" in spec.get("dtype", "")]
-    path = root / "meta" / "stats.json"
-    stats = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
-    return [
-        name
-        for name in features
-        if not isinstance(stats.get(name), dict) or any(statistic not in stats[name] for statistic in STATISTICS)
-    ]
+    return [name for name, spec in read_info(dataset_path).get("features", {}).items() if "float" in spec["dtype"]]
 
 
-@contextlib.contextmanager
-def _stats_lock(path: Path) -> Generator[None, None, None]:
-    if fcntl is None:
-        yield
-        return
-    lock_path = path.with_name(f".{path.name}.lock")
-    with lock_path.open("a+", encoding="utf-8") as lock_file:
-        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
-
-
-def add_statistics(dataset_path: str | Path, computed: dict[str, dict[str, Any]]) -> list[str]:
-    """Add the statistics in *computed* that LeRobot's ``meta/stats.json`` lacks, keeping every entry it has.
-
-    Upstream GR00T replaces ``meta/stats.json`` with its own statistics when any
-    is missing. In a v3.0 dataset that file is LeRobot's, with entries GR00T does
-    not compute (image statistics, counts, other quantiles), so they are merged
-    instead.
+def write_statistics(dataset_path: str | Path, statistics: dict[str, dict[str, Any]]) -> Path:
+    """Write GR00T's statistics to ``meta/gr00t_stats.json``, replacing the file in one step.
 
     Returns:
-        The added statistics, as ``feature.statistic``.
+        The written file.
     """
-    path = Path(dataset_path) / "meta" / "stats.json"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with _stats_lock(path):
-        stats = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
-        added: list[str] = []
-        for feature, values in computed.items():
-            entry = stats.setdefault(feature, {})
-            for statistic, value in values.items():
-                if statistic not in entry:
-                    entry[statistic] = value
-                    added.append(f"{feature}.{statistic}")
-        tmp_path: Path | None = None
-        try:
-            with tempfile.NamedTemporaryFile(
-                mode="w",
-                encoding="utf-8",
-                dir=path.parent,
-                prefix=f".{path.name}.",
-                suffix=".partial",
-                delete=False,
-            ) as tmp:
-                tmp_path = Path(tmp.name)
-                tmp.write(json.dumps(stats, indent=4))
-            tmp_path.replace(path)
-        except BaseException:
-            if tmp_path is not None:
-                tmp_path.unlink(missing_ok=True)
-            raise
-    return added
+    path = Path(dataset_path) / "meta" / GR00T_STATS
+    with tempfile.NamedTemporaryFile(
+        mode="w",
+        encoding="utf-8",
+        dir=path.parent,
+        prefix=f".{path.name}.",
+        suffix=".partial",
+        delete=False,
+    ) as file:
+        partial = Path(file.name)
+    try:
+        partial.write_text(json.dumps(statistics, indent=4), encoding="utf-8")
+        partial.chmod(0o644)  # Temporary files are private to their user.
+        partial.replace(path)
+    finally:
+        partial.unlink(missing_ok=True)
+    return path
+
+
+def read_statistics(dataset_path: str | Path) -> dict[str, Any]:
+    """Return the dataset's statistics, with GR00T's own in place of LeRobot's where it computed them.
+
+    Returns:
+        Feature name to its statistics.
+
+    Raises:
+        FileNotFoundError: If the dataset has neither statistics file.
+    """
+    meta = Path(dataset_path) / "meta"
+    files = [path for path in (meta / "stats.json", meta / GR00T_STATS) if path.is_file()]
+    if not files:
+        msg = f"{meta} has neither stats.json nor {GR00T_STATS}; training writes {GR00T_STATS}."
+        raise FileNotFoundError(msg)
+    statistics: dict[str, Any] = {}
+    for path in files:
+        statistics.update(json.loads(path.read_text(encoding="utf-8")))
+    return statistics
 
 
 def install() -> None:
     """Teach upstream GR00T's episode loader and statistics step the LeRobot v3.0 layout.
 
-    For a v3.0 dataset, the statistics step adds what GR00T needs to LeRobot's
-    ``meta/stats.json`` (see `add_statistics`) instead of replacing the file.
+    For a v3.0 dataset, the statistics step always computes GR00T's statistics
+    from the recorded data into ``meta/gr00t_stats.json``, and leaves LeRobot's
+    ``meta/stats.json`` as it is. Upstream would keep that file's quantiles.
 
     Call it before upstream builds datasets. Training and OpenVINO export call it;
     a second call does nothing. DataLoader workers inherit the change because
@@ -296,11 +274,10 @@ def install() -> None:
         if not is_v3(dataset_path):
             native_stats(dataset_path)
             return
-        # LeRobot records every statistic GR00T needs since it added quantiles; older datasets lack q01 and q99.
-        if missing := missing_statistics(dataset_path):
-            files = sorted(Path(dataset_path).glob(stats.LE_ROBOT_DATA_FILENAME))
-            added = add_statistics(dataset_path, stats.calculate_dataset_statistics(files, missing))
-            print(f"Added GR00T's {', '.join(added)} to {Path(dataset_path) / 'meta' / 'stats.json'}.")
+        # Computed for every run, so episodes recorded since the last one count.
+        files = sorted(Path(dataset_path).glob(stats.LE_ROBOT_DATA_FILENAME))
+        computed = stats.calculate_dataset_statistics(files, float_features(dataset_path))
+        print(f"Wrote GR00T's statistics to {write_statistics(dataset_path, computed)}.")
 
     loader._load_metadata = load_metadata
     loader._load_parquet_data = load_rows
@@ -311,11 +288,7 @@ def install() -> None:
 
 
 def _load_v3_metadata(loader: Any) -> None:
-    """Set the attributes upstream's ``_load_metadata`` sets, from the v3.0 tables.
-
-    Raises:
-        FileNotFoundError: If ``meta/stats.json`` is missing, as upstream requires it.
-    """
+    """Set the attributes upstream's ``_load_metadata`` sets, from the v3.0 tables."""
     root = loader.dataset_path
     meta = root / "meta"
     episodes = read_episodes(root)
@@ -328,11 +301,7 @@ def _load_v3_metadata(loader: Any) -> None:
     ]
     loader.tasks_map = read_tasks(root)
     loader.modality_meta = json.loads((meta / "modality.json").read_text(encoding="utf-8"))
-    stats_path = meta / "stats.json"
-    if not stats_path.is_file():
-        msg = f"{stats_path} does not exist for {root}, please use gr00t/data/stats.py to generate it"
-        raise FileNotFoundError(msg)
-    loader.stats = json.loads(stats_path.read_text(encoding="utf-8"))
+    loader.stats = read_statistics(root)
     relative_stats = meta / "relative_stats.json"
     if relative_stats.is_file():
         loader.stats["relative_action"] = json.loads(relative_stats.read_text(encoding="utf-8"))
