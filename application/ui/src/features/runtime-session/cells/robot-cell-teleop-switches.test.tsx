@@ -116,6 +116,25 @@ describe('TeleopSwitches', () => {
         expect(send).toHaveBeenCalledWith({ command: 'set_control', control: null, home: false });
     });
 
+    it('queues a hold when Auto-home is disabled before the teleop stop is acknowledged', async () => {
+        const stop = Promise.withResolvers<{ ok: boolean }>();
+        send.mockReturnValueOnce(stop.promise);
+        session = sessionWith({ control: { type: 'teleop' }, autoHome: true, canHome: true });
+        render(<TeleopSwitches />);
+        fireEvent.click(await screen.findByRole('switch', { name: 'Teleoperate' }));
+        await waitFor(() => expect(send).toHaveBeenCalledWith({ command: 'set_control', control: null, home: true }));
+        fireEvent.click(screen.getByRole('switch', { name: 'Auto-home' }));
+        expect(send).toHaveBeenLastCalledWith({ command: 'set_control', control: null, home: false });
+        stop.resolve({ ok: true });
+    });
+
+    it('does not stop active teleoperation just to change the Auto-home preference', async () => {
+        session = sessionWith({ control: { type: 'teleop' }, autoHome: true, canHome: true });
+        render(<TeleopSwitches />);
+        fireEvent.click(await screen.findByRole('switch', { name: 'Auto-home' }));
+        expect(send).not.toHaveBeenCalled();
+    });
+
     it('offers Auto-home only for a follower with a home pose', async () => {
         session = sessionWith({ control: null, autoHome: false, canHome: false });
         render(<TeleopSwitches />);

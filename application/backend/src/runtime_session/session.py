@@ -593,13 +593,33 @@ class RuntimeSession:
         await self._stop_recording()
         await self._control.unload()
         # Hold: the follower stays where it is now, not where the old control last pointed it.
-        _hold(environment.store)
+        self._hold(environment)
         if config is not None:
             await self._control.load(self._watched_control(config, environment))
             # Which task and settings a run used, for anyone reading the log afterwards.
             logger.info("Session {} switched to {} control: {}", self.id, config.type, _describe_control(config))
         elif home:
             self._go_home(environment)
+
+    def _hold(self, environment: Environment) -> None:
+        if (state := environment.store.read(STATE)) is not None:
+            environment.store.write(ACTION, self._hold_target(environment, state.value), timestamp=time.monotonic())
+
+    @staticmethod
+    def _hold_target(environment: Environment, measured: np.ndarray) -> np.ndarray:
+        """Hold measured positions except for command-retaining joints and those left alone by home.
+
+        Such a joint (a gripper, say) is never sent to a measured value. Its reading can run behind
+        its motion, and a command for where it was a moment ago would move it back there.
+        """
+        follower = environment.description.follower
+        command = environment.store.read(ACTION)
+        if command is None:
+            return measured
+        retain = np.asarray(follower.hold_command or (False,) * len(measured))
+        if follower.home is not None:
+            retain |= np.isnan(follower.home)
+        return np.where(retain, command.value, measured)
 
     def _go_home(self, environment: Environment) -> None:
         """Point the follower at its home pose, due late enough for a slow approach.
@@ -618,9 +638,10 @@ class RuntimeSession:
             raise RuntimeSessionCommandError(
                 "The robot has not reported its position yet.", error_code="no_robot_state"
             )
-        # NaN leaves a joint where it is: a gripper, say.
-        target = np.where(np.isnan(home), state.value, home)
-        duration = max(_HOME_MIN_S, float(np.abs(target - state.value).max()) / _HOME_SPEED)
+        # NaN leaves a joint as it is, a gripper, say: it keeps its command and does not set the pace.
+        left_alone = np.isnan(home)
+        target = np.where(left_alone, self._hold_target(environment, state.value), home)
+        duration = max(_HOME_MIN_S, float(np.abs(target - state.value)[~left_alone].max(initial=0.0)) / _HOME_SPEED)
         environment.store.write(ACTION, target, timestamp=time.monotonic() + duration)
         logger.info("Session {} moves the follower to its home pose over {:.1f} s", self.id, duration)
 
@@ -702,7 +723,7 @@ class RuntimeSession:
             control = await recording.open()
             self._autopilot_shown = recording
             await self._control.unload()
-            _hold(loaded.environment.store)
+            self._hold(loaded.environment)
             try:
                 await self._control.load(self._autopilot_control(control))
             except Exception:
@@ -1250,12 +1271,6 @@ def _describe_control(config: ControlConfig) -> str:
     fields = config.model_dump(exclude={"type"})
     fields.update(fields.pop("execution", {}))
     return ", ".join(f"{name}={value!r}" for name, value in fields.items())
-
-
-def _hold(store: Store) -> None:
-    """Command the follower to stay where it is now, not where the last control pointed it."""
-    if (state := store.read(STATE)) is not None:
-        store.write(ACTION, state.value, timestamp=time.monotonic())
 
 
 def _model_mismatch(model: ProcessModel, spec: FeatureSpec) -> str | None:
