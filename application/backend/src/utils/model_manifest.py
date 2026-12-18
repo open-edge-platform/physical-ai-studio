@@ -7,7 +7,9 @@ from collections.abc import Mapping
 from pathlib import PurePosixPath, PureWindowsPath
 
 EXPORT_BACKENDS = ("torch", "openvino", "onnx", "executorch")
-SUPPORTED_POLICIES = frozenset({"act", "smolvla", "pi05", "rldx1", "molmoact2", "xr0"})
+SUPPORTED_POLICIES = frozenset({"act", "smolvla", "pi05", "rldx1", "molmoact2", "vla_jepa", "xr0"})
+# Export manifests derive policy.name from class.__name__.lower() (e.g. "vlajepa").
+_POLICY_ALIASES = {"vlajepa": "vla_jepa"}
 
 
 def manifest_artifact(manifest: Mapping[str, object], backend: str, label: str) -> str:
@@ -35,9 +37,10 @@ def manifest_policy(manifest: Mapping[str, object], label: str) -> str:
     name = policy.get("name")
     if not isinstance(name, str) or not name:
         raise ValueError(f"Manifest '{label}' is missing 'policy.name'")
-    if name not in SUPPORTED_POLICIES:
+    canonical = _POLICY_ALIASES.get(name, name)
+    if canonical not in SUPPORTED_POLICIES:
         raise ValueError(
             f"Manifest '{label}' declares unsupported policy '{name}'. "
             f"Supported policies are: {', '.join(sorted(SUPPORTED_POLICIES))}"
         )
-    return name
+    return canonical

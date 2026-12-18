@@ -296,12 +296,26 @@ async def test_import_model_directory_cleans_up_on_failure(tmp_path, project_id,
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("policy_name", ["act", "smolvla", "pi05", "rldx1", "molmoact2", "xr0"])
+@pytest.mark.parametrize(
+    ("manifest_policy", "expected_policy"),
+    [
+        ("act", "act"),
+        ("smolvla", "smolvla"),
+        ("pi05", "pi05"),
+        ("rldx1", "rldx1"),
+        ("molmoact2", "molmoact2"),
+        ("vla_jepa", "vla_jepa"),
+        ("vlajepa", "vla_jepa"),
+        ("xr0", "xr0"),
+    ],
+)
 async def test_import_model_directory_accepts_supported_policies(
-    tmp_path, project_id, dataset_id, settings, dataset, job, policy_name
+    tmp_path, project_id, dataset_id, settings, dataset, job, manifest_policy, expected_policy
 ):
     """Archives exported for any selectable policy must import."""
-    source_dir = _create_model_directory(tmp_path, _base_files(policy=policy_name, artifact=f"{policy_name}.pt"))
+    source_dir = _create_model_directory(
+        tmp_path, _base_files(policy=manifest_policy, artifact=f"{manifest_policy}.pt")
+    )
 
     with _mock_services(settings, dataset, job) as service:
         model = await service.import_model_directory(
@@ -311,7 +325,7 @@ async def test_import_model_directory_accepts_supported_policies(
             model_name="imported",
         )
 
-    assert model.policy == policy_name
+    assert model.policy == expected_policy
 
 
 @pytest.mark.anyio
