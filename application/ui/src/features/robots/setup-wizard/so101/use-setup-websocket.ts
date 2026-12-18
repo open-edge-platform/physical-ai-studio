@@ -229,6 +229,9 @@ export function useSetupWebSocket({
                     case 'error':
                         return {
                             ...prev,
+                            homingResult: null,
+                            calibrationResult: null,
+                            jointState: null,
                             error: data.message,
                             errorCode: data.error_code ?? null,
                             port: data.port ?? prev.port,
@@ -299,9 +302,24 @@ export function useSetupWebSocket({
         sendJsonMessage({ command: 'finish_motor_setup' });
     }, [sendJsonMessage]);
 
+    const resetCalibration = useCallback(() => {
+        setState((prev) => ({
+            ...prev,
+            homingResult: null,
+            calibrationResult: null,
+            positions: null,
+            jointState: null,
+            // Retrying a command can clear its error, but cannot repair a closed
+            // socket or denied serial access. Keep those failures visible.
+            error: prev.errorCode === 'command_error' || prev.errorCode === null ? null : prev.error,
+            errorCode: prev.errorCode === 'command_error' || prev.errorCode === null ? null : prev.errorCode,
+        }));
+    }, []);
+
     const startHoming = useCallback(() => {
+        resetCalibration();
         sendJsonMessage({ command: 'start_homing' });
-    }, [sendJsonMessage]);
+    }, [resetCalibration, sendJsonMessage]);
 
     const startRecording = useCallback(() => {
         sendJsonMessage({ command: 'start_recording' });
@@ -322,8 +340,9 @@ export function useSetupWebSocket({
     }, [sendJsonMessage]);
 
     const enterCalibration = useCallback(() => {
+        resetCalibration();
         sendJsonMessage({ command: 'enter_calibration' });
-    }, [sendJsonMessage]);
+    }, [resetCalibration, sendJsonMessage]);
 
     const ping = useCallback(() => {
         sendJsonMessage({ command: 'ping' });
