@@ -2,119 +2,71 @@
 
 ## Why XPU needs its own DDP setup
 
-On PCIe-only Intel Arc Pro / BMG (B-series) cards there is no XeLink bridge
-between GPUs, so standard Level-Zero peer-to-peer (P2P) transfers between
-devices are unsupported. Running collectives (`all_reduce`, `broadcast`, ...)
-without accounting for that can silently corrupt results or hang the process
-indefinitely. `physicalai.devices.xpu` provides the accelerator and strategy
-that configure this correctly:
+Lightning's `DDPStrategy` opens a CUDA stream when wrapping the model. The
+[`XPUDDPStrategy`](../../../src/physicalai/devices/xpu/strategy.py) replaces
+that stream with an XPU stream and uses Intel's `xccl` backend (oneCCL) for
+collective communication. `physicalai.train` registers this as `xpu_ddp` and
+registers [`XPUAccelerator`](../../../src/physicalai/devices/xpu/accelerator.py)
+as `xpu`.
 
-- [`XPUAccelerator`](../../../src/physicalai/devices/xpu/accelerator.py) (registered as `"xpu"`)
-- [`XPUDDPStrategy`](../../../src/physicalai/devices/xpu/strategy.py) (registered as `"xpu_ddp"`), which wraps
-  Lightning's `DDPStrategy` and uses Intel's `xccl` backend (oneCCL) for the collective communication.
+## Configuring and running
 
-Both are registered as soon as `physicalai.devices.xpu` is imported (the
-`physicalai.train` package does this for you).
-
-## PCIe compatibility environment
-
-The following settings force oneCCL and libfabric through a PCIe-friendly path.
-Source them before launching `torchrun` (or `accelerate`) on Intel XPU when the
-host does not provide direct peer-to-peer access between cards:
-
-```bash
-# Force oneCCL to handle rank synchronization via torchrun's rendezvous env-vars
-export CCL_PROCESS_LAUNCHER=torchrun
-
-# Force host-staging (USM) instead of Level-Zero direct P2P on non-XeLink cards
-export CCL_TOPO_P2P_ACCESS=0
-
-# Select TCP as the libfabric provider (recommended for stability)
-export FI_PROVIDER=tcp
-
-# Route Level-Zero IPC handles via pidfd_getfd(2) (Linux kernel >= 5.6)
-export CCL_ZE_IPC_EXCHANGE=pidfd
-
-# Use the libfabric transport layer instead of MPI transport
-export CCL_ATL_TRANSPORT=ofi
-
-# Optional: share the Xeon + Xe memory pool
-export CCL_ZE_SHARED_DEV_POOL=1
-```
-
-These are collected in [`library/scripts/intel_env_combo.sh`](../../../scripts/intel_env_combo.sh); source it directly
-instead of retyping them. Some driver and topology combinations work without the
-overrides, but using the script is the reproducible starting point for PCIe hosts.
-
-```bash
-source library/scripts/intel_env_combo.sh
-```
-
-## Configuring the trainer
-
-### Python
-
-```python
-import lightning.pytorch as pl
-# Importing registers "xpu" and "xpu_ddp" with Lightning
-from physicalai.devices.xpu import XPUAccelerator, XPUDDPStrategy
-
-trainer = pl.Trainer(
-    accelerator="xpu",
-    strategy="xpu_ddp",
-    devices=2,  # use the first 2 XPU indices
-    precision="bf16-mixed",
-)
-```
-
-### YAML
+Select any available number of devices. An integer count such as `4` resolves to
+the first four XPU indices; an explicit list can select non-contiguous devices.
 
 ```yaml
 trainer:
-  max_epochs: 30
   accelerator: xpu
   strategy: xpu_ddp
-  devices: 2 # an integer count resolves to the first N XPU indices, e.g. [0, 1]
+  devices: 4
   precision: bf16-mixed
 ```
 
-## Running
+From the standard `library/` `uv` environment, run, for example:
 
 ```bash
-source library/.venv/bin/activate
-source library/scripts/intel_env_combo.sh
-
-torchrun --nproc_per_node=2 path/to/your_training_script.py \
-    --device xpu \
-    --devices 2 \
-    [any other arguments...]
+uv run physicalai fit \
+  --config configs/physicalai/act/pusht/default.yaml \
+  --trainer.accelerator=xpu \
+  --trainer.strategy=xpu_ddp \
+  --trainer.devices=4
 ```
 
-## Validate the target topology
+The current locked PyTorch/oneCCL stack supports four-device DDP. Still run a
+short `--trainer.fast_dev_run=true` smoke test because drivers and PCIe topology
+can differ between hosts. For a distributed hang, retry with
+`TORCH_DISTRIBUTED_DEBUG=DETAIL`.
 
-Earlier XCCL and `torch-xpu-ops` releases had reports of hangs and initialization
-failures above two ranks, including [intel/torch-xpu-ops#2700](https://github.com/intel/torch-xpu-ops/issues/2700),
-[#2701](https://github.com/intel/torch-xpu-ops/issues/2701), and
-[#2702](https://github.com/intel/torch-xpu-ops/issues/2702). The current locked
-stack uses PyTorch `2.15.0+xpu` and oneCCL `2022.1.2`; run a short distributed
-smoke test on the target host before launching a full job because PCIe topology,
-driver, firmware, and oneCCL transport behavior can still differ by system.
+## Optional CCL fallback
 
-For a distributed hang, retry with `TORCH_DISTRIBUTED_DEBUG=DETAIL` to collect a
-more useful failure trace before filing an issue.
+No extra CCL environment variables are required when the standard launch works.
+If XCCL initialization or PCIe communication hangs, retry with the known
+host-staging/TCP settings collected in
+[`library/scripts/intel_env_combo.sh`](../../../scripts/intel_env_combo.sh):
+
+```bash
+source library/scripts/intel_env_combo.sh
+```
+
+This is a compatibility fallback, not a requirement or a guaranteed fix.
 
 ## Memory limits for large policies
 
-Training larger policy networks (e.g. **Pi0.5**, 4.14B parameters) on 32 GB B70 cards requires
-`train_expert_only=true`. Standard Adam over the full 4.14B trainable parameters needs multiple fp32 buffers
-(master weights + moments) per parameter, which overruns 32 GB VRAM and crashes the driver
-(`UR_RESULT_ERROR_DEVICE_LOST` / `UR_RESULT_ERROR_OUT_OF_DEVICE_MEMORY`). Freeze the vision-language backbone and
-train only the expert heads (693M params) instead:
+DDP replicates the model on every rank, so adding devices does not reduce
+per-device memory use. For memory-constrained Pi0.5 training, prefer the PEFT
+LoRA configuration:
 
-```python test="skip" reason="requires a configured Pi05 import and model environment"
-model = Pi05(
-    pretrained_name_or_path="lerobot/pi05_base",
-    dtype="bfloat16",
-    train_expert_only=True,  # keep this True to stay under 32 GB VRAM
-)
+```bash
+uv run physicalai fit --config configs/physicalai/pi05/aloha/lora.yaml \
+  --trainer.accelerator=xpu \
+  --trainer.strategy=xpu_ddp \
+  --trainer.devices=4 \
+  --data.init_args.train_batch_size=8 \
+  --data.init_args.val_batch_size=8
 ```
+
+The checked-in batch size is 16 per device. On a 24 GiB B60, batch 16 ran out
+of memory during the first step, while batch 8 completed one train/validation
+batch. Tune batch size for the target model and device. If LoRA is unsuitable,
+`train_expert_only=true` is a lower-memory alternative but freezes the
+vision-language backbone and trains only the action expert.
