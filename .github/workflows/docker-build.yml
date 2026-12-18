@@ -72,6 +72,8 @@ jobs:
               - library/uv.lock
               - library/.dockerignore
               - application/**
+              - scripts/install-studio.sh
+              - .dockerignore
               - .github/actions/docker-build/**
               - .github/workflows/docker-build.yml
               - '!**/*.md'
