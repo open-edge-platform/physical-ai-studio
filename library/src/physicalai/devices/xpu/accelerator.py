@@ -122,7 +122,8 @@ class XPUAccelerator(Accelerator):
         parallel_devices: list[torch.device] = []
         for device in devices:
             if isinstance(device, torch.device):
-                parallel_devices.append(device if device.type == "xpu" else torch.device("xpu", device.index))
+                index = device.index if device.index is not None else 0
+                parallel_devices.append(torch.device("xpu", index))
             elif isinstance(device, str):
                 parsed = torch.device(device)
                 index = parsed.index if parsed.index is not None else 0

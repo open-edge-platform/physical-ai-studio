@@ -58,9 +58,16 @@ class TestXPUAccelerator:
             torch.device("xpu", 1),
         ]
 
-    def test_get_parallel_devices_from_torch_devices(self):
-        """Test get_parallel_devices passes through torch.device objects."""
-        assert XPUAccelerator.get_parallel_devices([torch.device("xpu", 0)]) == [torch.device("xpu", 0)]
+    @pytest.mark.parametrize(
+        ("device", "expected"),
+        [
+            (torch.device("xpu"), torch.device("xpu", 0)),
+            (torch.device("xpu", 2), torch.device("xpu", 2)),
+        ],
+    )
+    def test_get_parallel_devices_from_torch_devices(self, device, expected):
+        """Test get_parallel_devices normalizes torch.device objects to explicit indices."""
+        assert XPUAccelerator.get_parallel_devices([device]) == [expected]
 
 
 class TestSingleXPUStrategy:
