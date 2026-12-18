@@ -92,7 +92,7 @@ def _make_training_config(
     Returns:
         A native train config with the requested step count and device.
     """
-    from lerobot.configs.default import DatasetConfig
+    from lerobot.configs.default import DatasetConfig, TrackioConfig
     from lerobot.configs.train import TrainPipelineConfig
     from lerobot.policies.act.configuration_act import ACTConfig
     from lerobot.policies.diffusion.configuration_diffusion import DiffusionConfig
@@ -144,6 +144,7 @@ def _make_training_config(
         cudnn_deterministic=cudnn_deterministic,
         save_checkpoint=True,
         save_freq=steps,
+        trackio=TrackioConfig(enable=False),
     )
 
 

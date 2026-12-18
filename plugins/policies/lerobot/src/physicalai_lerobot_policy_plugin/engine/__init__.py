@@ -64,7 +64,7 @@ _HUB_REPO_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]
 # LeRobot trains `reward_model` instead of `policy` when one is set; the worker also checks this.
 _REWARD_MODEL_UNSUPPORTED = "LeRobot reward-model training is not supported; set only `policy` options."
 _EXPORT_BACKENDS = frozenset({"native", "openvino", "executorch_openvino"})
-# Canonical policy catalog locked in envs/train/uv.lock (lerobot==0.7.0), used as fallback when
+# Canonical policy catalog locked in envs/train/uv.lock (lerobot==0.7.1), used as fallback when
 # host `lerobot` is not installed (e.g., torch-free plugin installs) while preserving all worker policies.
 _LOCKED_POLICIES: tuple[str, ...] = (
     "act",
@@ -86,9 +86,11 @@ _LOCKED_POLICIES: tuple[str, ...] = (
     "longwam",
     "molmoact2",
     "multi_task_dit",
+    "nat_vla",
     "pi0",
     "pi05",
     "pi0_fast",
+    "praxis",
     "smolvla",
     "tdmpc",
     "vla_jepa",

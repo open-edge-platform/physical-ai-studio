@@ -3196,7 +3196,7 @@ requires-dist = [
     { name = "httpx", marker = "extra == 'tests'" },
     { name = "imageio" },
     { name = "jsonargparse", extras = ["signatures"], specifier = ">=4.50,<5" },
-    { name = "lerobot", extras = ["dataset"], specifier = "==0.7" },
+    { name = "lerobot", extras = ["dataset"], specifier = ">=0.7,<0.8" },
     { name = "lightning", specifier = ">=2.6.6" },
     { name = "lightning-utilities" },
     { name = "mypy", marker = "extra == 'tests'", specifier = "==2.3.1" },

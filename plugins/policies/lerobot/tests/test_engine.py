@@ -413,7 +413,7 @@ def test_lerobot_policies_falls_back_to_locked_catalog_when_lerobot_unavailable(
         "from physicalai_lerobot_policy_plugin.engine import LeRobotEngine; "
         "from physicalai_lerobot_policy_plugin.validation import REMOTE_CODE_POLICIES; "
         "policies = LeRobotEngine.policies(); "
-        "assert len(policies) == 29; "
+        "assert len(policies) == 31; "
         "assert {'act', 'diffusion', 'smolvla', 'pi05', 'xvla'} <= set(policies); "
         "assert set(REMOTE_CODE_POLICIES) <= set(policies); "
         "assert set(LeRobotEngine.capabilities('pi05').export_formats) == {'native', 'openvino', 'executorch_openvino'}; "
