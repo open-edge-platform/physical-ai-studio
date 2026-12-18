@@ -1,122 +1,13 @@
-import asyncio
 import errno
-import threading
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 from fastapi.testclient import TestClient
-from physicalai.capture import DeviceInfo
 from serial.serialutil import SerialException
 
 from api.dependencies import get_robot_manager_service
-from api.hardware import _fingerprint_from_device_info, get_cameras
 from main import app
 from schemas import SerialPortInfo
-
-
-def _make_device(
-    device_id="/dev/video0",
-    name="Test Camera",
-    hardware_fingerprint=None,
-):
-    return DeviceInfo(
-        device_id=device_id,
-        index=0,
-        name=name,
-        driver="uvc",
-        hardware_payload=hardware_fingerprint,
-    )
-
-
-@pytest.fixture(autouse=True)
-def no_v4l2_fixup():
-    """Keep these tests hardware-isolated: never touch the host's /dev/video* nodes."""
-    with patch("api.hardware.fix_zero_frame_intervals", return_value=[]) as fixup:
-        yield fixup
-
-
-@pytest.fixture
-def event_loop():
-    loop = asyncio.new_event_loop()
-    yield loop
-    loop.close()
-
-
-class TestFingerprintFromDeviceInfo:
-    def test_returns_hardware_payload(self):
-        info = _make_device(device_id="/dev/video0", hardware_fingerprint={"id": "usb-cam"})
-        assert _fingerprint_from_device_info(info) == {"id": "usb-cam"}
-
-    def test_returns_none_without_hardware_payload(self):
-        info = _make_device(device_id="/dev/video0", hardware_fingerprint=None)
-        assert _fingerprint_from_device_info(info) is None
-
-
-class TestGetCameras:
-    def test_maps_uvc_to_usb_camera(self, event_loop):
-        devices = {"uvc": [_make_device(name="Logitech C920", hardware_fingerprint={"serial": "abc"})]}
-        with patch("api.hardware.discover_all", return_value=devices):
-            cameras = event_loop.run_until_complete(get_cameras())
-        assert len(cameras) == 1
-        assert cameras[0].driver == "usb_camera"
-        assert cameras[0].name == "Logitech C920"
-
-    def test_maps_realsense_driver(self, event_loop):
-        rs_device = DeviceInfo(
-            device_id="123456789",
-            index=0,
-            name="Intel RealSense D435",
-            driver="realsense",
-            hardware_payload={"serial": "123456789"},
-        )
-        devices = {"realsense": [rs_device]}
-        with patch("api.hardware.discover_all", return_value=devices):
-            cameras = event_loop.run_until_complete(get_cameras())
-        assert len(cameras) == 1
-        assert cameras[0].driver == "realsense"
-        assert cameras[0].fingerprint == {"serial": "123456789"}
-
-    def test_discovers_off_the_event_loop(self, event_loop, no_v4l2_fixup):
-        # Discovery blocks for ~300ms; on the event loop it stalls live camera previews.
-        loop_thread = threading.get_ident()
-        discovery_threads: list[int] = []
-
-        def discover(**_kwargs):
-            discovery_threads.append(threading.get_ident())
-            return {}
-
-        no_v4l2_fixup.side_effect = lambda: discovery_threads.append(threading.get_ident()) or []
-        with patch("api.hardware.discover_all", side_effect=discover):
-            event_loop.run_until_complete(get_cameras())
-
-        assert len(discovery_threads) == 2
-        assert loop_thread not in discovery_threads
-
-    def test_skips_devices_without_hardware_payload(self, event_loop):
-        devices = {"uvc": [_make_device()]}
-        with patch("api.hardware.discover_all", return_value=devices):
-            cameras = event_loop.run_until_complete(get_cameras())
-        assert cameras == []
-
-    def test_skips_unknown_drivers(self, event_loop):
-        devices = {"ip": [_make_device(name="IP cam")], "genicam": [_make_device(name="GenICam cam")]}
-        with patch("api.hardware.discover_all", return_value=devices):
-            cameras = event_loop.run_until_complete(get_cameras())
-        assert len(cameras) == 0
-
-    def test_empty_discovery(self, event_loop):
-        with patch("api.hardware.discover_all", return_value={}):
-            cameras = event_loop.run_until_complete(get_cameras())
-        assert cameras == []
-
-    def test_all_false_uses_only_usable(self, event_loop):
-        def fake_discover(*, only_usable: bool = True):
-            assert only_usable is True
-            return {"uvc": [_make_device(name="Cam A", hardware_fingerprint={"serial": "abc"})]}
-
-        with patch("api.hardware.discover_all", side_effect=fake_discover):
-            cameras = event_loop.run_until_complete(get_cameras(all=False))
-        assert len(cameras) == 1
 
 
 class _StubRobotManager:

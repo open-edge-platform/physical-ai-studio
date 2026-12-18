@@ -84,6 +84,7 @@ describe('TrainingRow', () => {
                 })
             ),
             http.get('/api/dataset/{dataset_id}', () => HttpResponse.json(dataset)),
+            http.get('/api/dataset/{dataset_id}/recording-environments', () => HttpResponse.json([])),
             http.get('/api/projects/{project_id}/environments/{environment_id}', () => HttpResponse.json(environment))
         );
     });
@@ -115,6 +116,52 @@ describe('TrainingRow', () => {
 
         expect(screen.getByText('running')).toBeInTheDocument();
         expect(screen.getByRole('progressbar')).toBeInTheDocument();
+    });
+
+    it.each([
+        { message: 'Training model', expectedDetail: 'Saving weights' },
+        { message: 'Exporting to onnx format', expectedDetail: 'Exporting to onnx format' },
+        { message: 'Downloading trained model', expectedDetail: 'Downloading trained model' },
+    ])(
+        'shows Stopping and "$expectedDetail" when keep_checkpoints_requested is true (message: "$message")',
+        ({ message, expectedDetail }) => {
+            renderTrainingRow({
+                status: 'running',
+                message,
+                payload: getMockedTrainJobPayload({ keep_checkpoints_requested: true }),
+            });
+
+            expect(screen.getByText('Stopping')).toBeInTheDocument();
+            expect(screen.getByText(expectedDetail)).toBeInTheDocument();
+            expect(screen.queryByText('running')).not.toBeInTheDocument();
+        }
+    );
+
+    it.each([
+        { message: 'AWS Batch RUNNING: Training model · 10m elapsed', expectedDetail: 'Saving weights' },
+        {
+            message: 'AWS Batch RUNNING: Exporting to onnx format · 22m 14s elapsed · last trainer update 1m 05s ago',
+            expectedDetail: 'Exporting to onnx format',
+        },
+        {
+            message: 'AWS Batch RUNNING: Archiving model (3/7) · 23m 01s elapsed',
+            expectedDetail: 'Archiving model (3/7)',
+        },
+    ])('shows Stopping and "$expectedDetail" instead of AWS Batch state on Batch', ({ message, expectedDetail }) => {
+        renderTrainingRow({
+            status: 'running',
+            message,
+            payload: getMockedTrainJobPayload({
+                training_target: 'remote',
+                remote_trainer_id: remoteTrainer.id,
+                remote_trainer_url: 'aws-batch://us-east-1/training-jobs',
+                keep_checkpoints_requested: true,
+            }),
+        });
+
+        expect(screen.getByText('Stopping')).toBeInTheDocument();
+        expect(screen.getByText(expectedDetail)).toBeInTheDocument();
+        expect(screen.queryByText('AWS Batch')).not.toBeInTheDocument();
     });
 
     it.each([
@@ -184,11 +231,11 @@ describe('TrainingRow', () => {
         expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
     });
 
-    it('renders the Dataset name and the Environment name resolved via dataset.environment_id', async () => {
+    it('renders the Dataset name and an Environment placeholder when no recording association exists', async () => {
         renderTrainingRow();
 
         await waitFor(() => expect(screen.getByTestId('dataset-cell')).toHaveTextContent(dataset.name));
-        await waitFor(() => expect(screen.getByTestId('environment-cell')).toHaveTextContent(environment.name));
+        expect(screen.getByTestId('environment-cell')).toHaveTextContent('-');
     });
 
     it('shows the remote_trainer_name in the Trainer column when present', async () => {
@@ -502,6 +549,35 @@ describe('TrainingRow', () => {
         /*expect(screen.getByRole('tab', { name: 'Training Datasets' })).toBeInTheDocument();*/
     });
 
+    it.each([
+        { url: 'https://wandb.ai/team/physical-ai-studio/runs/123', showsLink: true },
+        { url: 'https://team.wandb.ai/team/physical-ai-studio/runs/123', showsLink: true },
+        { url: 'https://forge.coreweave.com/wandb/team/physical-ai-studio/runs/123', showsLink: true },
+        { url: 'http://wandb.ai/team/physical-ai-studio/runs/123', showsLink: false },
+        { url: 'https://evil.example.com/runs/123', showsLink: false },
+        { url: 'https://evil-wandb.ai/runs/123', showsLink: false },
+        { url: 'javascript:alert(1)', showsLink: false },
+        { url: undefined, showsLink: false },
+    ])('shows a W&B link under the trainer only for a valid run URL ($url)', ({ url, showsLink }) => {
+        renderTrainingRow({ extra_info: { wandb_run_url: url } });
+        const link = within(screen.getByTestId('trainer-cell')).queryByRole('link', { name: /w&b run/i });
+
+        if (showsLink) {
+            expect(link).toHaveAttribute('href', url);
+            expect(link).toHaveAttribute('target', '_blank');
+        } else {
+            expect(link).not.toBeInTheDocument();
+        }
+    });
+
+    it('does not expand the row when the W&B link is clicked', async () => {
+        renderTrainingRow({ extra_info: { wandb_run_url: 'https://wandb.ai/team/physical-ai-studio/runs/123' } });
+
+        await userEvent.setup().click(screen.getByRole('link', { name: /w&b run/i }));
+
+        expect(screen.queryByRole('tab', { name: 'Model Metrics' })).not.toBeInTheDocument();
+    });
+
     // TODO: Unskip this test once training datasets are supported
     it.skip('does not collapse the row when a tab inside the panel is clicked', async () => {
         const user = userEvent.setup();
@@ -617,6 +693,23 @@ describe('TrainingRow', () => {
         await user.click(screen.getByRole('button', { name: 'Stop' }));
         expect(screen.getByText(/remote work may continue/i)).toBeInTheDocument();
         expect(screen.queryByText('This job will not start.')).not.toBeInTheDocument();
+    });
+
+    it('offers a Force stop dialog that discards weights when stopping with weights is already in progress', async () => {
+        const user = userEvent.setup();
+        const onInterrupt = rs.fn();
+        renderTrainingRow(
+            { status: 'running', payload: getMockedTrainJobPayload({ keep_checkpoints_requested: true }) },
+            { onInterrupt }
+        );
+
+        await user.click(screen.getByRole('button', { name: 'Force stop' }));
+        const dialog = within(screen.getByRole('alertdialog'));
+        expect(dialog.queryByRole('checkbox')).not.toBeInTheDocument();
+        expect(dialog.getByText(/saving model weights is already in progress/i)).toBeInTheDocument();
+
+        await user.click(dialog.getByRole('button', { name: 'Discard weights' }));
+        expect(onInterrupt).toHaveBeenCalledExactlyOnceWith(false);
     });
 
     it('renders no Stop button when status is not running', () => {

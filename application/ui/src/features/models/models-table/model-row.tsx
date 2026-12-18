@@ -17,11 +17,13 @@ import { MoreMenu } from '@geti-ui/ui/icons';
 
 import { SchemaModel, SchemaTrainJob } from '../../../api/openapi-spec';
 import { Table } from '../../../components/table/table';
-import { useDatasetQuery, useEnvironmentQuery } from '../api/queries';
+import { useDatasetEnvironmentQuery } from '../../datasets/recording-environments/use-dataset-environment';
+import { useDatasetQuery } from '../api/queries';
 import { durationBetween } from '../shared/duration';
 import { PeftBadge } from '../shared/peft-badge';
 import { SnapflowBadge } from '../shared/snapflow-badge';
 import { getTrainerLabel } from '../shared/trainer';
+import { WandbRunLink } from '../shared/wandb-run-link';
 import { ModelDownloadDialog } from './model-download-dialog';
 import { ModelRowContent } from './model-row-content';
 import { RenameModelDialog } from './rename-model-dialog';
@@ -43,7 +45,7 @@ export const ModelRow = ({
     const [isDownloadDialogOpen, setDownloadDialogOpen] = useState(false);
     const [isRenameDialogOpen, setRenameDialogOpen] = useState(false);
     const { data: dataset } = useDatasetQuery(model.dataset_id);
-    const { data: environment } = useEnvironmentQuery(model.project_id, dataset?.environment_id);
+    const { data: environment } = useDatasetEnvironmentQuery(model.project_id, model.dataset_id);
 
     const trainer = getTrainerLabel(trainingJob?.payload);
 
@@ -84,7 +86,10 @@ export const ModelRow = ({
             <Text>{model.policy.toUpperCase()}</Text>
             <Text data-testid='dataset-cell'>{dataset?.name ?? '-'}</Text>
             <Text data-testid='environment-cell'>{environment?.name ?? '-'}</Text>
-            <Text data-testid='trainer-cell'>{trainer || '-'}</Text>
+            <Flex direction='column' data-testid='trainer-cell'>
+                <Text>{trainer || '-'}</Text>
+                <WandbRunLink url={trainingJob?.extra_info?.wandb_run_url} />
+            </Flex>
             <Text>{new Date(model.created_at!).toLocaleString()}</Text>
             <Text UNSAFE_className={duration ? undefined : classes.rowInfo}>{duration ?? '—'}</Text>
             <div onClick={(e) => e.stopPropagation()}>

@@ -63,6 +63,15 @@ Alternatively, edit `settings.json` directly. Setting `HF_TOKEN` in
 
 Never commit real tokens to source control. Store them only in `settings.json`, the Docker `.env` file, or your secret manager, and rotate the token immediately if it is exposed.
 
+## Weights & Biases tracking
+
+To log training metrics to Weights & Biases, set an API key under **Settings > General > Weights & Biases**.
+
+- Studio stores the API key in plaintext in the backend's `settings.json` file (under `wandb.api_key`). Protect `settings.json` with restrictive file permissions and never commit it to source control.
+- When set in Settings, Studio sends the key with every local and remote training job (HTTP/SSH trainers, Modal, and AWS Batch).
+- When unset in Settings, Studio does not forward a key to remote targets. Local runs still fall back to `WANDB_API_KEY` in the Studio backend process environment if set.
+- For AWS Batch jobs, Studio passes `WANDB_API_KEY` in plaintext via `containerOverrides.environment`. Anyone with read-only access to the AWS Batch job record can read the key, and the value can appear in CloudTrail logs.
+
 ## Choose where training runs
 
 Studio can execute training on the Studio backend host or on a registered remote trainer. Local training uses the compute resources of the Studio backend host. Remote training uploads a dataset snapshot to the trainer and downloads the model artifacts when training finishes.

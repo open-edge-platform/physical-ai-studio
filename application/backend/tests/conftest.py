@@ -30,6 +30,7 @@ import numpy as np
 import pytest
 from physicalai.runtime.callbacks.gpu_stats import GpuStatsSample
 
+from robots.catalog.registry import RobotCatalogRegistry
 from robots.robot_client_factory import RobotClientFactory
 from schemas.dataset import Dataset
 from schemas.environment import EnvironmentWithRelations
@@ -54,7 +55,10 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
 
 @pytest.fixture
 def mock_robot_client_factory():
-    return MagicMock(spec=RobotClientFactory)
+    factory = MagicMock(spec=RobotClientFactory)
+    factory.catalog_registry = MagicMock(spec=RobotCatalogRegistry)
+    factory.catalog_registry.get_definition.return_value = None
+    return factory
 
 
 @pytest.fixture
@@ -147,7 +151,6 @@ def test_dataset():
             "name": "Collect blocks",
             "default_task": "Collect blocks",
             "project_id": "35b48dc9-31df-40be-b295-08ae1d5378b1",
-            "environment_id": "7656679b-25fe-4af5-a19d-73e7df16f384",
         }
     )
 

@@ -28,13 +28,15 @@ import { ElapsedDuration } from '../../../components/elapsed-duration.component'
 import { showIssueError } from '../../../components/notification/issue-toasts';
 import { notify } from '../../../components/notification/notification.component';
 import { Table } from '../../../components/table/table';
+import { useDatasetEnvironmentQuery } from '../../datasets/recording-environments/use-dataset-environment';
 import { useRemoteTrainerHealth } from '../../training-targets/use-remote-trainer-health';
-import { useDatasetQuery, useEnvironmentQuery } from '../api/queries';
+import { useDatasetQuery } from '../api/queries';
 import { durationBetween } from '../shared/duration';
 import { PeftBadge } from '../shared/peft-badge';
 import { SnapflowBadge } from '../shared/snapflow-badge';
 import { SingleBadge, SplitBadge } from '../shared/split-badge';
 import { getTrainerLabel } from '../shared/trainer';
+import { WandbRunLink } from '../shared/wandb-run-link';
 import { SchemaTrainJob } from '../train-model-dialog/train-model-dialog';
 import { JobRowContent } from './job-row-content';
 
@@ -100,6 +102,7 @@ const TrainerCell = ({ job }: { job: SchemaTrainJob }) => {
                 )
             )}
             {image && <Text UNSAFE_className={classes.rowInfo}>Trainer image: {image}</Text>}
+            <WandbRunLink url={job.extra_info?.wandb_run_url} />
         </Flex>
     );
 };
@@ -108,6 +111,12 @@ const TrainJobStatus = ({ job }: { job: SchemaTrainJob }) => {
     const issue = job.issues[0];
     const disconnected =
         job.payload.training_target === 'remote' && job.message === 'Trainer unreachable; waiting to reconnect';
+    const stoppingWithWeights = Boolean(job.payload.keep_checkpoints_requested);
+    // AWS Batch wraps trainer messages as "AWS Batch RUNNING: <phase> · <elapsed> · ..."; keep only the phase.
+    const progressPhase = (job.message ?? '').replace(/^AWS Batch [A-Z]+: /, '').split(' · ')[0];
+    const stoppingDetail = /^(?:exporting|downloading|archiving)\b/i.test(progressPhase)
+        ? progressPhase
+        : 'Saving weights';
     const isBatch =
         job.payload.training_target === 'remote' && job.payload.remote_trainer_url?.startsWith('aws-batch://');
     const batchLabels: Record<string, string> = {
@@ -129,6 +138,8 @@ const TrainJobStatus = ({ job }: { job: SchemaTrainJob }) => {
                         <SingleBadge color='var(--spectrum-global-color-orange-600)' text={issue.title} />
                     ) : disconnected ? (
                         <SingleBadge color='var(--spectrum-global-color-orange-600)' text='Connection lost' />
+                    ) : stoppingWithWeights ? (
+                        <SplitBadge first='Stopping' second={stoppingDetail} />
                     ) : isBatch && batchState ? (
                         <span title={job.message}>
                             <SplitBadge first='AWS Batch' second={batchLabels[batchState] ?? 'Running'} />
@@ -233,10 +244,11 @@ export const TrainingRow = ({
     onViewLogs: () => void;
 }) => {
     const [keepWeights, setKeepWeights] = useState(true);
+    const isStoppingWithWeights = trainJob.status === 'running' && Boolean(trainJob.payload.keep_checkpoints_requested);
     const loss = trainJob.extra_info && (trainJob.extra_info['train/loss_step'] as number | undefined);
 
     const { data: dataset } = useDatasetQuery(trainJob.payload.dataset_id);
-    const { data: environment } = useEnvironmentQuery(trainJob.payload.project_id, dataset?.environment_id);
+    const { data: environment } = useDatasetEnvironmentQuery(trainJob.payload.project_id, trainJob.payload.dataset_id);
 
     if (trainJob.status === 'failed') {
         return (
@@ -282,41 +294,60 @@ export const TrainingRow = ({
             <div onClick={(e) => e.stopPropagation()}>
                 {(trainJob.status === 'running' || trainJob.status === 'pending') && (
                     <DialogTrigger onOpenChange={(isOpen) => isOpen && setKeepWeights(true)}>
-                        <Button variant='secondary'>Stop</Button>
+                        <Button variant='secondary'>{isStoppingWithWeights ? 'Force stop' : 'Stop'}</Button>
                         <AlertDialog
-                            onPrimaryAction={() => onInterrupt(trainJob.status === 'running' && keepWeights)}
-                            title='Stop training?'
+                            onPrimaryAction={() =>
+                                onInterrupt(!isStoppingWithWeights && trainJob.status === 'running' && keepWeights)
+                            }
+                            title={isStoppingWithWeights ? 'Force stop training?' : 'Stop training?'}
                             variant='destructive'
-                            primaryActionLabel='Stop'
+                            primaryActionLabel={isStoppingWithWeights ? 'Discard weights' : 'Stop'}
                             cancelLabel='Cancel'
                         >
-                            Stop training for {trainJob.payload.model_name}?
-                            <br />
-                            <br />
-                            {trainJob.status === 'running' ? (
+                            {isStoppingWithWeights ? (
                                 <Flex direction='column' gap='size-100'>
-                                    <Flex alignItems='center' gap='size-50'>
-                                        <Checkbox isSelected={keepWeights} onChange={setKeepWeights}>
-                                            Keep model weights
-                                        </Checkbox>
-                                        <TooltipTrigger delay={300}>
-                                            <ActionButton isQuiet aria-label='About keeping model weights'>
-                                                <InfoOutline />
-                                            </ActionButton>
-                                            <Tooltip>
-                                                Keep the model and its training metrics, or uncheck to discard the
-                                                results.
-                                            </Tooltip>
-                                        </TooltipTrigger>
-                                    </Flex>
+                                    <Text>
+                                        Stopping {trainJob.payload.model_name} and saving model weights is already in
+                                        progress. Stop now to discard the model weights instead?
+                                    </Text>
                                     {trainJob.payload.training_target === 'remote' && (
                                         <Text>Unreachable remote work may continue until Studio can reconnect.</Text>
                                     )}
                                 </Flex>
-                            ) : trainJob.payload.training_target === 'remote' && trainJob.payload.remote_job_id ? (
-                                'Studio will request cancellation; unreachable remote work may continue.'
                             ) : (
-                                'This job will not start.'
+                                <>
+                                    Stop training for {trainJob.payload.model_name}?
+                                    <br />
+                                    <br />
+                                    {trainJob.status === 'running' ? (
+                                        <Flex direction='column' gap='size-100'>
+                                            <Flex alignItems='center' gap='size-50'>
+                                                <Checkbox isSelected={keepWeights} onChange={setKeepWeights}>
+                                                    Keep model weights
+                                                </Checkbox>
+                                                <TooltipTrigger delay={300}>
+                                                    <ActionButton isQuiet aria-label='About keeping model weights'>
+                                                        <InfoOutline />
+                                                    </ActionButton>
+                                                    <Tooltip>
+                                                        Keep the model and its training metrics, or uncheck to discard
+                                                        the results.
+                                                    </Tooltip>
+                                                </TooltipTrigger>
+                                            </Flex>
+                                            {trainJob.payload.training_target === 'remote' && (
+                                                <Text>
+                                                    Unreachable remote work may continue until Studio can reconnect.
+                                                </Text>
+                                            )}
+                                        </Flex>
+                                    ) : trainJob.payload.training_target === 'remote' &&
+                                      trainJob.payload.remote_job_id ? (
+                                        'Studio will request cancellation; unreachable remote work may continue.'
+                                    ) : (
+                                        'This job will not start.'
+                                    )}
+                                </>
                             )}
                         </AlertDialog>
                     </DialogTrigger>

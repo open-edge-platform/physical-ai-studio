@@ -2,8 +2,13 @@ from abc import ABC
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, TypeAdapter
 
+from cameras.basler.studio_catalog import BaslerCameraPayload
+from cameras.genicam.studio_catalog import GenicamCameraPayload
+from cameras.ipcam.studio_catalog import IPCameraPayload
+from cameras.realsense.studio_catalog import RealsenseCameraPayload
+from cameras.usb_camera.studio_catalog import USBCameraPayload
 from schemas.base import BaseIDModel, UTCDatetime
 
 SupportedCameraDriver = Literal[
@@ -17,7 +22,7 @@ SupportedCameraDriver = Literal[
 
 
 class BaseCamera(BaseIDModel, ABC):
-    driver: SupportedCameraDriver
+    driver: str
 
     created_at: UTCDatetime | None = Field(None)
     updated_at: UTCDatetime | None = Field(None)
@@ -35,25 +40,6 @@ class BaseCamera(BaseIDModel, ABC):
 # ============================================================================
 
 
-class USBCameraPayload(BaseModel):
-    """Configuration for WebcamCaptureNokhwa."""
-
-    width: int = Field(..., ge=160, le=4096, description="Frame width in pixels")
-    height: int = Field(..., ge=120, le=2160, description="Frame height in pixels")
-    fps: int = Field(..., ge=1, le=120, description="Frames per second")
-    exposure: int | None = Field(None, ge=-13, le=-1, description="Manual exposure value (-13 to -1)")
-    gain: int | None = Field(None, ge=0, le=255, description="Camera gain (0-255)")
-
-
-class IPCameraPayload(BaseModel):
-    """Configuration for IPCameraCapture."""
-
-    url: str = Field(..., description="RTSP or HTTP stream URL")
-    width: int | None = Field(None, ge=160, le=4096, description="Frame width in pixels (if supported)")
-    height: int | None = Field(None, ge=120, le=2160, description="Frame height in pixels (if supported)")
-    fps: int = Field(25, ge=1, le=60, description="Expected frame rate")
-
-
 class SimulationCameraPayload(BaseModel):
     """A camera of a simulated robot's simulation.
 
@@ -63,43 +49,6 @@ class SimulationCameraPayload(BaseModel):
 
     robot_id: UUID = Field(..., description="The simulated robot whose simulation renders the camera")
     camera: str = Field(..., min_length=1, description="The camera's name in the simulation")
-
-
-class BaslerCameraPayload(BaseModel):
-    """Configuration for BaslerCapture."""
-
-    serial_number: str | None = Field(None, description="Camera serial number")
-    exposure: float | None = Field(None, ge=1, le=1000000, description="Exposure time in microseconds")
-    gain: float | None = Field(None, ge=0, le=40, description="Camera gain in decibels")
-    width: int | None = Field(None, ge=1, le=10000, description="Frame width in pixels")
-    height: int | None = Field(None, ge=1, le=10000, description="Frame height in pixels")
-    fps: int = Field(30, ge=1, le=1000, description="Frames per second")
-    is_mono: bool = Field(False, description="Camera outputs monochrome (grayscale) images")
-
-
-class RealsenseCameraPayload(BaseModel):
-    """Configuration for RealsenseCapture."""
-
-    width: int = Field(640, ge=424, le=1920, description="Frame width in pixels")
-    height: int = Field(480, ge=240, le=1080, description="Frame height in pixels")
-    fps: int = Field(30, ge=6, le=90, description="Frames per second")
-    depth_range_min: float = Field(0.3, ge=0.1, le=5.0, description="Minimum depth detection range in meters")
-    depth_range_max: float = Field(3.0, ge=1.0, le=10.0, description="Maximum depth detection range in meters")
-    output_type: Literal["color", "depth", "both"] = Field("color", description="Type of output frames")
-
-
-class GenicamCameraPayload(BaseModel):
-    """Configuration for GenicamCapture."""
-
-    serial_number: str | None = Field(None, description="Camera serial number")
-    cti_files: list[str] = Field(default_factory=list, description="GenTL producer files")
-    exposure: float | None = Field(None, ge=1, le=1000000, description="Exposure time in microseconds")
-    gain: float | None = Field(None, ge=0, le=40, description="Camera gain in decibels")
-    width: int | None = Field(None, ge=1, le=10000, description="Frame width in pixels")
-    height: int | None = Field(None, ge=1, le=10000, description="Frame height in pixels")
-    fps: int = Field(30, ge=1, le=240, description="Frames per second")
-    x: int | None = Field(None, ge=0, description="Horizontal offset in pixels")
-    y: int | None = Field(None, ge=0, description="Vertical offset in pixels")
 
 
 # ============================================================================
@@ -238,15 +187,39 @@ class GenicamCamera(BaseCamera):
     )
 
 
-# Discriminated union of all camera types
+class DynamicCamera(BaseCamera):
+    """A registered camera type whose payload schema is supplied by the catalog."""
+
+    driver: str
+    payload: dict[str, Any]
+
+
+def _validate_known_camera(value: Any) -> Any:
+    # A generic fallback must not accept an invalid payload for a known type.
+    if isinstance(value, dict):
+        models = {
+            "usb_camera": USBCamera,
+            "ipcam": IPCamera,
+            "basler": BaslerCamera,
+            "realsense": RealsenseCamera,
+            "genicam": GenicamCamera,
+            "simulation": SimulationCamera,
+        }
+        driver = value.get("driver")
+        model = models.get(driver) if isinstance(driver, str) else None
+        if model is not None:
+            return model.model_validate(value)
+    return value
+
+
 Camera = Annotated[
-    USBCamera | IPCamera | BaslerCamera | RealsenseCamera | GenicamCamera | SimulationCamera,
-    Field(discriminator="driver"),
+    USBCamera | IPCamera | BaslerCamera | RealsenseCamera | GenicamCamera | SimulationCamera | DynamicCamera,
+    BeforeValidator(_validate_known_camera),
 ]
 
 CameraAdapter: TypeAdapter[Camera] = TypeAdapter(Camera)
 
-StreamedCamera = USBCamera | IPCamera | BaslerCamera | RealsenseCamera | GenicamCamera
+StreamedCamera = USBCamera | IPCamera | BaslerCamera | RealsenseCamera | GenicamCamera | DynamicCamera
 """A camera Studio streams from itself; a simulation camera streams from its simulation."""
 
 

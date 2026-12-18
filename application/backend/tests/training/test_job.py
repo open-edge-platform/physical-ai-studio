@@ -6,8 +6,8 @@
 ``run_training_job`` is the single training path used both in-process by the
 studio and by the standalone trainer service, so what is asserted here is the
 contract both depend on: how a spec becomes a policy and a ``Trainer``, where
-artifacts land, and what a canceled run leaves behind. Lightning's own fit loop
-is mocked out; it is not under test.
+artifacts land, and what a canceled run leaves behind. Most tests mock
+Lightning's fit loop; the validation cancellation test runs it on CPU.
 """
 
 from __future__ import annotations
@@ -35,10 +35,13 @@ from training.job import (
     PEFT_POLICIES,
     PRETRAINED_BASE_CHECKPOINTS,
     SNAPFLOW_CHECKPOINT_NAME,
+    _build_validation_cadence_callback,
     _load_policy_from_checkpoint,
     build_policy,
+    is_valid_wandb_run_url,
     resolve_checkpoint,
     run_training_job,
+    sanitize_extra_info_wandb_url,
 )
 
 JOB = "training.job"
@@ -81,6 +84,16 @@ class TestTrainingJobSpec:
         spec = TrainingJobSpec(policy="pi05", max_epochs=5, num_workers=4, device_type="xpu", device_index=1)
 
         assert TrainingJobSpec.model_validate_json(spec.model_dump_json()) == spec
+
+    def test_step_budget_round_trips_without_default_epochs(self) -> None:
+        spec = TrainingJobSpec(policy="act", max_steps=100)
+        assert spec.max_epochs is None
+        assert TrainingJobSpec.model_validate_json(spec.model_dump_json()) == spec
+
+    @pytest.mark.parametrize("boundary", [0, 100, 101])
+    def test_step_boundary_must_leave_teacher_and_distillation_updates(self, boundary: int) -> None:
+        with pytest.raises(ValidationError):
+            TrainingJobSpec(policy="pi05", max_steps=100, snapflow_start_step=boundary)
 
     def test_lora_disabled_by_default(self) -> None:
         spec = TrainingJobSpec(policy="act")
@@ -378,19 +391,17 @@ class TestRunTrainingJob:
         ):
             trainer = trainer_class.return_value
             trainer.max_steps = 10
-            trainer.should_stop = False
 
             def fit(**_kwargs: object) -> None:
                 callback = trainer_class.call_args.kwargs["callbacks"][1]
                 trainer.global_step = 0
                 callback.on_fit_start(trainer, None)
-                assert not trainer.should_stop
                 trainer.global_step = 1
-                callback.on_train_batch_end(trainer, None, None, None, 0)
-                assert trainer.should_stop
                 metrics = cache_dir / "version_0" / "metrics.csv"
                 metrics.parent.mkdir()
                 metrics.write_text(csv)
+                callback.on_train_batch_end(trainer, None, None, None, 0)
+                pytest.fail("Stop and keep should interrupt fit after the training step")
 
             trainer.fit.side_effect = fit
             trainer.save_checkpoint.side_effect = lambda path: Path(path).write_text("weights")
@@ -407,6 +418,24 @@ class TestRunTrainingJob:
         assert (output_dir / CHECKPOINT_NAME).read_text() == "weights"
         assert (output_dir / "version_0" / "metrics.csv").read_text() == csv
         export.assert_called_once()
+
+    def test_step_budget_configures_cross_epoch_validation(self, tmp_path: Path) -> None:
+        kwargs = _run(TrainingJobSpec(policy="act", max_steps=1500), tmp_path).call_args.kwargs
+        assert (kwargs["max_epochs"], kwargs["max_steps"]) == (-1, 1500)
+        assert kwargs["check_val_every_n_epoch"] is None
+        assert kwargs["val_check_interval"] == 1000
+
+    @pytest.mark.parametrize(
+        ("batches", "expected"),
+        [(25000, 25000), (30, 30), (float("inf"), 1000)],
+    )
+    def test_step_validation_uses_epoch_length(self, batches: float, expected: int) -> None:
+        callback = _build_validation_cadence_callback(TrainingJobSpec(policy="act", max_steps=2000))
+        trainer = SimpleNamespace(num_training_batches=batches, global_step=0)
+
+        callback.on_train_start(trainer, None)
+
+        assert trainer.val_check_batch == expected
 
     def test_hf_token_is_set_during_the_run_and_cleared_after(self, tmp_path: Path, monkeypatch) -> None:
         """The token is scoped to this run: visible while training, gone once it returns."""
@@ -453,6 +482,104 @@ class TestRunTrainingJob:
         _run(spec, tmp_path)
 
         assert "HF_TOKEN" not in os.environ
+
+    @pytest.mark.parametrize("exit_code", [0, 1])
+    def test_wandb_run_reports_url_and_fit_outcome(self, tmp_path: Path, monkeypatch, exit_code: int) -> None:
+        monkeypatch.delenv("WANDB_API_KEY", raising=False)
+        monkeypatch.delenv("WANDB_PROJECT", raising=False)
+        spec = TrainingJobSpec(policy="act", run_options=RunOptions(wandb_api_key=SecretStr("wandb-secret")))
+        url = "https://wandb.ai/team/physical-ai-studio/runs/123"
+        fake_wandb_logger = MagicMock(name="wandb_logger")
+        fake_wandb_logger.experiment.url = url
+        report = MagicMock()
+
+        def fake_fit(*_args: object, **_kwargs: object) -> None:
+            assert os.environ["WANDB_API_KEY"] == "wandb-secret"
+            callbacks = trainer_class.call_args.kwargs["callbacks"]
+            trainer = trainer_class.return_value
+            trainer.is_global_zero = True
+            trainer.global_step = 0
+            trainer.current_epoch = 0
+            trainer.max_steps = 10
+            callbacks[-1].on_fit_start(trainer, None)
+            callbacks[1].on_train_batch_end(trainer, None, None, None, 0)
+            if exit_code:
+                raise RuntimeError("Fit failed")
+            (tmp_path / "cache" / "job" / CHECKPOINT_NAME).write_text("checkpoint")
+
+        with (
+            patch("physicalai.data.LeRobotDataModule"),
+            patch(f"{JOB}.build_policy", return_value=MagicMock()),
+            patch(f"{JOB}._load_policy_from_checkpoint", return_value=MagicMock()),
+            patch("lightning.pytorch.loggers.WandbLogger", return_value=fake_wandb_logger) as wandb_cls,
+            patch("wandb.finish") as wandb_finish,
+            patch("wandb.run", MagicMock()),
+            patch("physicalai.train.trainer.Trainer") as trainer_class,
+        ):
+            trainer_class.return_value.fit.side_effect = fake_fit
+            with pytest.raises(RuntimeError, match="Fit failed") if exit_code else nullcontext():
+                run_training_job(
+                    spec,
+                    dataset_root=tmp_path / "snapshot",
+                    output_dir=tmp_path / "model",
+                    cache_dir=tmp_path / "cache" / "job",
+                    report=report,
+                    should_stop=lambda: False,
+                )
+
+        report.assert_any_call(0, None, {"wandb_run_url": url})
+        assert report.call_args_list[-1].args[2]["wandb_run_url"] == url
+        assert "WANDB_API_KEY" not in os.environ
+        wandb_cls.assert_called_once()
+        wandb_kwargs = wandb_cls.call_args.kwargs
+        assert wandb_kwargs["project"] == "physical-ai-studio"
+        assert wandb_kwargs["name"] == "act"
+        assert wandb_kwargs["log_model"] is False
+        assert not Path(wandb_kwargs["save_dir"]).is_relative_to(tmp_path / "cache" / "job")
+        assert not Path(wandb_kwargs["save_dir"]).exists()
+        wandb_settings = wandb_kwargs["settings"]
+        assert wandb_settings.console == "off"
+        assert wandb_settings.disable_code is True
+        assert wandb_settings.disable_git is True
+        assert wandb_settings.save_code is False
+        assert wandb_settings.x_disable_meta is True
+        assert wandb_settings.x_disable_machine_info is True
+        assert wandb_settings.x_disable_stats is True
+        loggers = trainer_class.call_args.kwargs["logger"]
+        assert isinstance(loggers, list) and len(loggers) == 2 and loggers[1] is fake_wandb_logger
+        wandb_finish.assert_called_once_with(exit_code=exit_code)
+
+    def test_no_wandb_api_key_uses_only_csv_logger(self, tmp_path: Path, monkeypatch) -> None:
+        monkeypatch.delenv("WANDB_API_KEY", raising=False)
+        with patch("lightning.pytorch.loggers.WandbLogger") as wandb_cls:
+            trainer_class = _run(TrainingJobSpec(policy="act"), tmp_path)
+
+        wandb_cls.assert_not_called()
+        assert not isinstance(trainer_class.call_args.kwargs["logger"], list)
+
+    @pytest.mark.parametrize(
+        ("url", "expected"),
+        [
+            ("https://wandb.ai/team/project/runs/123", True),
+            ("https://team.wandb.ai/team/project/runs/123", True),
+            ("https://forge.coreweave.com/wandb/team/project/runs/123", True),
+            ("http://wandb.ai/team/project/runs/123", False),
+            ("https://user:pass@wandb.ai/team/project/runs/123", False),
+            ("https://evil.example.com/runs/123", False),
+            ("https://evil-wandb.ai/runs/123", False),
+            ("javascript:alert(1)", False),
+            (None, False),
+        ],
+    )
+    def test_wandb_run_url_validation(self, url: object, expected: bool) -> None:
+        assert is_valid_wandb_run_url(url) is expected
+        sanitized = sanitize_extra_info_wandb_url({"train/loss_step": 0.5, "wandb_run_url": url})
+        assert sanitized is not None
+        assert sanitized["train/loss_step"] == 0.5
+        if expected:
+            assert sanitized["wandb_run_url"] == url
+        else:
+            assert "wandb_run_url" not in sanitized
 
     def test_trainer_is_configured_from_the_spec(self, tmp_path: Path) -> None:
         spec = TrainingJobSpec(
@@ -587,6 +714,77 @@ class TestRunTrainingJob:
 
         trainer_class.return_value.save_checkpoint.assert_not_called()
         assert not (tmp_path / "model").exists()
+
+    @pytest.mark.parametrize(
+        ("cancel_on", "keep_weights", "expected_batches"),
+        [("train", False, []), ("start", False, []), ("batch", False, [0]), ("batch", True, [0])],
+    )
+    def test_stopping_fit_stops_validation(
+        self, tmp_path: Path, cancel_on: str, keep_weights: bool, expected_batches: list[int]
+    ) -> None:
+        import torch
+        from lightning import LightningDataModule, LightningModule
+        from torch.utils.data import DataLoader, TensorDataset
+
+        validation_batches: list[int] = []
+        canceled = False
+
+        class ToyDataModule(LightningDataModule):
+            train_dataset = TensorDataset(torch.ones(1, 1))
+
+            def train_dataloader(self) -> DataLoader:
+                return DataLoader(self.train_dataset)
+
+            def val_dataloader(self) -> DataLoader:
+                return DataLoader(TensorDataset(torch.ones(4, 1)))
+
+        class ToyPolicy(LightningModule):
+            def __init__(self) -> None:
+                super().__init__()
+                self.layer = torch.nn.Linear(1, 1)
+
+            def configure_optimizers(self) -> torch.optim.Optimizer:
+                return torch.optim.SGD(self.parameters(), lr=0.1)
+
+            def training_step(self, batch: list[torch.Tensor], _batch_idx: int) -> torch.Tensor:
+                return self.layer(batch[0]).square().mean()
+
+            def validation_step(self, batch: list[torch.Tensor], batch_idx: int) -> torch.Tensor:
+                validation_batches.append(batch_idx)
+                loss = self.layer(batch[0]).square().mean()
+                self.log("val/loss", loss)
+                return loss
+
+        def report(_progress: int, _message: str | None, extra: dict[str, object]) -> None:
+            nonlocal canceled
+            event = "train" if "train/loss_step" in extra else extra.get("val_event")
+            if event == cancel_on:
+                canceled = True
+
+        output_dir = tmp_path / "model"
+        cache_dir = tmp_path / "cache"
+        with (
+            patch("physicalai.data.LeRobotDataModule", return_value=ToyDataModule()),
+            patch(f"{JOB}.build_policy", return_value=ToyPolicy()),
+            patch(f"{JOB}._export_policy"),
+            patch(f"{JOB}._export") as export,
+        ):
+            run_training_job(
+                TrainingJobSpec(policy="act", device_type="cpu", precision="32-true", max_epochs=1),
+                dataset_root=tmp_path / "snapshot",
+                output_dir=output_dir,
+                cache_dir=cache_dir,
+                report=report,
+                should_stop=lambda: canceled and not keep_weights,
+                should_keep_checkpoints=lambda: canceled and keep_weights,
+            )
+
+        assert canceled
+        assert validation_batches == expected_batches
+        assert not (cache_dir / CHECKPOINT_NAME).exists()
+        assert output_dir.exists() is keep_weights
+        assert (output_dir / CHECKPOINT_NAME).is_file() is keep_weights
+        assert export.called is keep_weights
 
     def test_training_start_is_reported(self, tmp_path: Path) -> None:
         report = MagicMock()

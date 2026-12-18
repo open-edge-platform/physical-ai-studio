@@ -2,13 +2,12 @@ import { Flex, StatusLight } from '@geti-ui/ui';
 
 import { SchemaDeviceInfo, SchemaRemoteTrainerHealth } from '../../../api/openapi-spec';
 import { formatBytes } from './policies';
-import { TrainingTargetKind } from './train-model-dialog';
+import { TrainingTargetKind } from './use-training-target';
 
 interface TrainingDeviceInfoProps {
     targetKind: TrainingTargetKind;
     remoteHealth: SchemaRemoteTrainerHealth | null;
-    localDevice: SchemaDeviceInfo | null;
-    remoteDevice: SchemaDeviceInfo | null;
+    device: SchemaDeviceInfo | null;
     isRemoteDeviceBusy: boolean;
     isCheckingRemote: boolean;
 }
@@ -16,8 +15,7 @@ interface TrainingDeviceInfoProps {
 export const TrainingDeviceInfo = ({
     targetKind,
     remoteHealth,
-    localDevice,
-    remoteDevice,
+    device,
     isRemoteDeviceBusy,
     isCheckingRemote,
 }: TrainingDeviceInfoProps) => {
@@ -28,20 +26,18 @@ export const TrainingDeviceInfo = ({
                     <StatusLight variant='negative'>Remote trainer unavailable</StatusLight>
                 ) : remoteHealth?.status === 'starting' ? (
                     <StatusLight variant='neutral'>Starting trainer container…</StatusLight>
-                ) : remoteDevice ? (
+                ) : device ? (
                     <StatusLight variant={isRemoteDeviceBusy ? 'yellow' : 'positive'}>
-                        {remoteDevice.type.toUpperCase()} {remoteDevice.index} — {remoteDevice.name},{' '}
-                        {formatBytes(remoteDevice.memory!)} VRAM
+                        {device.type.toUpperCase()} {device.index} — {device.name}, {formatBytes(device.memory!)} VRAM
                     </StatusLight>
                 ) : isCheckingRemote && remoteHealth === null ? (
                     <StatusLight variant='neutral'>Checking remote trainer…</StatusLight>
                 ) : (
                     <StatusLight variant='neutral'>Remote trainer selected</StatusLight>
                 )
-            ) : localDevice ? (
+            ) : device ? (
                 <StatusLight variant='positive'>
-                    {localDevice.type.toUpperCase()} {localDevice.index} — {localDevice.name},{' '}
-                    {formatBytes(localDevice.memory!)} VRAM
+                    {device.type.toUpperCase()} {device.index} — {device.name}, {formatBytes(device.memory!)} VRAM
                 </StatusLight>
             ) : (
                 <StatusLight variant='neutral'>CPU only (no GPU detected)</StatusLight>

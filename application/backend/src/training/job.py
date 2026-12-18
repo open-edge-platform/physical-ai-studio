@@ -34,12 +34,19 @@ import gc
 import logging
 import os
 import shutil
+import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 
+from training.budget import TrainingBudget
+
 if TYPE_CHECKING:
+    from lightning.pytorch import LightningModule
+    from lightning.pytorch import Trainer as LightningTrainer
+    from physicalai.data import LeRobotDataModule
     from physicalai.policies.base import Policy
     from physicalai.train.callbacks import ReportFn, StopFn
 
@@ -57,6 +64,9 @@ SNAPFLOW_CHECKPOINT_NAME = f"{SNAPFLOW_CHECKPOINT_PREFIX}{CHECKPOINT_NAME}"
 """Filename of the distilled checkpoint, written only once a SnapFlow run
 reaches its phase boundary. Preferred over :data:`CHECKPOINT_NAME` by export,
 resume, and download whenever it exists; see :func:`resolve_checkpoint`."""
+
+_DEFAULT_STEP_VAL_CHECK_INTERVAL = 1000
+"""Fallback validation cadence when the training epoch length is unknown."""
 
 SNAPFLOW_POLICIES = frozenset({"pi05", "smolvla"})
 """Policies that implement ``enable_snapflow()`` and can be distilled.
@@ -90,6 +100,7 @@ class RunOptions(BaseModel):
 
     resume_from: Path | str | None = None
     hf_token: SecretStr | None = None
+    wandb_api_key: SecretStr | None = None
 
 
 class TrainingJobSpec(BaseModel):
@@ -114,14 +125,15 @@ class TrainingJobSpec(BaseModel):
         default="physicalai",
         description="Which implementation of the policy to train.",
     )
-    max_epochs: int = Field(
-        default=5,
+    max_epochs: int | None = Field(
+        default=None,
         ge=1,
         description=(
             "Total training epoch budget. When SnapFlow distillation is enabled this already "
             "includes the distillation phase (see snapflow_start_epoch)."
         ),
     )
+    max_steps: int | None = Field(default=None, ge=1, description="Total optimizer updates, including distillation.")
     batch_size: int = Field(default=8, ge=1, description="Training batch size.")
     num_workers: int | Literal["auto"] = Field(default="auto", description="Dataloader worker count.")
     val_split: float = Field(default=0.1, ge=0.0, lt=1.0, description="Fraction of episodes held out for validation.")
@@ -150,6 +162,7 @@ class TrainingJobSpec(BaseModel):
         ge=1,
         description=("Epoch at which to switch from flow matching to SnapFlow self-distillation."),
     )
+    snapflow_start_step: int | None = Field(default=None, ge=1, description="Optimizer-step distillation boundary.")
     device_type: str | None = Field(
         default=None,
         description="Accelerator to train on ('xpu', 'cuda', 'cpu', ...). None auto-detects.",
@@ -178,6 +191,22 @@ class TrainingJobSpec(BaseModel):
         description="Use DoRA (Weight-Decomposed LoRA) instead of plain LoRA. Ignored unless lora_enabled.",
     )
     run_options: RunOptions = Field(default_factory=RunOptions)
+
+    def remote_excluded_fields(self) -> set[str]:
+        """Keep epoch jobs compatible with trainers that do not know about step budgets."""
+        excluded = {"run_options"}
+        for field in ("max_steps", "snapflow_start_step", "snapflow_start_epoch"):
+            if getattr(self, field) is None:
+                excluded.add(field)
+        return excluded
+
+    @model_validator(mode="after")
+    def resolve_limit(self) -> TrainingJobSpec:
+        """Preserve epoch precedence and default only when neither limit is supplied."""
+        budget = TrainingBudget.from_limits(self.max_epochs, self.max_steps)
+        self.max_epochs = budget.teacher_count if budget.unit == "epochs" else None
+        self.max_steps = budget.teacher_count if budget.unit == "steps" else None
+        return self
 
     @model_validator(mode="after")
     def validate_lora(self) -> TrainingJobSpec:
@@ -215,15 +244,23 @@ class TrainingJobSpec(BaseModel):
             ValueError: If the policy cannot be distilled, or the boundary
                 leaves no epochs for the distillation phase.
         """
-        if self.snapflow_start_epoch is None:
+        if self.snapflow_start_epoch is None and self.snapflow_start_step is None:
             return self
+
+        if self.snapflow_start_epoch is not None and self.snapflow_start_step is not None:
+            raise ValueError("Specify only one SnapFlow boundary: snapflow_start_epoch or snapflow_start_step.")
         if self.policy.lower() not in SNAPFLOW_POLICIES:
             msg = (
                 f"SnapFlow distillation is not supported for policy {self.policy!r}; "
                 f"supported policies are {sorted(SNAPFLOW_POLICIES)}."
             )
             raise ValueError(msg)
-        if self.snapflow_start_epoch >= self.max_epochs:
+        if self.snapflow_start_step is not None:
+            if self.max_steps is None or self.snapflow_start_step >= self.max_steps:
+                raise ValueError("snapflow_start_step must be below max_steps in a step-budgeted run.")
+        elif (
+            self.snapflow_start_epoch is None or self.max_epochs is None or self.snapflow_start_epoch >= self.max_epochs
+        ):
             msg = (
                 f"snapflow_start_epoch ({self.snapflow_start_epoch}) must be below max_epochs "
                 f"({self.max_epochs}) so at least one epoch is spent distilling."
@@ -303,6 +340,22 @@ def _camera_layout_kwargs(spec: TrainingJobSpec) -> dict[str, Any]:
 
 
 @contextlib.contextmanager
+def _scoped_env(name: str, token: SecretStr | None):
+    """Scope an environment variable to one training run, restoring its prior value."""
+    if token is None:
+        yield
+        return
+    previous = os.environ.get(name)
+    os.environ[name] = token.get_secret_value()
+    try:
+        yield
+    finally:
+        if previous is None:
+            os.environ.pop(name, None)
+        else:
+            os.environ[name] = previous
+
+
 def _hf_token_env(token: SecretStr | None):
     """Scope ``HF_TOKEN`` to one training run, restoring whatever was there before.
 
@@ -311,18 +364,101 @@ def _hf_token_env(token: SecretStr | None):
     jobs. Restore an operator's existing value after each run. A no-op when
     ``token`` is ``None``.
     """
-    if token is None:
-        yield
-        return
-    previous = os.environ.get("HF_TOKEN")
-    os.environ["HF_TOKEN"] = token.get_secret_value()
+    return _scoped_env("HF_TOKEN", token)
+
+
+_ALLOWED_WANDB_RUN_HOSTS = frozenset({"wandb.ai", "forge.coreweave.com"})
+
+
+def is_valid_wandb_run_url(url: object) -> bool:
+    """Return True if ``url`` is an HTTPS link to a trusted W&B web host."""
+    if not isinstance(url, str):
+        return False
+    parsed = urlsplit(url)
+    host = parsed.hostname
+    if parsed.scheme != "https" or not host or parsed.username or parsed.password:
+        return False
+    host = host.lower().rstrip(".")
+    return host in _ALLOWED_WANDB_RUN_HOSTS or host.endswith(".wandb.ai")
+
+
+def sanitize_extra_info_wandb_url(extra_info: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Strip ``wandb_run_url`` from ``extra_info`` if it is not a trusted HTTPS W&B URL."""
+    if extra_info is None or "wandb_run_url" not in extra_info:
+        return extra_info
+    if is_valid_wandb_run_url(extra_info["wandb_run_url"]):
+        return extra_info
+    return {key: value for key, value in extra_info.items() if key != "wandb_run_url"}
+
+
+def _wandb_api_key_env(api_key: SecretStr | None):
+    """Scope ``WANDB_API_KEY`` to one training run, restoring whatever was there before."""
+    return _scoped_env("WANDB_API_KEY", api_key)
+
+
+def _build_loggers(spec: TrainingJobSpec, cache_dir: Path, wandb_dir: Path) -> list[Any]:
+    """Build the Lightning loggers for a run: always CSVLogger, plus WandbLogger when configured."""
+    from lightning.pytorch.loggers import CSVLogger
+
+    loggers: list[Any] = [CSVLogger(cache_dir.parent, name=cache_dir.stem)]
+    if not os.environ.get("WANDB_API_KEY"):
+        return loggers
+
+    from lightning.pytorch.loggers import WandbLogger
+
     try:
-        yield
+        import wandb
+
+        # Keep W&B to metrics only: avoid capturing the Studio process's console,
+        # git/code state, or host metadata, and store local W&B files outside cache_dir.
+        wandb_settings = wandb.Settings(
+            console="off",
+            disable_code=True,
+            disable_git=True,
+            save_code=False,
+            x_disable_meta=True,
+            x_disable_machine_info=True,
+            x_disable_stats=True,
+        )
+        wandb_logger = WandbLogger(
+            project=os.environ.get("WANDB_PROJECT") or "physical-ai-studio",
+            name=spec.policy,
+            save_dir=wandb_dir,
+            log_model=False,
+            settings=wandb_settings,
+        )
+    except ModuleNotFoundError:
+        logger.warning("WANDB_API_KEY is set, but wandb is not installed; skipping Weights & Biases logging")
+        return loggers
+    loggers.append(wandb_logger)
+    return loggers
+
+
+def _finish_wandb(loggers: list[Any], *, exit_code: int) -> None:
+    """Close an active W&B run so the next job starts clean and logs flush before exit."""
+    if len(loggers) <= 1:
+        return
+    try:
+        import wandb
+
+        if wandb.run is not None:
+            wandb.finish(exit_code=exit_code)
+    except Exception:
+        logger.warning("Failed to finalize Weights & Biases run; continuing anyway", exc_info=True)
+
+
+def _fit_and_finish_wandb(
+    trainer: LightningTrainer, policy: Policy, datamodule: LeRobotDataModule, loggers: list[Any]
+) -> None:
+    from physicalai.train.callbacks import TrainingInterruptedError
+
+    exit_code = 1
+    try:
+        with contextlib.suppress(TrainingInterruptedError):
+            trainer.fit(model=policy, datamodule=datamodule)
+        exit_code = 0
     finally:
-        if previous is None:
-            os.environ.pop("HF_TOKEN", None)
-        else:
-            os.environ["HF_TOKEN"] = previous
+        _finish_wandb(loggers, exit_code=exit_code)
 
 
 def run_training_job(
@@ -346,7 +482,7 @@ def run_training_job(
     overwrites a best checkpoint with the final-epoch weights (see
     :func:`_ensure_checkpoint_exists`).
 
-    When ``spec.snapflow_start_epoch`` is set the run has two phases: standard
+    When a SnapFlow epoch or step boundary is set the run has two phases: standard
     flow matching, then SnapFlow self-distillation. Both phases keep their own
     checkpoint and export reloads whichever one :func:`resolve_checkpoint`
     picks, so the exported artifact (and therefore inference) always matches
@@ -376,8 +512,7 @@ def run_training_job(
         should_stop: Cooperative cancellation probe (discard output).
         should_keep_checkpoints: Cooperative early stop probe (publish output).
     """
-    from lightning.pytorch.callbacks import ModelCheckpoint
-    from lightning.pytorch.loggers import CSVLogger
+    from lightning.pytorch.callbacks import Callback, ModelCheckpoint
     from physicalai.data import LeRobotDataModule
     from physicalai.train.callbacks import ProgressReportingCallback
     from physicalai.train.trainer import Trainer
@@ -385,7 +520,7 @@ def run_training_job(
 
     from training.device import resolve_accelerator, resolve_devices, resolve_strategy
 
-    with _hf_token_env(spec.run_options.hf_token):
+    with _hf_token_env(spec.run_options.hf_token), _wandb_api_key_env(spec.run_options.wandb_api_key):
         accelerator = resolve_accelerator(spec.device_type)
         output_dir, cache_dir = Path(output_dir), Path(cache_dir)
         cache_dir.mkdir(parents=True, exist_ok=True)
@@ -416,25 +551,65 @@ def run_training_job(
             # A request during setup must not publish an untrained model.
             return should_stop() or (trainer is not None and trainer.global_step > 0 and should_keep_checkpoints())
 
-        callbacks: list[Any] = [checkpoint_callback, ProgressReportingCallback(report=report, should_stop=stop_fit)]
+        wandb_run_url: str | None = None
+
+        def report_progress(progress: int, message: str | None, extra_info: dict) -> None:
+            if wandb_run_url:
+                extra_info = {**extra_info, "wandb_run_url": wandb_run_url}
+            report(progress, message, extra_info)
+
+        callbacks: list[Any] = [
+            checkpoint_callback,
+            ProgressReportingCallback(report=report_progress, should_stop=stop_fit),
+        ]
         snapflow_callback = _build_snapflow_callback(spec)
         if snapflow_callback is not None:
             callbacks.append(snapflow_callback)
+        cadence_callback = _build_validation_cadence_callback(spec)
+        if cadence_callback is not None:
+            callbacks.append(cadence_callback)
 
-        trainer = Trainer(
-            logger=CSVLogger(cache_dir.parent, name=cache_dir.stem),
-            callbacks=callbacks,
-            accelerator=accelerator,
-            strategy=resolve_strategy(accelerator, spec.device_index),
-            devices=resolve_devices(spec.device_index),
-            max_epochs=spec.max_epochs,
-            auto_scale_batch_size=spec.auto_scale_batch_size,
-            precision=spec.precision,
-            check_val_every_n_epoch=1,
+        # Lightning requires an integer interval for cross-epoch validation.
+        # Start with the fallback until the fit loop knows the actual epoch length.
+        validation: dict[str, Any] = (
+            {
+                "check_val_every_n_epoch": None,
+                "val_check_interval": min(_DEFAULT_STEP_VAL_CHECK_INTERVAL, spec.max_steps),
+            }
+            if spec.max_steps is not None
+            else {"check_val_every_n_epoch": 1}
         )
 
-        report(0, "Training model", {})
-        trainer.fit(model=policy, datamodule=datamodule)
+        with tempfile.TemporaryDirectory(prefix="physicalai-wandb-") as wandb_tmp:
+            loggers = _build_loggers(spec, cache_dir, Path(wandb_tmp))
+            if len(loggers) > 1:
+                wandb_logger = loggers[1]
+
+                class ReportWandbRun(Callback):
+                    def on_fit_start(self, trainer: LightningTrainer, pl_module: LightningModule) -> None:  # noqa: ARG002
+                        nonlocal wandb_run_url
+                        if trainer.is_global_zero:
+                            wandb_run_url = wandb_logger.experiment.url
+                            if wandb_run_url:
+                                report_progress(0, None, {})
+
+                callbacks.append(ReportWandbRun())
+
+            trainer = Trainer(
+                logger=loggers[0] if len(loggers) == 1 else loggers,
+                callbacks=callbacks,
+                accelerator=accelerator,
+                strategy=resolve_strategy(accelerator, spec.device_index),
+                devices=resolve_devices(spec.device_index),
+                max_epochs=spec.max_epochs if spec.max_epochs is not None else -1,
+                max_steps=spec.max_steps if spec.max_steps is not None else -1,
+                auto_scale_batch_size=spec.auto_scale_batch_size,
+                precision=spec.precision,
+                **validation,
+            )
+
+            report_progress(0, "Training model", {})
+            _fit_and_finish_wandb(trainer, policy, datamodule, loggers)
         if should_stop():
             logger.info("Training canceled; skipping checkpoint and export")
             return
@@ -447,7 +622,7 @@ def run_training_job(
         del datamodule, policy
         _release_memory()
         export_policy = _export_policy(spec, output_dir)
-        _export(export_policy, output_dir, report, spec.export_backends)
+        _export(export_policy, output_dir, report_progress, spec.export_backends)
 
 
 def _build_snapflow_callback(spec: TrainingJobSpec) -> Any:
@@ -457,16 +632,58 @@ def _build_snapflow_callback(spec: TrainingJobSpec) -> Any:
         A :class:`~physicalai.train.callbacks.SnapFlowPhaseCallback` when the
         spec sets a boundary, or ``None`` for an ordinary flow-matching run.
     """
-    if spec.snapflow_start_epoch is None:
+    if spec.snapflow_start_epoch is None and spec.snapflow_start_step is None:
         return None
 
     from physicalai.train.callbacks import SnapFlowPhaseCallback
 
-    logger.info("SnapFlow distillation starts at epoch %d of %d", spec.snapflow_start_epoch, spec.max_epochs)
     return SnapFlowPhaseCallback(
         start_epoch=spec.snapflow_start_epoch,
+        start_step=spec.snapflow_start_step,
         checkpoint_prefix=SNAPFLOW_CHECKPOINT_PREFIX,
     )
+
+
+def _build_validation_cadence_callback(spec: TrainingJobSpec) -> Any:
+    """Validate step-budgeted runs once per epoch and at the end of each phase."""
+    max_steps = spec.max_steps
+    if max_steps is None:
+        return None
+
+    from lightning.pytorch.callbacks import Callback
+
+    boundary_steps = {max_steps}
+    if spec.snapflow_start_step is not None:
+        boundary_steps.add(spec.snapflow_start_step)
+
+    class _StepValidationCadenceCallback(Callback):
+        def __init__(self) -> None:
+            self._epoch_interval = _DEFAULT_STEP_VAL_CHECK_INTERVAL
+
+        def on_train_start(self, trainer: Any, pl_module: Any) -> None:
+            del pl_module
+            # Lightning has set up the final loader (including any batch-size
+            # tuning and sampler). Studio uses one optimizer update per batch.
+            batches = trainer.num_training_batches
+            if isinstance(batches, int) and batches > 0:
+                self._epoch_interval = batches
+            trainer.val_check_batch = self._epoch_interval
+
+        def on_train_batch_end(
+            self,
+            trainer: Any,
+            pl_module: Any,
+            outputs: Any,
+            batch: Any,
+            batch_idx: int,
+        ) -> None:
+            del pl_module, outputs, batch, batch_idx
+            # Lightning checks for validation after this hook. Use that single
+            # check to cover a phase boundary, before SnapFlow switches on the
+            # next batch. Restore the epoch cadence even if validation is disabled.
+            trainer.val_check_batch = 1 if trainer.global_step in boundary_steps else self._epoch_interval
+
+    return _StepValidationCadenceCallback()
 
 
 def _load_policy_from_checkpoint(spec: TrainingJobSpec, checkpoint: Path) -> Policy:

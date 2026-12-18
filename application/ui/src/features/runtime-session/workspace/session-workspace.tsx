@@ -38,7 +38,7 @@ const ARTICLE: Record<SessionPartName, string> = {
 /** What a mode needs that the session has not loaded, each with a way to load it. */
 const MissingParts = ({ needs }: { needs: SessionPartName[] }) => {
     const { state } = useRuntimeSession();
-    const { pendingPart, act } = usePartControls();
+    const { pendingParts, act } = usePartControls();
     const missing = needs.filter((part) => state?.[part] == null);
 
     if (missing.length === 0) {
@@ -52,7 +52,7 @@ const MissingParts = ({ needs }: { needs: SessionPartName[] }) => {
                         <Text>Needs {ARTICLE[part]}.</Text>
                         <Button
                             variant='secondary'
-                            isPending={pendingPart === part}
+                            isPending={pendingParts.has(part)}
                             // The dataset and the model load onto an environment.
                             isDisabled={part !== 'environment' && state?.environment == null}
                             onPress={() => act(part, 'swap')}

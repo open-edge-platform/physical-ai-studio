@@ -29,7 +29,7 @@ jobs:
     steps:
       - &harden-runner
         name: Harden the runner
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           disable-sudo: false
           disable-telemetry: true
@@ -99,7 +99,7 @@ jobs:
 
       - &set-up-uv
         name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.12.17"
 
@@ -109,7 +109,7 @@ jobs:
         run: uv sync --group dev
 
       - name: Run prek
-        uses: j178/prek-action@7b101f8338a08d2bd6fdb3625e4e7692428763a3 # v3.1.1
+        uses: j178/prek-action@ffc18817213fd6a7359ef0c4a8f3bcbc1590bee2 # v3.1.2
         with:
           extra-args: --all-files
           working-directory: library
@@ -141,7 +141,7 @@ jobs:
       - name: Install dependencies
         working-directory: library
         run: |
-          uv sync --frozen --extra tests --extra libero --extra policies --extra cpu --extra loggers --extra lerobot --extra gr00t
+          uv sync --frozen --extra tests --extra libero --extra policies --extra cpu --extra tensorboard --extra lerobot --extra gr00t
 
       - name: Run python unit tests
         working-directory: library

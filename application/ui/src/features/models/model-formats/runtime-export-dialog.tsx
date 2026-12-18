@@ -4,6 +4,10 @@ import { Button, ButtonGroup, Content, Dialog, Divider, Heading, Item, Picker } 
 
 import { $api } from '../../../api/client';
 import { SchemaModel } from '../../../api/openapi-spec';
+import {
+    getUniqueRecordingEnvironmentId,
+    useRecordingEnvironmentsQuery,
+} from '../../datasets/recording-environments/use-dataset-environment';
 import { getDefaultInferenceDevice, getSupportedInferenceDevices } from '../backend-selection/backend-selection';
 import { runtimeExportUrl } from '../runtime-export';
 import { ModelFormatId } from './model-format-selection';
@@ -19,12 +23,6 @@ export const RuntimeExportDialog = ({ close, model, backend, variant = 'original
     const { data: environments = [] } = $api.useQuery('get', '/api/projects/{project_id}/environments', {
         params: { path: { project_id: model.project_id } },
     });
-    const { data: dataset } = $api.useQuery(
-        'get',
-        '/api/dataset/{dataset_id}',
-        { params: { path: { dataset_id: model.dataset_id! } } },
-        { enabled: model.dataset_id != null }
-    );
     const { data: tasks = [] } = $api.useQuery(
         'get',
         '/api/models/{model_id}/tasks',
@@ -33,12 +31,13 @@ export const RuntimeExportDialog = ({ close, model, backend, variant = 'original
     );
     const { data: inferenceDevices = [] } = $api.useQuery('get', '/api/system/devices/inference');
 
-    const defaultEnvironmentId = dataset?.environment_id ?? environments[0]?.id;
-    const [environmentId, setEnvironmentId] = useState<string | undefined>(defaultEnvironmentId);
-    const selectedEnvironmentId = environmentId ?? defaultEnvironmentId;
+    const { data: associations } = useRecordingEnvironmentsQuery(model.dataset_id);
+    const [environmentId, setEnvironmentId] = useState<string>();
+    const preferredEnvironmentId = environmentId ?? getUniqueRecordingEnvironmentId(associations);
+    const selectedEnvironmentId = environments.find(({ id }) => id === preferredEnvironmentId)?.id;
 
-    const devices = getSupportedInferenceDevices(inferenceDevices, backend);
-    const defaultDevice = getDefaultInferenceDevice(inferenceDevices, backend);
+    const devices = getSupportedInferenceDevices(inferenceDevices, backend, model.policy);
+    const defaultDevice = getDefaultInferenceDevice(inferenceDevices, backend, model.policy);
     const [device, setDevice] = useState<string | undefined>(defaultDevice?.device);
     const selectedDevice = device ?? defaultDevice?.device;
 
@@ -66,7 +65,7 @@ export const RuntimeExportDialog = ({ close, model, backend, variant = 'original
                     isRequired
                     label='Environment'
                     items={environments}
-                    selectedKey={selectedEnvironmentId}
+                    selectedKey={selectedEnvironmentId ?? null}
                     onSelectionChange={(key) => setEnvironmentId(key === null ? undefined : String(key))}
                 >
                     {(item) => <Item key={item.id}>{item.name}</Item>}
@@ -75,7 +74,7 @@ export const RuntimeExportDialog = ({ close, model, backend, variant = 'original
                     isRequired
                     label='Device'
                     items={devices}
-                    selectedKey={selectedDevice}
+                    selectedKey={selectedDevice ?? null}
                     onSelectionChange={(key) => setDevice(key === null ? undefined : String(key))}
                 >
                     {(item) => <Item key={item.device}>{item.name}</Item>}

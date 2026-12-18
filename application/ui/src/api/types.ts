@@ -1,5 +1,6 @@
 import {
     SchemaBaslerCameraInput,
+    SchemaDynamicCameraInput,
     SchemaGenicamCameraInput,
     SchemaIpCameraInput,
     SchemaRealsenseCameraInput,
@@ -15,4 +16,11 @@ export type SchemaProjectCamera =
     | SchemaIpCameraInput
     | SchemaRealsenseCameraInput
     | SchemaSimulationCameraInput
-    | SchemaUsbCameraInput;
+    | (Omit<SchemaDynamicCameraInput, 'payload'> & {
+          payload: {
+              width?: number | null;
+              height?: number | null;
+              fps?: number | null;
+              [key: string]: unknown;
+          };
+      });

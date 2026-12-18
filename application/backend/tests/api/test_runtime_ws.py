@@ -25,6 +25,7 @@ from api.dependencies import (
 )
 from api.runtime_ws import _follow_simulations, observation_message
 from main import app
+from robots.catalog.registry import RobotCatalogRegistry
 from schemas.runtime_session import ObservationFrame, ObservationMessage
 from schemas.simulation import Simulation, SimulationStatus, simulation_run
 from tests.runtime_session.fixtures import FOLLOWER_ID, LEADER_ID, make_environment
@@ -318,3 +319,39 @@ def test_recording_commands_over_the_socket(client: TestClient) -> None:
         swapped = socket.ack({"command": "load_environment", "environment": no_cameras, "unload_incompatible": True})
         assert swapped["ok"]
         assert socket.until_state(lambda data: data["dataset"] is None)["environment"]["cameras"] == []
+
+
+def test_load_and_reload_reject_wrong_robot_roles_without_replacing_the_environment(
+    client: TestClient, registry, robot_factory
+) -> None:
+    catalog = RobotCatalogRegistry()
+    robot_factory.catalog_registry.get_definition.side_effect = catalog.get_definition
+    with client.websocket_connect(_url()) as websocket:
+        websocket.receive_json()
+        socket = _Socket(websocket)
+        draft = _draft()
+        draft["robots"][0]["tele_operator"]["robot_id"] = str(FOLLOWER_ID)
+        rejected = socket.ack({"command": "load_environment", "environment": draft})
+        assert not rejected["ok"]
+        assert rejected["error"]["error_code"] == "invalid_session_command"
+        assert rejected["error"]["message"] == "'Follower' is a follower and cannot be used as a leader."
+        assert registry.holder_of_robot(FOLLOWER_ID) is None
+        robot_factory.build_robot_driver.assert_not_awaited()
+
+        assert socket.ack({"command": "load_environment", "environment": _draft()})["ok"]
+        [session] = registry.sessions()
+        leader, store, environment = session.leader, session.store, session.environment
+        assert leader is not None and leader.is_connected()
+        robot_factory.build_robot_driver.reset_mock()
+        follower_definition = catalog.get_definition("SO101_Follower")
+        robot_factory.catalog_registry.get_definition.side_effect = None
+        robot_factory.catalog_registry.get_definition.return_value = follower_definition
+
+        rejected = socket.ack({"command": "reload_environment"})
+        assert not rejected["ok"]
+        assert rejected["error"]["error_code"] == "invalid_session_command"
+        assert rejected["error"]["message"] == "'Leader' is a follower and cannot be used as a leader."
+        robot_factory.build_robot_driver.assert_not_awaited()
+        assert session.leader is leader and leader.is_connected()
+        assert session.store is store and session.environment is environment
+        assert registry.holder_of_robot(FOLLOWER_ID) is registry.holder_of_robot(LEADER_ID) is session

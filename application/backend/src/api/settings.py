@@ -17,6 +17,7 @@ from settings import (
     SshProvisioningSettings,
     TrainerClientSettings,
     VideoRecordingSettings,
+    WeightsAndBiasesSettings,
     get_settings,
     merge_user_settings,
     ssh_patch_to_flat,
@@ -31,6 +32,7 @@ class UserSettingsResponse(BaseModel):
     video_recording: VideoRecordingSettings
     trainer: TrainerClientSettings
     huggingface: HuggingFaceSettings
+    wandb: WeightsAndBiasesSettings
     ssh: SshProvisioningSettings
     hotkeys: HotkeySettings
     rerun: RerunSettings
@@ -41,6 +43,7 @@ class UserSettingsResponse(BaseModel):
             video_recording=settings.video_recording,
             trainer=settings.trainer,
             huggingface=settings.huggingface,
+            wandb=settings.wandb,
             ssh=settings.ssh,
             hotkeys=settings.hotkeys,
             rerun=settings.rerun,
@@ -53,6 +56,7 @@ class SettingsUpdate(BaseModel):
     video_recording: VideoRecordingSettings | None = None
     trainer: TrainerClientSettings | None = None
     huggingface: HuggingFaceSettings | None = None
+    wandb: WeightsAndBiasesSettings | None = None
     ssh: SshProvisioningSettings | None = None
     hotkeys: HotkeySettings | None = None
     rerun: RerunSettings | None = None

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { SchemaRobotSimulationResponse } from '../../api/openapi-spec';
+import { localStorageStore, parseString } from '../../components/storage/browser-storage';
 import { useRobotCatalogQuery } from '../robots/robot-catalog.hooks';
 import { Simulation } from './use-simulation';
 
@@ -61,22 +62,14 @@ const SCENE_STORAGE_PREFIX = 'simulation-scene:';
 
 /** The scene last started for a robot, remembered in this browser only. */
 export const rememberedScene = (robotId: string, launch: RobotSimulationLaunch): string => {
-    try {
-        const scene = window.localStorage.getItem(SCENE_STORAGE_PREFIX + robotId);
-        if (scene !== null && launch.scenes.some(({ id }) => id === scene)) {
-            return scene;
-        }
-    } catch {
-        // Storage can be unavailable (private windows, blocked site data).
+    const { value: scene } = localStorageStore.getItem(SCENE_STORAGE_PREFIX + robotId, parseString);
+    if (scene !== undefined && launch.scenes.some(({ id }) => id === scene)) {
+        return scene;
     }
 
     return launch.default_scene;
 };
 
 export const rememberScene = (robotId: string, scene: string) => {
-    try {
-        window.localStorage.setItem(SCENE_STORAGE_PREFIX + robotId, scene);
-    } catch {
-        // Remembering the scene is a convenience only.
-    }
+    localStorageStore.setItem(SCENE_STORAGE_PREFIX + robotId, scene);
 };

@@ -64,22 +64,28 @@ class JobStore:
         # in memory means it is never readable from the job database file, and
         # a restart already fails any RUNNING/AWAITING_DATASET job outright
         # (see `reset_orphans`), so there's nothing to recover across restarts.
-        self._secrets: dict[str, SecretStr] = {}
+        self._secrets: dict[str, dict[str, SecretStr]] = {}
 
-    def stash_secret(self, job_id: str, token: SecretStr | None) -> None:
-        """Cache a job's Hugging Face token in memory, never on disk."""
+    def stash_secret(self, job_id: str, name: str, token: SecretStr | None) -> None:
+        """Cache a job secret in memory, never on disk."""
         if token is None:
             return
         with self._lock:
-            self._secrets[job_id] = token
+            self._secrets.setdefault(job_id, {})[name] = token
 
-    def take_secret(self, job_id: str) -> SecretStr | None:
-        """Remove and return a job's cached token, if one was stashed."""
+    def take_secret(self, job_id: str, name: str) -> SecretStr | None:
+        """Remove and return a job's cached secret, if one was stashed."""
         with self._lock:
-            return self._secrets.pop(job_id, None)
+            secrets = self._secrets.get(job_id)
+            if secrets is None:
+                return None
+            token = secrets.pop(name, None)
+            if not secrets:
+                self._secrets.pop(job_id, None)
+            return token
 
     def discard_secret(self, job_id: str) -> None:
-        """Drop a job's cached token without returning it (e.g. on cancel/delete)."""
+        """Drop all cached secrets for a job without returning them (e.g. on cancel/delete)."""
         with self._lock:
             self._secrets.pop(job_id, None)
 

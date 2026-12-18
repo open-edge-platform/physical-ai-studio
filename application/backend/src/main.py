@@ -10,6 +10,7 @@ from fastapi.responses import Response
 from starlette.middleware.base import RequestResponseEndpoint
 
 from api.camera import router as camera_router
+from api.camera_catalog import router as camera_catalog_router
 from api.dataset import router as dataset_router
 from api.dataset_import import router as imports_router
 from api.dependencies import HealthServiceDep
@@ -64,6 +65,7 @@ app.include_router(runtime_sessions_router)
 app.include_router(project_environments_router)
 app.include_router(hardware_router)
 app.include_router(camera_router)
+app.include_router(camera_catalog_router)
 app.include_router(dataset_router)
 app.include_router(remote_trainers_router)
 app.include_router(remote_servers_router)

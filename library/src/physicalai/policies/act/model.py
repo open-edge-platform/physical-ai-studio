@@ -15,7 +15,7 @@ import logging
 import math
 from dataclasses import dataclass, field
 from itertools import chain
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Self, cast
 
 import einops
 import numpy as np
@@ -45,6 +45,9 @@ class ACT(Model):
 
     Supports training and inference modes.
     """
+
+    _compile_enabled: bool = False
+    _memory_format_device_type: str | None = None
 
     def __init__(  # noqa: PLR0913
         self,
@@ -187,7 +190,42 @@ class ACT(Model):
 
         if compile_model:
             torch.set_float32_matmul_precision("high")
+            self._compile_enabled = True
+            self._select_memory_format()
             self.forward = torch.compile(self.forward, mode="default")  # type: ignore[method-assign]
+            # Inference calls predict_action_chunk directly, which the compiled forward does not cover.
+            self.predict_action_chunk = torch.compile(self.predict_action_chunk, mode="default")  # type: ignore[method-assign]
+
+    def _execution_device_type(self) -> str:
+        """Type of the device the parameters are on (``"cpu"`` before the model is moved).
+
+        Returns:
+            The device type, e.g. ``"xpu"`` or ``"cpu"``.
+        """
+        param = next(self.parameters(), None)
+        return "cpu" if param is None else param.device.type
+
+    def _select_memory_format(self) -> None:
+        """Use channels_last for the conv backbone on Intel XPU, where it speeds up compiled inference.
+
+        Other devices keep the default layout. Skipped when the device type is unchanged.
+        """
+        device_type = self._execution_device_type()
+        if device_type == self._memory_format_device_type:
+            return
+        self._memory_format_device_type = device_type
+        self._model.to(memory_format=torch.channels_last if device_type == "xpu" else torch.contiguous_format)
+
+    def _apply(self, fn: Callable[..., Tensor], *args: object, **kwargs: object) -> Self:
+        """Re-select the memory format when ``.to()`` and friends move the model to another device type.
+
+        Returns:
+            The module.
+        """
+        module = super()._apply(fn, *args, **kwargs)
+        if self._compile_enabled:
+            self._select_memory_format()
+        return module
 
     @torch.no_grad()
     def enable_task_conditioning(self, n_tasks: int) -> None:

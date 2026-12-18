@@ -4,14 +4,33 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, status
 
 from api.dependencies import CameraClaimRegistryDep, get_camera_service
+from cameras.registry import camera_payload, get_camera_catalog_registry
 from exceptions import RecordingLockError
-from schemas.project_camera import Camera
+from schemas.project_camera import Camera, DynamicCamera
 from services import ProjectCameraService
 from services.camera_claims import CameraClaimRegistry
 
 router = APIRouter(prefix="/api/projects/{project_id}/cameras", tags=["Project Cameras"])
 
 ProjectID = UUID
+
+
+def _validate_catalog_camera(camera: Camera) -> Camera:
+    if camera.driver == "simulation":
+        return camera
+    definition = get_camera_catalog_registry().get_definition(camera.driver)
+    if (
+        definition is None
+        or definition.camera_payload is None
+        or (isinstance(camera, DynamicCamera) and definition.camera_builder is None)
+    ):
+        raise HTTPException(status_code=422, detail=f"Camera type {camera.driver!r} is unavailable")
+    payload = definition.camera_payload.model_validate(camera_payload(camera))
+    return (
+        camera.model_copy(update={"payload": {**camera.payload, **payload.model_dump(mode="json")}})
+        if isinstance(camera, DynamicCamera)
+        else camera
+    )
 
 
 def _require_fingerprint(fingerprint: dict[str, Any] | None) -> dict[str, Any]:
@@ -44,6 +63,7 @@ async def create_project_camera(
     camera_service: Annotated[ProjectCameraService, Depends(get_camera_service)],
 ) -> Camera:
     """Create a new camera."""
+    camera = _validate_catalog_camera(camera)
     _require_fingerprint(camera.fingerprint)
     return await camera_service.create_camera(project_id, camera)
 
@@ -67,6 +87,7 @@ async def update_project_camera(
     claims: CameraClaimRegistryDep,
 ) -> Camera:
     """Set camera."""
+    camera = _validate_catalog_camera(camera)
     existing = await camera_service.get_camera_by_id(project_id, camera_id)
     _ensure_not_claimed(existing.fingerprint, claims)
     _ensure_not_claimed(_require_fingerprint(camera.fingerprint), claims)

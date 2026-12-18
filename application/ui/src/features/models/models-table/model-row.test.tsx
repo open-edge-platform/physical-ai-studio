@@ -1,5 +1,5 @@
 import { rs } from '@rstest/core';
-import { screen, waitFor } from '@testing-library/react';
+import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { HttpResponse } from 'msw';
 
@@ -8,6 +8,7 @@ import { http } from '../../../api/utils';
 import { server } from '../../../msw-node-setup';
 import { getMockedDataset } from '../../../test-utils/mocks/mock-dataset';
 import { getMockedEnvironment } from '../../../test-utils/mocks/mock-environment';
+import { getMockedRecordingEnvironment } from '../../../test-utils/mocks/mock-recording-environment';
 import { getMockedTrainJobPayload } from '../../../test-utils/mocks/mock-train-job-payload';
 import { render } from '../../../test-utils/render';
 import { durationBetween } from '../shared/duration';
@@ -112,6 +113,7 @@ describe('ModelRow', () => {
             http.get('/api/models/{model_id}', () => HttpResponse.json(modelDetailResponse)),
             http.get('/api/policies/backends', () => HttpResponse.json({})),
             http.get('/api/dataset/{dataset_id}', () => HttpResponse.json(dataset)),
+            http.get('/api/dataset/{dataset_id}/recording-environments', () => HttpResponse.json([])),
             http.get('/api/projects/{project_id}/environments/{environment_id}', () => HttpResponse.json(environment))
         );
     });
@@ -168,11 +170,39 @@ describe('ModelRow', () => {
         expect(screen.getByText('v2')).toBeInTheDocument();
     });
 
-    it('renders the Dataset and Environment names', async () => {
+    it('renders the Dataset name and an Environment placeholder when no recording association exists', async () => {
+        const environmentHandler = rs.fn();
+        server.use(
+            http.get('/api/projects/{project_id}/environments/{environment_id}', () => {
+                environmentHandler();
+                return HttpResponse.json(environment);
+            })
+        );
+
         renderModelRow({ modelOverride: { dataset_id: 'dataset-1' } });
 
         await waitFor(() => expect(screen.getByTestId('dataset-cell')).toHaveTextContent(dataset.name));
-        await waitFor(() => expect(screen.getByTestId('environment-cell')).toHaveTextContent(environment.name));
+        expect(screen.getByTestId('environment-cell')).toHaveTextContent('-');
+        expect(environmentHandler).not.toHaveBeenCalled();
+    });
+
+    it('resolves the Environment through the dataset recording association', async () => {
+        const associatedEnvironment = getMockedEnvironment({ id: 'environment-2', name: 'Recorded environment' });
+        server.use(
+            http.get('/api/dataset/{dataset_id}/recording-environments', () =>
+                HttpResponse.json([getMockedRecordingEnvironment({ environment_id: associatedEnvironment.id })])
+            ),
+            http.get('/api/projects/{project_id}/environments/{environment_id}', ({ params }) => {
+                expect(params.environment_id).toBe(associatedEnvironment.id);
+                return HttpResponse.json(associatedEnvironment);
+            })
+        );
+
+        renderModelRow({ modelOverride: { dataset_id: dataset.id } });
+
+        await waitFor(() =>
+            expect(screen.getByTestId('environment-cell')).toHaveTextContent(associatedEnvironment.name)
+        );
     });
 
     it('shows "-" in the Dataset and Environment cells and makes no dataset request when dataset_id is null', async () => {
@@ -255,6 +285,17 @@ describe('ModelRow', () => {
         await user.click(screen.getByRole('tab', { name: 'Model Metrics' }));
 
         expect(screen.getByRole('tab', { name: 'Model formats' })).toBeInTheDocument();
+    });
+
+    it('links to the W&B run under the trainer without expanding the row', async () => {
+        const url = 'https://wandb.ai/team/physical-ai-studio/runs/123';
+        renderModelRow({ trainingJobOverride: { ...trainingJob, extra_info: { wandb_run_url: url } } });
+
+        const link = within(screen.getByTestId('trainer-cell')).getByRole('link', { name: /w&b run/i });
+        expect(link).toHaveAttribute('href', url);
+
+        await userEvent.setup().click(link);
+        expect(screen.queryByRole('tab', { name: 'Model formats' })).not.toBeInTheDocument();
     });
 
     it('collapses an expanded row when it is clicked again', async () => {
