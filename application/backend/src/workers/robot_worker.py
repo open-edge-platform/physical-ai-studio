@@ -24,16 +24,21 @@ from exceptions import RobotDeviceAlreadyOwnedError
 from robots.features import feature_names
 from runtime_session.bus import Bus, publish_status
 from runtime_session.store import ACTION, STATE, FeatureSpec, Store
+from schemas.runtime_session import ApplyRobotSettings, RobotSettingsApplied
 from workers.base import ProcessWorker
 from workers.rate import Rate
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Iterator
+    from contextlib import AbstractContextManager
     from uuid import UUID
 
     from physicalai.robot import Robot
 
 DEFAULT_ROBOT_HZ = 100.0
+
+SETTINGS = "rpc/environment/follower/settings"
+"""Where a session's follower takes newly saved settings: :class:`ApplyRobotSettings`."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,17 +51,39 @@ class RobotRecipe:
     joint_names: tuple[str, ...]
     """Store names (``<joint>.pos``), in the driver's order."""
     device_ids: tuple[str, ...]
+    hold_command: tuple[bool, ...] = ()
+    """Joints that keep their previous command on hold, even without a home pose."""
+    home: tuple[float, ...] | None = None
+    """The driver's home pose in the order of ``joint_names``, NaN for a joint it leaves alone; ``None`` without one."""
+    auto_home: bool = False
+    """Whether the driver asks for Auto-home to start switched on."""
 
     @classmethod
     def from_driver(cls, robot_id: UUID, driver: Robot) -> RobotRecipe:
-        """Describe a driver that was built but not connected."""
+        """Describe a driver that was built but not connected.
+
+        Raises:
+            ValueError: The driver's home pose does not have one value per joint.
+        """
         from physicalai.config import Config
 
+        joint_names = tuple(feature_names(list(driver.joint_names)))
+        # Optional: a driver without ``home_positions`` has no home pose.
+        home = getattr(driver, "home_positions", None)
+        if home is not None and len(home) != len(joint_names):
+            raise ValueError(f"The robot's home pose has {len(home)} values for its {len(joint_names)} joints")
+        retain = getattr(driver, "hold_command_mask", ())
+        if len(retain) not in (0, len(joint_names)):
+            raise ValueError("The hold command mask must have one flag per joint")
         return cls(
             robot_id=robot_id,
+            hold_command=tuple(bool(flag) for flag in retain),
             driver=Config.from_instance(driver).to_dict(),
-            joint_names=tuple(feature_names(list(driver.joint_names))),
+            joint_names=joint_names,
             device_ids=tuple(driver.device_ids),
+            home=None if home is None else tuple(float(value) for value in home),
+            # Optional, like the home pose it needs.
+            auto_home=bool(getattr(driver, "auto_home", False)),
         )
 
     @property
@@ -145,11 +172,27 @@ class RobotWorker(ProcessWorker["Robot"]):
                     if not self.observe_only:
                         observation = driver.get_observation()
                         self._store.write(ACTION, observation.joint_positions, timestamp=observation.timestamp)
-                    yield driver
+                    with self._serve_settings(driver):
+                        yield driver
                 finally:
                     driver.disconnect()
         finally:
             self._store.close()
+
+    def _serve_settings(self, driver: Robot) -> AbstractContextManager[object]:
+        """Answer ``SETTINGS`` while the driver is connected: only a session's follower is asked."""
+        if self._bus is None or self.observe_only:
+            return nullcontext()
+
+        def apply(request: ApplyRobotSettings) -> RobotSettingsApplied:
+            if time.monotonic() >= request.deadline:
+                return RobotSettingsApplied(applied=False)
+            # Optional: a driver without ``apply_settings`` changes nothing while it is connected.
+            take = getattr(driver, "apply_settings", None)
+            return RobotSettingsApplied(applied=take is not None and bool(take(request.driver)))
+
+        # Answered on this loop, between two ticks of ``_drive``.
+        return self._bus.serve(SETTINGS, ApplyRobotSettings, apply)
 
     def _check_joint_order(self, driver: Robot) -> None:
         """The store's vectors follow the spec's order; a different robot would get the wrong joints."""

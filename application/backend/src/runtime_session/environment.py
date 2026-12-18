@@ -18,8 +18,9 @@ reports as ``environment``.
 from __future__ import annotations
 
 import asyncio
+import time
 from contextlib import AsyncExitStack, asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Self, cast
 from uuid import UUID
 
@@ -28,12 +29,20 @@ from loguru import logger
 
 from exceptions import RuntimeSessionCommandError
 from robots.features import sanitize_camera_name
-from runtime_session.bus import Bus, Subscription, publish_status, status_key
+from runtime_session.bus import Bus, BusRequestError, NoResponderError, Subscription, publish_status, status_key
 from runtime_session.store import FeatureSpec, Store
-from schemas.runtime_session import CommandDone, ReloadEnvironment, SessionCamera, SessionEnvironment, StatusMessage
+from schemas.runtime_session import (
+    ApplyRobotSettings,
+    CommandDone,
+    ReloadEnvironment,
+    RobotSettingsApplied,
+    SessionCamera,
+    SessionEnvironment,
+    StatusMessage,
+)
 from workers.base import WorkerStartupError
 from workers.camera_worker import CameraWorker, camera_image_spec
-from workers.robot_worker import DEFAULT_ROBOT_HZ, RobotRecipe, RobotWorker, claim_robot
+from workers.robot_worker import DEFAULT_ROBOT_HZ, SETTINGS, RobotRecipe, RobotWorker, claim_robot
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Collection, Mapping
@@ -44,6 +53,7 @@ if TYPE_CHECKING:
     from robots.robot_client_factory import RobotClientFactory
     from schemas.environment import EnvironmentWithRelations
     from schemas.project_camera import Camera
+    from schemas.robot import ReadableRobot
 
 
 UNSAVED_ENVIRONMENT_ID = UUID(int=0)
@@ -83,6 +93,8 @@ class EnvironmentDescription:
             leader_id=self.leader.robot_id if self.leader is not None else None,
             autopilot=self.autopilot,
             joint_names=list(self.spec.joint_names),
+            can_home=self.follower.home is not None,
+            auto_home=self.follower.home is not None and self.follower.auto_home,
             cameras=[
                 SessionCamera(
                     camera_id=camera.id,
@@ -94,6 +106,14 @@ class EnvironmentDescription:
                 for key, camera in self.cameras.items()
             ],
         )
+
+
+def check_robot_role(robot: ReadableRobot, factory: RobotClientFactory, *, follower: bool) -> None:
+    """Reject a robot explicitly restricted to the opposite role before resolving its ports."""
+    role = getattr(factory.catalog_registry.get_definition(robot.type), "role", None)
+    if role == ("leader" if follower else "follower"):
+        expected = "follower" if follower else "leader"
+        raise ValueError(f"{robot.name!r} is a {role} and cannot be used as a {expected}.")
 
 
 async def describe_environment(
@@ -117,11 +137,9 @@ async def describe_environment(
     tele_operator = environment.robots[0].tele_operator
     leader_robot = tele_operator.robot if tele_operator.type == "robot" else None
     # Builders may fail while resolving ports; refuse swapped wiring before either builder runs.
-    get_definition = factory.catalog_registry.get_definition
-    if getattr(get_definition(robot.type), "role", None) == "leader":
-        raise ValueError(f"{robot.name!r} is a leader and cannot be used as a follower.")
-    if leader_robot is not None and getattr(get_definition(leader_robot.type), "role", None) == "follower":
-        raise ValueError(f"{leader_robot.name!r} is a follower and cannot be used as a leader.")
+    check_robot_role(robot, factory, follower=True)
+    if leader_robot is not None:
+        check_robot_role(leader_robot, factory, follower=False)
 
     driver, definition = await factory.build_robot_driver(robot, factory)
     follower = RobotRecipe.from_driver(robot.id, driver)
@@ -173,6 +191,11 @@ COMPONENT = "environment"
 RELOAD = "rpc/environment/reload"
 """Where the environment takes a request to reconnect its devices."""
 
+_SETTINGS_S = 5.0
+"""How long a connected follower gets to take new settings; it answers between two ticks."""
+
+_UNCONFIRMED_SETTINGS = "Follower settings are unconfirmed. Reload the environment before starting control."
+
 
 class Environment:
     """An environment's devices, writing to the session's store.
@@ -185,7 +208,10 @@ class Environment:
     """
 
     def __init__(self, description: EnvironmentDescription, session_id: str, store: Store) -> None:
-        self.description = description
+        self._settings_notices: dict[UUID, str] = {}
+        self._settings_uncertain = False
+        self._activate(description)
+        self._next_description = description
         self.session_id = session_id
         self.store = store
         self.leader: Robot | None = None
@@ -235,6 +261,76 @@ class Environment:
             raise RuntimeSessionCommandError(_reason(error), error_code="device_connection_failed") from error
         return CommandDone()
 
+    def _activate(self, description: EnvironmentDescription) -> None:
+        self.description = description
+        self.state = description.session_environment()
+
+    def set_settings_notice(self, robot_id: UUID, message: str | None) -> None:
+        """Resolve or replace this robot's notice without losing the other robot's."""
+        if message is None:
+            self._settings_notices.pop(robot_id, None)
+        else:
+            self._settings_notices[robot_id] = message
+        notices = list(self._settings_notices.values())
+        if self._settings_uncertain:
+            notices.append(_UNCONFIRMED_SETTINGS)
+        self.state = self.state.model_copy(update={"settings_notice": " ".join(notices) or None})
+
+    def require_confirmed_settings(self) -> None:
+        """Prevent movement while a timed-out settings call could still be changing the driver."""
+        if self._settings_uncertain:
+            raise RuntimeSessionCommandError(_UNCONFIRMED_SETTINGS, error_code="environment_reload_required")
+
+    @property
+    def next_description(self) -> EnvironmentDescription:
+        """The devices to connect on reload, not necessarily the active devices."""
+        return self._next_description
+
+    def stage_reload(self, description: EnvironmentDescription) -> None:
+        """Replace the pending saved settings with a freshly resolved environment."""
+        self._next_description = description
+
+    def discard_pending(self, current: RobotRecipe) -> None:
+        """A reverted or invalid save supersedes any earlier pending recipe for this robot."""
+        if current.robot_id == self.description.follower.robot_id:
+            self._next_description = replace(self._next_description, follower=current)
+        else:
+            self._next_description = replace(self._next_description, leader=current)
+
+    async def use(self, recipe: RobotRecipe, *, live: bool) -> bool:
+        """Connect ``recipe``'s robot as it describes from now on.
+
+        With ``live``, a connected follower is asked to change now: its driver takes what it can while
+        connected and says whether that was everything. A leader is only ever reconnected.
+
+        Returns:
+            Whether what is connected now runs as ``recipe`` describes. If not, a reload makes it so.
+        """
+        description = self._next_description
+        if recipe.robot_id != description.follower.robot_id:
+            self._next_description = replace(description, leader=recipe)
+            return False
+        self._next_description = replace(description, follower=recipe)
+        if not live or self._devices is None or self._settings_uncertain:
+            return False
+        # A timeout or cancellation does not stop a call already inside the driver.
+        self._settings_uncertain = True
+        try:
+            reply = await self.bus.request(
+                SETTINGS,
+                ApplyRobotSettings(driver=recipe.driver, deadline=time.monotonic() + _SETTINGS_S),
+                RobotSettingsApplied,
+                timeout=_SETTINGS_S,
+            )
+        except (BusRequestError, NoResponderError, TimeoutError) as error:
+            self._settings_uncertain = isinstance(error, TimeoutError)
+            logger.warning("Environment {!r}: the follower did not take its new settings: {}", description.name, error)
+            return False
+        self._settings_uncertain = False
+        if reply.applied:
+            self._activate(replace(self.description, follower=recipe))
+        return reply.applied
+
     async def _connect(self) -> None:
         """Connect every device; on any failure, release what was acquired, report it and raise.
 
@@ -242,7 +338,7 @@ class Environment:
             RobotDeviceAlreadyOwnedError: Something outside Studio's sessions holds a robot.
             WorkerStartupError: A device failed to connect.
         """
-        description, store = self.description, self.store
+        description, store = self._next_description, self.store
         self.failure = None
         publish_status(self.bus, COMPONENT, "starting")
         async with AsyncExitStack() as stack:
@@ -278,6 +374,9 @@ class Environment:
             stack.callback(handler.cancel)
             self.leader = started.get("leader")
             self._devices = stack.pop_all()
+            self._settings_uncertain = False
+            self._settings_notices.clear()
+            self._activate(description)
         publish_status(self.bus, COMPONENT, "running")
 
     async def _disconnect(self) -> None:

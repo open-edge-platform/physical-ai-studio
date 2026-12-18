@@ -562,6 +562,356 @@ async def test_teleop_drives_the_follower_and_none_holds_it(new_session, robot_f
         await session.stop()
 
 
+async def test_home_moves_the_follower_to_its_home_pose_and_a_hold_stops_it(
+    new_session, robot_factory, tmp_path, monkeypatch
+) -> None:
+    from tests.workers.fake_robot import FakeRobot
+
+    async def build(robot, _port_finder):
+        # The home pose leaves the gripper where it is.
+        home = [46.0, None] if robot.id == FOLLOWER_ID else None
+        driver = FakeRobot(
+            str(tmp_path / f"{robot.id}.jsonl"), ["shoulder_pan", "gripper"], [1.0, 2.0], home=home, auto_home=True
+        )
+        return driver, object()
+
+    robot_factory.build_robot_driver.side_effect = build
+    # 45 units at 45 a second: a one-second move.
+    monkeypatch.setattr("runtime_session.session._HOME_SPEED", 45.0)
+    monkeypatch.setattr("runtime_session.session._HOME_MIN_S", 0.2)
+    session = await new_session()
+    await session.load_environment(make_environment(leader=False, cameras=0))
+    store = session.store
+    try:
+        assert session.state().environment.can_home
+        assert session.state().environment.auto_home  # the default the robot was configured with
+        await _until(lambda: store.read(STATE) is not None)
+
+        asked_at = time.monotonic()
+        await session.set_control(None, home=True)
+        action = store.read(ACTION)
+        assert action.value.tolist() == [46.0, 2.0]
+        assert action.timestamp == pytest.approx(asked_at + 1.0, abs=0.2)  # due later: the worker steps there
+        await asyncio.sleep(0.25)
+        assert 1.0 < store.read(STATE).value[0] < 46.0  # on its way, not jumped
+
+        await session.set_control(None)  # a hold stops the move where it is
+        held = store.read(ACTION).value[0]
+        assert 1.0 < held < 46.0
+        await asyncio.sleep(0.3)
+        assert store.read(STATE).value[0] == pytest.approx(held)
+
+        await session.set_control(None, home=True)
+        await _until(lambda: store.read(STATE).value.tolist() == [46.0, 2.0])
+    finally:
+        await session.stop()
+
+
+@pytest.mark.parametrize("with_home", [False, True])
+async def test_stopping_teleop_keeps_the_command_of_a_joint_the_home_pose_leaves_alone(
+    new_session, robot_factory, tmp_path, monkeypatch, with_home
+) -> None:
+    from schemas.runtime_session import TeleopControlConfig
+    from tests.workers.fake_robot import FakeRobot
+
+    async def build(robot, _port_finder):
+        if robot.id == LEADER_ID:
+            return FakeRobot(str(tmp_path / f"{robot.id}.jsonl"), ["shoulder_pan", "gripper"], [5.0, 6.0]), object()
+        # The gripper still reports 2.0 after being commanded to 6.0, as a hand does while it opens.
+        driver = FakeRobot(
+            str(tmp_path / f"{robot.id}.jsonl"),
+            ["shoulder_pan", "gripper"],
+            [1.0, 2.0],
+            home=[46.0, None] if with_home else None,
+            lagging=["gripper"],
+        )
+        if not with_home:
+            driver.hold_command_mask = (False, True)
+        return driver, object()
+
+    robot_factory.build_robot_driver.side_effect = build
+    monkeypatch.setattr("runtime_session.session._HOME_MIN_S", 0.2)
+    session = await new_session()
+    await session.load_environment(make_environment(cameras=0))
+    store = session.store
+    try:
+        await session.set_control(TeleopControlConfig(hz=50, grace_s=0.2))
+        await _until(lambda: store.read(STATE).value.tolist() == [5.0, 2.0])
+
+        await session.set_control(None)
+        assert store.read(ACTION).value.tolist() == [5.0, 6.0]  # not back to the stale 2.0
+
+        if with_home:
+            await session.set_control(None, home=True)
+            assert store.read(ACTION).value.tolist() == [46.0, 6.0]
+    finally:
+        await session.stop()
+
+
+async def test_home_and_hold_preserve_grasp_despite_measured_width(new_session, robot_factory, tmp_path) -> None:
+    from tests.workers.fake_robot import FakeRobot
+
+    async def build(robot, _port_finder):
+        driver = FakeRobot(str(tmp_path / "hand.jsonl"), ["arm", "gripper"], [1.0, 0.03], home=[46.0, None])
+        driver.hold_command_mask = (False, True)
+        return driver, object()
+
+    robot_factory.build_robot_driver.side_effect = build
+    session = await new_session()
+    await session.load_environment(make_environment(leader=False, cameras=0))
+    store = session.store
+    try:
+        await _until(lambda: store.read(STATE) is not None)
+        store.write(ACTION, [1.0, 0.0], timestamp=time.monotonic() + 10)
+        await session.set_control(None, home=True)
+        assert store.read(ACTION).value.tolist() == [46.0, 0.0]
+        await session.set_control(None)
+        assert store.read(ACTION).value[1] == 0.0
+    finally:
+        await session.stop()
+
+
+async def test_home_without_a_home_pose_is_refused_and_holds(new_session, robot_factory, tmp_path) -> None:
+    from tests.workers.fake_robot import FakeRobot
+
+    async def build(robot, _port_finder):
+        # Asking for Auto-home by default does nothing without a home pose.
+        driver = FakeRobot(str(tmp_path / f"{robot.id}.jsonl"), ["shoulder_pan", "gripper"], [1.0, 2.0], auto_home=True)
+        return driver, object()
+
+    robot_factory.build_robot_driver.side_effect = build
+    session = await new_session()
+    await session.load_environment(make_environment(leader=False, cameras=0))
+    store = session.store
+    try:
+        assert not session.state().environment.can_home
+        assert not session.state().environment.auto_home
+        await _until(lambda: store.read(STATE) is not None)
+        with pytest.raises(RuntimeSessionCommandError, match="no home pose") as refused:
+            await session.set_control(None, home=True)
+        assert refused.value.error_code == "no_home_pose"
+        assert store.read(ACTION).value.tolist() == [1.0, 2.0]
+    finally:
+        await session.stop()
+
+
+def _saved_settings(robot_factory, tmp_path) -> dict:
+    """Build every robot from the returned settings, which a test changes as saving the robot would."""
+    from tests.workers.fake_robot import FakeRobot
+
+    saved = {"gain": 1.0, "joints": ["shoulder_pan", "gripper"], "error": None}
+
+    async def build(robot, _port_finder):
+        if saved["error"]:
+            raise ValueError(saved["error"])
+        start = [5.0, 6.0] if robot.id == LEADER_ID else [1.0, 2.0]
+        joints = saved["joints"]
+        log = str(tmp_path / f"{robot.id}.jsonl")
+        return FakeRobot(log, joints, start[: len(joints)], gain=saved["gain"], home=saved.get("home")), object()
+
+    robot_factory.build_robot_driver.side_effect = build
+    return saved
+
+
+async def _next_error(events, within: float = 5.0):
+    async with asyncio.timeout(within):
+        while (event := await events.next()).type != "error":
+            pass
+    return event
+
+
+async def test_a_saved_setting_reaches_a_follower_at_rest_without_a_reconnect(
+    new_session, robot_factory, tmp_path
+) -> None:
+    from tests.workers.fake_robot import gains
+
+    saved = _saved_settings(robot_factory, tmp_path)
+    environment = make_environment(leader=False, cameras=0)
+    log = tmp_path / f"{FOLLOWER_ID}.jsonl"
+    session = await new_session()
+    await session.load_environment(environment)
+    events = subscribe_events(session)
+    try:
+        saved["error"] = "bad port"
+        await session.apply_saved_robot(environment.robots[0].robot)
+        assert "bad port" in (await _next_error(events)).message
+        assert "bad port" in (await asyncio.wait_for(events.next(), 1)).data.environment.settings_notice
+        saved["error"] = None
+        saved["gain"] = 2.0
+        await session.apply_saved_robot(environment.robots[0].robot)
+        assert gains(log) == [1.0, 2.0]  # connected once, then changed in place
+        assert (await asyncio.wait_for(events.next(), 1)).data.environment.settings_notice is None
+
+        await session.reload_environment()
+        assert gains(log) == [1.0, 2.0, 2.0]  # and it connects with the saved setting from then on
+    finally:
+        await session.stop()
+
+
+@pytest.mark.parametrize("expired", [True, False])
+async def test_settings_timeout_requires_reload_before_moving(
+    new_session, robot_factory, tmp_path, monkeypatch, expired: bool
+) -> None:
+    from runtime_session.bus import Bus
+    from schemas.runtime_session import TeleopControlConfig
+    from tests.workers.fake_robot import gains
+    from workers.robot_worker import SETTINGS
+
+    request = Bus.request
+
+    async def lose_reply(bus, key, message, response, **kwargs):
+        if key != SETTINGS:
+            return await request(bus, key, message, response, **kwargs)
+        assert time.monotonic() < message.deadline <= time.monotonic() + kwargs["timeout"]
+        if expired:
+            message.deadline = time.monotonic() - 1
+        await request(bus, key, message, response, **kwargs)
+        raise TimeoutError
+
+    saved = _saved_settings(robot_factory, tmp_path)
+    environment = make_environment(cameras=0)
+    follower = environment.robots[0].robot
+    log = tmp_path / f"{FOLLOWER_ID}.jsonl"
+    session = await new_session()
+    await session.load_environment(environment)
+    monkeypatch.setattr(Bus, "request", lose_reply)
+    try:
+        saved["gain"] = 2.0
+        await session.apply_saved_robot(follower)
+        assert gains(log) == ([1.0] if expired else [1.0, 2.0])
+        saved["gain"] = 1.0
+        await session.apply_saved_robot(follower)
+        assert "unconfirmed" in session.environment.settings_notice
+        control = TeleopControlConfig(hz=50, grace_s=0.2)
+        with pytest.raises(RuntimeSessionCommandError, match="unconfirmed"):
+            await session.set_control(control)
+        with pytest.raises(RuntimeSessionCommandError, match="unconfirmed"):
+            await session.set_control(None, home=True)
+        await session.set_control(None)
+        await session.reload_environment()
+        assert gains(log)[-1] == 1.0
+        assert session.environment.settings_notice is None
+        await session.set_control(control)
+    finally:
+        await session.stop()
+
+
+@pytest.mark.parametrize("follower", [True, False])
+async def test_saved_robot_with_opposite_role_is_not_built_or_staged(
+    new_session, robot_factory, tmp_path, follower: bool
+) -> None:
+    from robots.catalog.registry import RobotCatalogRegistry
+    from tests.workers.fake_robot import gains
+
+    saved = _saved_settings(robot_factory, tmp_path)
+    robot_factory.catalog_registry = RobotCatalogRegistry()
+    environment = make_environment(cameras=0)
+    row = environment.robots[0]
+    robot = row.robot if follower else row.tele_operator.robot
+    session = await new_session()
+    await session.load_environment(environment)
+    try:
+        saved["gain"] = 2.0
+        opposite = row.tele_operator.robot if follower else row.robot
+        robot_factory.build_robot_driver.reset_mock()
+        await session.apply_saved_robot(opposite.model_copy(update={"id": robot.id}))
+        robot_factory.build_robot_driver.assert_not_awaited()
+        assert "cannot be used as" in session.environment.settings_notice
+        await session.reload_environment()
+        assert gains(tmp_path / f"{robot.id}.jsonl") == [1.0, 1.0]
+    finally:
+        await session.stop()
+
+
+async def test_a_robot_saved_while_a_control_runs_waits_for_a_reload(new_session, robot_factory, tmp_path) -> None:
+    from schemas.runtime_session import TeleopControlConfig
+    from tests.workers.fake_robot import gains
+
+    saved = _saved_settings(robot_factory, tmp_path)
+    environment = make_environment(cameras=0)
+    log = tmp_path / f"{FOLLOWER_ID}.jsonl"
+    session = await new_session()
+    await session.load_environment(environment)
+    events = subscribe_events(session)
+    try:
+        await session.set_control(TeleopControlConfig(hz=50, grace_s=0.2))
+        saved["gain"] = 2.0
+        await session.apply_saved_robot(environment.robots[0].robot)
+        error = await _next_error(events)
+        assert error.error_code == "environment_reload_required"
+        assert error.session_alive
+        assert "Reload the environment" in error.message
+        assert gains(log) == [1.0]  # the driven follower was left alone
+        assert session.state().control is not None
+
+        await session.reload_environment()
+        assert gains(log) == [1.0, 2.0]
+    finally:
+        await session.stop()
+
+
+async def test_deferred_home_is_inactive_until_reload_and_can_be_reverted(new_session, robot_factory, tmp_path) -> None:
+    saved = _saved_settings(robot_factory, tmp_path)
+    environment = make_environment(leader=False, cameras=0)
+    follower = environment.robots[0].robot
+    session = await new_session()
+    await session.load_environment(environment)
+    try:
+        saved["home"] = [30.0, None]
+        await session.apply_saved_robot(follower)
+        assert "Reload" in session.environment.settings_notice
+        assert not session.state().environment.can_home
+        with pytest.raises(RuntimeSessionCommandError, match="no home pose"):
+            await session.set_control(None, home=True)
+        saved["home"] = None
+        await session.apply_saved_robot(follower)
+        assert session.environment.settings_notice is None
+        await session.reload_environment()
+        assert not session.state().environment.can_home
+        saved["home"] = [30.0, None]
+        await session.apply_saved_robot(follower)
+        assert not session.state().environment.can_home
+        await session.reload_environment()
+        assert session.state().environment.can_home
+    finally:
+        await session.stop()
+
+
+async def test_saved_settings_that_cannot_be_used_are_reported_and_change_nothing(
+    new_session, robot_factory, tmp_path
+) -> None:
+    from tests.workers.fake_robot import gains
+
+    saved = _saved_settings(robot_factory, tmp_path)
+    environment = make_environment(leader=False, cameras=0)
+    follower = environment.robots[0].robot
+    log = tmp_path / f"{FOLLOWER_ID}.jsonl"
+    session = await new_session()
+    await session.load_environment(environment)
+    events = subscribe_events(session)
+    try:
+        saved["error"] = "CPU 99 cannot be used"
+        await session.apply_saved_robot(follower)
+        error = await _next_error(events)
+        assert error.error_code == "robot_settings_invalid"
+        assert "CPU 99 cannot be used" in error.message
+
+        # The store is laid out for the joints the environment was loaded with.
+        saved.update(error=None, joints=["shoulder_pan"], gain=2.0)
+        await session.apply_saved_robot(follower)
+        assert (await _next_error(events)).error_code == "environment_load_required"
+
+        # A robot the environment does not use is not looked at.
+        builds = robot_factory.build_robot_driver.await_count
+        await session.apply_saved_robot(follower.model_copy(update={"id": LEADER_ID}))
+        assert robot_factory.build_robot_driver.await_count == builds
+
+        await session.reload_environment()
+        assert gains(log) == [1.0, 1.0]  # still the settings it was loaded with
+    finally:
+        await session.stop()
+
+
 async def test_set_control_needs_an_environment(new_session) -> None:
     from schemas.runtime_session import TeleopControlConfig
 
