@@ -17,7 +17,7 @@ import { AutomaticRecording, isAutopilotRecording } from '../../simulation/autom
 import { AutopilotStatus } from '../../simulation/autopilot-status';
 import { useRobotSimulationLaunch } from '../../simulation/robot-simulation';
 import { useRobotSimulation } from '../../simulation/use-robot-simulation';
-import { TeleopSwitch } from '../cells/robot-cell';
+import { HomeButton, TeleopSwitches } from '../cells/robot-cell';
 import {
     ERROR_TOAST,
     failureOf,
@@ -313,7 +313,7 @@ export const RecordMode = () => {
     return (
         <Flex direction='column' gap='size-200'>
             {environment !== null && <TeleoperatorChoice environment={environment} />}
-            {environment?.leader_id != null && <TeleopSwitch />}
+            {environment?.leader_id != null && <TeleopSwitches />}
             <Form validationBehavior='native' onSubmit={onStart}>
                 <Flex direction='column' gap='size-150'>
                     <TextArea
@@ -363,6 +363,7 @@ export const RecordMode = () => {
                             )}
                         </>
                     )}
+                    <HomeButton />
                 </Flex>
             </Form>
         </Flex>

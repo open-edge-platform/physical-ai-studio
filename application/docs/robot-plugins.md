@@ -223,6 +223,93 @@ confirms the pose, and checks that every joint reads within
 step for an arm that is already calibrated. Calibration needs exclusive access
 to the arm, so stop any session using it first.
 
+## Offer A Home Pose
+
+For joints such as a slow gripper, expose `hold_command_mask` with one boolean
+per joint in driver order. A true entry keeps the last command when control
+stops, even when no home pose is configured.
+
+A driver can give its robot a home pose by exposing `home_positions`: one value
+per entry of `joint_names`, in the same order and units as its observations and
+actions, or `None` for no home pose. Use NaN for a joint the pose leaves where
+it is, such as a gripper. Studio never sends such a joint to a measured value:
+when a control stops or the arm goes home, it keeps its last command.
+
+For independent gripper motion, expose `pre_home_positions` (NaN for
+unchanged joints) and an async `prepare_home()` that dispatches the hand
+command and then awaits confirmation. Studio starts the trajectory without
+waiting for confirmation and reports failures without interrupting homing.
+The FR3's **Open gripper while homing** option is on by default for both
+Send To Home Pose and Auto-home. **Held objects may drop along the path.**
+Turning it off keeps the last hand command. A plain stop does not open the hand.
+
+```python
+import numpy as np
+
+
+class MyRobot:
+    @property
+    def home_positions(self) -> np.ndarray | None:
+        return np.array([0.0, -45.0, 90.0, np.nan])
+```
+
+Studio reads it from the driver `robot_builder` returns, so take the pose from
+the robot's payload to let users set it in the robot form. For a follower with a
+home pose, the session shows an **Auto-home** switch under **Teleoperate**.
+While it is on, switching teleoperation off moves the follower to the pose
+instead of holding it where it is; switching Auto-home off stops a move that is
+under way. The record screen's **Send To Home Pose** button starts the same move
+at any time outside an episode, and ends teleoperation if it is on.
+
+The switch starts switched off. A driver that also exposes `auto_home` as `True`
+has it start switched on, so take that from the robot's payload as well to let
+users choose the default in the robot form:
+
+```python
+class MyRobot:
+    @property
+    def auto_home(self) -> bool:
+        return True
+```
+
+The move is a straight line in joint space with no collision checking, slow
+enough that the joint with the furthest to go moves 15 units a second. Choose a
+pose the robot can reach safely from anywhere in its workspace.
+
+## Apply Saved Settings While Connected
+
+When a robot is saved while a runtime session uses it, the session builds a
+driver from the saved settings and compares it with the one that is running.
+Studio checks that the robot still supports its assigned role. A settings
+notice does not replace the live viewer. If a live update times out, reload
+the environment before starting control or homing: the driver may have
+already started applying the change.
+
+Deferred settings, including the home pose, stay separate from the active
+robot until a successful reload. Saving the original settings cancels a
+pending change. A follower can
+take some of them sooner, without reconnecting, by exposing `apply_settings`:
+
+```python
+from collections.abc import Mapping
+from typing import Any
+
+
+class MyRobot:
+    def apply_settings(self, config: Mapping[str, Any]) -> bool:
+        ...
+```
+
+`config` is the `physicalai.config` dictionary of the driver built from the
+saved settings: its `class_path` and `init_args`. Return `True` once the
+connected driver runs with all of them. Return `False`, having changed nothing,
+if it has to be reconnected; the session then asks the user to reload the
+environment. A driver without the method is always reconnected.
+
+Studio only calls it while nothing moves the follower: no control is running
+and it is not on its way home. It is called in the robot worker, between two
+ticks of its loop, so keep it short.
+
 ## Using A Robot Plugin With The Physical AI Runtime
 
 A Studio plugin builds and returns a standard `physicalai.robot.interface.Robot`

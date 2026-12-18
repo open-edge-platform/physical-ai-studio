@@ -27,11 +27,12 @@ import asyncio
 import datetime
 import time
 from contextlib import asynccontextmanager, contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Self, cast
 from uuid import UUID, uuid4
 
 import anyio
+import numpy as np
 from loguru import logger
 from pydantic import BaseModel
 
@@ -61,7 +62,7 @@ from runtime_session.controls.model import check_execution
 from runtime_session.dataset import COMPONENT as DATASET
 from runtime_session.dataset import Recording, dataset_spec
 from runtime_session.environment import COMPONENT as ENVIRONMENT
-from runtime_session.environment import RELOAD, Environment, describe_environment
+from runtime_session.environment import RELOAD, Environment, check_robot_role, describe_environment
 from runtime_session.model import COMPONENT as MODEL
 from runtime_session.model import ProcessModel, model_inputs
 from runtime_session.rerun import RerunObserver
@@ -98,7 +99,7 @@ from settings import get_settings
 from workers import dataset_worker as dataset_rpc
 from workers.base import WorkerStartupError
 from workers.dataset_worker import RecordingStatus
-from workers.robot_worker import RobotWorker
+from workers.robot_worker import PREPARE_HOME, RobotRecipe, RobotWorker
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
@@ -116,6 +117,7 @@ if TYPE_CHECKING:
     from schemas.dataset import Dataset
     from schemas.environment import EnvironmentWithRelations
     from schemas.model import Model
+    from schemas.robot import ReadableRobot
     from schemas.runtime_session import ControlConfig, EnvironmentDraft
     from services.camera_claims import CameraClaimRegistry
     from workers.base import ThreadWorker
@@ -134,6 +136,12 @@ _COMMAND_WAIT_S = 600.0
 
 _CONTROL = "control"
 """What the session reports a control as: a control is a thread in the session, not on the bus itself."""
+
+_HOME_SPEED = 15.0
+"""Maximum approach speed in driver units per second."""
+
+_HOME_MIN_S = 2.0
+"""Minimum duration of a move home."""
 
 _MANUAL_EPISODE_COMMANDS = frozenset({"start_episode", "save_episode", "discard_episode"})
 """A client's commands to the dataset worker that autopilot recording refuses while it runs."""
@@ -162,7 +170,6 @@ class Resolvers:
 @dataclass(frozen=True, slots=True)
 class LoadedEnvironment:
     environment: Environment
-    state: SessionEnvironment
     robot_type: str
     """The follower's type, which a new dataset records."""
 
@@ -191,6 +198,7 @@ class RuntimeSession:
         self._camera_claims = camera_claims
         self._robot_factory = robot_factory
         self._lock = asyncio.Lock()
+        self._control_request = 0
         self._environment: Slot[LoadedEnvironment] = Slot("environment")
         self._control: Slot[Control] = Slot("control")
         """Uses the environment's store and leader, so it is unloaded before the environment."""
@@ -275,7 +283,7 @@ class RuntimeSession:
             ),
             "unload_environment": (UnloadEnvironmentCommand, lambda _command: self.unload_environment()),
             "reload_environment": (ReloadEnvironmentCommand, lambda _command: self.reload_environment()),
-            "set_control": (SetControlCommand, lambda command: self.set_control(command.control)),
+            "set_control": (SetControlCommand, lambda command: self.set_control(command.control, home=command.home)),
             "start_autopilot_recording": (StartAutopilotRecordingCommand, self.start_autopilot_recording),
             "stop_autopilot_recording": (
                 StopAutopilotRecordingCommand,
@@ -335,7 +343,7 @@ class RuntimeSession:
     @property
     def environment(self) -> SessionEnvironment | None:
         loaded = self._environment.value
-        return loaded.state if loaded is not None else None
+        return loaded.environment.state if loaded is not None else None
 
     @property
     def store(self) -> Store | None:
@@ -509,7 +517,6 @@ class RuntimeSession:
             async with Environment(description, self.id, store) as held:
                 yield LoadedEnvironment(
                     environment=held,
-                    state=description.session_environment(),
                     robot_type=environment.robots[0].robot.type,
                 )
 
@@ -547,13 +554,15 @@ class RuntimeSession:
         finally:
             self._registry.release_robots(self)
 
-    async def set_control(self, config: ControlConfig | None) -> None:
+    async def set_control(self, config: ControlConfig | None, *, home: bool = False) -> None:
         """Stop the running control, hold the follower where it is, then start ``config``.
 
         Autopilot recording stops first, if it runs.
+        With no ``config`` and ``home``, the follower moves to its home pose instead of holding.
 
         Raises:
-            RuntimeSessionCommandError: No environment is loaded.
+            RuntimeSessionCommandError: No environment is loaded, or the follower has no home
+                pose to move to; it holds then.
             ValueError: The environment cannot run ``config`` (no leader, or no model loaded).
             WorkerStartupError: The control failed to start; the follower holds.
         """
@@ -562,8 +571,12 @@ class RuntimeSession:
                 "Autopilot recording starts its own control: use start_autopilot_recording.",
                 error_code="invalid_session_command",
             )
+        self._control_request += 1
+        request = self._control_request
         async with self._lock:
             loaded = self._environment.require("Load an environment first.")
+            if config is not None or home:
+                loaded.environment.require_confirmed_settings()
             if isinstance(config, ModelControlConfig):
                 # Validate before stopping the active control or open episode.
                 if self._model.value is not None:
@@ -571,22 +584,109 @@ class RuntimeSession:
                 elif config.execution.mode == "rtc":
                     raise ValueError("Load a model first")
             try:
-                await self._switch_control(loaded.environment, config)
+                await self._switch_control(loaded.environment, config, home=home, request=request)
             finally:
                 self._emit(StateMessage(data=self.state()))
 
-    async def _switch_control(self, environment: Environment, config: ControlConfig | None) -> None:
+    async def _switch_control(
+        self, environment: Environment, config: ControlConfig | None, *, home: bool = False, request: int = 0
+    ) -> None:
         """Hold the lock. One control at a time, by construction: the old one is joined before the next starts."""
         await self._stop_autopilot("The control was switched.")
         # An episode records one way of driving the follower; a switch mid-episode would mix two.
         await self._stop_recording()
         await self._control.unload()
         # Hold: the follower stays where it is now, not where the old control last pointed it.
-        _hold(environment.store)
+        held = self._hold(environment)
         if config is not None:
             await self._control.load(self._watched_control(config, environment))
             # Which task and settings a run used, for anyone reading the log afterwards.
             logger.info("Session {} switched to {} control: {}", self.id, config.type, _describe_control(config))
+        elif home:
+            follower = environment.description.follower
+            deadline = DEADLINE.get()
+            if follower.home is not None and follower.pre_home is not None:
+                if not held:
+                    raise RuntimeSessionCommandError(
+                        "The robot has not reported its position yet.", error_code="no_robot_state"
+                    )
+                hold = environment.store.read(ACTION)
+                if hold is None or self.closed.is_set() or request != self._control_request:
+                    raise RuntimeSessionCommandError("Home request canceled.", error_code="home_canceled")
+                try:
+                    await self.bus.request_in_loop(
+                        PREPARE_HOME, str(hold.timestamp), CommandDone, timeout=1.0, deadline=deadline
+                    )
+                except (BusRequestError, NoResponderError, TimeoutError) as error:
+                    if isinstance(error, TimeoutError) or (
+                        isinstance(error, BusRequestError) and error.error_code == "command_timeout"
+                    ):
+                        # Invalidate the stamp a delayed worker would use to start opening.
+                        self._hold(environment)
+                        if deadline is not None and time.monotonic() >= deadline:
+                            raise RuntimeSessionCommandError(
+                                "Home request expired.", error_code="command_timeout"
+                            ) from error
+                    reason = str(error) or type(error).__name__
+                    self._emit(
+                        ErrorMessage(
+                            component=ENVIRONMENT,
+                            message=f"Could not start gripper opening; continuing home: {reason}",
+                            error_code="home_gripper_failed",
+                            session_alive=True,
+                        )
+                    )
+                if self.closed.is_set() or request != self._control_request:
+                    raise RuntimeSessionCommandError("Home request canceled.", error_code="home_canceled")
+            if deadline is not None and time.monotonic() >= deadline:
+                raise RuntimeSessionCommandError("Home request expired.", error_code="command_timeout")
+            self._go_home(environment)
+
+    def _hold(self, environment: Environment) -> bool:
+        if (state := environment.store.read(STATE)) is not None:
+            environment.store.write(ACTION, self._hold_target(environment, state.value), timestamp=time.monotonic())
+            return True
+        return False
+
+    @staticmethod
+    def _hold_target(environment: Environment, measured: np.ndarray) -> np.ndarray:
+        """Hold measured positions except for command-retaining joints and those left alone by home.
+
+        Such a joint (a gripper, say) is never sent to a measured value. Its reading can run behind
+        its motion, and a command for where it was a moment ago would move it back there.
+        """
+        follower = environment.description.follower
+        command = environment.store.read(ACTION)
+        if command is None:
+            return measured
+        retain = np.asarray(follower.hold_command or (False,) * len(measured))
+        if follower.home is not None:
+            retain |= np.isnan(follower.home)
+        return np.where(retain, command.value, measured)
+
+    def _go_home(self, environment: Environment) -> None:
+        """Point the follower at its home pose, due late enough for a slow approach.
+
+        The robot worker steps towards an action stamped in the future, so this one write is the
+        whole move; the next control, or a hold, replaces it.
+
+        Raises:
+            RuntimeSessionCommandError: The follower has no home pose, or has not said where it is.
+        """
+        home = environment.description.follower.home
+        if home is None:
+            raise RuntimeSessionCommandError("This robot has no home pose configured.", error_code="no_home_pose")
+        state = environment.store.read(STATE)
+        if state is None:
+            raise RuntimeSessionCommandError(
+                "The robot has not reported its position yet.", error_code="no_robot_state"
+            )
+        # NaN leaves a joint as it is, a gripper, say: it keeps its command and does not set the pace.
+        left_alone = np.isnan(home)
+        target = np.where(left_alone, self._hold_target(environment, state.value), home)
+        duration = max(_HOME_MIN_S, float(np.abs(target - state.value)[~left_alone].max(initial=0.0)) / _HOME_SPEED)
+        environment.store.write(ACTION, target, timestamp=time.monotonic() + duration)
+        logger.info("Session {} moves the follower to its home pose over {:.1f} s", self.id, duration)
 
     @asynccontextmanager
     async def _watched_control(self, config: ControlConfig, environment: Environment) -> AsyncIterator[Control]:
@@ -648,6 +748,7 @@ class RuntimeSession:
         """
         async with self._lock:
             loaded = self._environment.require("Load an environment first.")
+            loaded.environment.require_confirmed_settings()
             description, endpoint = self._autopilot_preconditions(loaded, command)
             try:
                 recording = AutopilotRecording(
@@ -666,7 +767,7 @@ class RuntimeSession:
             control = await recording.open()
             self._autopilot_shown = recording
             await self._control.unload()
-            _hold(loaded.environment.store)
+            self._hold(loaded.environment)
             try:
                 await self._control.load(self._autopilot_control(control))
             except Exception:
@@ -835,7 +936,7 @@ class RuntimeSession:
             # What the old devices left must not pass for what the new ones measure.
             loaded.environment.store.invalidate_all()
             try:
-                run = self._run_now(loaded.environment.description)
+                run = self._run_now(loaded.environment.next_description)
                 await self.bus.request(RELOAD, ReloadEnvironment(), CommandDone, timeout=_RELOAD_S)
                 self._note_connected(loaded.environment.description, run)
             except BusRequestError as error:
@@ -857,8 +958,7 @@ class RuntimeSession:
                 f"Environment {held.name!r} changed since it was loaded; load it again.",
                 error_code="environment_changed",
             )
-        loaded.environment.description = description
-        self._environment.value = replace(loaded, state=description.session_environment())
+        loaded.environment.stage_reload(description)
 
     async def follow_simulation(self, robot_id: UUID, http_url: str, run: str) -> None:
         """The simulation of *robot_id* runs at *http_url*: follow it there if the environment drives that robot.
@@ -936,6 +1036,80 @@ class RuntimeSession:
     def _recording_open(self) -> bool:
         recording = self._dataset.value
         return recording is not None and recording.status.is_recording
+
+    async def apply_saved_robot(self, robot: ReadableRobot) -> None:
+        """Take a robot's newly saved settings, if the loaded environment uses that robot.
+
+        A follower that nothing is moving takes what its driver can change while connected.
+        Whatever is left is used the next time the robot connects, and the socket is told to
+        reload the environment. Settings that cannot be used are reported the same way, and the
+        environment keeps running as it is. Nothing is raised: the robot is saved either way.
+        """
+        async with self._lock:
+            loaded = self._environment.value
+            if loaded is None or self.closed.is_set():
+                return
+            environment = loaded.environment
+            description = environment.description
+            current = next(
+                (
+                    recipe
+                    for recipe in (description.follower, description.leader)
+                    if recipe is not None and recipe.robot_id == robot.id
+                ),
+                None,
+            )
+            if current is None:
+                return
+            environment.discard_pending(current)
+            try:
+                check_robot_role(robot, self._robot_factory, follower=current is description.follower)
+                driver, _definition = await self._robot_factory.build_robot_driver(robot, self._robot_factory)
+                recipe = RobotRecipe.from_driver(robot.id, driver)
+            except Exception as error:  # whatever a plugin's builder raises is reported, not raised
+                self._report_robot_settings(
+                    environment,
+                    robot.id,
+                    f"The saved settings of robot {robot.name!r} cannot be used: {error}",
+                    "robot_settings_invalid",
+                )
+                return
+            if recipe.driver == current.driver:
+                self._report_robot_settings(environment, robot.id)
+                return
+            if recipe.joint_names != current.joint_names:
+                # The store is laid out for the joints the environment was loaded with.
+                self._report_robot_settings(
+                    environment,
+                    robot.id,
+                    f"Robot {robot.name!r} was saved with other joints. Load the environment again to use it.",
+                    "environment_load_required",
+                )
+                return
+            live = current is description.follower and self._follower_at_rest(environment)
+            if await environment.use(recipe, live=live):
+                logger.info("Session {} applied the saved settings of robot {!r}", self.id, robot.name)
+                self._report_robot_settings(environment, robot.id)
+            else:
+                self._report_robot_settings(
+                    environment,
+                    robot.id,
+                    f"Robot {robot.name!r} has new settings. Reload the environment to apply them.",
+                    "environment_reload_required",
+                )
+
+    def _follower_at_rest(self, environment: Environment) -> bool:
+        """Whether nothing is moving the follower: no control runs, and it is not on its way home."""
+        action = environment.store.read(ACTION)
+        return self._control.value is None and (action is None or action.timestamp <= time.monotonic())
+
+    def _report_robot_settings(
+        self, environment: Environment, robot_id: UUID, message: str | None = None, error_code: str | None = None
+    ) -> None:
+        environment.set_settings_notice(robot_id, message)
+        if message and error_code:
+            self._emit(ErrorMessage(component=ENVIRONMENT, message=message, error_code=error_code, session_alive=True))
+        self._emit(StateMessage(data=self.state()))
 
     async def unload_environment(self) -> None:
         """Stop the control and disconnect the environment. A no-op when none is loaded.
@@ -1214,12 +1388,6 @@ def _describe_control(config: ControlConfig) -> str:
     fields = config.model_dump(exclude={"type"})
     fields.update(fields.pop("execution", {}))
     return ", ".join(f"{name}={value!r}" for name, value in fields.items())
-
-
-def _hold(store: Store) -> None:
-    """Command the follower to stay where it is now, not where the last control pointed it."""
-    if (state := store.read(STATE)) is not None:
-        store.write(ACTION, state.value, timestamp=time.monotonic())
 
 
 def _model_mismatch(model: ProcessModel, spec: FeatureSpec) -> str | None:

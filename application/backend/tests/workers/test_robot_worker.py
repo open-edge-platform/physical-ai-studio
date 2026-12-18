@@ -4,11 +4,13 @@ import asyncio
 import time
 import uuid
 from typing import TYPE_CHECKING
+from unittest.mock import AsyncMock, Mock
 
 import numpy as np
 import pytest
 
-from exceptions import RobotDeviceAlreadyOwnedError
+from exceptions import RobotDeviceAlreadyOwnedError, RuntimeSessionCommandError
+from runtime_session.bus import DEADLINE
 from runtime_session.store import ACTION, STATE, FeatureSpec, Store
 from workers.base import WorkerStartupError
 from workers.robot_worker import RobotRecipe, RobotWorker, claim_robot
@@ -50,6 +52,43 @@ def test_recipe_names_joints_like_the_dataset(log: Path) -> None:
     recipe = _recipe(log)
     assert recipe.joint_names == ("shoulder_pan.pos", "gripper.pos")
     assert recipe.device_ids == (f"fake:{log}",)
+    assert recipe.home is None
+    assert not recipe.auto_home
+
+
+def test_recipe_carries_the_drivers_home_pose(log: Path) -> None:
+    robot = FakeRobot(str(log), JOINTS, [1.0, 2.0], home=[3.0, None], auto_home=True)
+    recipe = RobotRecipe.from_driver(uuid.uuid4(), robot)
+    assert recipe.auto_home
+    home = recipe.home
+    assert home is not None
+    assert home[0] == 3.0
+    assert np.isnan(home[1])
+
+    with pytest.raises(ValueError, match="1 values for its 2 joints"):
+        RobotRecipe.from_driver(uuid.uuid4(), FakeRobot(str(log), JOINTS, [1.0, 2.0], home=[3.0]))
+
+
+async def test_expired_home_preparation_does_not_command_the_hand(log: Path, store: Store) -> None:
+    driver = FakeRobot(str(log), JOINTS, [1.0, 0.02], home=[46.0, None], open_on_home=True)
+    recipe = RobotRecipe.from_driver(uuid.uuid4(), driver)
+    worker = RobotWorker(recipe, store.name, store.spec, hz=HZ)
+    worker._store = store
+    worker._bus = bus = Mock()
+    hand = Mock(prepare_home=AsyncMock())
+    worker._serve_home(hand)
+    prepare = bus.serve.call_args.args[2]
+    stamp = time.monotonic()
+    store.write(ACTION, [1.0, 0.02], timestamp=stamp)
+    token = DEADLINE.set(stamp - 1)
+    try:
+        with pytest.raises(RuntimeSessionCommandError) as refused:
+            await prepare(stamp)
+    finally:
+        DEADLINE.reset(token)
+    assert refused.value.error_code == "command_timeout"
+    hand.prepare_home.assert_not_awaited()
+    assert store.read(ACTION).value.tolist() == [1.0, 0.02]
 
 
 async def test_observe_only_measures_and_never_sends(log: Path, store: Store) -> None:

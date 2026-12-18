@@ -145,6 +145,22 @@ class ReloadEnvironment(BaseModel):
     """What the session asks the environment, on ``rpc/environment/reload``."""
 
 
+class ApplyRobotSettings(BaseModel):
+    """What the environment asks its follower's worker, on ``rpc/environment/follower/settings``."""
+
+    deadline: float
+    """Monotonic time after which the worker must not start applying the settings."""
+    driver: dict[str, Any]
+    """The ``physicalai.config`` dict of a driver built with the robot's saved settings."""
+
+
+class RobotSettingsApplied(BaseModel):
+    """The worker's reply to :class:`ApplyRobotSettings`."""
+
+    applied: bool
+    """Whether the connected driver now runs with them; if not, it has to be reconnected."""
+
+
 class LoadModelCommand(BaseModel):
     """Load one of a model's exports to run. Needs an environment whose joints and cameras fit it."""
 
@@ -257,6 +273,8 @@ class SetControlCommand(BaseModel):
     command: Literal["set_control"] = "set_control"
     request_id: str
     control: ControlConfig | None
+    home: bool = False
+    """With no ``control``: move the follower to its home pose instead of holding it where it is."""
 
 
 RuntimeSessionCommand = Annotated[
@@ -308,6 +326,8 @@ class SessionCamera(BaseModel):
 
 
 class SessionEnvironment(BaseModel):
+    settings_notice: str | None = None
+    """Unresolved saved robot settings, separate from device failures."""
     environment_id: UUID | None
     """The saved environment, or ``None`` for an unsaved one from the form."""
     name: str
@@ -317,6 +337,10 @@ class SessionEnvironment(BaseModel):
     """Whether the simulation's autopilot leads the follower: it leads only while autopilot recording runs."""
     joint_names: list[str]
     cameras: list[SessionCamera]
+    can_home: bool = False
+    """Whether the follower has a home pose to move to."""
+    auto_home: bool = False
+    """Whether Auto-home starts switched on, as the follower's configuration asks. Never without ``can_home``."""
 
 
 class SessionDataset(BaseModel):
