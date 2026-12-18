@@ -635,7 +635,11 @@ class TestRunTrainingJob:
         from physicalai.train.trainer import Trainer
 
         spec = TrainingJobSpec(policy="act", device_type=device_type, device_index=device_index, precision="32-true")
-        with patch("torch.xpu.is_available", return_value=True), patch(f"{JOB}._release_memory"):
+        with (
+            patch("torch.xpu.is_available", return_value=True),
+            patch("torch.xpu.device_count", return_value=4),
+            patch(f"{JOB}._release_memory"),
+        ):
             trainer_class = _run(spec, tmp_path)
             trainer = Trainer(**trainer_class.call_args.kwargs)
 
