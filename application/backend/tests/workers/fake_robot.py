@@ -11,9 +11,14 @@ import multiprocessing
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
 from physicalai.config import export_config
+
+if TYPE_CHECKING:
+    from multiprocessing.process import BaseProcess
+    from multiprocessing.synchronize import Event as ProcessEvent
 
 
 @dataclass
@@ -22,7 +27,7 @@ class FakeObservation:
     timestamp: float
 
 
-def _wait(stop: object) -> None:
+def _wait(stop: ProcessEvent) -> None:
     stop.wait()
 
 
@@ -42,8 +47,7 @@ class FakeRobot:
         self._position = np.asarray(start, dtype=np.float64)
         self._fail_connect = fail_connect
         self._child_process = child_process
-        self._child = None
-        self._stop_child = None
+        self._child: tuple[BaseProcess, ProcessEvent] | None = None
         self._connected = False
         self._last: FakeObservation | None = None
 
@@ -60,15 +64,17 @@ class FakeRobot:
             raise ConnectionError("Failed to open serial port /dev/fake")
         if self._child_process:
             context = multiprocessing.get_context("spawn")
-            self._stop_child = context.Event()
-            self._child = context.Process(target=_wait, args=(self._stop_child,), daemon=True)
-            self._child.start()
+            stop = context.Event()
+            child = context.Process(target=_wait, args=(stop,), daemon=True)
+            child.start()
+            self._child = child, stop
         self._connected = True
 
     def disconnect(self) -> None:
         if self._child is not None:
-            self._stop_child.set()
-            self._child.join(timeout=5.0)
+            child, stop = self._child
+            stop.set()
+            child.join(timeout=5.0)
             self._child = None
         self._connected = False
 
