@@ -10,7 +10,6 @@ and its state is 100 x episode + frame, so a frame read from the wrong place sho
 
 from __future__ import annotations
 
-import concurrent.futures
 import importlib
 import json
 import os
@@ -176,66 +175,36 @@ def test_episodes_starting_between_frames_are_refused(lerobot_v3: ModuleType, re
         lerobot_v3.frame_indices(recorded, info["video_path"], episode, _CAMERAS[0], np.arange(3), info["fps"])
 
 
-def test_statistics_lacking_what_gr00t_normalizes_with_are_reported(
-    lerobot_v3: ModuleType,
-    recorded: Path,
-    tmp_path: Path,
-) -> None:
-    assert lerobot_v3.missing_statistics(recorded) == []  # LeRobot records the quantiles GR00T needs.
-
-    meta = shutil.copytree(recorded / "meta", tmp_path / "meta")
-    stats = json.loads((meta / "stats.json").read_text(encoding="utf-8"))
-    del stats["action"]["q01"]
-    (meta / "stats.json").write_text(json.dumps(stats), encoding="utf-8")
-    assert lerobot_v3.missing_statistics(tmp_path) == ["action"]
-    (meta / "stats.json").unlink()
-    assert lerobot_v3.missing_statistics(tmp_path) == ["observation.state", "action", "timestamp"]
+def test_statistics_cover_the_float_features(lerobot_v3: ModuleType, recorded: Path) -> None:
+    assert lerobot_v3.float_features(recorded) == ["observation.state", "action", "timestamp"]
 
 
-def test_gr00t_statistics_are_added_without_changing_lerobot_entries(
+def test_gr00t_statistics_replace_lerobot_ones_without_changing_its_file(
     lerobot_v3: ModuleType,
     recorded: Path,
     tmp_path: Path,
 ) -> None:
     meta = shutil.copytree(recorded / "meta", tmp_path / "meta")
-    lerobot = json.loads((meta / "stats.json").read_text(encoding="utf-8"))
-    older = json.loads(json.dumps(lerobot))
-    del older["action"]["q01"], older["action"]["q99"]  # As recorded before LeRobot added quantiles.
-    (meta / "stats.json").write_text(json.dumps(older), encoding="utf-8")
+    lerobot = (meta / "stats.json").read_bytes()
+    assert lerobot_v3.read_statistics(tmp_path) == json.loads(lerobot)
 
-    computed = {"action": {"mean": [9.0] * 6, "q01": [1.0] * 6, "q99": [2.0] * 6}}
-    assert lerobot_v3.add_statistics(tmp_path, computed) == ["action.q01", "action.q99"]
+    for q01 in (1.0, 2.0):  # A second run replaces the first one's file.
+        computed = {"action": {"mean": [9.0] * 6, "q01": [q01] * 6, "q99": [3.0] * 6}}
+        assert lerobot_v3.write_statistics(tmp_path, computed) == meta / "gr00t_stats.json"
+        assert lerobot_v3.read_statistics(tmp_path) == {**json.loads(lerobot), **computed}
 
-    merged = json.loads((meta / "stats.json").read_text(encoding="utf-8"))
-    assert merged["action"] == {**older["action"], "q01": [1.0] * 6, "q99": [2.0] * 6}
-    assert {key: value for key, value in merged.items() if key != "action"} == {
-        key: value for key, value in lerobot.items() if key != "action"
-    }
-    assert not list(meta.glob("*.partial"))
+    assert (meta / "stats.json").read_bytes() == lerobot
     assert not list(meta.glob(".*.partial"))
 
 
-def test_add_statistics_serializes_concurrent_writers_with_unique_temp_files(
-    lerobot_v3: ModuleType,
-    tmp_path: Path,
-) -> None:
-    meta = tmp_path / "meta"
-    meta.mkdir()
-    (meta / "stats.json").write_text(json.dumps({"existing": {"mean": [0.0]}}), encoding="utf-8")
+def test_gr00t_statistics_suffice_without_lerobot_ones(lerobot_v3: ModuleType, tmp_path: Path) -> None:
+    (tmp_path / "meta").mkdir()
+    with pytest.raises(FileNotFoundError, match=r"neither stats\.json nor gr00t_stats\.json"):
+        lerobot_v3.read_statistics(tmp_path)
 
-    def worker(index: int) -> list[str]:
-        return lerobot_v3.add_statistics(tmp_path, {f"feature_{index}": {"q01": [float(index)]}})
-
-    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
-        results = list(pool.map(worker, range(16)))
-
-    assert all(len(added) == 1 for added in results)
-    merged = json.loads((meta / "stats.json").read_text(encoding="utf-8"))
-    assert merged["existing"] == {"mean": [0.0]}
-    for index in range(16):
-        assert merged[f"feature_{index}"] == {"q01": [float(index)]}
-    assert not list(meta.glob("*.partial"))
-    assert not list(meta.glob(".*.partial"))
+    computed = {"action": {"q01": [1.0], "q99": [2.0]}}
+    lerobot_v3.write_statistics(tmp_path, computed)
+    assert lerobot_v3.read_statistics(tmp_path) == computed
 
 
 _PROBE = """
@@ -281,18 +250,15 @@ for index in range(len(loader)):
             for camera in ("front", "wrist")
         },
     })
-older = json.loads(lerobot_stats)
-del older["action"]["q99"]  # As recorded before LeRobot added quantiles.
-stats_file.write_text(json.dumps(older))
-factory.generate_stats(dataset)
-merged = json.loads(stats_file.read_text())
-q99 = merged["action"].pop("q99", None)
+normalization = loader.get_dataset_statistics()
 print("PROBE " + json.dumps({
     "episodes": episodes,
     "stats_unchanged": stats_unchanged,
     "relative_stats_loaded": "relative_action" in loader.stats,
-    "q99_added": q99,
-    "other_entries_kept": merged == older,
+    "quantiles": {
+        modality: [normalization[modality]["arm"]["q01"], normalization[modality]["arm"]["q99"]]
+        for modality in ("state", "action")
+    },
 }))
 """
 
@@ -326,10 +292,16 @@ def test_upstream_gr00t_loader_reads_v3_datasets_in_place(recorded: Path, tmp_pa
         assert read["task"] == [_TASKS[episode % 2]]
         for camera in ("front", "wrist"):
             assert read[camera] == [[frame, episode] for frame in frames]
-    # GR00T keeps complete LeRobot statistics, adding only relative_stats.json, and fills in a missing quantile.
     assert report["stats_unchanged"]
     assert report["relative_stats_loaded"]
     assert (dataset / "meta" / "relative_stats.json").is_file()
-    actions = [100 * episode + frame + 0.5 for episode, length in enumerate(_LENGTHS) for frame in range(length)]
-    assert report["q99_added"] == pytest.approx([float(np.quantile(np.asarray(actions, dtype=np.float32), 0.99))] * 6)
-    assert report["other_entries_kept"]
+    # GR00T normalizes with the quantiles of all frames, which LeRobot's per-episode ones do not give.
+    states = np.asarray(
+        [100 * episode + frame for episode, length in enumerate(_LENGTHS) for frame in range(length)],
+        dtype=np.float32,
+    )
+    lerobot = json.loads((dataset / "meta" / "stats.json").read_text(encoding="utf-8"))
+    for modality, feature, values in (("state", "observation.state", states), ("action", "action", states + 0.5)):
+        expected = np.quantile(values, [0.01, 0.99])
+        np.testing.assert_allclose(report["quantiles"][modality], np.repeat(expected[:, None], 5, axis=1), rtol=1e-6)
+        assert not np.allclose([lerobot[feature]["q01"][0], lerobot[feature]["q99"][0]], expected, rtol=1e-3)

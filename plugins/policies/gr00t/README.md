@@ -158,7 +158,9 @@ GR00T trains on LeRobot datasets that carry GR00T's `meta/modality.json`, which 
 - Each episode's rows come from the parquet file it shares with other episodes.
 - Each frame is decoded from the shared video file by position, as upstream decodes v2.1: the episode's start time times the frame rate counts the frames before it. Training stops if an episode starts between two frames.
 
-GR00T normalizes with each feature's mean, std, min, max, q01, and q99. Current LeRobot records all of them, so GR00T leaves `meta/stats.json` as it is and only adds `meta/relative_stats.json` for actions that the modality config makes relative. A v3.0 dataset recorded before LeRobot added quantiles lacks q01 and q99. Upstream would then replace the whole file with its own statistics, dropping LeRobot's image statistics and counts; the worker instead adds only the missing statistics, computed by upstream, and keeps every existing entry.
+GR00T normalizes states and absolute actions with the dataset's 1st and 99th percentiles (q01 and q99) and clips values outside them. LeRobot's `meta/stats.json` cannot supply these: LeRobot combines the percentiles of single episodes, which can give a much narrower range than the whole dataset's. Before training on a v3.0 dataset, the worker therefore computes every statistic GR00T uses from the recorded data, with upstream's own function, and writes them to `meta/gr00t_stats.json`. It leaves `meta/stats.json` as it is, and recomputes its own file for every run, so episodes added since count. As for v2.1, upstream adds `meta/relative_stats.json` for actions that the modality config makes relative.
+
+Checkpoints keep the statistics they trained with. A checkpoint trained on a v3.0 dataset before this change normalizes with LeRobot's percentiles; train it again to use the dataset's.
 
 ## Runtime packages
 
