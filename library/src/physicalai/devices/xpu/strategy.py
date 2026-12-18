@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 from contextlib import nullcontext
-from typing import TYPE_CHECKING, Any, override
+from typing import TYPE_CHECKING, Any, Literal, override
 
 import torch
 from lightning.pytorch.strategies import StrategyRegistry
@@ -76,6 +76,7 @@ class XPUDDPStrategy(DDPStrategy):
         *,
         process_group_backend: str = "xccl",
         find_unused_parameters: bool = True,
+        start_method: Literal["fork", "forkserver", "spawn"] = "fork",
         **kwargs: Any,  # noqa: ANN401 - standard pattern for forwarding to parent
     ) -> None:
         """Initialize the XPUDDPStrategy.
@@ -85,6 +86,8 @@ class XPUDDPStrategy(DDPStrategy):
                 which is required for multi-XPU communication via Intel oneCCL.
             find_unused_parameters (bool): Whether to find unused parameters during backward pass.
                 Defaults to True as Embodied/VLA policies frequently freeze certain components.
+            start_method: Function-based multiprocessing method. Defaults to ``"fork"`` so
+                queued jobs do not relaunch the trainer service entry point.
             **kwargs (Any): Additional options to pass to DDPStrategy.
 
         Raises:
@@ -97,6 +100,7 @@ class XPUDDPStrategy(DDPStrategy):
         super().__init__(
             process_group_backend=process_group_backend,
             find_unused_parameters=find_unused_parameters,
+            start_method=start_method,
             **kwargs,
         )
 

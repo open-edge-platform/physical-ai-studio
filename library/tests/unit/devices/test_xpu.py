@@ -87,6 +87,13 @@ class TestXPUDDPStrategy:
         assert XPUDDPStrategy.strategy_name in StrategyRegistry
         assert StrategyRegistry[XPUDDPStrategy.strategy_name]["strategy"] is XPUDDPStrategy
 
+    def test_uses_function_based_launcher(self):
+        """Test queued jobs fork workers instead of relaunching the service script."""
+        with patch("torch.xpu.is_available", return_value=True):
+            strategy = XPUDDPStrategy()
+
+        assert strategy._start_method == "fork"
+
     def test_raises_when_xpu_unavailable(self):
         """Test that instantiating without XPU devices raises MisconfigurationException."""
         with patch("torch.xpu.is_available", return_value=False), pytest.raises(MisconfigurationException):
