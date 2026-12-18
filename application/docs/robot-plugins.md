@@ -280,6 +280,11 @@ pose the robot can reach safely from anywhere in its workspace.
 
 When a robot is saved while a runtime session uses it, the session builds a
 driver from the saved settings and compares it with the one that is running.
+Studio checks that the robot still supports its assigned role. A settings
+notice does not replace the live viewer. If a live update times out, reload
+the environment before starting control or homing: the driver may have
+already started applying the change.
+
 Deferred settings, including the home pose, stay separate from the active
 robot until a successful reload. Saving the original settings cancels a
 pending change. A follower can
