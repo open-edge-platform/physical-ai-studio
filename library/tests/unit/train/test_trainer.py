@@ -84,9 +84,7 @@ class TestTrainer:
         finally:
             torch.set_float32_matmul_precision(previous)
 
-    def test_logs_selected_cpu_device(
-        self, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_logs_selected_cpu_device(self, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch) -> None:
         """Report CPU selection even when an Intel GPU is available."""
         monkeypatch.setattr("torch.xpu.is_available", lambda: True)
 
@@ -147,8 +145,11 @@ class TestTrainer:
         progress = ProgressReportingCallback(report=lambda *_args: None, should_stop=lambda: False)
         other = Callback()
         trainer = Trainer(
-            accelerator="cpu", logger=False, enable_checkpointing=False,
-            enable_progress_bar=False, enable_model_summary=False,
+            accelerator="cpu",
+            logger=False,
+            enable_checkpointing=False,
+            enable_progress_bar=False,
+            enable_model_summary=False,
             callbacks=[progress, other],
         )
 
