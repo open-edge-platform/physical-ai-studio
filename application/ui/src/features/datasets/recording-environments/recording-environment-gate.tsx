@@ -1,4 +1,4 @@
-import { ReactNode, useState } from 'react';
+import { ReactNode, useEffect, useRef, useState } from 'react';
 
 import { Button, ButtonGroup, Content, Dialog, DialogContainer, Heading, Item, Picker, Text } from '@geti-ui/ui';
 import { useQueryClient } from '@tanstack/react-query';
@@ -47,10 +47,25 @@ const SelectRecordingEnvironment = ({
     hasProjectEnvironments,
     onCancel,
 }: SelectRecordingEnvironmentProps) => {
-    const [selectedId, setSelectedId] = useState<string>();
-    const preferredId = selectedId ?? (environments.length === 1 ? environments[0].id : undefined);
-    const environmentId = environments.find(({ id }) => id === preferredId)?.id;
+    const soleEnvironmentId = environments.length === 1 ? environments[0].id : undefined;
+    const [environmentId, setEnvironmentId] = useState(soleEnvironmentId);
     const association = useAssociateRecordingEnvironment(dataset_id);
+    const { mutate: mutateAssociateEnvironment } = association;
+    const hasAutoAssociated = useRef(false);
+
+    useEffect(() => {
+        if (soleEnvironmentId === undefined || hasAutoAssociated.current) {
+            return;
+        }
+
+        hasAutoAssociated.current = true;
+        mutateAssociateEnvironment({ params: { path: { dataset_id } }, body: { environment_id: soleEnvironmentId } });
+    }, [mutateAssociateEnvironment, dataset_id, soleEnvironmentId]);
+
+    // With a single environment there is nothing to choose; only prompt if associating it failed.
+    if (soleEnvironmentId !== undefined && !association.isError) {
+        return null;
+    }
 
     return (
         <DialogContainer onDismiss={onCancel}>
@@ -72,7 +87,7 @@ const SelectRecordingEnvironment = ({
                             label='Environment'
                             items={environments}
                             selectedKey={environmentId ?? null}
-                            onSelectionChange={(id) => setSelectedId(id?.toString())}
+                            onSelectionChange={(id) => setEnvironmentId(id?.toString())}
                             isDisabled={association.isPending}
                         >
                             {(environment) => <Item key={environment.id}>{environment.name}</Item>}
@@ -96,7 +111,7 @@ const SelectRecordingEnvironment = ({
                             isPending={association.isPending}
                             onPress={() => {
                                 if (environmentId === undefined) return;
-                                association.mutate({
+                                mutateAssociateEnvironment({
                                     params: { path: { dataset_id } },
                                     body: { environment_id: environmentId },
                                 });

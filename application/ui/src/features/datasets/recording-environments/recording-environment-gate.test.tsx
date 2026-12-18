@@ -13,6 +13,7 @@ import { RecordingEnvironmentGate } from './recording-environment-gate';
 
 const firstEnvironment = getMockedEnvironmentOutput();
 const secondEnvironment = getMockedEnvironmentOutput({ id: 'environment-2', name: 'Second environment' });
+const thirdEnvironment = getMockedEnvironmentOutput({ id: 'environment-3', name: 'Third environment' });
 const association = getMockedRecordingEnvironment();
 
 const mockEnvironments = (environments: SchemaEnvironmentOutput[], associations: SchemaRecordingEnvironment[] = []) => {
@@ -52,7 +53,6 @@ describe('RecordingEnvironmentGate', () => {
         );
 
         renderGate();
-        await userEvent.click(await screen.findByRole('button', { name: 'Use environment' }));
 
         expect(await screen.findByText(`Ready: ${association.id}`)).toBeInTheDocument();
         expect(create).toHaveBeenCalledOnce();
@@ -67,29 +67,45 @@ describe('RecordingEnvironmentGate', () => {
         expect(create).not.toHaveBeenCalled();
     });
 
-    it('preselects the sole eligible environment without saving until confirmation', async () => {
-        const create = mockEnvironments([firstEnvironment]);
+    it('automatically uses the sole eligible environment without prompting', async () => {
+        const create = mockEnvironments([firstEnvironment, { ...secondEnvironment, cameras: [] }]);
         renderGate();
 
-        const confirm = await screen.findByRole('button', { name: 'Use environment' });
-        expect(create).not.toHaveBeenCalled();
-        await userEvent.click(confirm);
-
         expect(await screen.findByText(`Ready: ${association.id}`)).toBeInTheDocument();
+        expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
         expect(create).toHaveBeenCalledExactlyOnceWith({ environment_id: firstEnvironment.id });
+    });
+
+    it('shows the selection when automatically using the sole environment fails', async () => {
+        mockEnvironments([firstEnvironment]);
+        let attempts = 0;
+        server.use(
+            http.post('/api/dataset/{dataset_id}/recording-environments', () => {
+                attempts += 1;
+                if (attempts === 1) return HttpResponse.json({ detail: [] }, { status: 500 });
+                return HttpResponse.json(association, { status: 201 });
+            })
+        );
+        renderGate();
+
+        expect(await screen.findByText('Could not associate this environment. Please try again.')).toBeInTheDocument();
+        await userEvent.click(screen.getByRole('button', { name: 'Use environment' }));
+        expect(await screen.findByText(`Ready: ${association.id}`)).toBeInTheDocument();
+        expect(attempts).toBe(2);
     });
 
     it('offers only environments with cameras, even if a camera-less environment is already associated', async () => {
         const user = userEvent.setup();
         const create = mockEnvironments(
-            [firstEnvironment, { ...secondEnvironment, cameras: [] }],
+            [firstEnvironment, { ...secondEnvironment, cameras: [] }, thirdEnvironment],
             [{ ...association, environment_id: secondEnvironment.id }]
         );
         renderGate();
 
-        await user.click(await screen.findByRole('button', { name: new RegExp(firstEnvironment.name) }));
+        await user.click(await screen.findByRole('button', { name: /Select.* Environment/ }));
 
         expect(await screen.findByRole('option', { name: firstEnvironment.name })).toBeInTheDocument();
+        expect(screen.getByRole('option', { name: thirdEnvironment.name })).toBeInTheDocument();
         expect(screen.queryByRole('option', { name: secondEnvironment.name })).not.toBeInTheDocument();
         expect(create).not.toHaveBeenCalled();
     });

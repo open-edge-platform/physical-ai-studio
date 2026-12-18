@@ -22,7 +22,12 @@ const TestPage = () => {
 it('guards direct recording entry and returns to the dataset on cancellation', async () => {
     server.use(
         http.get('/api/dataset/{dataset_id}/recording-environments', () => HttpResponse.json([])),
-        http.get('/api/projects/{project_id}/environments', () => HttpResponse.json([getMockedEnvironmentOutput()]))
+        http.get('/api/projects/{project_id}/environments', () =>
+            HttpResponse.json([
+                getMockedEnvironmentOutput(),
+                getMockedEnvironmentOutput({ id: 'environment-2', name: 'Second environment' }),
+            ])
+        )
     );
     render(<TestPage />, {
         route: '/projects/project-1/datasets/dataset-1/record',
