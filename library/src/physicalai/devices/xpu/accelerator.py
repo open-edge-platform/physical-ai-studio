@@ -148,8 +148,29 @@ class XPUAccelerator(Accelerator):
         return torch.xpu.is_available()
 
     def get_device_stats(self, device: str | torch.device) -> dict[str, Any]:  # noqa: PLR6301
-        """Returns XPU devices stats."""
-        return {"name": device}
+        """Return XPU memory statistics for a device."""
+        allocated = torch.xpu.memory_allocated(device)
+        reserved = torch.xpu.memory_reserved(device)
+        max_allocated = torch.xpu.max_memory_allocated(device)
+        max_reserved = torch.xpu.max_memory_reserved(device)
+        total_memory = torch.xpu.get_device_properties(device).total_memory
+
+        def to_mb(value: float) -> float:
+            return float(value) / (1024.0 * 1024.0)
+
+        def to_pct(value: float) -> float:
+            return 0.0 if total_memory <= 0 else float(value) / float(total_memory) * 100.0
+
+        return {
+            "memory_allocated_mb": to_mb(allocated),
+            "memory_reserved_mb": to_mb(reserved),
+            "max_memory_allocated_mb": to_mb(max_allocated),
+            "max_memory_reserved_mb": to_mb(max_reserved),
+            "memory_allocated_pct": to_pct(allocated),
+            "memory_reserved_pct": to_pct(reserved),
+            "max_memory_allocated_pct": to_pct(max_allocated),
+            "max_memory_reserved_pct": to_pct(max_reserved),
+        }
 
     def teardown(self) -> None:
         """Clean up any state created by the accelerator."""

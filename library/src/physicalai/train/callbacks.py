@@ -7,11 +7,11 @@ import logging
 import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Any, Protocol, cast, runtime_checkable
+from typing import Any, Protocol, cast, override, runtime_checkable
 
 import lightning as L  # noqa: N812
 import torch
-from lightning.pytorch.callbacks import Callback, ModelCheckpoint
+from lightning.pytorch.callbacks import Callback, DeviceStatsMonitor, ModelCheckpoint
 from lightning.pytorch.utilities import rank_zero_only, rank_zero_warn
 
 from physicalai.eval.video import RecordMode, VideoRecorder
@@ -931,12 +931,11 @@ class SnapFlowPhaseCallback(Callback):
             self._log_phase(pl_module)
 
 
-class DeviceMemoryUtilization(Callback):
-    """Log accelerator memory stats during training.
+class DeviceMemoryUtilization(DeviceStatsMonitor):
+    """Log accelerator memory stats on an optimizer-step cadence.
 
-    Logs ``{device_type}/memory_allocated_mb``, ``{device_type}/memory_reserved_mb``,
-    percentage counterparts, and peak values per process/rank. Supports both CUDA
-    and Intel XPU via ``torch.cuda``/``torch.xpu``; other device types are skipped.
+    Device collection is delegated to the Lightning accelerator's
+    ``get_device_stats`` implementation.
     """
 
     def __init__(self, *, log_every_n_steps: int = 20, reset_peak_stats_each_log: bool = True) -> None:
@@ -953,68 +952,15 @@ class DeviceMemoryUtilization(Callback):
             msg = "log_every_n_steps must be >= 1"
             raise ValueError(msg)
 
+        super().__init__()
         self.log_every_n_steps = log_every_n_steps
         self.reset_peak_stats_each_log = reset_peak_stats_each_log
         self._last_logged_step = -1
 
-    @staticmethod
-    def _bytes_to_mb(value: float) -> float:
-        return float(value) / (1024.0 * 1024.0)
-
-    @staticmethod
-    def _fraction_to_percent(value: float, total: float) -> float:
-        if float(total) <= 0.0:
-            return 0.0
-        return (float(value) / float(total)) * 100.0
-
-    @staticmethod
-    def _get_memory_metrics(device: torch.device) -> dict[str, float] | None:
-        """Collect memory metrics for CUDA or XPU devices, if the runtime is available.
-
-        Returns:
-            A dict of memory metrics keyed by ``{device_type}/...``, or None when
-            ``device`` is neither CUDA nor XPU, or the corresponding backend is unavailable.
-        """
-        device_type = device.type
-        if device_type not in {"cuda", "xpu"}:
-            return None
-
-        backend = getattr(torch, device_type, None)
-        if backend is None or not backend.is_available():
-            return None
-
-        # Some torch/xpu builds do not expose all CUDA-parity memory APIs.
-        allocated: int | float = 0
-        reserved: int | float = 0
-        max_allocated: int | float = 0
-        max_reserved: int | float = 0
-        total_memory: int | float = 0
-
-        if hasattr(backend, "memory_allocated"):
-            allocated = cast("float", backend.memory_allocated(device))
-        if hasattr(backend, "memory_reserved"):
-            reserved = cast("float", backend.memory_reserved(device))
-        if hasattr(backend, "max_memory_allocated"):
-            max_allocated = cast("float", backend.max_memory_allocated(device))
-        if hasattr(backend, "max_memory_reserved"):
-            max_reserved = cast("float", backend.max_memory_reserved(device))
-        if hasattr(backend, "get_device_properties"):
-            props = backend.get_device_properties(device)
-            if hasattr(props, "total_memory"):
-                total_memory = cast("float", props.total_memory)
-
-        to_mb = DeviceMemoryUtilization._bytes_to_mb
-        to_pct = DeviceMemoryUtilization._fraction_to_percent
-        return {
-            f"{device_type}/memory_allocated_mb": to_mb(allocated),
-            f"{device_type}/memory_reserved_mb": to_mb(reserved),
-            f"{device_type}/max_memory_allocated_mb": to_mb(max_allocated),
-            f"{device_type}/max_memory_reserved_mb": to_mb(max_reserved),
-            f"{device_type}/memory_allocated_pct": to_pct(allocated, total_memory),
-            f"{device_type}/memory_reserved_pct": to_pct(reserved, total_memory),
-            f"{device_type}/max_memory_allocated_pct": to_pct(max_allocated, total_memory),
-            f"{device_type}/max_memory_reserved_pct": to_pct(max_reserved, total_memory),
-        }
+    @override
+    def setup(self, trainer: L.Trainer, pl_module: L.LightningModule, stage: str) -> None:
+        """Allow collection when no external logger is configured."""
+        del trainer, pl_module, stage
 
     def on_train_batch_end(
         self,
@@ -1034,13 +980,10 @@ class DeviceMemoryUtilization(Callback):
             return
         if global_step == self._last_logged_step:
             return
-
-        metrics = self._get_memory_metrics(pl_module.device)
-        if metrics is None:
+        if pl_module.device.type not in {"cuda", "xpu"}:
             return
 
-        for key, value in metrics.items():
-            pl_module.log(key, value, on_step=True, on_epoch=False, prog_bar=False, sync_dist=False)
+        super()._get_and_log_device_stats(trainer, "on_train_batch_end")
         self._last_logged_step = global_step
 
         if self.reset_peak_stats_each_log:

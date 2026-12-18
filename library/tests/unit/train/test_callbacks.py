@@ -275,6 +275,12 @@ class TestDeviceMemoryUtilization:
         with pytest.raises(ValueError, match=">= 1"):
             DeviceMemoryUtilization(log_every_n_steps=0)
 
+    def test_setup_allows_trainer_without_logger(self):
+        """Test device stats collection does not require an external logger."""
+        callback = DeviceMemoryUtilization()
+
+        callback.setup(MagicMock(spec=L.Trainer), MagicMock(spec=L.LightningModule), "fit")
+
     def test_skips_logging_outside_training(self):
         """Test that no metrics are logged when not in the training loop."""
         callback = DeviceMemoryUtilization(log_every_n_steps=1)
@@ -296,8 +302,8 @@ class TestDeviceMemoryUtilization:
 
         pl_module.log.assert_not_called()
 
-    @patch.object(DeviceMemoryUtilization, "_get_memory_metrics", return_value={"xpu/test": 1.0})
-    def test_logs_on_global_step_across_short_epochs(self, _get_metrics):
+    @patch("lightning.pytorch.callbacks.DeviceStatsMonitor._get_and_log_device_stats")
+    def test_logs_on_global_step_across_short_epochs(self, log_stats):
         """Test short epochs do not prevent optimizer-step memory logging."""
         callback = DeviceMemoryUtilization(log_every_n_steps=20, reset_peak_stats_each_log=False)
         trainer = MagicMock(spec=L.Trainer, training=True, global_step=20)
@@ -306,12 +312,10 @@ class TestDeviceMemoryUtilization:
 
         callback.on_train_batch_end(trainer, pl_module, None, None, batch_idx=0)
 
-        pl_module.log.assert_called_once_with(
-            "xpu/test", 1.0, on_step=True, on_epoch=False, prog_bar=False, sync_dist=False
-        )
+        log_stats.assert_called_once_with(trainer, "on_train_batch_end")
 
-    @patch.object(DeviceMemoryUtilization, "_get_memory_metrics", return_value={"xpu/test": 1.0})
-    def test_does_not_duplicate_accumulated_optimizer_step(self, _get_metrics):
+    @patch("lightning.pytorch.callbacks.DeviceStatsMonitor._get_and_log_device_stats")
+    def test_does_not_duplicate_accumulated_optimizer_step(self, log_stats):
         """Test repeated batch-end hooks do not log one optimizer step twice."""
         callback = DeviceMemoryUtilization(log_every_n_steps=20, reset_peak_stats_each_log=False)
         trainer = MagicMock(spec=L.Trainer, training=True, global_step=20)
@@ -321,7 +325,7 @@ class TestDeviceMemoryUtilization:
         callback.on_train_batch_end(trainer, pl_module, None, None, batch_idx=3)
         callback.on_train_batch_end(trainer, pl_module, None, None, batch_idx=4)
 
-        pl_module.log.assert_called_once()
+        log_stats.assert_called_once_with(trainer, "on_train_batch_end")
 
     def test_skips_logging_on_cpu(self):
         """Test that CPU devices (neither CUDA nor XPU) are skipped."""

@@ -3,7 +3,7 @@
 
 """Unit Tests - XPU Device"""
 
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 import torch
@@ -76,6 +76,24 @@ class TestXPUAccelerator:
     def test_get_parallel_devices_from_torch_devices(self, device, expected):
         """Test get_parallel_devices normalizes torch.device objects to explicit indices."""
         assert XPUAccelerator.get_parallel_devices([device]) == [expected]
+
+    def test_get_device_stats_returns_xpu_memory_metrics(self):
+        """Test XPU stats are exposed through Lightning's accelerator extension point."""
+        properties = MagicMock(total_memory=1024 * 1024)
+        with (
+            patch("torch.xpu.memory_allocated", return_value=1_048_576 / 4),
+            patch("torch.xpu.memory_reserved", return_value=1_048_576 / 2),
+            patch("torch.xpu.max_memory_allocated", return_value=1_048_576 / 2),
+            patch("torch.xpu.max_memory_reserved", return_value=1_048_576),
+            patch("torch.xpu.get_device_properties", return_value=properties),
+        ):
+            stats = XPUAccelerator().get_device_stats(torch.device("xpu", 0))
+
+        assert stats["memory_allocated_mb"] == 0.25
+        assert stats["memory_reserved_mb"] == 0.5
+        assert stats["max_memory_allocated_mb"] == 0.5
+        assert stats["max_memory_reserved_mb"] == 1.0
+        assert stats["memory_reserved_pct"] == 50.0
 
 
 class TestSingleXPUStrategy:
