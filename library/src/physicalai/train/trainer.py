@@ -17,8 +17,8 @@ from lightning.pytorch.callbacks import BatchSizeFinder, LearningRateMonitor
 from lightning.pytorch.loggers import Logger  # noqa: TC002
 from lightning.pytorch.strategies import DDPStrategy
 from lightning.pytorch.utilities.rank_zero import rank_zero_info
-
 from physicalai.config import instantiate
+
 from physicalai.engine import Capabilities, Enablement, Environment, Run, TrainHooks, TrainingEngine
 from physicalai.train.callbacks import PolicyDatasetInteraction
 from physicalai.train.utils import configure_xpu_precision

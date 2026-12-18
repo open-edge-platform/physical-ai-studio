@@ -14,6 +14,7 @@ from math import prod
 from typing import Any, Literal
 
 from physicalai.config import Config
+
 from physicalai.data import Feature, FeatureType
 
 type FeatureEncoderName = Literal["dinov2", "webssl", "resnet18"]
