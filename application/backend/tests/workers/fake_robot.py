@@ -27,8 +27,9 @@ class FakeObservation:
     timestamp: float
 
 
-def _wait(stop: ProcessEvent) -> None:
+def _wait(stop: ProcessEvent, log: str) -> None:
     stop.wait()
+    Path(f"{log}.stopped").touch()
 
 
 @export_config
@@ -65,7 +66,7 @@ class FakeRobot:
         if self._child_process:
             context = multiprocessing.get_context("spawn")
             stop = context.Event()
-            child = context.Process(target=_wait, args=(stop,), daemon=True)
+            child = context.Process(target=_wait, args=(stop, self.log), daemon=True)
             child.start()
             self._child = child, stop
         self._connected = True

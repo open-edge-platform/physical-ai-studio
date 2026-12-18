@@ -104,11 +104,13 @@ async def test_a_connect_failure_fails_startup(log: Path, store: Store) -> None:
             pass
 
 
-async def test_a_driver_that_starts_its_own_processes_connects(log: Path, store: Store) -> None:
+async def test_a_driver_starts_and_stops_its_own_process(log: Path, store: Store) -> None:
     recipe = _recipe(log, child_process=True)
     async with RobotWorker(recipe, store.name, store.spec, hz=HZ, observe_only=True) as worker:
         await _until(lambda: store.read(STATE) is not None)
+        assert not log.with_suffix(".jsonl.stopped").exists()
     assert worker.failure is None
+    assert log.with_suffix(".jsonl.stopped").exists()
 
 
 def test_a_claimed_robot_cannot_be_claimed_again(log: Path) -> None:
