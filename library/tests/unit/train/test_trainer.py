@@ -101,6 +101,7 @@ class TestTrainer:
     ) -> None:
         """Clarify Lightning's CUDA/MPS-only availability log for Intel GPU training."""
         monkeypatch.setattr("torch.xpu.is_available", lambda: True)
+        monkeypatch.setattr("torch.xpu.device_count", lambda: 2)
         monkeypatch.setattr("lightning.pytorch.accelerators.CUDAAccelerator.is_available", lambda: False)
         monkeypatch.setattr("lightning.pytorch.accelerators.MPSAccelerator.is_available", lambda: False)
 
