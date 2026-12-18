@@ -57,5 +57,8 @@ describe('Auto-home', () => {
 
         sendState('other', true);
         expect(screen.getByRole('button')).toHaveTextContent('on');
+        fireEvent.click(screen.getByRole('button'));
+        sendState('fr3', true);
+        expect(screen.getByRole('button')).toHaveTextContent('off');
     });
 });

@@ -234,16 +234,13 @@ const ProjectRuntimeSession = ({
     const [attempt, setAttempt] = useState(0);
     const retry = useCallback(() => setAttempt((previous) => previous + 1), []);
     // What the user chose for a follower; any other follower starts from its own default.
-    const [autoHomeChoice, setAutoHomeChoice] = useState<{ robot_id: string; enabled: boolean } | null>(null);
+    const [autoHomeChoices, setAutoHomeChoices] = useState<Record<string, boolean>>({});
     const follower_id = state?.environment?.robot_id ?? null;
-    const autoHome =
-        autoHomeChoice !== null && autoHomeChoice.robot_id === follower_id
-            ? autoHomeChoice.enabled
-            : state?.environment?.auto_home === true;
+    const autoHome = follower_id !== null && (autoHomeChoices[follower_id] ?? state?.environment?.auto_home === true);
     const setAutoHome = useCallback(
         (enabled: boolean) => {
             if (follower_id !== null) {
-                setAutoHomeChoice({ robot_id: follower_id, enabled });
+                setAutoHomeChoices((choices) => ({ ...choices, [follower_id]: enabled }));
             }
         },
         [follower_id]
