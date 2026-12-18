@@ -29,10 +29,13 @@ import {
  */
 export const TELEOP_CONTROL = { type: 'teleop', hz: 100, grace_s: 2 } as const satisfies SchemaTeleopControlConfig;
 
+const teleopKey = (robotId?: string) => ['teleop', robotId];
+
 /** Drive the follower from the leader, or hold it where it is; with Auto-home on, switching off sends it home. */
 export const TeleopSwitch = () => {
     const { state, statuses, send, autoHome } = useRuntimeSession();
     const { mutate: setTeleop, isPending } = useMutation({
+        mutationKey: teleopKey(state?.environment?.robot_id),
         mutationFn: async (teleoperate: boolean) => {
             const ack = await send({
                 command: 'set_control',
@@ -62,6 +65,7 @@ export const TeleopSwitch = () => {
 /** Whether switching teleoperation off sends the follower to its home pose. Only for a follower that has one. */
 export const AutoHomeSwitch = () => {
     const { state, statuses, send, autoHome, setAutoHome } = useRuntimeSession();
+    const queryClient = useQueryClient();
 
     if (state?.environment?.can_home !== true) {
         return null;
@@ -70,8 +74,17 @@ export const AutoHomeSwitch = () => {
     const onChange = (enabled: boolean) => {
         setAutoHome(enabled);
         // With nothing driving the follower, a hold also stops a move home that is under way.
-        if (!enabled && state.control == null) {
-            void send({ command: 'set_control', control: null, home: false });
+        if (enabled) return;
+        const stopping = queryClient.isMutating({
+            mutationKey: teleopKey(state.environment?.robot_id),
+            predicate: (mutation) => mutation.state.variables === false,
+        });
+        if (state.control == null || stopping > 0) {
+            void send({ command: 'set_control', control: null, home: false }).then((ack) => {
+                if (!ack.ok) {
+                    toast.negative(ack.error?.message ?? 'Could not stop homing.', ERROR_TOAST);
+                }
+            });
         }
     };
 
