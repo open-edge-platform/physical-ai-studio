@@ -83,6 +83,8 @@ class EnvironmentDescription:
             leader_id=self.leader.robot_id if self.leader is not None else None,
             autopilot=self.autopilot,
             joint_names=list(self.spec.joint_names),
+            can_home=self.follower.home is not None,
+            auto_home=self.follower.home is not None and self.follower.auto_home,
             cameras=[
                 SessionCamera(
                     camera_id=camera.id,

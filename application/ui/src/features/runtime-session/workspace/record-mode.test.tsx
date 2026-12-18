@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { beforeEach, describe, expect, it, rs } from '@rstest/core';
-import { screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { HttpResponse } from 'msw';
 
@@ -13,6 +13,7 @@ import { render } from '../../../test-utils/render';
 import { describeAutopilot } from '../../simulation/autopilot-status';
 import { Statuses } from '../runtime-session-provider';
 import * as actualProvider from '../runtime-session-provider' with { rstest: 'importActual' };
+import { PartControlsProvider } from './part-controls';
 import { RecordMode, whyNotRecordable } from './record-mode';
 
 const PROJECT_ID = 'project-1';
@@ -31,12 +32,14 @@ const DATASET = {
 const CAMERA = { camera_id: 'camera-1', key: 'front', name: 'Front', width: 640, height: 480 };
 const session: {
     autopilot: boolean;
+    leader_id: string | null;
     cameras: (typeof CAMERA)[];
     dataset: typeof DATASET | null;
     autopilot_recording: Record<string, unknown> | null;
     statuses: Statuses;
 } = {
     autopilot: false,
+    leader_id: null,
     cameras: [CAMERA],
     dataset: null,
     autopilot_recording: null,
@@ -54,7 +57,7 @@ rs.mock('../runtime-session-provider', () => ({
                 environment_id: ENVIRONMENT_ID,
                 name: 'Sim bench',
                 robot_id: ROBOT_ID,
-                leader_id: session.autopilot ? 'autopilot-leader' : null,
+                leader_id: session.autopilot ? 'autopilot-leader' : session.leader_id,
                 autopilot: session.autopilot,
                 joint_names: [],
                 cameras: session.cameras,
@@ -64,6 +67,7 @@ rs.mock('../runtime-session-provider', () => ({
             autopilot_recording: session.autopilot_recording,
         },
         statuses: session.statuses,
+        loading: null,
         send,
     }),
 }));
@@ -74,6 +78,7 @@ let support: { supported: boolean; reason: string | null; options: string[] } = 
 beforeEach(() => {
     send.mockClear();
     session.autopilot = false;
+    session.leader_id = null;
     session.cameras = [CAMERA];
     session.dataset = null;
     session.autopilot_recording = null;
@@ -81,6 +86,8 @@ beforeEach(() => {
     support = SUPPORTED;
     server.use(
         http.get('/api/settings', () => HttpResponse.json({ hotkeys: { bindings: {} } } as never)),
+        http.get('/api/projects/{project_id}', () => HttpResponse.json({ datasets: [] } as never)),
+        http.get('/api/projects/{project_id}/models', () => HttpResponse.json([])),
         http.get('/api/dataset/{dataset_id}', () => HttpResponse.json({ default_task: 'Sort' } as never)),
         http.get('/api/robots/catalog', () =>
             HttpResponse.json([
@@ -124,7 +131,12 @@ beforeEach(() => {
 });
 
 const renderMode = () =>
-    render(<RecordMode />, { route: `/projects/${PROJECT_ID}/record`, path: '/projects/:project_id/record' });
+    render(
+        <PartControlsProvider>
+            <RecordMode />
+        </PartControlsProvider>,
+        { route: `/projects/${PROJECT_ID}/record`, path: '/projects/:project_id/record' }
+    );
 
 const failed: Statuses = {
     environment: { type: 'status', component: 'environment', state: 'failed', error: 'cam 0: unplugged' },
@@ -136,6 +148,8 @@ describe('whyNotRecordable', () => {
         robot_id: 'r',
         leader_id: null,
         autopilot: false,
+        can_home: false,
+        auto_home: false,
         joint_names: [],
         cameras: [CAMERA],
         environment_id: null,
@@ -192,6 +206,27 @@ describe('RecordMode', () => {
 });
 
 describe('RecordMode with a simulated follower', () => {
+    it('ignores Space while changing teleoperator until the environment load finishes', async () => {
+        session.leader_id = 'leader-1';
+        const load = Promise.withResolvers<Awaited<ReturnType<typeof send>>>();
+        send.mockImplementationOnce(() => load.promise);
+        renderMode();
+        const user = userEvent.setup();
+
+        await screen.findByText('Spacebar');
+        await user.click(await screen.findByRole('button', { name: /Teleoperator/ }));
+        await user.click(await screen.findByRole('option', { name: 'Autopilot (simulation)' }));
+        await waitFor(() => expect(send).toHaveBeenCalled());
+        await act(async () => {
+            fireEvent.keyDown(window, { key: ' ' });
+        });
+        expect(send).toHaveBeenCalledTimes(1);
+
+        await act(async () => load.resolve({ type: 'ack', request_id: '1', ok: true }));
+        fireEvent.keyDown(window, { key: ' ' });
+        await waitFor(() => expect(send).toHaveBeenCalledWith(expect.objectContaining({ command: 'set_control' })));
+    });
+
     it('lets the autopilot lead this session without editing the saved environment', async () => {
         renderMode();
         const user = userEvent.setup();

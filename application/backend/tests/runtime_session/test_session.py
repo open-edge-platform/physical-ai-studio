@@ -562,6 +562,98 @@ async def test_teleop_drives_the_follower_and_none_holds_it(new_session, robot_f
         await session.stop()
 
 
+async def test_home_moves_the_follower_to_its_home_pose_and_a_hold_stops_it(
+    new_session, robot_factory, tmp_path, monkeypatch
+) -> None:
+    from tests.workers.fake_robot import FakeRobot
+
+    async def build(robot, _port_finder):
+        # The home pose leaves the gripper where it is.
+        home = [46.0, None] if robot.id == FOLLOWER_ID else None
+        driver = FakeRobot(
+            str(tmp_path / f"{robot.id}.jsonl"), ["shoulder_pan", "gripper"], [1.0, 2.0], home=home, auto_home=True
+        )
+        return driver, object()
+
+    robot_factory.build_robot_driver.side_effect = build
+    # 45 units at 45 a second: a one-second move.
+    monkeypatch.setattr("runtime_session.session._HOME_SPEED", 45.0)
+    monkeypatch.setattr("runtime_session.session._HOME_MIN_S", 0.2)
+    session = await new_session()
+    await session.load_environment(make_environment(leader=False, cameras=0))
+    store = session.store
+    try:
+        assert session.state().environment.can_home
+        assert session.state().environment.auto_home  # the default the robot was configured with
+        await _until(lambda: store.read(STATE) is not None)
+
+        asked_at = time.monotonic()
+        await session.set_control(None, home=True)
+        action = store.read(ACTION)
+        assert action.value.tolist() == [46.0, 2.0]
+        assert action.timestamp == pytest.approx(asked_at + 1.0, abs=0.2)  # due later: the worker steps there
+        await asyncio.sleep(0.25)
+        assert 1.0 < store.read(STATE).value[0] < 46.0  # on its way, not jumped
+
+        await session.set_control(None)  # a hold stops the move where it is
+        held = store.read(ACTION).value[0]
+        assert 1.0 < held < 46.0
+        await asyncio.sleep(0.3)
+        assert store.read(STATE).value[0] == pytest.approx(held)
+
+        await session.set_control(None, home=True)
+        await _until(lambda: store.read(STATE).value.tolist() == [46.0, 2.0])
+    finally:
+        await session.stop()
+
+
+async def test_home_and_hold_preserve_grasp_despite_measured_width(new_session, robot_factory, tmp_path) -> None:
+    from tests.workers.fake_robot import FakeRobot
+
+    async def build(robot, _port_finder):
+        driver = FakeRobot(str(tmp_path / "hand.jsonl"), ["arm", "gripper"], [1.0, 0.03], home=[46.0, None])
+        driver.hold_command_mask = (False, True)
+        return driver, object()
+
+    robot_factory.build_robot_driver.side_effect = build
+    session = await new_session()
+    await session.load_environment(make_environment(leader=False, cameras=0))
+    store = session.store
+    try:
+        await _until(lambda: store.read(STATE) is not None)
+        store.write(ACTION, [1.0, 0.0], timestamp=time.monotonic() + 10)
+        await session.set_control(None, home=True)
+        assert store.read(ACTION).value.tolist() == [46.0, 0.0]
+        await session.set_control(None)
+        assert store.read(ACTION).value[1] == 0.0
+    finally:
+        await session.stop()
+
+
+async def test_home_without_a_home_pose_is_refused_and_holds(new_session, robot_factory, tmp_path) -> None:
+    from tests.workers.fake_robot import FakeRobot
+
+    async def build(robot, _port_finder):
+        # Asking for Auto-home by default does nothing without a home pose.
+        driver = FakeRobot(str(tmp_path / f"{robot.id}.jsonl"), ["shoulder_pan", "gripper"], [1.0, 2.0], auto_home=True)
+        return driver, object()
+
+    robot_factory.build_robot_driver.side_effect = build
+    session = await new_session()
+    await session.load_environment(make_environment(leader=False, cameras=0))
+    store = session.store
+    try:
+        assert not session.state().environment.can_home
+        assert not session.state().environment.auto_home
+        await _until(lambda: store.read(STATE) is not None)
+        with pytest.raises(RuntimeSessionCommandError, match="no home pose") as refused:
+            await session.set_control(None, home=True)
+        assert refused.value.error_code == "no_home_pose"
+        assert store.read(ACTION).value.tolist() == [1.0, 2.0]
+    finally:
+        await session.stop()
+
+
 async def test_set_control_needs_an_environment(new_session) -> None:
     from schemas.runtime_session import TeleopControlConfig
 

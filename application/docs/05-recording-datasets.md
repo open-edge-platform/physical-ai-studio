@@ -56,6 +56,9 @@ Keyboard shortcuts in recording view:
 
 - Right arrow: Start episode or Accept.
 - Left arrow: Discard.
+- Spacebar: Toggle teleoperation when a leader is connected and no episode is recording.
+  Turning teleoperation off with Auto-home enabled sends the follower home.
+  Change the shortcut in Settings > Hotkeys.
 
 > [!TIP]
 > You can resize and close the camera and robot panels.

@@ -17,7 +17,7 @@ import { AutomaticRecording, isAutopilotRecording } from '../../simulation/autom
 import { AutopilotStatus } from '../../simulation/autopilot-status';
 import { useRobotSimulationLaunch } from '../../simulation/robot-simulation';
 import { useRobotSimulation } from '../../simulation/use-robot-simulation';
-import { TeleopSwitch } from '../cells/robot-cell';
+import { HomeButton, TeleopSwitches } from '../cells/robot-cell';
 import {
     ERROR_TOAST,
     failureOf,
@@ -25,6 +25,7 @@ import {
     Statuses,
     useRuntimeSession,
 } from '../runtime-session-provider';
+import { usePartControls } from './part-controls';
 
 import classes from './record-mode.module.css';
 
@@ -154,8 +155,9 @@ export const whyNotRecordable = (state: SchemaSessionState | null | undefined, s
  */
 const TeleoperatorChoice = ({ environment }: { environment: SchemaSessionEnvironment }) => {
     const { project_id } = useProjectId();
-    const { state, send } = useRuntimeSession();
-    const [isPending, setIsPending] = useState(false);
+    const { state } = useRuntimeSession();
+    const { loadEnvironmentDraft, pendingParts } = usePartControls();
+    const isPending = pendingParts.has('environment');
     const { data: robots } = $api.useSuspenseQuery('get', '/api/projects/{project_id}/robots', {
         params: { path: { project_id } },
     });
@@ -181,22 +183,6 @@ const TeleoperatorChoice = ({ environment }: { environment: SchemaSessionEnviron
             ? (robots.find(({ id }) => id === savedTeleoperator.robot_id)?.name ?? 'Leader arm')
             : 'None';
 
-    const choose = async (autopilot: boolean) => {
-        setIsPending(true);
-        try {
-            const ack = await send({
-                command: 'load_environment',
-                environment: savedEnvironmentDraft(saved, autopilot),
-                unload_incompatible: false,
-            });
-            if (!ack.ok) {
-                toast.negative(ack.error?.message ?? 'Could not change the teleoperator.', ERROR_TOAST);
-            }
-        } finally {
-            setIsPending(false);
-        }
-    };
-
     return (
         <Picker
             label='Teleoperator'
@@ -204,7 +190,7 @@ const TeleoperatorChoice = ({ environment }: { environment: SchemaSessionEnviron
             selectedKey={environment.autopilot ? 'autopilot' : 'saved'}
             onSelectionChange={(key) => {
                 if (key !== null && (key === 'autopilot') !== environment.autopilot) {
-                    void choose(key === 'autopilot');
+                    loadEnvironmentDraft(savedEnvironmentDraft(saved, key === 'autopilot'));
                 }
             }}
             // Loading the environment again stops teleop and automatic recording, and would discard the
@@ -256,6 +242,7 @@ const AutopilotRecording = ({ robot_id, canRecord }: { robot_id: string; canReco
 /** Record mode's side bar: teleoperation, the task, and start / accept / discard with their hotkeys. */
 export const RecordMode = () => {
     const { state, statuses } = useRuntimeSession();
+    const { pendingParts } = usePartControls();
     const dataset = state?.dataset ?? undefined;
     const defaultTask = useDefaultTask(dataset?.dataset_id);
     const [task, setTask] = useState(defaultTask);
@@ -265,6 +252,12 @@ export const RecordMode = () => {
 
     const { data: settings } = $api.useSuspenseQuery('get', '/api/settings');
     const bindings = getEffectiveBindings(settings.hotkeys.bindings);
+    const toggleKey = bindings['recording.toggle_teleop'];
+    // Do not turn an existing custom Start shortcut into a robot command.
+    const teleopKey =
+        isPending || pendingParts.has('environment') || toggleKey === bindings['recording.start_episode']
+            ? undefined
+            : toggleKey;
 
     const isRecording = dataset?.is_recording ?? false;
     const environment = state?.environment ?? null;
@@ -313,7 +306,7 @@ export const RecordMode = () => {
     return (
         <Flex direction='column' gap='size-200'>
             {environment !== null && <TeleoperatorChoice environment={environment} />}
-            {environment?.leader_id != null && <TeleopSwitch />}
+            {environment?.leader_id != null && <TeleopSwitches hotkey={teleopKey} />}
             <Form validationBehavior='native' onSubmit={onStart}>
                 <Flex direction='column' gap='size-150'>
                     <TextArea
@@ -363,6 +356,7 @@ export const RecordMode = () => {
                             )}
                         </>
                     )}
+                    <HomeButton />
                 </Flex>
             </Form>
         </Flex>
