@@ -1,15 +1,18 @@
 # Policy Plugin Robot Deployment Execution Plan
 
+> **Status (`2026-12-17`):** Tier 1 / Phase 1 software work (`WP1`–`WP4` and `WP5a`) is **merged** (`openvinotoolkit/physicalai#547`, Studio `#1608`, `#1626`), and GR00T (`#1560`) is merged on `feat/policy-plugins`. Remaining work is tracked live on GitHub (`pai-board`): hardware & Intel accelerator readiness in [#1649](https://github.com/open-edge-platform/physical-ai-studio/issues/1649), GR00T onboarding in [#1197](https://github.com/open-edge-platform/physical-ai-studio/issues/1197), policy validation in [#1535](https://github.com/open-edge-platform/physical-ai-studio/issues/1535), and Studio App integration (`T2.1`–`T2.3`) under [#1500](https://github.com/open-edge-platform/physical-ai-studio/issues/1500) / [#1349](https://github.com/open-edge-platform/physical-ai-studio/issues/1349). See [lerobot-plugin-and-validation-handover.md](./lerobot-plugin-and-validation-handover.md) for current details.
+
 Execution plan for deploying policy-plugin exports (`lerobot`, `gr00t`, `starvla`, and future plugins) onto physical and simulated robots through `physicalai.runtime.RobotRuntime` first, and Physical AI Studio's application second — while maintaining **verified closed-loop behavioral parity** with each upstream framework's official deployment route.
 
 Related design documents and PRs:
 
 - [LeRobot E2E Validation & Enablement Plan](./lerobot-e2e-validation-plan.md) — prerequisite training parity, EMA/PEFT checkpoints, Studio Gyms & `Benchmark` parity, and CLI pipeline (`V0`, `E1`–`E6`, `V1`)
+- [LeRobot Plugin & Validation Handover](./lerobot-plugin-and-validation-handover.md) — current state, workarounds, and handover guide
 - [Policy Integration Experience](./policy-integration-experience.md)
 - [ADR 0004 — Official checkpoints and Runtime inference adapters](./0004-official-checkpoints-and-runtime-inference.md)
 - [Consolidating `InferenceModel`, `Execution`, and `PolicySource` for `inferencekit`](../inference-architecture-consolidation.md)
-- Studio PRs: `#1557` (`physicalai.isolate.Worker`, merged), `#1558` (LeRobot 29 policies, merged), `#1559` (LeRobot direct OpenVINO Tier-3 + ExecuTorch OpenVINO Tier-2, merged on `feat/policy-plugins`), `#1560` (Isaac-GR00T N1.7, open), `#1561` (StarVLA multi-GPU + Tier-3 OpenVINO, closed)
-- Runtime repo: [`openvinotoolkit/physicalai`](https://github.com/openvinotoolkit/physicalai) (`RobotRuntime`, `PolicySource`, `InferenceModel`, `RemoteInferenceModel`, `physicalai#506` [closed — `UINT8` landed, no `layout` field], `#510` [open], `#512` [open])
+- Studio PRs (merged on `feat/policy-plugins`): `#1557` (`physicalai.isolate.Worker`), `#1558` (LeRobot 29 policies), `#1559` (LeRobot direct OpenVINO Tier-3 + ExecuTorch OpenVINO Tier-2), `#1560` (Isaac-GR00T N1.7), `#1608` (`WP2`–`WP4` manifest/adapters/Zenoh contracts), `#1626` (`WP5a` Runtime parity + MuJoCo smoke); `#1561` (StarVLA, closed)
+- Runtime repo: [`openvinotoolkit/physicalai`](https://github.com/openvinotoolkit/physicalai) (`#506` [merged], `#511` [merged], `#544` [merged], `#547` [`WP1`, merged], `#510` [open], `#512` / PR `#542` [open, review-blocked], `#551` [open])
 
 ---
 
