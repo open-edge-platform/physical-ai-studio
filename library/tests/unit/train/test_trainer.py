@@ -2,12 +2,42 @@ import logging
 
 import pytest
 from lightning.pytorch.callbacks import BatchSizeFinder
+from lightning.pytorch.plugins import MixedPrecision, Precision
 from physicalai.devices.xpu.strategy import SingleXPUStrategy
-from physicalai.train.trainer import Trainer
+from physicalai.train.trainer import Trainer, _configure_xpu_precision
 
 
 class TestTrainer:
     """Tests for physicalai.train.Trainer (Lightning Trainer subclass)."""
+
+    @pytest.mark.parametrize("precision", ["bf16-mixed", "16-mixed"])
+    def test_xpu_mixed_precision_uses_xpu_plugin(self, precision, monkeypatch):
+        """XPU AMP targets XPU and uses the generic scaler for fp16."""
+        scaler = object()
+        monkeypatch.setattr("torch.amp.GradScaler", lambda device: scaler)
+
+        plugin_precision, plugins = _configure_xpu_precision("xpu", precision, None)
+
+        assert plugin_precision is None
+        assert len(plugins) == 1
+        assert isinstance(plugins[0], MixedPrecision)
+        assert plugins[0].device == "xpu"
+        assert plugins[0].scaler is (scaler if precision == "16-mixed" else None)
+
+    def test_xpu_preserves_explicit_precision_plugin(self):
+        """An explicit precision plugin remains authoritative."""
+        plugin = Precision()
+
+        precision, plugins = _configure_xpu_precision("xpu", "bf16-mixed", [plugin])
+
+        assert precision == "bf16-mixed"
+        assert plugins == [plugin]
+
+    def test_non_xpu_precision_is_unchanged(self):
+        """CUDA and CPU precision selection stays with Lightning."""
+        plugins = object()
+
+        assert _configure_xpu_precision("cuda", "bf16-mixed", plugins) == ("bf16-mixed", plugins)
 
     def test_trainer_is_lightning_subclass(self):
         """Verify Trainer is a subclass of Lightning Trainer."""
