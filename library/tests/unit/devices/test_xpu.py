@@ -22,11 +22,19 @@ class TestXPUAccelerator:
 
     def test_parse_devices_returns_device_indexes_for_integer_count(self):
         """Test parse_devices expands an integer count into XPU device indexes."""
-        assert XPUAccelerator.parse_devices(2) == [0, 1]
+        with (
+            patch("torch.xpu.is_available", return_value=True),
+            patch("torch.xpu.device_count", return_value=4),
+        ):
+            assert XPUAccelerator.parse_devices(2) == [0, 1]
 
     def test_parse_devices_returns_device_indexes_for_numeric_string_count(self):
         """Test CLI numeric device-count strings resolve to XPU device indexes."""
-        assert XPUAccelerator.parse_devices("4") == [0, 1, 2, 3]
+        with (
+            patch("torch.xpu.is_available", return_value=True),
+            patch("torch.xpu.device_count", return_value=4),
+        ):
+            assert XPUAccelerator.parse_devices("4") == [0, 1, 2, 3]
 
     @pytest.mark.parametrize("devices", [0, -1, "0", "-1"])
     def test_parse_devices_rejects_non_positive_integer_count(self, devices):
