@@ -648,6 +648,29 @@ async def test_stopping_teleop_keeps_the_command_of_a_joint_the_home_pose_leaves
         await session.stop()
 
 
+async def test_home_and_hold_preserve_grasp_despite_measured_width(new_session, robot_factory, tmp_path) -> None:
+    from tests.workers.fake_robot import FakeRobot
+
+    async def build(robot, _port_finder):
+        driver = FakeRobot(str(tmp_path / "hand.jsonl"), ["arm", "gripper"], [1.0, 0.03], home=[46.0, None])
+        driver.hold_command_mask = (False, True)
+        return driver, object()
+
+    robot_factory.build_robot_driver.side_effect = build
+    session = await new_session()
+    await session.load_environment(make_environment(leader=False, cameras=0))
+    store = session.store
+    try:
+        await _until(lambda: store.read(STATE) is not None)
+        store.write(ACTION, [1.0, 0.0], timestamp=time.monotonic() + 10)
+        await session.set_control(None, home=True)
+        assert store.read(ACTION).value.tolist() == [46.0, 0.0]
+        await session.set_control(None)
+        assert store.read(ACTION).value[1] == 0.0
+    finally:
+        await session.stop()
+
+
 async def test_home_without_a_home_pose_is_refused_and_holds(new_session, robot_factory, tmp_path) -> None:
     from tests.workers.fake_robot import FakeRobot
 

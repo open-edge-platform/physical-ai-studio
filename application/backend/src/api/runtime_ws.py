@@ -220,18 +220,19 @@ async def _sample_store(websocket: WebSocket, session: RuntimeSession, hz: float
             sent.clear()
         else:
             state, action = store.read(STATE), store.read(ACTION)
-            joints_at = max((sample.timestamp for sample in (state, action) if sample is not None), default=None)
+            # A future action deadline must not hide new measurements during homing.
+            stamps = {key: sample.timestamp for key, sample in ((STATE, state), (ACTION, action)) if sample is not None}
             frames = {
                 key: frame
                 for key in store.spec.observations
                 if (frame := store.read_observation(key)) is not None and frame.timestamp != sent.get(key)
             }
-            if frames or (joints_at is not None and joints_at != sent.get(STATE)):
+            if frames or any(stamp != sent.get(key) for key, stamp in stamps.items()):
                 jpegs = await asyncio.gather(
                     *(asyncio.to_thread(encode_jpeg_rgb, frame.value) for frame in frames.values())
                 )
                 header = ObservationMessage(
-                    timestamp=max([joints_at or 0.0, *(frame.timestamp for frame in frames.values())]),
+                    timestamp=max([*stamps.values(), *(frame.timestamp for frame in frames.values())]),
                     state=_named(state),
                     action=_named(action),
                     frames=[
@@ -240,8 +241,7 @@ async def _sample_store(websocket: WebSocket, session: RuntimeSession, hz: float
                     ],
                 )
                 await websocket.send_bytes(observation_message(header, jpegs))
-                if joints_at is not None:
-                    sent[STATE] = joints_at
+                sent.update(stamps)
                 sent.update((key, frame.timestamp) for key, frame in frames.items())
         await rate.sleep()
 
