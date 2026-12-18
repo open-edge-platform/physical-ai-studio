@@ -602,6 +602,7 @@ class RuntimeSession:
             logger.info("Session {} switched to {} control: {}", self.id, config.type, _describe_control(config))
         elif home:
             follower = environment.description.follower
+            deadline = DEADLINE.get()
             if follower.home is not None and follower.pre_home is not None:
                 if not held:
                     raise RuntimeSessionCommandError(
@@ -611,8 +612,18 @@ class RuntimeSession:
                 if hold is None or self.closed.is_set() or request != self._control_request:
                     raise RuntimeSessionCommandError("Home request canceled.", error_code="home_canceled")
                 try:
-                    await self.bus.request(PREPARE_HOME, str(hold.timestamp), CommandDone, timeout=1.0)
+                    await self.bus.request_in_loop(
+                        PREPARE_HOME, str(hold.timestamp), CommandDone, timeout=1.0, deadline=deadline
+                    )
                 except (BusRequestError, NoResponderError, TimeoutError) as error:
+                    if isinstance(error, TimeoutError) or (
+                        isinstance(error, BusRequestError) and error.error_code == "command_timeout"
+                    ):
+                        # Invalidate the stamp a delayed worker would use to start opening.
+                        self._hold(environment)
+                        raise RuntimeSessionCommandError(
+                            "Home preparation did not finish in time", error_code="command_timeout"
+                        ) from error
                     reason = str(error) or type(error).__name__
                     self._emit(
                         ErrorMessage(
@@ -624,6 +635,8 @@ class RuntimeSession:
                     )
                 if self.closed.is_set() or request != self._control_request:
                     raise RuntimeSessionCommandError("Home request canceled.", error_code="home_canceled")
+            if deadline is not None and time.monotonic() >= deadline:
+                raise RuntimeSessionCommandError("Home request expired.", error_code="command_timeout")
             self._go_home(environment)
 
     def _hold(self, environment: Environment) -> bool:

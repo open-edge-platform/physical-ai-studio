@@ -71,8 +71,17 @@ class FakeRobot:
 
     async def prepare_home(self) -> None:
         await asyncio.wait_for(self._arm_moved.wait(), timeout=3)
-        if self._lagging:
-            raise RuntimeError("Hand blocked")
+        # Let the parent hold the arm while this spawned worker is still opening the hand.
+        gate = Path(f"{self.log}.pause_opening")
+        if gate.exists():
+            Path(f"{self.log}.opening").touch()
+            while gate.exists():  # noqa: ASYNC110 - the parent runs in a different process
+                await asyncio.sleep(0.01)
+        try:
+            if self._lagging:
+                raise RuntimeError("Hand blocked")
+        finally:
+            Path(f"{self.log}.opening_done").touch()
 
     @property
     def device_ids(self) -> tuple[str, ...]:

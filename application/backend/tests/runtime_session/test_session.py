@@ -4,6 +4,7 @@ import asyncio
 import json
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import anyio
 import pytest
@@ -648,12 +649,8 @@ async def test_stopping_teleop_keeps_the_command_of_a_joint_the_home_pose_leaves
         await session.stop()
 
 
-@pytest.mark.parametrize("outcome", ["opened", "blocked", "stopped"])
-async def test_home_opens_hand_during_arm_move(new_session, robot_factory, tmp_path, outcome, monkeypatch) -> None:
-    from tests.workers.fake_robot import FakeRobot, sent_actions
-
-    monkeypatch.setattr("runtime_session.session._HOME_SPEED", 45.0)
-    monkeypatch.setattr("runtime_session.session._HOME_MIN_S", 0.2)
+async def _load_opening_hand(session, robot_factory, tmp_path, *, blocked: bool = False) -> None:
+    from tests.workers.fake_robot import FakeRobot
 
     async def build(robot, _port_finder):
         return FakeRobot(
@@ -662,32 +659,92 @@ async def test_home_opens_hand_during_arm_move(new_session, robot_factory, tmp_p
             [1.0, 0.02],
             home=[46.0, None],
             open_on_home=True,
-            lagging=["gripper"] if outcome == "blocked" else [],
+            lagging=["gripper"] if blocked else [],
         ), object()
 
     robot_factory.build_robot_driver.side_effect = build
+    await session.load_environment(make_environment(leader=False, cameras=0))
+    await _until(lambda: session.store.read(STATE) is not None)
+
+
+async def test_home_needs_no_second_executor_thread(new_session, robot_factory, tmp_path, monkeypatch) -> None:
+    from api import runtime_ws
+
+    monkeypatch.setattr(runtime_ws, "_COMMAND_TIMEOUT_S", 5.0)
+    session = await new_session()
+    await _load_opening_hand(session, robot_factory, tmp_path)
+    # The socket occupies the only executor thread until its handler replies.
+    loop = asyncio.get_running_loop()
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        loop.set_default_executor(executor)
+        try:
+            home = json.dumps({"command": "set_control", "request_id": "1", "control": None, "home": True})
+            ack = await runtime_ws._request(session.bus, home, session.check_command)
+        finally:
+            loop.set_default_executor(ThreadPoolExecutor())
+    assert ack.ok, ack.error
+    assert session.store.read(ACTION).value.tolist() == [46.0, 0.08]
+
+
+async def test_expired_home_does_not_open_the_hand_or_move_the_arm(new_session, robot_factory, tmp_path) -> None:
+    from runtime_session.bus import DEADLINE
+
+    session = await new_session()
+    await _load_opening_hand(session, robot_factory, tmp_path)
+    token = DEADLINE.set(time.monotonic() - 1)
+    try:
+        with pytest.raises(RuntimeSessionCommandError) as refused:
+            await session.set_control(None, home=True)
+    finally:
+        DEADLINE.reset(token)
+    assert refused.value.error_code == "command_timeout"
+    assert session.store.read(ACTION).value.tolist() == [1.0, 0.02]
+
+
+@pytest.mark.parametrize("stopped", [False, True])
+@pytest.mark.parametrize("blocked", [False, True])
+async def test_home_opens_hand_during_arm_move(
+    new_session, robot_factory, tmp_path, blocked, stopped, monkeypatch
+) -> None:
+    from tests.workers.fake_robot import sent_actions
+
+    monkeypatch.setattr("runtime_session.session._HOME_SPEED", 45.0)
+    monkeypatch.setattr("runtime_session.session._HOME_MIN_S", 0.2)
+    log = tmp_path / f"{FOLLOWER_ID}.jsonl"
+    gate = tmp_path / f"{log.name}.pause_opening"
+    if stopped:
+        gate.touch()
     session = await new_session()
     try:
-        await session.load_environment(make_environment(leader=False, cameras=0))
+        await _load_opening_hand(session, robot_factory, tmp_path, blocked=blocked)
         store = session.store
-        await _until(lambda: store.read(STATE) is not None)
         events = subscribe_events(session)
         await session.set_control(None, home=True)
         assert store.read(ACTION).value.tolist() == [46.0, 0.08]
         await _until(lambda: store.read(STATE).value[0] > 1.0)
         assert store.read(STATE).value[0] < 46.0
-        actions = sent_actions(tmp_path / f"{FOLLOWER_ID}.jsonl")
+        actions = sent_actions(log)
         assert all(row["action"][1] == 0.08 for row in actions if row["action"][0] > 1.0)
-        if outcome == "stopped":
+        if stopped:
+            await _until((tmp_path / f"{log.name}.opening").exists)
             await session.set_control(None)
-            held = store.read(ACTION).value[0]
-            await asyncio.sleep(0.2)
-            assert store.read(STATE).value[0] == pytest.approx(held)
-            return
-        if outcome == "blocked":
+            held = store.read(ACTION)
+            assert 1.0 < held.value[0] < 46.0
+            assert held.value[1] == 0.08
+            gate.unlink()
+            await _until((tmp_path / f"{log.name}.opening_done").exists)
+        if blocked:
             error = await _next_error(events)
             assert error.error_code == "home_gripper_failed"
             assert "Hand blocked" in error.message
+        if stopped:
+            finished = time.monotonic()
+            await _until(lambda: store.read(STATE).timestamp > finished)
+            assert store.read(STATE).value[0] == pytest.approx(held.value[0])
+            assert store.read(ACTION).timestamp == held.timestamp
+            assert store.read(ACTION).value.tolist() == held.value.tolist()
+            assert sent_actions(log)[-1]["action"] == held.value.tolist()
+            return
         await _until(lambda: store.read(STATE).value[0] == 46.0)
         assert store.read(ACTION).value.tolist() == [46.0, 0.08]
     finally:

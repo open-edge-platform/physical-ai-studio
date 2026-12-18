@@ -22,9 +22,9 @@ from typing import TYPE_CHECKING, Any, cast
 
 from loguru import logger
 
-from exceptions import RobotDeviceAlreadyOwnedError
+from exceptions import RobotDeviceAlreadyOwnedError, RuntimeSessionCommandError
 from robots.features import feature_names
-from runtime_session.bus import EVENTS, Bus, publish_status
+from runtime_session.bus import DEADLINE, EVENTS, Bus, publish_status
 from runtime_session.store import ACTION, STATE, FeatureSpec, Store
 from schemas.runtime_session import ApplyRobotSettings, CommandDone, ErrorMessage, RobotSettingsApplied
 from workers.base import ProcessWorker
@@ -216,8 +216,15 @@ class RobotWorker(ProcessWorker["Robot"]):
         prepare_home = getattr(driver, "prepare_home")
         bus = self._bus
 
-        async def open_hand(started: asyncio.Event) -> None:
-            started.set()
+        async def open_hand(stamp: float, started: asyncio.Future[None]) -> None:
+            if started.cancelled():
+                return
+            try:
+                seed_command(stamp)
+            except Exception as error:
+                started.set_exception(error)
+                return
+            started.set_result(None)
             try:
                 async with asyncio.timeout(8.0):
                     await prepare_home()
@@ -232,12 +239,10 @@ class RobotWorker(ProcessWorker["Robot"]):
                     ),
                 )
 
-        async def prepare(stamp: float) -> CommandDone:
+        def seed_command(stamp: float) -> None:
             hold = self._store.read(ACTION)
             if hold is None or hold.timestamp != stamp:
                 raise RuntimeError("Home request superseded")
-            if self._home_task is not None and not self._home_task.done():
-                raise RuntimeError("A gripper opening is already in progress")
             # Seed interpolation with the full hand command, not intermediate widths
             # that would supersede the independent gripper move.
             target = hold.value.copy()
@@ -246,11 +251,17 @@ class RobotWorker(ProcessWorker["Robot"]):
                 if not math.isnan(value):
                     target[index] = value
                     command[index] = value
+            if (deadline := DEADLINE.get()) is not None and time.monotonic() >= deadline:
+                raise RuntimeSessionCommandError("Home preparation expired.", error_code="command_timeout")
             self._command = command
             self._store.write(ACTION, target, timestamp=stamp)
-            started = asyncio.Event()
-            self._home_task = asyncio.create_task(open_hand(started))
-            await started.wait()
+
+        async def prepare(stamp: float) -> CommandDone:
+            if self._home_task is not None and not self._home_task.done():
+                raise RuntimeError("A gripper opening is already in progress")
+            started = asyncio.get_running_loop().create_future()
+            self._home_task = asyncio.create_task(open_hand(stamp, started))
+            await started
             return CommandDone()
 
         return self._bus.serve(PREPARE_HOME, float, prepare)
