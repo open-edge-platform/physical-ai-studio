@@ -709,13 +709,93 @@ async def test_a_saved_setting_reaches_a_follower_at_rest_without_a_reconnect(
     await session.load_environment(environment)
     events = subscribe_events(session)
     try:
+        saved["error"] = "bad port"
+        await session.apply_saved_robot(environment.robots[0].robot)
+        assert "bad port" in (await _next_error(events)).message
+        assert "bad port" in (await asyncio.wait_for(events.next(), 1)).data.environment.settings_notice
+        saved["error"] = None
         saved["gain"] = 2.0
         await session.apply_saved_robot(environment.robots[0].robot)
         assert gains(log) == [1.0, 2.0]  # connected once, then changed in place
-        assert (await asyncio.wait_for(events.next(), 1)).type == "state"  # no error: nothing to reload
+        assert (await asyncio.wait_for(events.next(), 1)).data.environment.settings_notice is None
 
         await session.reload_environment()
         assert gains(log) == [1.0, 2.0, 2.0]  # and it connects with the saved setting from then on
+    finally:
+        await session.stop()
+
+
+@pytest.mark.parametrize("expired", [True, False])
+async def test_settings_timeout_requires_reload_before_moving(
+    new_session, robot_factory, tmp_path, monkeypatch, expired: bool
+) -> None:
+    from runtime_session.bus import Bus
+    from schemas.runtime_session import TeleopControlConfig
+    from tests.workers.fake_robot import gains
+    from workers.robot_worker import SETTINGS
+
+    request = Bus.request
+
+    async def lose_reply(bus, key, message, response, **kwargs):
+        if key != SETTINGS:
+            return await request(bus, key, message, response, **kwargs)
+        assert time.monotonic() < message.deadline <= time.monotonic() + kwargs["timeout"]
+        if expired:
+            message.deadline = time.monotonic() - 1
+        await request(bus, key, message, response, **kwargs)
+        raise TimeoutError
+
+    saved = _saved_settings(robot_factory, tmp_path)
+    environment = make_environment(cameras=0)
+    follower = environment.robots[0].robot
+    log = tmp_path / f"{FOLLOWER_ID}.jsonl"
+    session = await new_session()
+    await session.load_environment(environment)
+    monkeypatch.setattr(Bus, "request", lose_reply)
+    try:
+        saved["gain"] = 2.0
+        await session.apply_saved_robot(follower)
+        assert gains(log) == ([1.0] if expired else [1.0, 2.0])
+        saved["gain"] = 1.0
+        await session.apply_saved_robot(follower)
+        assert "unconfirmed" in session.environment.settings_notice
+        control = TeleopControlConfig(hz=50, grace_s=0.2)
+        with pytest.raises(RuntimeSessionCommandError, match="unconfirmed"):
+            await session.set_control(control)
+        with pytest.raises(RuntimeSessionCommandError, match="unconfirmed"):
+            await session.set_control(None, home=True)
+        await session.set_control(None)
+        await session.reload_environment()
+        assert gains(log)[-1] == 1.0
+        assert session.environment.settings_notice is None
+        await session.set_control(control)
+    finally:
+        await session.stop()
+
+
+@pytest.mark.parametrize("follower", [True, False])
+async def test_saved_robot_with_opposite_role_is_not_built_or_staged(
+    new_session, robot_factory, tmp_path, follower: bool
+) -> None:
+    from robots.catalog.registry import RobotCatalogRegistry
+    from tests.workers.fake_robot import gains
+
+    saved = _saved_settings(robot_factory, tmp_path)
+    robot_factory.catalog_registry = RobotCatalogRegistry()
+    environment = make_environment(cameras=0)
+    row = environment.robots[0]
+    robot = row.robot if follower else row.tele_operator.robot
+    session = await new_session()
+    await session.load_environment(environment)
+    try:
+        saved["gain"] = 2.0
+        opposite = row.tele_operator.robot if follower else row.robot
+        robot_factory.build_robot_driver.reset_mock()
+        await session.apply_saved_robot(opposite.model_copy(update={"id": robot.id}))
+        robot_factory.build_robot_driver.assert_not_awaited()
+        assert "cannot be used as" in session.environment.settings_notice
+        await session.reload_environment()
+        assert gains(tmp_path / f"{robot.id}.jsonl") == [1.0, 1.0]
     finally:
         await session.stop()
 
@@ -756,11 +836,13 @@ async def test_deferred_home_is_inactive_until_reload_and_can_be_reverted(new_se
     try:
         saved["home"] = [30.0, None]
         await session.apply_saved_robot(follower)
+        assert "Reload" in session.environment.settings_notice
         assert not session.state().environment.can_home
         with pytest.raises(RuntimeSessionCommandError, match="no home pose"):
             await session.set_control(None, home=True)
         saved["home"] = None
         await session.apply_saved_robot(follower)
+        assert session.environment.settings_notice is None
         await session.reload_environment()
         assert not session.state().environment.can_home
         saved["home"] = [30.0, None]
