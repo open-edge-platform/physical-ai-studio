@@ -9,7 +9,7 @@ Covers sim-pipeline parity on pinned Hugging Face datasets and checkpoints:
 3. Closed-loop PushT parity (``lerobot/diffusion_pusht@046fc281`` + trained ACT) across all 3 backends,
    plus deterministic shared-noise Diffusion open-loop parity (``native`` vs ``openvino`` f32).
 4. Closed-loop LIBERO parity for ``HuggingFaceVLA/smolvla_libero`` (``native``, ``openvino``, LoRA PEFT)
-   and ``lerobot/pi05_libero_finetuned_v044`` (``native`` + ``executorch_openvino``, unseen prompts).
+   and ``lerobot/pi05_libero_finetuned_v044`` (``native``, ``openvino``, ``executorch_openvino``, unseen prompts).
 5. Full CLI smoke pipeline (``pai train`` -> ``pai export`` -> ``pai benchmark``).
 
 Set ``PHYSICALAI_RUN_LEROBOT_E2E=1`` and optionally ``PHYSICALAI_LEROBOT_DEVICE=cuda|xpu|cpu``.
@@ -160,7 +160,7 @@ def _pusht_act_dict(device: str, *, chunk_size: int = 16, n_action_steps: int = 
 def _make_pusht_cfg(
     policy_type: str, output_dir: Path, *, steps: int, device: str, batch_size: int = 1, det: bool = False
 ) -> TrainPipelineConfig:
-    from lerobot.configs.default import DatasetConfig  # noqa: PLC0415
+    from lerobot.configs.default import DatasetConfig, TrackioConfig  # noqa: PLC0415
     from lerobot.configs.train import TrainPipelineConfig  # noqa: PLC0415
     from lerobot.policies.act.configuration_act import ACTConfig  # noqa: PLC0415
     from lerobot.policies.diffusion.configuration_diffusion import DiffusionConfig  # noqa: PLC0415
@@ -177,7 +177,9 @@ def _make_pusht_cfg(
     kw: dict[str, Any] = {"seed": 42, "num_workers": 0, "persistent_workers": False, "env_eval_freq": 0}
     sv: dict[str, Any] = {"eval_steps": 0, "log_freq": steps, "save_checkpoint": True, "save_freq": steps}
     cfg_kw = {**kw, **sv, "steps": steps, "batch_size": batch_size, "cudnn_deterministic": det}
-    return TrainPipelineConfig(dataset=ds_cfg, policy=policy, output_dir=output_dir, **cfg_kw)
+    return TrainPipelineConfig(
+        dataset=ds_cfg, policy=policy, output_dir=output_dir, trackio=TrackioConfig(enable=False), **cfg_kw
+    )
 
 
 class _RecordingHooks:
@@ -281,7 +283,9 @@ def _verify_bundle_torch_free(
         "    wt = getattr(getattr(m.adapter, '_executor', None), 'torch_loaded', None)\n"
         "finally:\n    m.close()\n"
         "assert not (bad := sorted({'torch', 'lerobot'} & set(sys.modules))), f'Forbidden: {bad}'\n"
-        "print(json.dumps({'backend': m.backend, 'worker_torch_loaded': wt, 'chunk_shape': list(chk.shape)}))\n"
+        "tl = 'torch' in sys.modules\n"
+        "print(json.dumps({'backend': m.backend, 'torch_loaded': tl, 'worker_torch_loaded': wt, "
+        "'chunk_shape': list(chk.shape)}))\n"
     )
     return json.loads(_run_cli([sys.executable, "-c", script]).stdout.strip().splitlines()[-1])
 
@@ -294,6 +298,9 @@ def _eval_studio(package: Path, bench: Benchmark, *, device: str, expected_chunk
         for gym in bench.gyms:
             gym.close()
     assert res.metadata["failed_tasks"] == []
+    if bench.video_dir is not None and bench.record_mode == "failures" and float(res.overall_success_rate) < 100.0:
+        videos = list(bench.video_dir.rglob("*_failure.mp4"))
+        assert videos and all(v.stat().st_size > 0 for v in videos)
     return res
 
 
@@ -304,12 +311,14 @@ def _eval_pusht_studio(
 
     kw = {"num_episodes": num_episodes, "num_envs": 1, "seed": seed, "video_dir": video_dir, "record_mode": "failures"}
     res = _eval_studio(pkg, PushTBenchmark(**kw), device=device, expected_chunk_size=chunk_size)
-    sr, task = float(res.overall_success_rate), res.task_results[0]
-    if sr < 100.0:
-        videos = list(video_dir.rglob("*_failure.mp4"))
-        assert videos and all(v.stat().st_size > 0 for v in videos)
+    task = res.task_results[0]
     eps = task.per_episode_data
-    return sr, float(task.avg_reward), [float(e["sum_reward"]) for e in eps], [float(e["max_reward"]) for e in eps]
+    return (
+        float(res.overall_success_rate),
+        float(task.avg_reward),
+        [float(e["sum_reward"]) for e in eps],
+        [float(e["max_reward"]) for e in eps],
+    )
 
 
 def _eval_lerobot(
@@ -367,11 +376,15 @@ def _configure_libero_env(tmp_path: Path) -> None:
     libero_pkg.libero_config_path, libero_pkg.config_file = str(cfg_dir), str(cfg_file)
 
 
-def _libero_bench(task_ids: list[int], num_episodes: int, seed: int) -> Benchmark:
+def _libero_bench(task_ids: list[int], num_episodes: int, seed: int, *, video_dir: Path | None = None) -> Benchmark:
     from physicalai.benchmark.gyms.libero import LiberoBenchmark  # noqa: PLC0415
 
-    # Keep record_mode="none": PR #1575 (36ea1c4f, even-height video padding) is not in feat/policy-plugins yet.
-    dims = {"observation_height": 256, "observation_width": 256, "record_mode": "none"}
+    dims: dict[str, Any] = {
+        "observation_height": 256,
+        "observation_width": 256,
+        "video_dir": video_dir,
+        "record_mode": "failures",
+    }
     return LiberoBenchmark(task_suite="libero_spatial", task_ids=task_ids, num_episodes=num_episodes, seed=seed, **dims)
 
 
@@ -397,7 +410,7 @@ def _eval_libero_native_pair(
         le_pt = {int(t["task_id"]): float(np.mean(t["metrics"]["successes"]) * 100.0) for t in le_res["per_task"]}
         pkg_native = engine_cls.export(src, tmp_path / pkg_name, backend="native")
         set_seed(seed)
-        bench = _libero_bench(task_ids, n_eps, seed)
+        bench = _libero_bench(task_ids, n_eps, seed, video_dir=tmp_path / f"videos_{pkg_name}")
         prompts = [gym.task_description for gym in bench.gyms]
         native_res = _eval_studio(pkg_native, bench, device=device, expected_chunk_size=chunk)
     return le_sr, le_pt, native_res, _read_json(pkg_native / "manifest.json"), prompts
@@ -550,7 +563,7 @@ def test_e2e_train_export_three_backends_open_loop_parity(
         entry: dict[str, Any] = {"max_abs_diff_vs_eager": diff_e, "reset_max_abs_diff": diff_r, "chunk_size": 8}
         if backend != "native":
             tf = _verify_bundle_torch_free(pkg, obs_eps[0][0], expected_chunk_size=8)
-            assert tf["chunk_shape"] == [8, 2]
+            assert tf["torch_loaded"] is False and tf["chunk_shape"] == [8, 2]
             if backend == "executorch_openvino":
                 assert tf["worker_torch_loaded"] is False
             entry["torch_free_subprocess"] = tf
@@ -593,7 +606,7 @@ def test_e2e_closed_loop_pusht_diffusion_parity(tmp_path: Path, record_property:
             if backend == "openvino":
                 sample = {"images": {"top": np.zeros((96, 96, 3), np.uint8)}, "state": np.zeros((2,), np.float32)}
                 tf = _verify_bundle_torch_free(pkg, sample, expected_chunk_size=1)
-                assert tf["chunk_shape"] == [1, 2]
+                assert tf["torch_loaded"] is False and tf["chunk_shape"] == [1, 2]
                 entry["torch_free_subprocess"] = tf
             summary[backend] = entry
     summary["open_loop_shared_noise"] = _assert_diffusion_shared_noise_open_loop_parity(
@@ -656,7 +669,8 @@ def test_e2e_closed_loop_smolvla_libero_parity(tmp_path: Path, record_property: 
     pkg_ov = engine_cls.export(src, tmp_path / "pkg_smolvla_ov", backend="openvino", task=task0_prompt)
     # Upstream SmolVLAExportRecipe fixes a single task (task_tokens=None); dynamic prompt switching lives in Pi0.5.
     assert _read_json(pkg_ov / "smolvla.lerobot-bundle" / "export.json").get("task_tokens") is None
-    ov_res = _eval_studio(pkg_ov, _libero_bench([0], n_episodes, start_seed), device="CPU", expected_chunk_size=25)
+    ov_bench = _libero_bench([0], n_episodes, start_seed, video_dir=tmp_path / "videos_smolvla_ov")
+    ov_res = _eval_studio(pkg_ov, ov_bench, device="CPU", expected_chunk_size=25)
     ov_task0_sr = float(ov_res.overall_success_rate)
     # OpenVINOBundleExecutor draws unseeded flow-matching noise (stochastic SR ~40-100%); test-case parity runs at load.
     assert ov_task0_sr >= 40.0
@@ -710,11 +724,11 @@ def test_e2e_vla_peft_lora_export(tmp_path: Path, record_property: Callable[[str
 
 
 def test_e2e_closed_loop_pi05_libero_parity(tmp_path: Path, record_property: Callable[[str, object], None]) -> None:
-    """Verify Pi0.5 bf16 LIBERO closed-loop parity (native + executorch_openvino) and unseen prompts.
+    """Verify Pi0.5 bf16 LIBERO closed-loop parity across native, openvino, and executorch_openvino.
 
     - ``backend="native"`` excludes synthetic ``empty_camera_0`` placeholders (#1608).
-    - ``backend="executorch_openvino"`` verifies multi-task parity + unseen prompt tokenization via ``tokenizers``.
-    - Direct ``backend="openvino"`` hits OpenVINO's ``CumSum(bool)`` mod-256 wrap on 576 tokens (tracked separately).
+    - ``backend="openvino"`` (Tier-3, unlocked by #1619) and ``backend="executorch_openvino"`` (Tier-2)
+      both verify multi-task parity and unseen prompt tokenization via ``tokenizers``.
     """
     device, engine_cls = _e2e_engine()
     src = _download_snapshot(_PI05_LIBERO, tmp_path / "pi05_libero_src")
@@ -727,29 +741,41 @@ def test_e2e_closed_loop_pi05_libero_parity(tmp_path: Path, record_property: Cal
     assert native_sr == 100.0 and abs(native_sr - le_sr) <= 5.0
 
     task0_prompt, task1_prompt = prompts[0], prompts[1]
-    # Export knowing ONLY task0_prompt so task1_prompt exercises unseen runtime tokenization via [vla] / tokenizers.
-    et_kw = {"backend": "executorch_openvino", "revision": _PI05_LIBERO[1], "task": task0_prompt}
-    pkg_et = engine_cls.export(_PI05_LIBERO[0], tmp_path / "pkg_pi05_et", **et_kw)
-    bundle_dir = pkg_et / "pi05.lerobot-bundle"
-    assert _read_json(bundle_dir / "export.json").get("task_tokens") is not None
-    known_tasks = _read_json(bundle_dir / "known_tasks.json")
-    assert task0_prompt in known_tasks and task1_prompt not in known_tasks
+    assert task0_prompt != task1_prompt
+    nat_pt = {r.task_id: float(r.success_rate) for r in native_res.task_results}
+    bundle_metrics: dict[str, Any] = {}
+    for backend in ("openvino", "executorch_openvino"):
+        # Export with only task0_prompt so task1_prompt exercises unseen tokenization via [vla] / tokenizers.
+        exp_kw = {"backend": backend, "revision": _PI05_LIBERO[1], "task": task0_prompt}
+        pkg = engine_cls.export(_PI05_LIBERO[0], tmp_path / f"pkg_pi05_{backend}", **exp_kw)
+        bundle_dir = pkg / "pi05.lerobot-bundle"
+        assert _read_json(bundle_dir / "export.json").get("task_tokens") is not None
+        known_tasks = _read_json(bundle_dir / "known_tasks.json")
+        assert task0_prompt in known_tasks and task1_prompt not in known_tasks
 
-    et_res = _eval_studio(pkg_et, _libero_bench(task_ids, n_episodes, start_seed), device="CPU", expected_chunk_size=50)
-    et_sr = float(et_res.overall_success_rate)
-    assert et_sr == 100.0 and abs(et_sr - le_sr) <= 5.0 and abs(et_sr - native_sr) <= 5.0
+        bench = _libero_bench(task_ids, n_episodes, start_seed, video_dir=tmp_path / f"videos_pi05_{backend}")
+        res = _eval_studio(pkg, bench, device="CPU", expected_chunk_size=50)
+        sr = float(res.overall_success_rate)
+        assert sr == 100.0 and abs(sr - le_sr) <= 5.0 and abs(sr - native_sr) <= 5.0
 
-    tf = _verify_bundle_torch_free(
-        pkg_et, _libero_dummy_obs(task0_prompt), expected_chunk_size=50, unseen_task="pick up the red mug"
-    )
-    assert tf["worker_torch_loaded"] is False and tf["chunk_shape"] == [50, 7]
-    nat_pt = {r.task_id: r.success_rate for r in native_res.task_results}
-    et_pt = {r.task_id: r.success_rate for r in et_res.task_results}
-    srs = {"lerobot_eval_multitask_sr": le_sr, "studio_native_multitask_sr": native_sr}
-    pts = {"lerobot_eval_per_task_sr": le_pt, "studio_native_per_task_sr": nat_pt, "studio_et_ov_per_task_sr": et_pt}
-    _record(
-        record_property, "e2e_closed_loop_pi05_libero", {**srs, "studio_et_ov_multitask_sr": et_sr, **pts, "tf": tf}
-    )
+        tf = _verify_bundle_torch_free(
+            pkg, _libero_dummy_obs(task0_prompt), expected_chunk_size=50, unseen_task="pick up the red mug"
+        )
+        assert tf["torch_loaded"] is False and tf["chunk_shape"] == [50, 7]
+        if backend == "executorch_openvino":
+            assert tf["worker_torch_loaded"] is False
+        bundle_metrics[backend] = {
+            "multitask_sr": sr,
+            "per_task_sr": {r.task_id: float(r.success_rate) for r in res.task_results},
+            "torch_free": tf,
+        }
+
+    summary = {
+        "lerobot_eval": {"multitask_sr": le_sr, "per_task_sr": le_pt},
+        "native": {"multitask_sr": native_sr, "per_task_sr": nat_pt},
+        **bundle_metrics,
+    }
+    _record(record_property, "e2e_closed_loop_pi05_libero", summary)
 
 
 def test_e2e_cli_pipeline_smoke(tmp_path: Path, record_property: Callable[[str, object], None]) -> None:
