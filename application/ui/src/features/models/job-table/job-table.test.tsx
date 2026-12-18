@@ -84,6 +84,7 @@ describe('TrainingRow', () => {
                 })
             ),
             http.get('/api/dataset/{dataset_id}', () => HttpResponse.json(dataset)),
+            http.get('/api/dataset/{dataset_id}/recording-environments', () => HttpResponse.json([])),
             http.get('/api/projects/{project_id}/environments/{environment_id}', () => HttpResponse.json(environment))
         );
     });
@@ -230,11 +231,11 @@ describe('TrainingRow', () => {
         expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
     });
 
-    it('renders the Dataset name and the Environment name resolved via dataset.environment_id', async () => {
+    it('renders the Dataset name and an Environment placeholder when no recording association exists', async () => {
         renderTrainingRow();
 
         await waitFor(() => expect(screen.getByTestId('dataset-cell')).toHaveTextContent(dataset.name));
-        await waitFor(() => expect(screen.getByTestId('environment-cell')).toHaveTextContent(environment.name));
+        expect(screen.getByTestId('environment-cell')).toHaveTextContent('-');
     });
 
     it('shows the remote_trainer_name in the Trainer column when present', async () => {
