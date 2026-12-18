@@ -14,7 +14,9 @@ from api.dependencies import (
     RuntimeSessionRegistryDep,
     get_dataset_download_service,
     get_dataset_service,
+    get_environment_service,
     get_episode_thumbnail_service,
+    get_recording_environment_service,
 )
 from api.utils import safe_archive_name
 from exceptions import ResourceInUseError, ResourceType
@@ -24,9 +26,37 @@ from internal_datasets.mutations.edit_episode_task_mutation import EditEpisodeTa
 from internal_datasets.utils import get_internal_read_dataset
 from runtime_session.dataset import editing, is_being_edited
 from schemas import Dataset, Episode, EpisodeInfo
+from schemas.dataset import RecordingEnvironment, RecordingEnvironmentCreate
 from services import DatasetDownloadService, DatasetService, EpisodeThumbnailService
+from services.environment_service import EnvironmentService
+from services.recording_environment_service import RecordingEnvironmentService
 
 router = APIRouter(prefix="/api/dataset", tags=["Dataset"])
+
+
+@router.get("/{dataset_id}/recording-environments")
+async def list_recording_environments(
+    dataset_id: UUID,
+    dataset_service: Annotated[DatasetService, Depends(get_dataset_service)],
+    recording_environment_service: Annotated[RecordingEnvironmentService, Depends(get_recording_environment_service)],
+) -> list[RecordingEnvironment]:
+    """List configured recording environments for a dataset."""
+    await dataset_service.get_dataset_by_id(dataset_id)
+    return await recording_environment_service.list_for_dataset(dataset_id)
+
+
+@router.post("/{dataset_id}/recording-environments", status_code=status.HTTP_201_CREATED)
+async def create_recording_environment(
+    dataset_id: UUID,
+    payload: RecordingEnvironmentCreate,
+    dataset_service: Annotated[DatasetService, Depends(get_dataset_service)],
+    environment_service: Annotated[EnvironmentService, Depends(get_environment_service)],
+    recording_environment_service: Annotated[RecordingEnvironmentService, Depends(get_recording_environment_service)],
+) -> RecordingEnvironment:
+    """Associate a project environment with a dataset for recording."""
+    dataset = await dataset_service.get_dataset_by_id(dataset_id)
+    await environment_service.get_environment_by_id(dataset.project_id, payload.environment_id)
+    return await recording_environment_service.create(dataset_id, payload)
 
 
 @router.get("/{dataset_id}")
