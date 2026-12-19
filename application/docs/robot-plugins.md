@@ -234,6 +234,12 @@ run with `physicalai run` on a machine with the plugin package installed.
 Install the same plugin distribution in the Physical AI Runtime environment
 before running the downloaded configuration.
 
+## Reserve Isolated CPUs For Control Loops
+
+On Linux, Studio avoids CPUs isolated with `isolcpus` at startup when the
+thread has another permitted CPU. A driver can still pin its control loop to
+an isolated CPU. The container's CPU set must include any requested cores.
+
 ## Render The Robot Form
 
 Studio renders a plugin's robot form from the Pydantic payload model's JSON
