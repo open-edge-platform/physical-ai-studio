@@ -247,18 +247,21 @@ async def create_dataset(
     return await dataset_service.create_dataset(dataset)
 
 
-class DatasetNameUpdate(BaseModel):
-    name: str
+class DatasetUpdate(BaseModel):
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+    default_task: Annotated[str, StringConstraints(strip_whitespace=True)] | None = None
 
 
 @router.put("/{dataset_id}")
-async def update_dataset_name(
+async def update_dataset(
     dataset_id: UUID,
-    payload: DatasetNameUpdate,
+    payload: DatasetUpdate,
     dataset_service: Annotated[DatasetService, Depends(get_dataset_service)],
 ) -> Dataset:
-    """Update dataset name by id."""
-    return await dataset_service.update_dataset_name(dataset_id=dataset_id, name=payload.name)
+    """Update the dataset name and, when supplied, its default task."""
+    return await dataset_service.update_dataset(
+        dataset_id=dataset_id, name=payload.name, default_task=payload.default_task
+    )
 
 
 @router.delete("/{dataset_id}", status_code=status.HTTP_204_NO_CONTENT)
