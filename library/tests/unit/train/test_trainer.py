@@ -2,12 +2,43 @@ import logging
 
 import pytest
 from lightning.pytorch.callbacks import BatchSizeFinder
+from lightning.pytorch.plugins import MixedPrecision, Precision
 from physicalai.devices.xpu.strategy import SingleXPUStrategy
 from physicalai.train.trainer import Trainer
+from physicalai.train.utils import configure_xpu_precision
 
 
 class TestTrainer:
     """Tests for physicalai.train.Trainer (Lightning Trainer subclass)."""
+
+    @pytest.mark.parametrize("precision", ["bf16-mixed", "16-mixed"])
+    def test_xpu_mixed_precision_uses_xpu_plugin(self, precision, monkeypatch):
+        """XPU AMP targets XPU and uses the generic scaler for fp16."""
+        scaler = object()
+        monkeypatch.setattr("torch.amp.GradScaler", lambda device: scaler)
+
+        plugin_precision, plugins = configure_xpu_precision("xpu", precision, None)
+
+        assert plugin_precision is None
+        assert len(plugins) == 1
+        assert isinstance(plugins[0], MixedPrecision)
+        assert plugins[0].device == "xpu"
+        assert plugins[0].scaler is (scaler if precision == "16-mixed" else None)
+
+    def test_xpu_preserves_explicit_precision_plugin(self):
+        """An explicit precision plugin remains authoritative."""
+        plugin = Precision()
+
+        precision, plugins = configure_xpu_precision("xpu", "bf16-mixed", [plugin])
+
+        assert precision == "bf16-mixed"
+        assert plugins == [plugin]
+
+    def test_non_xpu_precision_is_unchanged(self):
+        """CUDA and CPU precision selection stays with Lightning."""
+        plugins = object()
+
+        assert configure_xpu_precision("cuda", "bf16-mixed", plugins) == ("bf16-mixed", plugins)
 
     def test_trainer_is_lightning_subclass(self):
         """Verify Trainer is a subclass of Lightning Trainer."""
@@ -54,9 +85,7 @@ class TestTrainer:
         finally:
             torch.set_float32_matmul_precision(previous)
 
-    def test_logs_selected_cpu_device(
-        self, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_logs_selected_cpu_device(self, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch) -> None:
         """Report CPU selection even when an Intel GPU is available."""
         monkeypatch.setattr("torch.xpu.is_available", lambda: True)
 
@@ -72,6 +101,7 @@ class TestTrainer:
     ) -> None:
         """Clarify Lightning's CUDA/MPS-only availability log for Intel GPU training."""
         monkeypatch.setattr("torch.xpu.is_available", lambda: True)
+        monkeypatch.setattr("torch.xpu.device_count", lambda: 2)
         monkeypatch.setattr("lightning.pytorch.accelerators.CUDAAccelerator.is_available", lambda: False)
         monkeypatch.setattr("lightning.pytorch.accelerators.MPSAccelerator.is_available", lambda: False)
 
@@ -117,8 +147,11 @@ class TestTrainer:
         progress = ProgressReportingCallback(report=lambda *_args: None, should_stop=lambda: False)
         other = Callback()
         trainer = Trainer(
-            accelerator="cpu", logger=False, enable_checkpointing=False,
-            enable_progress_bar=False, enable_model_summary=False,
+            accelerator="cpu",
+            logger=False,
+            enable_checkpointing=False,
+            enable_progress_bar=False,
+            enable_model_summary=False,
             callbacks=[progress, other],
         )
 

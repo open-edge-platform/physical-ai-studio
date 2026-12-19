@@ -8,12 +8,35 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from lerobot.datasets.feature_utils import check_delta_timestamps, get_delta_indices
+from lightning.pytorch.plugins import MixedPrecision, Precision
 
 from physicalai.data.lerobot.dataset import _LeRobotDatasetAdapter  # noqa: PLC2701
 
 if TYPE_CHECKING:
     from physicalai.data import DataModule
     from physicalai.policies.base.policy import Policy
+
+
+def configure_xpu_precision(
+    accelerator: str | Any,  # noqa: ANN401
+    precision: Any,  # noqa: ANN401
+    plugins: Any,  # noqa: ANN401
+) -> tuple[Any, Any]:
+    """Use XPU autocast and scaling for mixed-precision training.
+
+    Returns:
+        The precision flag and plugins passed to Lightning.
+    """
+    accelerator_name = accelerator if isinstance(accelerator, str) else getattr(accelerator, "name", None)
+    if accelerator_name != "xpu" or precision not in {"16-mixed", "bf16-mixed"}:
+        return precision, plugins
+
+    normalized_plugins = [] if plugins is None else list(plugins) if isinstance(plugins, (list, tuple)) else [plugins]
+    if any(isinstance(plugin, Precision) for plugin in normalized_plugins):
+        return precision, plugins
+
+    normalized_plugins.append(MixedPrecision(precision, device="xpu"))
+    return None, normalized_plugins
 
 
 def _get_delta_indices(model: Any, attr_name: str) -> list[int] | None:  # noqa: ANN401

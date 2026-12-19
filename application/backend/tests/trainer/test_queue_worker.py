@@ -80,6 +80,23 @@ def test_queue_waits_for_gpu_used_by_another_trainer(manager, sample_request: Su
     assert manager.store.get(job_id).message == "Queued"
 
 
+@pytest.mark.parametrize("device_type", ["cuda", "xpu"])
+def test_queue_reserves_every_device_in_a_multi_device_job(
+    manager,
+    sample_request: SubmitJobRequest,
+    device_type: str,
+) -> None:
+    multi_spec = sample_request.spec.model_copy(update={"device_type": device_type, "device_index": [0, 1, 2, 3]})
+    multi_job = manager.store.create(sample_request.model_copy(update={"spec": multi_spec}))
+    manager.store.mark_dataset_ready(multi_job)
+
+    manager._active["active"] = MagicMock()
+    manager._active_devices["active"] = (device_type, 2)
+
+    assert manager._next_runnable() is None
+    assert manager.store.get(multi_job).message == f"Waiting for {device_type.upper()} 0, 1, 2, 3 to become available"
+
+
 def test_dispatch_starts_different_gpus_without_waiting_for_same_gpu(manager, sample_request: SubmitJobRequest) -> None:
     manager._max_concurrent_jobs = 2
     ids = []

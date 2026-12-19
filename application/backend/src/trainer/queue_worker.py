@@ -24,6 +24,35 @@ from trainer.schemas import SubmitJobRequest, TrainerJobStatus
 from trainer.settings import get_settings
 from trainer.store import JobStore
 
+DeviceReservation = tuple[str, int | tuple[int, ...]]
+
+
+def _device_reservation(
+    device_type: str | None,
+    device_index: int | list[int] | None,
+) -> DeviceReservation | None:
+    """Normalize a device selection into a hashable queue reservation."""
+    if device_type not in {"cuda", "xpu"}:
+        return None
+    if isinstance(device_index, list):
+        return device_type, tuple(device_index)
+    return device_type, device_index or 0
+
+
+def _reservation_indices(reservation: DeviceReservation) -> tuple[int, ...]:
+    """Return every physical index covered by a device reservation."""
+    _, index = reservation
+    return index if isinstance(index, tuple) else (index,)
+
+
+def _reservations_overlap(left: DeviceReservation | None, right: DeviceReservation | None) -> bool:
+    """Return whether two jobs claim the same device or all-device slot."""
+    if left is None or right is None:
+        return True
+    if left[0] != right[0]:
+        return False
+    return bool(set(_reservation_indices(left)) & set(_reservation_indices(right)))
+
 
 def _train_in_process(job_id: str, request: SubmitJobRequest, updates: Any, stop: Any, keep: Any) -> None:
     """Run one job in an isolated process; communicate progress over a queue."""
@@ -55,7 +84,7 @@ class QueueManager:
         self._cancel_requested: set[str] = set()
         self._keep_requested: set[str] = set()
         self._active: dict[str, asyncio.Task] = {}
-        self._active_devices: dict[str, tuple[str, int] | None] = {}
+        self._active_devices: dict[str, DeviceReservation | None] = {}
         self._stopped = asyncio.Event()
         self._loop_task: asyncio.Task | None = None
 
@@ -92,27 +121,33 @@ class QueueManager:
         """Stop after training has made progress, even if the job is still queued."""
         self._keep_requested.add(job_id)
 
-    def _next_runnable(self) -> tuple[str, tuple[str, int] | None] | None:
+    def _next_runnable(self) -> tuple[str, DeviceReservation | None] | None:
         # Scan the small queue; index by device if queued job counts grow.
         next_job = None
         for job_id in self.store.queued():
             request = self.store.get_request(job_id)
             # Legacy auto-selection may use any GPU: reserve the entire trainer.
-            device = (
-                (request.spec.device_type, request.spec.device_index or 0)
-                if request and request.spec.device_type in {"cuda", "xpu"}
+            reservation = (
+                _device_reservation(request.spec.device_type, request.spec.device_index)
+                if request is not None
                 else None
             )
-            reserved = (device is None and bool(self._active)) or any(
-                active_device is None or active_device == device for active_device in self._active_devices.values()
+            reserved = (reservation is None and bool(self._active)) or any(
+                _reservations_overlap(active_reservation, reservation)
+                for active_reservation in self._active_devices.values()
             )
             # Unknown telemetry is not treated as busy; older setups still work.
             busy = reserved or (
-                gpu_busy(*device) if device is not None else any(gpu.busy for gpu in get_training_devices())
+                any(gpu_busy(reservation[0], index) for index in _reservation_indices(reservation))
+                if reservation is not None
+                else any(device.busy for device in get_training_devices())
+            )
+            indices = (
+                ", ".join(str(index) for index in _reservation_indices(reservation)) if reservation is not None else ""
             )
             message = (
-                f"Waiting for {device[0].upper()} {device[1]} to become available"
-                if busy and device is not None
+                f"Waiting for {reservation[0].upper()} {indices} to become available"
+                if busy and reservation is not None
                 else "Waiting for a training slot to become available"
                 if busy and reserved
                 else "Waiting for a GPU to become available"
@@ -123,7 +158,7 @@ class QueueManager:
             if state is not None and state.status == TrainerJobStatus.QUEUED and state.message != message:
                 self.store.update(job_id, message=message)
             if not busy and next_job is None:
-                next_job = job_id, device
+                next_job = job_id, reservation
         return next_job
 
     async def _dispatch_loop(self) -> None:
@@ -132,14 +167,14 @@ class QueueManager:
                 next_job = self._next_runnable()
                 if next_job is None:
                     break
-                job_id, device = next_job
+                job_id, reservation = next_job
                 state = self.store.get(job_id)
                 if state is None or state.status != TrainerJobStatus.QUEUED:
                     continue
                 self.store.update(job_id, status=TrainerJobStatus.RUNNING, progress=0, message="Starting")
                 task = asyncio.create_task(self._run_job(job_id))
                 self._active[job_id] = task
-                self._active_devices[job_id] = device
+                self._active_devices[job_id] = reservation
             # Keep queued-job reasons current even when all training slots are occupied.
             if len(self._active) >= self._max_concurrent_jobs:
                 self._next_runnable()
