@@ -5,12 +5,127 @@ from importlib import metadata
 
 from loguru import logger
 from packaging.requirements import Requirement
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
-from training.policy_training_configuration import PolicyCameraSlot, PolicyTrainingConfiguration, PolicyTrainingDefaults
+from training.policy_training_configuration import (
+    BatchSize,
+    EpochCount,
+    LoraDefaults,
+    PolicyCameraSlot,
+    PolicyTrainingConfiguration,
+    PolicyTrainingDefaults,
+    Precision,
+    StepCount,
+    ValidationDefaults,
+)
 
-POLICY_TRAINING_CONFIGURATIONS: dict[str, PolicyTrainingConfiguration] = {}
-"""Per-policy recipe overrides. Empty means every policy uses the shared defaults."""
+
+class ACTTrainingDefaults(PolicyTrainingDefaults):
+    """Starting defaults based on the single-arm SO101 reference recipe."""
+
+    batch_size: BatchSize = Field(
+        default=8, description="The ACT reference uses batch size 8. Larger images and more cameras need more memory."
+    )
+    max_epochs: EpochCount | None = Field(
+        default=10,
+        description="Ten epochs is the starting budget for the 200-episode SO101 reference. Adjust for your dataset.",
+    )
+    precision: Precision = Field(default="32-true", description="The single-arm ACT reference uses FP32.")
+
+
+class SmolVLATrainingDefaults(PolicyTrainingDefaults):
+    """Starting defaults based on the SO100 pick-and-place reference."""
+
+    batch_size: BatchSize = Field(
+        default=64,
+        description="The SO100 pick-and-place reference uses batch 64. Reduce it if GPU memory is insufficient.",
+    )
+    max_steps: StepCount | None = Field(
+        default=20_000,
+        description="The SO100 pick-and-place reference uses 20,000 optimizer updates. Validate on your robot.",
+    )
+    precision: Precision = Field(default="32-true", description="The single-robot reference uses FP32.")
+
+
+class Pi05LoraDefaults(LoraDefaults):
+    """Pi0.5 adapter settings for the native LoRA recipe."""
+
+    rank: int = Field(
+        default=32,
+        ge=1,
+        le=256,
+        description="Start at 32; try 16 if a small dataset overfits, or 64 for more capacity with plenty of data.",
+    )
+    alpha: int | None = Field(default=32, ge=1, description="Scaling numerator; null uses the rank.")
+
+
+class Pi05TrainingDefaults(PolicyTrainingDefaults):
+    """Provisional single-robot defaults for native Pi0.5 LoRA fine-tuning."""
+
+    batch_size: BatchSize = Field(
+        default=16,
+        description="Batch 16 is a provisional native LoRA starting point. Reduce it if memory is insufficient.",
+    )
+    max_epochs: EpochCount | None = Field(
+        default=25,
+        description="Twenty-five epochs is a starting point, not a budget validated by physical rollouts.",
+    )
+    lora: Pi05LoraDefaults | None = Field(
+        default_factory=Pi05LoraDefaults,
+        description="LoRA fine-tuning. The library automatically applies a 10x learning-rate multiplier.",
+    )
+
+
+class MolmoAct2LoraDefaults(LoraDefaults):
+    """MolmoAct2 VLM adapter settings from the native reference."""
+
+    rank: int = Field(default=64, ge=1, le=256, description="Rank 64 matches the native MolmoAct2 baseline.")
+    alpha: int | None = Field(default=16, ge=1, description="Alpha 16 matches the native MolmoAct2 baseline.")
+
+
+class MolmoAct2TrainingDefaults(PolicyTrainingDefaults):
+    """Starting defaults for the general checkpoint and one robot."""
+
+    max_epochs: EpochCount | None = Field(
+        default=8,
+        description="Eight epochs is the single-robot reference budget on 200 SO101 episodes. Adjust for your dataset.",
+    )
+    lora: MolmoAct2LoraDefaults | None = Field(
+        default_factory=MolmoAct2LoraDefaults,
+        description="Adapt the VLM with LoRA while keeping the full action expert trainable.",
+    )
+
+
+class Rldx1TrainingDefaults(PolicyTrainingDefaults):
+    """Starting budget for RLDX-1; not a validated single-robot recipe."""
+
+    max_epochs: EpochCount | None = Field(
+        default=5,
+        description="Five epochs is a starting budget, not a validated recipe. Review validation loss for your task.",
+    )
+
+
+class Xr0TrainingDefaults(PolicyTrainingDefaults):
+    """Starting budget for XR0; not the full SO101 reference recipe."""
+
+    max_epochs: EpochCount | None = Field(
+        default=5,
+        description=(
+            "Five epochs is a starting point. The SO101 reference uses 30,000 optimizer steps and "
+            "gradient accumulation; these defaults do not reproduce the full recipe."
+        ),
+    )
+
+
+POLICY_TRAINING_CONFIGURATIONS: dict[str, PolicyTrainingConfiguration] = {
+    "act": PolicyTrainingConfiguration.from_defaults(ACTTrainingDefaults(num_workers=4)),
+    "smolvla": PolicyTrainingConfiguration.from_defaults(SmolVLATrainingDefaults(max_epochs=None, num_workers=4)),
+    "pi05": PolicyTrainingConfiguration.from_defaults(Pi05TrainingDefaults(compile_model=True)),
+    "molmoact2": PolicyTrainingConfiguration.from_defaults(MolmoAct2TrainingDefaults(batch_size=16, num_workers=8)),
+    "rldx1": PolicyTrainingConfiguration.from_defaults(Rldx1TrainingDefaults()),
+    "xr0": PolicyTrainingConfiguration.from_defaults(Xr0TrainingDefaults(validation=ValidationDefaults(split=0.05))),
+}
+"""Per-policy recipe overrides; absent policies use the shared defaults."""
 
 DEFAULT_POLICY_TRAINING_CONFIGURATION = PolicyTrainingConfiguration.from_defaults(PolicyTrainingDefaults())
 
