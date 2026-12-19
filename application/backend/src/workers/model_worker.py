@@ -21,7 +21,6 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from multiprocessing import shared_memory
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -31,7 +30,7 @@ from physicalai.runtime.execution.base import RTC_INPUTS, check_export_mode
 from pydantic import BaseModel
 
 from runtime_session.bus import Bus
-from runtime_session.store import FeatureSpec, Store
+from runtime_session.store import FeatureSpec, Store, attach_block
 from schemas.runtime_session import CommandDone
 from workers.base import ProcessWorker
 
@@ -161,7 +160,7 @@ class Inference:
                 or any(char not in "0123456789abcdef" for char in suffix)
             ):
                 raise ValueError("Invalid observation history shared memory namespace")
-            block = shared_memory.SharedMemory(name=name, track=False)
+            block = attach_block(name)
             try:
                 if block.size != size:
                     raise ValueError("Invalid observation history shared memory size")

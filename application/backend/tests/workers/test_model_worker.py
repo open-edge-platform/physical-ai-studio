@@ -150,7 +150,7 @@ def test_proxy_transports_fixed_windows_and_worker_owns_copies(store, images, st
         with patch.object(store, "read_observation", side_effect=AssertionError("Temporal request reread Store")):
             owned.append(inference._history_input(request))
         if request.history_images:
-            block = shared_memory.SharedMemory(request.history_images, track=False)
+            block = shared_memory.SharedMemory(request.history_images)
             try:
                 block.buf[:] = bytes(block.size)
             finally:
@@ -168,7 +168,7 @@ def test_proxy_transports_fixed_windows_and_worker_owns_copies(store, images, st
         assert not owned[0][name][0].flags.writeable
     if images:
         with pytest.raises(FileNotFoundError):
-            shared_memory.SharedMemory(descriptors[0], track=False)
+            shared_memory.SharedMemory(descriptors[0])
     else:
         assert descriptors == [None]
 
@@ -190,7 +190,7 @@ def test_creator_unlinks_on_request_failure(store, failure):
     with pytest.raises(type(failure)):
         proxy.predict_action_chunk(observation)
     with pytest.raises(FileNotFoundError):
-        shared_memory.SharedMemory(names[0], track=False)
+        shared_memory.SharedMemory(names[0])
 
 
 def test_creator_unlinks_on_malformed_image_selection(store):
@@ -214,7 +214,7 @@ def test_creator_unlinks_on_malformed_image_selection(store):
         proxy.predict_action_chunk({"state": (np.zeros((1, 1)),)})
     assert len(names) == 1
     with pytest.raises(FileNotFoundError):
-        create(names[0], track=False)
+        create(names[0])
     proxy._bus.request_sync.assert_not_called()
 
 

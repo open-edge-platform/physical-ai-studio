@@ -56,7 +56,7 @@ remote reattachment can legitimately leave a job pending.
 
 ### Prerequisites
 
-- Python 3.13
+- Python 3.13 (default) or 3.12
 - [uv](https://github.com/astral-sh/uv) package manager
 
 ### Install Dependencies
@@ -73,6 +73,16 @@ uv sync --extra cpu     # CPU only
 ```
 
 This installs all backend dependencies including FastAPI, SQLAlchemy, aiortc, and the physicalai library.
+
+For physical Franka hardware, use Python 3.12 because `pylibfranka` 0.21.3 has no Python 3.13 wheel.
+The `franka` extra installs the hardware bindings, not the separate Franka plugin. For example:
+
+```bash
+uv sync --python 3.12 --extra cpu --extra franka
+```
+
+Keep `--python 3.12 --extra cpu --extra franka` on subsequent `uv run` commands for this setup,
+replacing `cpu` with your chosen torch variant. The project default remains Python 3.13.
 
 Simulation is optional. Add `--extra mujoco` to install the MuJoCo plugin; without it Studio offers no
 simulated robots and shows nothing about simulation:

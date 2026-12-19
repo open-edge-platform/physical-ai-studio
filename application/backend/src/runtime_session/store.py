@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import math
 import os
+import sys
 from dataclasses import dataclass, field
 from multiprocessing import shared_memory
 from pathlib import Path
@@ -141,6 +142,14 @@ def _layout(spec: FeatureSpec) -> tuple[dict[str, _Slot], dict[str, _Slot], int]
     return vectors, images, max(offset, _WORD)
 
 
+def attach_block(name: str) -> shared_memory.SharedMemory:
+    """Attach without taking ownership of cleanup on Python 3.13 and newer."""
+    if sys.version_info >= (3, 13):
+        return shared_memory.SharedMemory(name=name, track=False)
+    # On 3.12, Studio's spawned workers share their creator's resource tracker.
+    return shared_memory.SharedMemory(name=name)
+
+
 class Store:
     """Latest sample of every feature of one session, shared across processes.
 
@@ -176,8 +185,7 @@ class Store:
         Raises:
             ValueError: The block is smaller than this spec needs.
         """
-        # Not tracked: the creator owns the block, an attaching process must not unlink it on exit.
-        block = shared_memory.SharedMemory(name=name, track=False)
+        block = attach_block(name)
         _vectors, _images, size = _layout(spec)
         if block.size < size:
             block.close()
