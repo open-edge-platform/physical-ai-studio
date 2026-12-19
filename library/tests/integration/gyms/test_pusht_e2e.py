@@ -13,7 +13,7 @@ import torch
 # Skip if gym_pusht is not installed
 pytest.importorskip("gym_pusht")
 
-from physicalai.data import FeatureType, Observation
+from physicalai.data import Feature, FeatureType, NormalizationParameters, Observation
 from physicalai.gyms.pusht import PushTGym
 from physicalai.policies import ACT
 
@@ -35,35 +35,33 @@ def device():
 @pytest.fixture
 def act_policy(device):
     """Create a first-party ACT policy matching PushTGym output."""
-    dataset_stats = {
-        "top": {
-            "name": "top",
-            "type": FeatureType.VISUAL,
-            "shape": (3, 96, 96),
-            "mean": [0.5, 0.5, 0.5],
-            "std": [0.5, 0.5, 0.5],
-        },
-        "state": {
-            "name": "state",
-            "type": FeatureType.STATE,
-            "shape": (2,),
-            "mean": [0.0, 0.0],
-            "std": [1.0, 1.0],
-        },
-        "action": {
-            "name": "action",
-            "type": FeatureType.ACTION,
-            "shape": (2,),
-            "mean": [0.0, 0.0],
-            "std": [1.0, 1.0],
-        },
-    }
     policy = ACT(
+        input_features=[
+            Feature(
+                name="top",
+                ftype=FeatureType.VISUAL,
+                shape=(3, 96, 96),
+                normalization_data=NormalizationParameters(mean=[0.5] * 3, std=[0.5] * 3),
+            ),
+            Feature(
+                name="state",
+                ftype=FeatureType.STATE,
+                shape=(2,),
+                normalization_data=NormalizationParameters(mean=[0.0] * 2, std=[1.0] * 2),
+            ),
+        ],
+        output_features=[
+            Feature(
+                name="action",
+                ftype=FeatureType.ACTION,
+                shape=(2,),
+                normalization_data=NormalizationParameters(mean=[0.0] * 2, std=[1.0] * 2),
+            ),
+        ],
         chunk_size=100,
         dim_model=256,
         n_encoder_layers=2,
         n_decoder_layers=1,
-        dataset_stats=dataset_stats,
     )
     policy.to(device)
     policy.eval()

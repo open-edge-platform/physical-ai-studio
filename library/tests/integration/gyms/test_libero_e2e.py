@@ -14,7 +14,7 @@ import torch
 pytest.importorskip("libero")
 pytest.importorskip("robosuite")
 
-from physicalai.data import Observation
+from physicalai.data import Feature, FeatureType, NormalizationParameters, Observation
 from physicalai.gyms.libero import LiberoGym, create_libero_gyms
 from physicalai.policies import ACT
 
@@ -41,43 +41,30 @@ def device():
 @pytest.fixture
 def act_policy(device):
     """Create a first-party ACT policy matching LiberoGym output."""
-    dataset_stats = {
-        "image": {
-            "mean": [0.5, 0.5, 0.5],
-            "std": [0.5, 0.5, 0.5],
-            "type": "VISUAL",
-            "name": "image",
-            "shape": (3, 256, 256),
-        },
-        "image2": {
-            "mean": [0.5, 0.5, 0.5],
-            "std": [0.5, 0.5, 0.5],
-            "type": "VISUAL",
-            "name": "image2",
-            "shape": (3, 256, 256),
-        },
-        "state": {
-            "mean": [0.0] * 8,
-            "std": [1.0] * 8,
-            "type": "STATE",
-            "name": "state",
-            "shape": (8,),
-        },
-        "action": {
-            "mean": [0.0] * 7,
-            "std": [1.0] * 7,
-            "type": "ACTION",
-            "name": "action",
-            "shape": (7,),
-        },
-    }
-
+    image_norm = NormalizationParameters(mean=[0.5] * 3, std=[0.5] * 3)
     policy = ACT(
+        input_features=[
+            Feature(name="image", ftype=FeatureType.VISUAL, shape=(3, 256, 256), normalization_data=image_norm),
+            Feature(name="image2", ftype=FeatureType.VISUAL, shape=(3, 256, 256), normalization_data=image_norm),
+            Feature(
+                name="state",
+                ftype=FeatureType.STATE,
+                shape=(8,),
+                normalization_data=NormalizationParameters(mean=[0.0] * 8, std=[1.0] * 8),
+            ),
+        ],
+        output_features=[
+            Feature(
+                name="action",
+                ftype=FeatureType.ACTION,
+                shape=(7,),
+                normalization_data=NormalizationParameters(mean=[0.0] * 7, std=[1.0] * 7),
+            ),
+        ],
         chunk_size=100,
         dim_model=256,
         n_encoder_layers=2,
         n_decoder_layers=1,
-        dataset_stats=dataset_stats,
     )
     policy.to(device)
     policy.eval()
