@@ -18,6 +18,7 @@ reports as ``environment``.
 from __future__ import annotations
 
 import asyncio
+import time
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Self, cast
@@ -192,6 +193,8 @@ class Environment:
         """Connected, for controls to borrow; ``None`` while the devices are not connected."""
         self.failure: str | None = None
         """Why the devices are not running, from when one failed until the next connect."""
+        self.devices_started_at = 0.0
+        """The oldest timestamp that can belong to the current devices, even on a reused store."""
         self._bus: Bus | None = None
         self._devices: AsyncExitStack | None = None
 
@@ -244,6 +247,7 @@ class Environment:
         """
         description, store = self.description, self.store
         self.failure = None
+        self.devices_started_at = time.monotonic()
         publish_status(self.bus, COMPONENT, "starting")
         async with AsyncExitStack() as stack:
             try:

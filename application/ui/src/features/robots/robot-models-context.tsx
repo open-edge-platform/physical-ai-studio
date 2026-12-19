@@ -11,7 +11,7 @@ import { SchemaRobot, SchemaRobotType } from './robot-types';
 
 export type RobotModelConfig = Pick<SchemaRobot, 'type'> & Partial<Pick<SchemaRobot, 'payload'>>;
 
-const isNormalizedSO101Robot = (robot?: RobotModelConfig) => {
+const usesNormalizedSO101Joint = (name: string, robot?: RobotModelConfig) => {
     if (robot === undefined || robot.payload === undefined) {
         return false;
     }
@@ -25,7 +25,11 @@ const isNormalizedSO101Robot = (robot?: RobotModelConfig) => {
         return false;
     }
 
-    return robot.payload.unit === undefined || robot.payload.unit === 'normalized';
+    return (
+        robot.payload.unit === undefined ||
+        robot.payload.unit === 'normalized' ||
+        (robot.payload.unit === 'degrees' && name === 'gripper.pos')
+    );
 };
 
 /**
@@ -54,7 +58,7 @@ export const mapJointToURDFJoint = (
 
         const isRevolute = modelJoint.jointType === 'revolute';
 
-        if (isRevolute && isNormalizedSO101Robot(robot)) {
+        if (isRevolute && usesNormalizedSO101Joint(joint.name, robot)) {
             // SO101 body joints use [-100, 100], while the gripper uses [0, 100].
             const fraction = joint.name === 'gripper.pos' ? joint.value / 100 : (joint.value + 100) / 200;
             const { lower, upper } = modelJoint.limit;
@@ -89,7 +93,7 @@ export const featureRange = (
     if (modelJoint.jointType !== 'revolute') {
         return { min: lower, max: upper };
     }
-    if (isNormalizedSO101Robot(robot)) {
+    if (usesNormalizedSO101Joint(name, robot)) {
         return name === 'gripper.pos' ? { min: 0, max: 100 } : { min: -100, max: 100 };
     }
     return { min: radToDeg(lower), max: radToDeg(upper) };

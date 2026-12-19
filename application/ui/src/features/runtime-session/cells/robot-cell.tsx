@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef, useSyncExternalStore } from 'react';
 
 import { Flex, ProgressCircle, Switch, toast, View } from '@geti-ui/ui';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
@@ -62,7 +62,22 @@ const LiveRobot = ({ robot }: { robot: AvailableSchemaRobot }) => {
     const joints = useSessionJoints();
     useSynchronizeModelJoints(joints, robot);
 
-    return <RobotViewer robot={robot} />;
+    const { state, statuses, isLoading, leaderPose } = useRuntimeSession();
+    const pose = useSyncExternalStore(
+        (onChange) => leaderPose.subscribe(onChange),
+        () => leaderPose.value
+    );
+    const ghostAngles =
+        !isLoading &&
+        !state?.control &&
+        statuses.environment?.state === 'running' &&
+        statuses['environment/leader']?.state === 'running' &&
+        pose?.robot_id === robot.id &&
+        pose.leader_id === state?.environment?.leader_id
+            ? pose.joints
+            : undefined;
+
+    return <RobotViewer robot={robot} ghostAngles={ghostAngles} />;
 };
 
 const ConnectionError = ({ error }: { error: SchemaErrorMessage }) => (

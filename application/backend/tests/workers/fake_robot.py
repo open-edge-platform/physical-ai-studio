@@ -23,8 +23,11 @@ class FakeObservation:
 
 @export_config
 class FakeRobot:
-    def __init__(self, log: str, joints: list[str], start: list[float], fail_connect: bool = False) -> None:
+    def __init__(
+        self, log: str, joints: list[str], start: list[float], fail_connect: bool = False, unit: str | None = None
+    ) -> None:
         self.log = log
+        self.unit = unit
         self._joints = joints
         self._position = np.asarray(start, dtype=np.float64)
         self._fail_connect = fail_connect

@@ -450,6 +450,15 @@ class ObservationFrame(BaseModel):
     """Bytes of this JPEG in the message body."""
 
 
+class LeaderPose(BaseModel):
+    """An idle leader pose in the follower's named joint features and units."""
+
+    session_id: str
+    robot_id: UUID
+    leader_id: UUID
+    joints: dict[str, float]
+
+
 class ObservationMessage(BaseModel):
     """The header of a binary observation message; ``frames`` lists only frames new since the last one."""
 
@@ -458,6 +467,8 @@ class ObservationMessage(BaseModel):
     state: dict[str, float] | None
     action: dict[str, float] | None
     frames: list[ObservationFrame]
+    leader_pose: LeaderPose | None = None
+    """Omitted between leader samples; null when a sample is unavailable."""
 
 
 RuntimeSessionServerMessage = Annotated[

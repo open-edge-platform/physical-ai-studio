@@ -5,6 +5,7 @@ import datetime
 import json
 import time
 from contextlib import asynccontextmanager
+from threading import Event
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock
@@ -130,10 +131,14 @@ class _Socket:
     def __init__(self, websocket) -> None:
         self.websocket = websocket
         self.state: dict = {}
+        self.last_leader_pose: dict | None = None
 
     def receive_until(self, predicate, limit: int = 300) -> dict:
         for _ in range(limit):
             message = self.websocket.receive()
+            if "bytes" in message:
+                self._read_leader_update(message["bytes"])
+                continue
             if "text" not in message:
                 continue
             parsed = json.loads(message["text"])
@@ -142,6 +147,21 @@ class _Socket:
             if predicate(parsed):
                 return parsed
         raise AssertionError("message never arrived")
+
+    def _read_leader_update(self, data: bytes) -> None:
+        observation, _ = _parse_observation(data)
+        if "leader_pose" in observation:
+            self.last_leader_pose = observation["leader_pose"]
+
+    def leader_pose(self, *, available: bool) -> dict | None:
+        for _ in range(100):
+            # The one-shot clear may arrive before the control ack.
+            if (self.last_leader_pose is not None) == available:
+                return self.last_leader_pose
+            message = self.websocket.receive()
+            if "bytes" in message:
+                self._read_leader_update(message["bytes"])
+        raise AssertionError("no leader preview update")
 
     def ack(self, command: dict) -> dict:
         self.websocket.send_json({**command, "request_id": command["command"]})
@@ -168,7 +188,7 @@ def test_observation_message_layout() -> None:
         timestamp=2.0, state={"a.pos": 1.0}, action=None, frames=[ObservationFrame(key="cam 0", timestamp=2.0, size=4)]
     )
     parsed, frames = _parse_observation(observation_message(header, [b"jpeg"]))
-    assert parsed == header.model_dump(mode="json")
+    assert parsed == header.model_dump(mode="json", exclude={"leader_pose"})
     assert frames == {"cam 0": b"jpeg"}
 
 
@@ -201,6 +221,69 @@ def test_load_stream_and_unload(client: TestClient, registry) -> None:
         assert socket.ack({"command": "unload_environment"})["ok"]
     assert registry.sessions() == []
     assert registry.holder_of_robot(FOLLOWER_ID) is None
+
+
+def test_streams_a_leader_pose_only_before_control(client: TestClient, robot_factory, tmp_path) -> None:
+    from tests.workers.fake_robot import FakeRobot
+
+    async def build(robot, _port_finder):
+        position = [20.0, -6.0] if robot.id == LEADER_ID else [1.0, 2.0]
+        return FakeRobot(str(tmp_path / str(robot.id)), ["base", "tool"], position), object()
+
+    robot_factory.build_robot_driver.side_effect = build
+    with client.websocket_connect(_url()) as websocket:
+        session_id = websocket.receive_json()["data"]["session_id"]
+        socket = _Socket(websocket)
+        assert socket.ack({"command": "load_environment", "environment": _draft()})["ok"]
+        pose = socket.leader_pose(available=True)
+        assert pose == {
+            "session_id": session_id,
+            "robot_id": str(FOLLOWER_ID),
+            "leader_id": str(LEADER_ID),
+            "joints": {"base.pos": 20.0, "tool.pos": -6.0},
+        }
+        assert not (tmp_path / str(LEADER_ID)).exists()  # a fake send_action would create the log
+
+        assert socket.ack({"command": "set_control", "control": {"type": "teleop"}})["ok"]
+        assert socket.leader_pose(available=False) is None
+        assert socket.ack({"command": "set_control", "control": None})["ok"]
+        assert socket.leader_pose(available=True) == pose
+
+
+def test_slow_leader_read_does_not_delay_follower_or_camera_frames(client: TestClient, monkeypatch) -> None:
+    from runtime_session.session import _read_leader_joints
+
+    started, release, timed_out = Event(), Event(), Event()
+    started_at = 0.0
+
+    def read(leader, joint_names):
+        nonlocal started_at
+        started_at = time.monotonic()
+        started.set()
+        if not release.wait(3):
+            timed_out.set()
+        return _read_leader_joints(leader, joint_names)
+
+    monkeypatch.setattr("runtime_session.session._read_leader_joints", read)
+    with client.websocket_connect(_url()) as websocket:
+        socket = _Socket(websocket)
+        try:
+            assert socket.ack({"command": "load_environment", "environment": _draft()})["ok"]
+            assert started.wait(3)
+            for _ in range(100):
+                message = websocket.receive()
+                if "bytes" not in message:
+                    continue
+                header, frames = _parse_observation(message["bytes"])
+                if header["timestamp"] > started_at and header["state"] is not None and frames:
+                    assert not timed_out.is_set(), "live frames waited for the leader read"
+                    assert "leader_pose" not in header
+                    break
+            else:
+                pytest.fail("no live frame during the leader read")
+        finally:
+            release.set()
+        assert socket.leader_pose(available=True) is not None
 
 
 def test_bad_commands_get_a_failed_ack(client: TestClient) -> None:

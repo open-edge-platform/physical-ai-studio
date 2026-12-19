@@ -39,7 +39,7 @@ describe('mapJointToURDFJoint', () => {
         }
     });
 
-    it('maps the normalized gripper from [0, 100] rather than [-100, 100]', () => {
+    it.each(['normalized', 'degrees'])('maps the SO101 gripper from [0, 100] in %s mode', (unit) => {
         const model = createModel();
 
         for (const [value, expected] of [
@@ -53,7 +53,7 @@ describe('mapJointToURDFJoint', () => {
                 { 'gripper.pos': ['arm'] },
                 {
                     type: 'SO101_Follower',
-                    payload: { unit: 'normalized' },
+                    payload: { unit },
                 }
             );
 
@@ -111,10 +111,12 @@ describe('featureRange', () => {
         expect(range?.max).toBeCloseTo(114.5916);
     });
 
-    it('gives the normalized SO101 ranges', () => {
-        const robot = { type: 'SO101_Follower', payload: { unit: 'normalized' } };
+    it.each(['normalized', 'degrees'])('gives the SO101 gripper range in %s mode', (unit) => {
+        const robot = { type: 'SO101_Follower', payload: { unit } };
 
-        expect(featureRange('arm.pos', createModel(), jointMap, robot)).toEqual({ min: -100, max: 100 });
+        if (unit === 'normalized') {
+            expect(featureRange('arm.pos', createModel(), jointMap, robot)).toEqual({ min: -100, max: 100 });
+        }
         expect(featureRange('gripper.pos', createModel(), jointMap, robot)).toEqual({ min: 0, max: 100 });
     });
 
