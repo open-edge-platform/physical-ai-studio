@@ -4,15 +4,16 @@
 """Opt-in recorded-observation parity through LeRobot and RobotRuntime execution.
 
 Run from ``library/`` after syncing the LeRobot test environment with
-``uv sync --frozen --extra tests --extra cu132 --extra lerobot``. CUDA requires
-an available CUDA-enabled PyTorch build; CPU is also supported::
+``uv sync --frozen --extra tests --extra cu132 --extra lerobot`` (or ``--extra xpu`` /
+``--extra cpu``). CUDA and XPU require matching host PyTorch builds; CPU is also supported::
 
     PHYSICALAI_RUN_LEROBOT_RUNTIME_PARITY=1 \
     PHYSICALAI_LEROBOT_RUNTIME_PARITY_DEVICE=cuda \
     uv run --no-sync pytest -c pyproject.toml tests/integration/test_lerobot_runtime_parity.py -v -s
 
 The optional headless MuJoCo test also needs `physicalai-mujoco-plugin[tests]`
-installed from the Runtime checkout into the same environment, OpenVINO, and EGL::
+installed from the Runtime checkout into the same environment, OpenVINO, and EGL
+(optionally set ``PHYSICALAI_LEROBOT_OV_DEVICE=CPU|GPU|NPU|AUTO``, default ``CPU``)::
 
     uv pip install --python .venv/bin/python -e /path/to/runtime-checkout/plugins/robots/physicalai-mujoco-plugin[tests]
     PHYSICALAI_RUN_LEROBOT_MUJOCO_RUNTIME_PARITY=1 MUJOCO_GL=egl PYOPENGL_PLATFORM=egl \
@@ -62,6 +63,7 @@ pytestmark = pytest.mark.integration
 
 _OPT_IN = "PHYSICALAI_RUN_LEROBOT_RUNTIME_PARITY"
 _DEVICE_ENV = "PHYSICALAI_LEROBOT_RUNTIME_PARITY_DEVICE"
+_OV_DEVICE_ENV = "PHYSICALAI_LEROBOT_OV_DEVICE"
 _MUJOCO_OPT_IN = "PHYSICALAI_RUN_LEROBOT_MUJOCO_RUNTIME_PARITY"
 _OBSERVATION_SEED = 2026
 _POLICY_SEED = 31415
@@ -78,6 +80,7 @@ _MUJOCO_REFILLS = (_MUJOCO_TICKS - 1) // _CHUNK_SIZE
 _CPU_FLOAT32_ABS_TOL = 1e-6
 # The A6000 path showed small, shape-dependent FP32 drift between per-action and chunk postprocessing.
 _CUDA_FLOAT32_ABS_TOL = 2e-6
+_XPU_FLOAT32_ABS_TOL = 1e-5
 _REFILLS_PER_EPISODE = (_EPISODE_LENGTH - 1) // _CHUNK_SIZE
 
 
@@ -346,6 +349,8 @@ def _seed_inference_rng() -> None:
     torch.manual_seed(_INFERENCE_SEED)
     if torch.cuda.is_available():
         torch.cuda.manual_seed_all(_INFERENCE_SEED)
+    if hasattr(torch, "xpu") and torch.xpu.is_available():
+        torch.xpu.manual_seed_all(_INFERENCE_SEED)
 
 
 def _reference_actions(
@@ -406,8 +411,27 @@ def _reference_actions(
     return np.stack(actions)
 
 
+def _ov_device(ov: ModuleType) -> str:
+    device = os.environ.get(_OV_DEVICE_ENV, "CPU").strip().upper() or "CPU"
+    if device in {"CPU", "AUTO"} or device.startswith("AUTO:"):
+        return device
+    available = ov.Core().available_devices
+    if any(candidate == device or candidate.startswith(f"{device}.") for candidate in available):
+        return device
+    msg = f"{_OV_DEVICE_ENV}={device!r} requested, but OpenVINO available_devices={available!r}."
+    raise RuntimeError(msg)
+
+
 @contextmanager
-def _deterministic_float32(torch: ModuleType) -> Iterator[None]:
+def _deterministic_float32(torch: ModuleType, device: str) -> Iterator[None]:
+    if not device.startswith("cuda"):
+        prev_precision = torch.get_float32_matmul_precision()
+        torch.set_float32_matmul_precision("highest")
+        try:
+            yield
+        finally:
+            torch.set_float32_matmul_precision(prev_precision)
+        return
     previous = (
         torch.backends.cudnn.deterministic,
         torch.backends.cudnn.benchmark,
@@ -446,6 +470,7 @@ def test_headless_mujoco_conveyor_sort_runs_openvino_act_through_robot_runtime(
     from physicalai_mujoco_plugin.robot import MuJoCoRobot
     from physicalai_lerobot_policy_plugin.engine import LeRobotEngine
 
+    ov_device = _ov_device(ov)
     fps = _MUJOCO_FPS
     checkpoint = _create_tiny_act_checkpoint(
         tmp_path / "mujoco-checkpoint" / "pretrained_model",
@@ -461,7 +486,7 @@ def test_headless_mujoco_conveyor_sort_runs_openvino_act_through_robot_runtime(
     if export_interpreter := os.environ.get("PHYSICALAI_LEROBOT_EXPORT_INTERPRETER"):
         export_options["interpreter"] = export_interpreter
     package = LeRobotEngine.export(checkpoint, tmp_path / "mujoco-openvino-package", **export_options)
-    model = InferenceModel(package, device="CPU", ov_config={"INFERENCE_PRECISION_HINT": "f32"})
+    model = InferenceModel(package, device=ov_device, ov_config={"INFERENCE_PRECISION_HINT": "f32"})
     if model.chunk_size != _CHUNK_SIZE:
         raise ValueError(f"Expected a {_CHUNK_SIZE}-step Runtime chunk, got {model.chunk_size}.")
 
@@ -508,7 +533,7 @@ def test_headless_mujoco_conveyor_sort_runs_openvino_act_through_robot_runtime(
     images = np.stack(trace.images)
     joint_motion = float(np.max(np.abs(final_state - states[0])))
     summary = {
-        "device": "OpenVINO CPU",
+        "device": f"OpenVINO {ov_device}",
         "openvino_version": ov.__version__,
         "mujoco_version": mujoco.__version__,
         "seed": _OBSERVATION_SEED,
@@ -550,8 +575,10 @@ def test_robot_runtime_sync_parity_matches_lerobot_rollout_reference_across_chun
     device = os.environ.get(_DEVICE_ENV, "cuda").lower()
     if device.startswith("cuda") and not torch.cuda.is_available():
         pytest.skip("CUDA parity was requested but torch.cuda.is_available() is false.")
-    if device != "cpu" and not device.startswith("cuda"):
-        pytest.skip(f"This software-only parity slice supports CPU or CUDA, not {device!r}.")
+    if device.startswith("xpu") and not (hasattr(torch, "xpu") and torch.xpu.is_available()):
+        pytest.skip("XPU parity was requested but torch.xpu.is_available() is false.")
+    if device != "cpu" and not device.startswith(("cuda", "xpu")):
+        pytest.skip(f"This software-only parity slice supports CPU, CUDA, or XPU, not {device!r}.")
 
     episodes = _recorded_episodes()
     samples = [sample for episode in episodes for sample in episode]
@@ -561,7 +588,7 @@ def test_robot_runtime_sync_parity_matches_lerobot_rollout_reference_across_chun
     model = InferenceModel(package, device=device)
     assert model.chunk_size == _CHUNK_SIZE
 
-    with _deterministic_float32(torch):
+    with _deterministic_float32(torch, device):
         reference = _reference_actions(native_dir, episodes, device)
         _seed_inference_rng()
         execution = SyncExecution(request_threshold=0.0)
@@ -604,6 +631,13 @@ def test_robot_runtime_sync_parity_matches_lerobot_rollout_reference_across_chun
         for start in range(0, _EPISODE_LENGTH, _CHUNK_SIZE)
         if (chunk := episode_diff[start : start + _CHUNK_SIZE]).size
     ]
+    tolerance = (
+        _CUDA_FLOAT32_ABS_TOL
+        if device.startswith("cuda")
+        else _XPU_FLOAT32_ABS_TOL
+        if device.startswith("xpu")
+        else _CPU_FLOAT32_ABS_TOL
+    )
     summary = {
         "observation_seed": _OBSERVATION_SEED,
         "policy_seed": _POLICY_SEED,
@@ -618,7 +652,7 @@ def test_robot_runtime_sync_parity_matches_lerobot_rollout_reference_across_chun
         "interpolator_multiplier": 1,
         "runtime_ticks": ticks,
         "max_abs_action_diff": float(difference.max()),
-        "max_abs_tolerance": _CUDA_FLOAT32_ABS_TOL if device.startswith("cuda") else _CPU_FLOAT32_ABS_TOL,
+        "max_abs_tolerance": tolerance,
         "mean_abs_action_diff": float(difference.mean()),
         "per_chunk_max_abs_diff": per_chunk_max,
         "episode_runtime_queue": trace.episode_summaries,
@@ -634,6 +668,5 @@ def test_robot_runtime_sync_parity_matches_lerobot_rollout_reference_across_chun
     assert all(item["queue_holds"] == 0 for item in trace.episode_summaries)
     assert all(item["chunk_refills"] == _REFILLS_PER_EPISODE for item in trace.episode_summaries)
     assert all(shape == (_CHUNK_SIZE, _ACTION_DIM) for shape in trace.refill_shapes)
-    tolerance = _CUDA_FLOAT32_ABS_TOL if device.startswith("cuda") else _CPU_FLOAT32_ABS_TOL
     np.testing.assert_allclose(actual, reference, rtol=0.0, atol=tolerance)
     assert np.isfinite(actual).all()

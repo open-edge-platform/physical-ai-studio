@@ -12,7 +12,8 @@ Covers sim-pipeline parity on pinned Hugging Face datasets and checkpoints:
    and ``lerobot/pi05_libero_finetuned_v044`` (``native``, ``openvino``, ``executorch_openvino``, unseen prompts).
 5. Full CLI smoke pipeline (``pai train`` -> ``pai export`` -> ``pai benchmark``).
 
-Set ``PHYSICALAI_RUN_LEROBOT_E2E=1`` and optionally ``PHYSICALAI_LEROBOT_DEVICE=cuda|xpu|cpu``.
+Set ``PHYSICALAI_RUN_LEROBOT_E2E=1``, optionally ``PHYSICALAI_LEROBOT_DEVICE=cuda|xpu|cpu``,
+and optionally ``PHYSICALAI_LEROBOT_OV_DEVICE=CPU|GPU|NPU|AUTO`` (default ``CPU``) for OpenVINO bundle execution.
 """
 
 from __future__ import annotations
@@ -50,6 +51,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.requires_download]
 os.environ.setdefault("MUJOCO_GL", "egl")
 
 _E2E_ENV, _DEVICE_ENV = "PHYSICALAI_RUN_LEROBOT_E2E", "PHYSICALAI_LEROBOT_DEVICE"
+_OV_DEVICE_ENV = "PHYSICALAI_LEROBOT_OV_DEVICE"
 _PUSHT_DS = ("lerobot/pusht", "b1c3ecbae7f244acc039a3dbc255a00dad1372b9")
 _LIBERO_DS = ("lerobot/libero", "a1aaacb7f6cd6ee5fb43120f673cebb0cfea7dd4")
 _DIFFUSION_PUSHT = ("lerobot/diffusion_pusht", "046fc281b07dcb97b191aaf3d48b457347f3dabe")
@@ -70,6 +72,19 @@ def _e2e_engine() -> tuple[str, Any]:
     from physicalai_lerobot_policy_plugin.engine import LeRobotEngine  # noqa: PLC0415
 
     return _device.select_lerobot_test_device(os.environ.get(_DEVICE_ENV, "auto")), LeRobotEngine
+
+
+def _ov_device() -> str:
+    dev = os.environ.get(_OV_DEVICE_ENV, "CPU").strip().upper() or "CPU"
+    if dev in {"CPU", "AUTO"} or dev.startswith("AUTO:"):
+        return dev
+    import openvino as ov  # noqa: PLC0415
+
+    available = ov.Core().available_devices
+    if any(candidate == dev or candidate.startswith(f"{dev}.") for candidate in available):
+        return dev
+    msg = f"{_OV_DEVICE_ENV}={dev!r} requested, but OpenVINO available_devices={available!r}."
+    raise RuntimeError(msg)
 
 
 def _proc_pids(target: int, *, session: bool = False) -> set[int]:
@@ -256,7 +271,12 @@ def _rollout_episodes(model: Any, episodes: Sequence[Sequence[Mapping[str, Any]]
 
 
 def _verify_bundle_torch_free(
-    package: Path, sample_obs: Mapping[str, Any], *, expected_chunk_size: int, unseen_task: str | None = None
+    package: Path,
+    sample_obs: Mapping[str, Any],
+    *,
+    expected_chunk_size: int,
+    device: str = "CPU",
+    unseen_task: str | None = None,
 ) -> dict[str, Any]:
     from safetensors.numpy import save_file  # noqa: PLC0415
 
@@ -273,7 +293,7 @@ def _verify_bundle_torch_free(
         "obs = {k: v for k, v in d.items() if not k.startswith('images.')}\n"
         "if im := {k[7:]: v for k, v in d.items() if k.startswith('images.')}: obs['images'] = im\n"
         f"if {task_text!r} is not None: obs['task'] = {task_text!r}\n"
-        f"m = InferenceModel(Path({str(package)!r}), device='CPU')\n"
+        f"m = InferenceModel(Path({str(package)!r}), device={device!r})\n"
         f"try:\n    assert m.chunk_size == {expected_chunk_size}\n"
         "    m.reset(); act, chk = m.select_action(obs), m.predict_action_chunk(obs)\n"
         "    assert np.isfinite(act).all() and np.isfinite(chk).all()\n"
@@ -284,8 +304,8 @@ def _verify_bundle_torch_free(
         "finally:\n    m.close()\n"
         "assert not (bad := sorted({'torch', 'lerobot'} & set(sys.modules))), f'Forbidden: {bad}'\n"
         "tl = 'torch' in sys.modules\n"
-        "print(json.dumps({'backend': m.backend, 'torch_loaded': tl, 'worker_torch_loaded': wt, "
-        "'chunk_shape': list(chk.shape)}))\n"
+        f"print(json.dumps({{'backend': m.backend, 'device': {device!r}, 'torch_loaded': tl, "
+        "'worker_torch_loaded': wt, 'chunk_shape': list(chk.shape)}))\n"
     )
     return json.loads(_run_cli([sys.executable, "-c", script]).stdout.strip().splitlines()[-1])
 
@@ -416,7 +436,9 @@ def _eval_libero_native_pair(
     return le_sr, le_pt, native_res, _read_json(pkg_native / "manifest.json"), prompts
 
 
-def _assert_diffusion_shared_noise_open_loop_parity(pkg_native: Path, pkg_ov: Path) -> dict[str, Any]:
+def _assert_diffusion_shared_noise_open_loop_parity(
+    pkg_native: Path, pkg_ov: Path, *, ov_device: str = "CPU"
+) -> dict[str, Any]:
     """Verify deterministic PushT Diffusion parity (history + reset + DDPM) using shared noise."""
     import torch  # noqa: PLC0415
     from lerobot.datasets.lerobot_dataset import LeRobotDataset  # noqa: PLC0415
@@ -444,7 +466,7 @@ def _assert_diffusion_shared_noise_open_loop_parity(pkg_native: Path, pkg_ov: Pa
     # 16 frames (chunks 0 & 1: initial padding + 2-frame history) + reset() + 8 frames (chunk 2).
     episodes = ([_cam_obs(ds[i]) for i in range(16)], [_cam_obs(ds[i]) for i in range(4, 12)])
 
-    with _loaded_model(pkg_ov, device="CPU", expected_chunk_size=1, ov_config=_OV_F32) as ov_model:
+    with _loaded_model(pkg_ov, device=ov_device, expected_chunk_size=1, ov_config=_OV_F32) as ov_model:
         ov_exec: Any = ov_model.adapter._executor
         assert ov_exec._host_noise_shape is not None
         rng = np.random.default_rng(2026)
@@ -462,7 +484,12 @@ def _assert_diffusion_shared_noise_open_loop_parity(pkg_native: Path, pkg_ov: Pa
     np.testing.assert_allclose(ov_actions, nat_actions, rtol=1e-3, atol=5e-3)
     diff = np.abs(ov_actions - nat_actions)
     per_chunk = [float(diff[i : i + 8].max()) for i in range(0, len(diff), 8)]
-    meta = {"frames": len(ov_actions), "chunks": len(chunk_noises), "max_abs_diff": float(diff.max())}
+    meta = {
+        "frames": len(ov_actions),
+        "chunks": len(chunk_noises),
+        "ov_device": ov_device,
+        "max_abs_diff": float(diff.max()),
+    }
     return {**meta, "mean_abs_diff": float(diff.mean()), "per_chunk_max_abs_diff": per_chunk}
 
 
@@ -517,6 +544,7 @@ def test_e2e_train_export_three_backends_open_loop_parity(
 ) -> None:
     """Export trained PushT ACT to 3 backends and verify open-loop parity, reset, and torch-free load."""
     device, engine_cls = _e2e_engine()
+    ov_device = _ov_device()
 
     import torch  # noqa: PLC0415
     from lerobot.configs.policies import PreTrainedConfig  # noqa: PLC0415
@@ -551,7 +579,7 @@ def test_e2e_train_export_three_backends_open_loop_parity(
     gc.collect()
 
     summary: dict[str, Any] = {}
-    for backend, eval_device in (("native", "cpu"), ("openvino", "CPU"), ("executorch_openvino", "CPU")):
+    for backend, eval_device in (("native", "cpu"), ("openvino", ov_device), ("executorch_openvino", "CPU")):
         pkg = engine_cls.export(run, tmp_path / f"pkg_{backend}", backend=backend)
         ov_cfg = _OV_F32 if backend == "openvino" else None
         with _loaded_model(pkg, device=eval_device, expected_chunk_size=8, ov_config=ov_cfg) as model:
@@ -560,9 +588,14 @@ def test_e2e_train_export_three_backends_open_loop_parity(
         rtol, atol = (1e-5, 1e-6) if backend == "native" else (1e-3, 1e-4)
         np.testing.assert_allclose(passes[0], eager_seq, rtol=rtol, atol=atol)
         diff_e, diff_r = float(np.max(np.abs(passes[0] - eager_seq))), float(np.max(np.abs(passes[0] - passes[1])))
-        entry: dict[str, Any] = {"max_abs_diff_vs_eager": diff_e, "reset_max_abs_diff": diff_r, "chunk_size": 8}
+        entry: dict[str, Any] = {
+            "device": eval_device,
+            "max_abs_diff_vs_eager": diff_e,
+            "reset_max_abs_diff": diff_r,
+            "chunk_size": 8,
+        }
         if backend != "native":
-            tf = _verify_bundle_torch_free(pkg, obs_eps[0][0], expected_chunk_size=8)
+            tf = _verify_bundle_torch_free(pkg, obs_eps[0][0], expected_chunk_size=8, device=eval_device)
             assert tf["torch_loaded"] is False and tf["chunk_shape"] == [8, 2]
             if backend == "executorch_openvino":
                 assert tf["worker_torch_loaded"] is False
@@ -574,6 +607,7 @@ def test_e2e_train_export_three_backends_open_loop_parity(
 def test_e2e_closed_loop_pusht_diffusion_parity(tmp_path: Path, record_property: Callable[[str, object], None]) -> None:
     """Match ``lerobot/diffusion_pusht@046fc281`` across native, openvino, and executorch_openvino (#1579)."""
     device, engine_cls = _e2e_engine()
+    ov_device = _ov_device()
 
     from lerobot.envs import configs as env_configs  # noqa: PLC0415
     from lerobot.utils.random_utils import set_seed  # noqa: PLC0415
@@ -588,7 +622,7 @@ def test_e2e_closed_loop_pusht_diffusion_parity(tmp_path: Path, record_property:
         le_max = [float(ep["max_reward"]) for ep in le_res["per_episode"]]
         le_meta = {"sr": le_sr, "avg_sum_reward": float(np.mean(le_sums))}
         summary: dict[str, Any] = {"n_episodes": n_episodes, "start_seed": start_seed, "lerobot_eval": le_meta}
-        for backend, eval_device in (("native", device), ("openvino", "CPU"), ("executorch_openvino", "CPU")):
+        for backend, eval_device in (("native", device), ("openvino", ov_device), ("executorch_openvino", "CPU")):
             pkgs[backend] = pkg = engine_cls.export(src, tmp_path / f"pkg_diff_{backend}", backend=backend)
             set_seed(start_seed)
             vdir = tmp_path / f"videos_{backend}"
@@ -602,15 +636,15 @@ def test_e2e_closed_loop_pusht_diffusion_parity(tmp_path: Path, record_property:
             else:
                 # Bundle executors draw unseeded DDPM noise; deterministic parity is proven below with shared noise.
                 assert st_sr >= 40.0
-            entry: dict[str, Any] = {"sr": st_sr, "avg_sum_reward": float(np.mean(st_sums))}
+            entry: dict[str, Any] = {"device": eval_device, "sr": st_sr, "avg_sum_reward": float(np.mean(st_sums))}
             if backend == "openvino":
                 sample = {"images": {"top": np.zeros((96, 96, 3), np.uint8)}, "state": np.zeros((2,), np.float32)}
-                tf = _verify_bundle_torch_free(pkg, sample, expected_chunk_size=1)
+                tf = _verify_bundle_torch_free(pkg, sample, expected_chunk_size=1, device=eval_device)
                 assert tf["torch_loaded"] is False and tf["chunk_shape"] == [1, 2]
                 entry["torch_free_subprocess"] = tf
             summary[backend] = entry
     summary["open_loop_shared_noise"] = _assert_diffusion_shared_noise_open_loop_parity(
-        pkgs["native"], pkgs["openvino"]
+        pkgs["native"], pkgs["openvino"], ov_device=ov_device
     )
     _record(record_property, "e2e_closed_loop_pusht_diffusion", summary)
 
@@ -620,6 +654,7 @@ def test_e2e_closed_loop_pusht_act_three_backends(
 ) -> None:
     """Compare ``lerobot-eval`` vs ``PushTBenchmark`` across native, openvino, and executorch_openvino."""
     device, engine_cls = _e2e_engine()
+    ov_device = _ov_device()
 
     cfg = _make_pusht_cfg(
         "act", tmp_path / "act_pusht_train", steps=20, device=device, batch_size=4, det=(device == "cuda")
@@ -636,7 +671,7 @@ def test_e2e_closed_loop_pusht_act_three_backends(
     le_ep_sums = [float(x) for x in eval_info["per_task"][0]["metrics"]["sum_rewards"]]
 
     summary: dict[str, Any] = {"lerobot_eval": {"sr": le_sr, "avg_sum_reward": le_avg}}
-    for backend, eval_device in (("native", device), ("openvino", "CPU"), ("executorch_openvino", "CPU")):
+    for backend, eval_device in (("native", device), ("openvino", ov_device), ("executorch_openvino", "CPU")):
         pkg = engine_cls.export(run, tmp_path / f"pkg_act_{backend}", backend=backend)
         vdir = tmp_path / f"videos_act_{backend}"
         st_sr, st_avg, st_sums, _ = _eval_pusht_studio(
@@ -644,13 +679,14 @@ def test_e2e_closed_loop_pusht_act_three_backends(
         )
         assert abs(st_sr - le_sr) <= 5.0 and abs(st_avg - le_avg) <= 1.0
         np.testing.assert_allclose(st_sums, le_ep_sums, rtol=0.05, atol=0.5)
-        summary[backend] = {"sr": st_sr, "avg_sum_reward": st_avg, "ep_sums": st_sums}
+        summary[backend] = {"device": eval_device, "sr": st_sr, "avg_sum_reward": st_avg, "ep_sums": st_sums}
     _record(record_property, "e2e_closed_loop_pusht_act_3x", summary)
 
 
 def test_e2e_closed_loop_smolvla_libero_parity(tmp_path: Path, record_property: Callable[[str, object], None]) -> None:
     """Verify multi-task LIBERO ``native`` parity and single-task ``openvino`` parity on SmolVLA."""
     device, engine_cls = _e2e_engine()
+    ov_device = _ov_device()
     src = _download_snapshot(_SMOLVLA_LIBERO, tmp_path / "smolvla_libero_src")
     cfg_path = src / "config.json"
     cfg_path.write_text(json.dumps({**_read_json(cfg_path), "n_action_steps": 25}, indent=2), "utf-8")
@@ -670,13 +706,13 @@ def test_e2e_closed_loop_smolvla_libero_parity(tmp_path: Path, record_property: 
     # Upstream SmolVLAExportRecipe fixes a single task (task_tokens=None); dynamic prompt switching lives in Pi0.5.
     assert _read_json(pkg_ov / "smolvla.lerobot-bundle" / "export.json").get("task_tokens") is None
     ov_bench = _libero_bench([0], n_episodes, start_seed, video_dir=tmp_path / "videos_smolvla_ov")
-    ov_res = _eval_studio(pkg_ov, ov_bench, device="CPU", expected_chunk_size=25)
+    ov_res = _eval_studio(pkg_ov, ov_bench, device=ov_device, expected_chunk_size=25)
     ov_task0_sr = float(ov_res.overall_success_rate)
     # OpenVINOBundleExecutor draws unseeded flow-matching noise (stochastic SR ~40-100%); test-case parity runs at load.
     assert ov_task0_sr >= 40.0
 
     with (
-        _loaded_model(pkg_ov, device="CPU", expected_chunk_size=25) as ov_model,
+        _loaded_model(pkg_ov, device=ov_device, expected_chunk_size=25) as ov_model,
         pytest.raises(ValueError, match="This exported policy runs only task"),
     ):
         ov_model.select_action(_libero_dummy_obs(task1_prompt))
@@ -685,6 +721,7 @@ def test_e2e_closed_loop_smolvla_libero_parity(tmp_path: Path, record_property: 
     mt = {"lerobot_eval_multitask_sr": le_sr, "studio_native_multitask_sr": native_sr}
     t0 = {"lerobot_eval_task0_sr": le_pt[0], "studio_native_task0_sr": native_pt[0]}
     pt = {
+        "ov_device": ov_device,
         "studio_openvino_task0_sr": ov_task0_sr,
         "lerobot_eval_per_task_sr": le_pt,
         "studio_native_per_task_sr": native_pt,
@@ -695,6 +732,7 @@ def test_e2e_closed_loop_smolvla_libero_parity(tmp_path: Path, record_property: 
 def test_e2e_vla_peft_lora_export(tmp_path: Path, record_property: Callable[[str, object], None]) -> None:
     """Train a 2-step LoRA adapter on SmolVLA LIBERO and verify native + merged OpenVINO export."""
     device, engine_cls = _e2e_engine()
+    ov_device = _ov_device()
 
     from lerobot.datasets.lerobot_dataset import LeRobotDataset  # noqa: PLC0415
 
@@ -713,8 +751,11 @@ def test_e2e_vla_peft_lora_export(tmp_path: Path, record_property: Callable[[str
     task = "pick up the black bowl between the plate and the ramekin and place it on the plate"
     imgs = {k: row[f"observation.images.{k}"].numpy() for k in ("image", "image2")}
     obs = {"images": imgs, "state": row["observation.state"].numpy(), "task": task}
-    outputs: dict[str, list[float]] = {}
-    for backend, eval_device, extra in (("native", device, {}), ("openvino", "CPU", {"task": task, "tolerance": 0.2})):
+    outputs: dict[str, Any] = {"ov_device": ov_device}
+    for backend, eval_device, extra in (
+        ("native", device, {}),
+        ("openvino", ov_device, {"task": task, "tolerance": 0.2}),
+    ):
         pkg = engine_cls.export(run, tmp_path / f"pkg_peft_{backend}", backend=backend, **extra)
         with _loaded_model(pkg, device=eval_device, expected_chunk_size=25) as model:
             action = np.asarray(model.select_action(obs))
@@ -731,6 +772,7 @@ def test_e2e_closed_loop_pi05_libero_parity(tmp_path: Path, record_property: Cal
       both verify multi-task parity and unseen prompt tokenization via ``tokenizers``.
     """
     device, engine_cls = _e2e_engine()
+    ov_device = _ov_device()
     src = _download_snapshot(_PI05_LIBERO, tmp_path / "pi05_libero_src")
     task_ids, n_episodes, start_seed = [0, 1], 1, 100_000
     le_sr, le_pt, native_res, native_manifest, prompts = _eval_libero_native_pair(
@@ -745,6 +787,7 @@ def test_e2e_closed_loop_pi05_libero_parity(tmp_path: Path, record_property: Cal
     nat_pt = {r.task_id: float(r.success_rate) for r in native_res.task_results}
     bundle_metrics: dict[str, Any] = {}
     for backend in ("openvino", "executorch_openvino"):
+        eval_device = ov_device if backend == "openvino" else "CPU"
         # Export with only task0_prompt so task1_prompt exercises unseen tokenization via [vla] / tokenizers.
         exp_kw = {"backend": backend, "revision": _PI05_LIBERO[1], "task": task0_prompt}
         pkg = engine_cls.export(_PI05_LIBERO[0], tmp_path / f"pkg_pi05_{backend}", **exp_kw)
@@ -754,17 +797,22 @@ def test_e2e_closed_loop_pi05_libero_parity(tmp_path: Path, record_property: Cal
         assert task0_prompt in known_tasks and task1_prompt not in known_tasks
 
         bench = _libero_bench(task_ids, n_episodes, start_seed, video_dir=tmp_path / f"videos_pi05_{backend}")
-        res = _eval_studio(pkg, bench, device="CPU", expected_chunk_size=50)
+        res = _eval_studio(pkg, bench, device=eval_device, expected_chunk_size=50)
         sr = float(res.overall_success_rate)
         assert sr == 100.0 and abs(sr - le_sr) <= 5.0 and abs(sr - native_sr) <= 5.0
 
         tf = _verify_bundle_torch_free(
-            pkg, _libero_dummy_obs(task0_prompt), expected_chunk_size=50, unseen_task="pick up the red mug"
+            pkg,
+            _libero_dummy_obs(task0_prompt),
+            expected_chunk_size=50,
+            device=eval_device,
+            unseen_task="pick up the red mug",
         )
         assert tf["torch_loaded"] is False and tf["chunk_shape"] == [50, 7]
         if backend == "executorch_openvino":
             assert tf["worker_torch_loaded"] is False
         bundle_metrics[backend] = {
+            "device": eval_device,
             "multitask_sr": sr,
             "per_task_sr": {r.task_id: float(r.success_rate) for r in res.task_results},
             "torch_free": tf,
@@ -781,6 +829,7 @@ def test_e2e_closed_loop_pi05_libero_parity(tmp_path: Path, record_property: Cal
 def test_e2e_cli_pipeline_smoke(tmp_path: Path, record_property: Callable[[str, object], None]) -> None:
     """Execute ``pai train lerobot`` -> ``pai export --engine lerobot`` -> ``pai benchmark``."""
     device, _ = _e2e_engine()
+    ov_device = _ov_device()
 
     from physicalai.inference import InferenceModel  # noqa: PLC0415
     from physicalai_lerobot_policy_plugin.engine import settings_to_flags  # noqa: PLC0415
@@ -794,17 +843,18 @@ def test_e2e_cli_pipeline_smoke(tmp_path: Path, record_property: Callable[[str, 
     assert (train_dir / "checkpoints" / "last" / "pretrained_model" / "model.safetensors").is_file()
 
     cli_summary: dict[str, Any] = {}
-    b_a = {"benchmark": "physicalai.benchmark.gyms.PushTBenchmark", "benchmark.num_episodes": 2, "device": "CPU"}
+    b_a = {"benchmark": "physicalai.benchmark.gyms.PushTBenchmark", "benchmark.num_episodes": 2}
     b_b = {"benchmark.num_envs": 1, "benchmark.seed": 100000, "benchmark.record_mode": "none"}
     b_pol = {"policy": "physicalai.inference.InferenceModel"}
     for backend in ("openvino", "executorch_openvino"):
+        eval_device = ov_device if backend == "openvino" else "CPU"
         export_dir, bench_dir = tmp_path / f"cli_export_{backend}", tmp_path / f"cli_bench_{backend}"
         exp_cmd = [pai, "export", "--engine", "lerobot", "--ckpt_path", str(train_dir), "--backend", backend]
         _run_cli([*exp_cmd, "--output_dir", str(export_dir)])
-        with _loaded_model(export_dir, device="CPU", expected_chunk_size=4, loader=InferenceModel):
+        with _loaded_model(export_dir, device=eval_device, expected_chunk_size=4, loader=InferenceModel):
             assert _read_json(export_dir / "manifest.json")["lerobot_bundle"]["export_backend"] == backend
 
-        bf = {**b_a, **b_b, **b_pol, "ckpt_path": export_dir, "output_dir": bench_dir}
+        bf = {**b_a, **b_b, **b_pol, "device": eval_device, "ckpt_path": export_dir, "output_dir": bench_dir}
         _run_cli([pai, "benchmark", *(x for k, v in bf.items() for x in (f"--{k}", str(v)))])
         rj = _read_json(bench_dir / "results.json")
         assert rj["metadata"]["benchmark_class"] == "PushTBenchmark"
@@ -813,5 +863,5 @@ def test_e2e_cli_pipeline_smoke(tmp_path: Path, record_property: Callable[[str, 
             rows = list(csv.DictReader(csv_file))
         assert len(rows) == 1 and int(rows[0]["n_episodes"]) == 2
         sr, avg_r = rj["aggregate"]["success_rate"], float(rows[0]["avg_reward"])
-        cli_summary[backend] = {"success_rate": sr, "avg_reward": avg_r}
+        cli_summary[backend] = {"device": eval_device, "success_rate": sr, "avg_reward": avg_r}
     _record(record_property, "e2e_cli_pipeline_smoke", cli_summary)
