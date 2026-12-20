@@ -391,3 +391,41 @@ def test_openvino_backend_and_groupnorm_have_no_top_level_heavy_imports() -> Non
     )
     result = subprocess.run([sys.executable, "-P", "-c", code], capture_output=True, text=True, check=False)
     assert result.returncode == 0, result.stderr
+
+
+def test_freeze_static_input_shapes_freezes_fp32_and_preserves_dynamic_and_bf16(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    backend = _load_backend_module(monkeypatch)
+    cfg = backend.OpenVINOConfig()
+
+    # 1. Pure fp32 static export -> static OpenVINO IR inputs.
+    static_mod = _FnModule(lambda x: x + 1.0).eval()
+    with torch.no_grad():
+        static_prog = torch.export.export(static_mod, (torch.randn(2, 4),), strict=False)
+    static_xml = tmp_path / "static.xml"
+    cfg.compile(static_prog, static_xml)
+    static_ov = ov.Core().read_model(str(static_xml))
+    assert not static_ov.is_dynamic()
+    assert list(static_ov.inputs[0].shape) == [2, 4]
+
+    # 2. Explicit dynamic_shapes dim -> preserved as dynamic while static dims freeze.
+    batch_dim = torch.export.Dim("batch", min=1, max=8)
+    with torch.no_grad():
+        dyn_prog = torch.export.export(
+            static_mod, (torch.randn(2, 4),), dynamic_shapes={"args": ({0: batch_dim},)}, strict=False
+        )
+    dyn_xml = tmp_path / "dyn.xml"
+    cfg.compile(dyn_prog, dyn_xml)
+    dyn_ov = ov.Core().read_model(str(dyn_xml))
+    assert dyn_ov.inputs[0].partial_shape[0].is_dynamic
+    assert dyn_ov.inputs[0].partial_shape[1] == ov.Dimension(4)
+
+    # 3. bf16 IR -> left unreshaped to avoid Intel Arc GPU static-shape bf16 MatMul divergence.
+    bf16_mod = _FnModule(lambda x: (x.to(torch.bfloat16) + 1.0).to(torch.float32)).eval()
+    with torch.no_grad():
+        bf16_prog = torch.export.export(bf16_mod, (torch.randn(2, 4),), strict=False)
+    bf16_xml = tmp_path / "bf16.xml"
+    cfg.compile(bf16_prog, bf16_xml)
+    bf16_ov = ov.Core().read_model(str(bf16_xml))
+    assert bf16_ov.is_dynamic()

@@ -998,3 +998,46 @@ def test_task_encoder_missing_tokenizers_raises_actionable_install_hint(
     monkeypatch.setattr(importlib.util, "find_spec", lambda name: None if name == "tokenizers" else object())
     with pytest.raises(ValueError, match=r"physicalai-lerobot-policy-plugin\[vla\].*tokenizers>=0\.20.*--task"):
         enc.ids("unseen task")
+
+
+def test_openvino_executor_retries_f32_on_non_cpu_parity_failure(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from physicalai_lerobot_policy_plugin.runtime import openvino as ov_runtime
+
+    bundle = _write_ov_bundle(tmp_path / "gpu_retry_bundle")
+    manifest = BundleManifest.load(bundle)
+    seen_configs: list[dict[str, object] | None] = []
+
+    class _FakeCompiled:
+        def __init__(
+            self, _core: object, _path: Path, _device: str, ov_config: dict[str, object] | None = None
+        ) -> None:
+            self._cfg = None if ov_config is None else dict(ov_config)
+            seen_configs.append(self._cfg)
+
+        def __call__(self, state: np.ndarray) -> tuple[np.ndarray, ...]:
+            base = (2.0 * state)[None, :].astype(np.float32)
+            # Simulate GPU default FP16 rounding exceeding tight tolerance, while f32 matches.
+            if self._cfg and self._cfg.get("INFERENCE_PRECISION_HINT") == "f32":
+                return (base,)
+            return (base + 0.5,)
+
+    monkeypatch.setattr(ov_runtime, "_CompiledOVProgram", _FakeCompiled)
+
+    # Non-CPU with no explicit precision hint -> retries in f32 and succeeds.
+    executor = ov_runtime.OpenVINOBundleExecutor(bundle, manifest, device="GPU")
+    assert executor.chunk_length == 1
+    assert seen_configs == [None, {"INFERENCE_PRECISION_HINT": "f32"}]
+
+    # Explicit precision hint -> respected without retrying.
+    seen_configs.clear()
+    with pytest.raises(RuntimeError, match="failed parity check"):
+        ov_runtime.OpenVINOBundleExecutor(bundle, manifest, device="GPU", ov_config={"INFERENCE_PRECISION_HINT": "f16"})
+    assert seen_configs == [{"INFERENCE_PRECISION_HINT": "f16"}]
+
+    # CPU -> does not retry.
+    seen_configs.clear()
+    with pytest.raises(RuntimeError, match="failed parity check"):
+        ov_runtime.OpenVINOBundleExecutor(bundle, manifest, device="CPU")
+    assert seen_configs == [None]

@@ -80,6 +80,7 @@ class OpenVINOConfig(ExportBackendConfig):
         program = program.run_decompositions()
         _normalize_for_openvino(program)
         ov_model = ov.convert_model(program, extension=_openvino_extensions())
+        _freeze_static_input_shapes(ov_model, program)
 
         if self.compression in {"int8", "int4"}:
             import nncf  # ruff: ignore[import-outside-top-level]
@@ -271,6 +272,47 @@ def _promote_cumsum_inputs(graph: Graph) -> bool:
             node.kwargs = {key: value for key, value in node.kwargs.items() if key != "dtype"}
         changed = True
     return changed
+
+
+def _freeze_static_input_shapes(ov_model: object, program: ExportedProgram) -> None:
+    """Propagate concrete static input dimensions from *program* onto *ov_model*.
+
+    ``ov.convert_model(ExportedProgram)`` currently leaves ``Parameter`` inputs fully
+    dynamic (``[?,?,...]``) even when every dimension in ``program`` is a concrete
+    ``int``. Freezing static dimensions prevents OpenVINO Intel GPU ``ProgramBuilder``
+    dynamic-shape failures and avoids dynamic-shape GPU kernel numerical divergence,
+    while preserving any explicit ``torch.SymInt`` dynamic dimensions.
+    """
+    import openvino as ov  # ruff: ignore[import-outside-top-level]
+
+    # OpenVINO 2026.5 Intel Arc GPU static-shape bf16 MatMul kernels diverge from CPU
+    # (e.g. SmolVLA SigLIP vision encoder); keep bf16 IRs on the dynamic-shape path.
+    if any(out.get_element_type() == ov.Type.bf16 for op in ov_model.get_ordered_ops() for out in op.outputs()):  # type: ignore[attr-defined]
+        return
+
+    user_input_names = list(program.graph_signature.user_inputs)
+    placeholders = {
+        node.name: node for node in program.graph.nodes if node.op == "placeholder" and node.name in user_input_names
+    }
+    ordered_nodes = [placeholders[name] for name in user_input_names if name in placeholders]
+    ov_inputs = list(ov_model.inputs)  # type: ignore[attr-defined]
+    if len(ordered_nodes) != len(ov_inputs):
+        return
+
+    new_shapes: dict[object, object] = {}
+    changed = False
+    for ov_input, node in zip(ov_inputs, ordered_nodes, strict=True):
+        val = node.meta.get("val") if isinstance(node.meta, dict) else None
+        shape = getattr(val, "shape", None)
+        if shape is None or len(shape) != len(ov_input.partial_shape):
+            continue
+        dims = [ov.Dimension(dim) if type(dim) is int else ov.Dimension.dynamic() for dim in shape]
+        target = ov.PartialShape(dims)
+        if target != ov_input.partial_shape:
+            new_shapes[ov_input] = target
+            changed = True
+    if changed:
+        ov_model.reshape(new_shapes)  # type: ignore[attr-defined]
 
 
 def _is_1d_empty_tensor(node: object) -> bool:

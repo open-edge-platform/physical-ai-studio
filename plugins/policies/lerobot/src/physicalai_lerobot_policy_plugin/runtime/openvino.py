@@ -230,6 +230,21 @@ class _ActionDecoder:
 
 
 _ACTION_CHUNK_RANK = 2
+_PRECISION_HINT_KEY = "INFERENCE_PRECISION_HINT"
+
+
+class _BundleParityError(RuntimeError):
+    """Raised when compiled OpenVINO bundle output exceeds ``manifest.tolerance``."""
+
+
+def _has_explicit_precision_hint(ov_config: Mapping[str, Any] | None) -> bool:
+    if not ov_config:
+        return False
+    return any(str(key).upper() == _PRECISION_HINT_KEY for key in ov_config)
+
+
+def _should_retry_f32(device: str, ov_config: Mapping[str, Any] | None) -> bool:
+    return device.strip().upper() != "CPU" and not _has_explicit_precision_hint(ov_config)
 
 
 class _CompiledOVProgram:
@@ -355,15 +370,51 @@ class OpenVINOBundleExecutor:
             resolved_cache.mkdir(parents=True, exist_ok=True)
             core.set_property({"CACHE_DIR": str(resolved_cache)})
 
-        self._programs = {
+        self._programs = self._compile_programs(core, bundle_dir, manifest, device, ov_config)
+        self.chunk_length = (
+            self._verify_or_retry_f32(core, bundle_dir, manifest, device, ov_config, frames, noise, expected)
+            if verify
+            else int(expected.shape[0])
+        )
+
+    def _verify_or_retry_f32(
+        self,
+        core: Any,  # ruff: ignore[any-type]
+        bundle_dir: Path,
+        manifest: BundleManifest,
+        device: str,
+        ov_config: Mapping[str, Any] | None,
+        frames: list[dict[str, np.ndarray]],
+        noise: np.ndarray | None,
+        expected: np.ndarray,
+    ) -> int:
+        try:
+            return self._verify_test_case(frames, noise, expected)
+        except _BundleParityError as exc:
+            if not _should_retry_f32(device, ov_config):
+                raise
+            logger.warning(
+                "OpenVINO %s default precision failed parity check (%s); retrying with %s=f32.",
+                device,
+                exc,
+                _PRECISION_HINT_KEY,
+            )
+            f32_config = {**(ov_config or {}), _PRECISION_HINT_KEY: "f32"}
+            self._programs = self._compile_programs(core, bundle_dir, manifest, device, f32_config)
+            return self._verify_test_case(frames, noise, expected)
+
+    @staticmethod
+    def _compile_programs(
+        core: Any,  # ruff: ignore[any-type]
+        bundle_dir: Path,
+        manifest: BundleManifest,
+        device: str,
+        ov_config: Mapping[str, Any] | None,
+    ) -> dict[str, _CompiledOVProgram]:
+        return {
             name: _CompiledOVProgram(core, bundle_dir / files.file, device, ov_config=ov_config)
             for name, files in manifest.programs.items()
         }
-
-        if verify:
-            self.chunk_length = self._verify_test_case(frames, noise, expected)
-        else:
-            self.chunk_length = int(expected.shape[0])
 
     def _encode_task(self, task: str) -> dict[str, np.ndarray]:
         if self._task_encoder is not None:
@@ -490,7 +541,7 @@ class OpenVINOBundleExecutor:
         )
         if not np.isfinite(error) or error > self._manifest.tolerance:
             msg = f"OpenVINO bundle failed parity check ({error:.2e} > {self._manifest.tolerance})."
-            raise RuntimeError(msg)
+            raise _BundleParityError(msg)
         return chunk_length
 
     def _set_task_if_needed(self, task: str | None) -> None:
