@@ -1,0 +1,51 @@
+name: Collect Container Sources
+
+on:
+  schedule:
+    - cron: "0 5 * * *" # Daily, after the nightly image publish
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  IMAGE_REGISTRY: ghcr.io/${{ github.repository_owner }}
+  IMAGE_TAG: main # Tag moved by the nightly publish and trainer-images workflows
+
+jobs:
+  collect:
+    name: Collect sources (${{ matrix.image }})
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        image:
+          - physical-ai-studio-cpu
+          - physical-ai-studio-xpu
+          - physical-ai-studio-cuda
+          - physicalai-trainer-cuda
+          - physicalai-trainer-xpu
+    steps:
+      - name: Harden the runner
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          disable-sudo: false
+          disable-telemetry: true
+          egress-policy: audit
+
+      - name: Free up disk space
+        uses: open-edge-platform/geti-ci/actions/cleanup-runner@6f29a1ff715a9770e024317f30db57bdc0e16418 # cleanup-runner/v0.1.0
+        with:
+          type: initial
+
+      - name: Collect container sources
+        uses: open-edge-platform/geti-ci/actions/collect-container-sources@735a21d8078e449e7ee9cd509c9fcc51aa316a3d # collect-container-sources/v0.1.0
+        with:
+          images: ${{ env.IMAGE_REGISTRY }}/${{ matrix.image }}:${{ env.IMAGE_TAG }}
+          artifact-name: collect-container-sources-${{ matrix.image }}
+          fail-on-download-error: "false"

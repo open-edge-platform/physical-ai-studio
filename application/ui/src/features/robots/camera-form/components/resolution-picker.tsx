@@ -1,31 +1,24 @@
 import { Item, Picker } from '@geti-ui/ui';
 
-import { CameraFingerprint } from '../../../cameras/fingerprint';
-import { CameraDriver } from '../provider';
-import { useSupportedFormats } from './use-camera-data';
-
-interface Resolution {
-    width: number;
-    height: number;
-    fps: number[];
-}
+import { SchemaSupportedCameraFormat } from '../../../../api/openapi-spec';
 
 interface ResolutionPickerProps {
-    driver: CameraDriver;
-    fingerprint: CameraFingerprint | null | undefined;
+    supportedResolutions: SchemaSupportedCameraFormat[];
+    isDisabled: boolean;
     selectedResolution: { width: number | undefined; height: number | undefined } | undefined;
-    onSelect: (resolution: Resolution) => void;
+    onSelect: (resolution: SchemaSupportedCameraFormat) => void;
 }
 
-export const ResolutionPicker = ({ driver, fingerprint, selectedResolution, onSelect }: ResolutionPickerProps) => {
-    const supportedResolutions = useSupportedFormats(driver, fingerprint);
-
+export const ResolutionPicker = ({
+    supportedResolutions,
+    isDisabled,
+    selectedResolution,
+    onSelect,
+}: ResolutionPickerProps) => {
     const selectedKey =
         selectedResolution?.width && selectedResolution?.height
             ? `${selectedResolution.width}_${selectedResolution.height}`
             : undefined;
-
-    const isDisabled = !fingerprint;
 
     return (
         <Picker

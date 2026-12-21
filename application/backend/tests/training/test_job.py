@@ -38,8 +38,10 @@ from training.job import (
     _build_validation_cadence_callback,
     _load_policy_from_checkpoint,
     build_policy,
+    is_valid_wandb_run_url,
     resolve_checkpoint,
     run_training_job,
+    sanitize_extra_info_wandb_url,
 )
 
 JOB = "training.job"
@@ -82,6 +84,22 @@ class TestTrainingJobSpec:
         spec = TrainingJobSpec(policy="pi05", max_epochs=5, num_workers=4, device_type="xpu", device_index=1)
 
         assert TrainingJobSpec.model_validate_json(spec.model_dump_json()) == spec
+
+    def test_multi_device_spec_round_trips_through_json(self) -> None:
+        """A remote training request may explicitly select multiple XPUs."""
+        spec = TrainingJobSpec(policy="act", device_type="xpu", device_index=[0, 1, 2, 3])
+
+        assert TrainingJobSpec.model_validate_json(spec.model_dump_json()) == spec
+
+    @pytest.mark.parametrize("device_index", [[], [-1, 0], [0, 0]])
+    def test_invalid_device_lists_are_rejected(self, device_index: list[int]) -> None:
+        with pytest.raises(ValidationError):
+            TrainingJobSpec(policy="act", device_index=device_index)
+
+    @pytest.mark.parametrize("device_type", ["cpu", "mps"])
+    def test_device_lists_are_rejected_for_non_gpu_accelerators(self, device_type: str) -> None:
+        with pytest.raises(ValidationError, match="only supported for CUDA and XPU"):
+            TrainingJobSpec(policy="act", device_type=device_type, device_index=[0, 1])
 
     def test_step_budget_round_trips_without_default_epochs(self) -> None:
         spec = TrainingJobSpec(policy="act", max_steps=100)
@@ -481,6 +499,104 @@ class TestRunTrainingJob:
 
         assert "HF_TOKEN" not in os.environ
 
+    @pytest.mark.parametrize("exit_code", [0, 1])
+    def test_wandb_run_reports_url_and_fit_outcome(self, tmp_path: Path, monkeypatch, exit_code: int) -> None:
+        monkeypatch.delenv("WANDB_API_KEY", raising=False)
+        monkeypatch.delenv("WANDB_PROJECT", raising=False)
+        spec = TrainingJobSpec(policy="act", run_options=RunOptions(wandb_api_key=SecretStr("wandb-secret")))
+        url = "https://wandb.ai/team/physical-ai-studio/runs/123"
+        fake_wandb_logger = MagicMock(name="wandb_logger")
+        fake_wandb_logger.experiment.url = url
+        report = MagicMock()
+
+        def fake_fit(*_args: object, **_kwargs: object) -> None:
+            assert os.environ["WANDB_API_KEY"] == "wandb-secret"
+            callbacks = trainer_class.call_args.kwargs["callbacks"]
+            trainer = trainer_class.return_value
+            trainer.is_global_zero = True
+            trainer.global_step = 0
+            trainer.current_epoch = 0
+            trainer.max_steps = 10
+            callbacks[-1].on_fit_start(trainer, None)
+            callbacks[1].on_train_batch_end(trainer, None, None, None, 0)
+            if exit_code:
+                raise RuntimeError("Fit failed")
+            (tmp_path / "cache" / "job" / CHECKPOINT_NAME).write_text("checkpoint")
+
+        with (
+            patch("physicalai.data.LeRobotDataModule"),
+            patch(f"{JOB}.build_policy", return_value=MagicMock()),
+            patch(f"{JOB}._load_policy_from_checkpoint", return_value=MagicMock()),
+            patch("lightning.pytorch.loggers.WandbLogger", return_value=fake_wandb_logger) as wandb_cls,
+            patch("wandb.finish") as wandb_finish,
+            patch("wandb.run", MagicMock()),
+            patch("physicalai.train.trainer.Trainer") as trainer_class,
+        ):
+            trainer_class.return_value.fit.side_effect = fake_fit
+            with pytest.raises(RuntimeError, match="Fit failed") if exit_code else nullcontext():
+                run_training_job(
+                    spec,
+                    dataset_root=tmp_path / "snapshot",
+                    output_dir=tmp_path / "model",
+                    cache_dir=tmp_path / "cache" / "job",
+                    report=report,
+                    should_stop=lambda: False,
+                )
+
+        report.assert_any_call(0, None, {"wandb_run_url": url})
+        assert report.call_args_list[-1].args[2]["wandb_run_url"] == url
+        assert "WANDB_API_KEY" not in os.environ
+        wandb_cls.assert_called_once()
+        wandb_kwargs = wandb_cls.call_args.kwargs
+        assert wandb_kwargs["project"] == "physical-ai-studio"
+        assert wandb_kwargs["name"] == "act"
+        assert wandb_kwargs["log_model"] is False
+        assert not Path(wandb_kwargs["save_dir"]).is_relative_to(tmp_path / "cache" / "job")
+        assert not Path(wandb_kwargs["save_dir"]).exists()
+        wandb_settings = wandb_kwargs["settings"]
+        assert wandb_settings.console == "off"
+        assert wandb_settings.disable_code is True
+        assert wandb_settings.disable_git is True
+        assert wandb_settings.save_code is False
+        assert wandb_settings.x_disable_meta is True
+        assert wandb_settings.x_disable_machine_info is True
+        assert wandb_settings.x_disable_stats is True
+        loggers = trainer_class.call_args.kwargs["logger"]
+        assert isinstance(loggers, list) and len(loggers) == 2 and loggers[1] is fake_wandb_logger
+        wandb_finish.assert_called_once_with(exit_code=exit_code)
+
+    def test_no_wandb_api_key_uses_only_csv_logger(self, tmp_path: Path, monkeypatch) -> None:
+        monkeypatch.delenv("WANDB_API_KEY", raising=False)
+        with patch("lightning.pytorch.loggers.WandbLogger") as wandb_cls:
+            trainer_class = _run(TrainingJobSpec(policy="act"), tmp_path)
+
+        wandb_cls.assert_not_called()
+        assert not isinstance(trainer_class.call_args.kwargs["logger"], list)
+
+    @pytest.mark.parametrize(
+        ("url", "expected"),
+        [
+            ("https://wandb.ai/team/project/runs/123", True),
+            ("https://team.wandb.ai/team/project/runs/123", True),
+            ("https://forge.coreweave.com/wandb/team/project/runs/123", True),
+            ("http://wandb.ai/team/project/runs/123", False),
+            ("https://user:pass@wandb.ai/team/project/runs/123", False),
+            ("https://evil.example.com/runs/123", False),
+            ("https://evil-wandb.ai/runs/123", False),
+            ("javascript:alert(1)", False),
+            (None, False),
+        ],
+    )
+    def test_wandb_run_url_validation(self, url: object, expected: bool) -> None:
+        assert is_valid_wandb_run_url(url) is expected
+        sanitized = sanitize_extra_info_wandb_url({"train/loss_step": 0.5, "wandb_run_url": url})
+        assert sanitized is not None
+        assert sanitized["train/loss_step"] == 0.5
+        if expected:
+            assert sanitized["wandb_run_url"] == url
+        else:
+            assert "wandb_run_url" not in sanitized
+
     def test_trainer_is_configured_from_the_spec(self, tmp_path: Path) -> None:
         spec = TrainingJobSpec(
             policy="act",
@@ -499,6 +615,19 @@ class TestRunTrainingJob:
         assert kwargs["auto_scale_batch_size"] is True
         assert (kwargs["accelerator"], kwargs["strategy"], kwargs["devices"]) == ("cpu", "auto", [1])
 
+    def test_four_xpus_use_ddp_and_all_selected_devices(self, tmp_path: Path) -> None:
+        spec = TrainingJobSpec(policy="act", device_type="xpu", device_index=[0, 1, 2, 3])
+
+        with patch("torch.xpu.is_available", return_value=True):
+            trainer_class = _run(spec, tmp_path)
+
+        kwargs = trainer_class.call_args.kwargs
+        assert (kwargs["accelerator"], kwargs["strategy"], kwargs["devices"]) == (
+            "xpu",
+            "xpu_ddp",
+            [0, 1, 2, 3],
+        )
+
     @pytest.mark.parametrize("device_type", ["xpu", None])
     @pytest.mark.parametrize("device_index", [None, 0, 1])
     def test_xpu_uses_selected_device(self, tmp_path: Path, device_type: str | None, device_index: int | None) -> None:
@@ -506,7 +635,11 @@ class TestRunTrainingJob:
         from physicalai.train.trainer import Trainer
 
         spec = TrainingJobSpec(policy="act", device_type=device_type, device_index=device_index, precision="32-true")
-        with patch("torch.xpu.is_available", return_value=True), patch(f"{JOB}._release_memory"):
+        with (
+            patch("torch.xpu.is_available", return_value=True),
+            patch("torch.xpu.device_count", return_value=4),
+            patch(f"{JOB}._release_memory"),
+        ):
             trainer_class = _run(spec, tmp_path)
             trainer = Trainer(**trainer_class.call_args.kwargs)
 

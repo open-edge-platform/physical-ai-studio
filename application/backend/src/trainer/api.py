@@ -200,7 +200,8 @@ async def submit_job(body: SubmitJobRequest, request: Request) -> SubmitJobRespo
         raise HTTPException(status_code=422, detail=detail)
     manager = _manager(request)
     job_id = manager.store.create(body)
-    manager.store.stash_secret(job_id, body.hf_token)
+    manager.store.stash_secret(job_id, "hf_token", body.hf_token)
+    manager.store.stash_secret(job_id, "wandb_api_key", body.wandb_api_key)
     state = manager.store.get(job_id)
     job_status = state.status if state is not None else TrainerJobStatus.QUEUED
     return SubmitJobResponse(remote_job_id=job_id, status=job_status)

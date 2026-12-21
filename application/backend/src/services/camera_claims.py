@@ -5,6 +5,7 @@ import threading
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from cameras.registry import camera_payload
 from exceptions import CameraSettingsConflictError
 
 if TYPE_CHECKING:
@@ -25,11 +26,11 @@ class CameraClaim:
 
 def settings_from_camera(camera: Camera) -> tuple[int, int, int]:
     """Return (width, height, fps) from a camera row, using 0 for unset values."""
-    payload = camera.payload
+    payload = camera_payload(camera)
     return (
-        int(getattr(payload, "width", None) or 0),
-        int(getattr(payload, "height", None) or 0),
-        int(getattr(payload, "fps", None) or 0),
+        int(payload.get("width") or 0),
+        int(payload.get("height") or 0),
+        int(payload.get("fps") or 0),
     )
 
 

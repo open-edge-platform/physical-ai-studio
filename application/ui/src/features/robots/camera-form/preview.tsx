@@ -3,6 +3,7 @@ import { Content, Flex, Heading, IllustratedMessage, Text, View } from '@geti-ui
 import { CameraFeed } from '../../cameras/camera-feed';
 import { fingerprintKey } from '../../cameras/fingerprint';
 import { ReactComponent as RobotIllustration } from './../../../assets/illustrations/INTEL_08_NO-TESTS.svg';
+import { isCameraPayloadReady } from './components/camera-schema';
 import { isValid, useCameraForm } from './provider';
 
 const EmptyPreview = () => {
@@ -24,7 +25,7 @@ const EmptyPreview = () => {
 };
 
 export const Preview = () => {
-    const { getFormData, state } = useCameraForm();
+    const { getFormData, state, schema } = useCameraForm();
     const cameraForm = getFormData(state.activeDriver);
 
     const camera = {
@@ -40,7 +41,11 @@ export const Preview = () => {
 
     return (
         <View height={'100%'} position={'relative'}>
-            {isValid(camera) ? <CameraFeed key={key} camera={camera} /> : <EmptyPreview />}
+            {isValid(camera) && (camera.driver === 'simulation' || isCameraPayloadReady(schema, camera.payload)) ? (
+                <CameraFeed key={key} camera={camera} />
+            ) : (
+                <EmptyPreview />
+            )}
         </View>
     );
 };

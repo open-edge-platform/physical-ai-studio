@@ -21,6 +21,7 @@ from physicalai.config import instantiate
 
 from physicalai.engine import Capabilities, Enablement, Environment, Run, TrainHooks, TrainingEngine
 from physicalai.train.callbacks import PolicyDatasetInteraction
+from physicalai.train.utils import configure_xpu_precision
 
 
 class Trainer(TrainingEngine, lightning.Trainer):
@@ -208,6 +209,8 @@ class Trainer(TrainingEngine, lightning.Trainer):
 
         if cudnn_benchmark:
             torch.backends.cudnn.benchmark = True
+
+        precision, plugins = configure_xpu_precision(accelerator, precision, plugins)
 
         # When using auto strategy with multiple GPUs, default to DDP with
         # find_unused_parameters=True. Policies like Pi05 freeze large portions

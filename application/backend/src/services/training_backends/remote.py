@@ -33,6 +33,7 @@ from services.training_backends._transfer_progress import TransferProgressLogger
 from services.training_backends.artifacts import extract_training_artifact
 from services.training_backends.base import TrainingCanceledError, TrainingSuspendedError
 from settings import get_settings
+from training.job import sanitize_extra_info_wandb_url
 from training.log_format import render_progress_log
 
 if TYPE_CHECKING:
@@ -348,7 +349,7 @@ class RemoteTrainingBackend:
         persists that field to disk, only caches it in memory for the job it
         was submitted for (see `trainer.schemas.SubmitJobRequest.hf_token`).
         """
-        from services.training_backends.local import build_spec, resolve_hf_token
+        from services.training_backends.local import build_spec, resolve_hf_token, resolve_wandb_api_key
 
         # An explicitly supplied device takes precedence; otherwise the trainer
         # selects its own hardware.
@@ -365,12 +366,15 @@ class RemoteTrainingBackend:
                 )
         spec = build_spec(context).model_copy(update=device_update)
         hf_token = resolve_hf_token()
+        wandb_api_key = resolve_wandb_api_key()
 
         body: dict[str, Any] = {
             "spec": spec.model_dump(mode="json", exclude=spec.remote_excluded_fields()),
             "dataset_transfer": "http",
             "hf_token": hf_token.get_secret_value() if hf_token is not None else None,
         }
+        if wandb_api_key is not None and wandb_api_key.get_secret_value():
+            body["wandb_api_key"] = wandb_api_key.get_secret_value()
         async with await self._client() as client:
             response = await client.post(f"{self._base_url}/jobs", json=body)
             response.raise_for_status()
@@ -621,7 +625,7 @@ class RemoteTrainingBackend:
         if size > _MAX_EXTRA_INFO_BYTES:
             self._log.warning("Dropping oversized extra_info from trainer state ({} bytes)", size)
             return None
-        return raw_extra
+        return sanitize_extra_info_wandb_url(raw_extra)
 
     @staticmethod
     def _parse_state(payload: object) -> dict[str, Any]:

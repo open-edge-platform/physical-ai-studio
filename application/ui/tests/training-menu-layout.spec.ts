@@ -68,11 +68,18 @@ for (const policy of policies) {
         if (policy.id === 'smolvla') {
             await dialog.getByRole('button', { name: 'Next', exact: true }).click();
         }
-        await expect(dialog.getByRole('heading', { name: 'Training settings', exact: true })).toBeVisible();
         const maxEpochs = dialog.getByRole('textbox', { name: 'Max Epochs', exact: true });
         const batchSize = dialog.getByRole('slider', { name: 'Batch Size', exact: true });
+        await expect(maxEpochs).toBeVisible();
+        await expect(batchSize).toBeVisible();
+
+        const advanced = dialog.getByRole('button', { name: /^Advanced performance & hardware/ });
+        await expect(advanced).toHaveAttribute('aria-expanded', 'false');
+        await advanced.click();
         const dataWorkers = dialog.getByRole('button', { name: 'Auto Data Workers', exact: true });
-        const precision = dialog.getByRole('button', { name: '32-bit Precision', exact: true });
+        const precision = dialog.getByRole('button', { name: /Precision$/ });
+        await expect(dataWorkers).toBeVisible();
+        await expect(precision).toBeVisible();
         const [epochsBox, batchBox, workersBox, precisionBox] = await Promise.all([
             maxEpochs.boundingBox(),
             batchSize.boundingBox(),
@@ -86,11 +93,22 @@ for (const policy of policies) {
         expect(batchBox!.x).toBeGreaterThan(epochsBox!.x + epochsBox!.width);
         expect(Math.abs(workersBox!.y - precisionBox!.y)).toBeLessThan(2);
         expect(workersBox!.y).toBeGreaterThan(epochsBox!.y + epochsBox!.height);
+        await advanced.click();
         const lora = dialog.getByRole('checkbox', { name: 'LoRA fine-tuning', exact: true });
         const snapflow = dialog.getByRole('checkbox', { name: 'SnapFlow distillation', exact: true });
         await expect(lora).toHaveCount(policy.lora ? 1 : 0);
         await expect(snapflow).toHaveCount(policy.snapflow ? 1 : 0);
         await dialog.screenshot({ path: testInfo.outputPath('training-menu.png') });
+
+        const augmentation = dialog.getByRole('checkbox', { name: 'Augment images', exact: true });
+        const transforms = dialog.getByRole('list', { name: 'Image transforms' });
+        await expect(transforms).toBeHidden();
+        await augmentation.check();
+        await expect(transforms).toBeVisible();
+        await dialog.screenshot({ path: testInfo.outputPath('training-menu-augmentations.png') });
+        await augmentation.uncheck();
+        await expect(transforms).toBeHidden();
+
         if (policy.lora) {
             await lora.check();
             await expect(dialog.getByRole('textbox', { name: 'LoRA rank', exact: true })).toBeVisible();

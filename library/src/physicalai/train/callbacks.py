@@ -7,11 +7,11 @@ import logging
 import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
-from typing import Any, Protocol, cast, runtime_checkable
+from typing import Any, Protocol, cast, override, runtime_checkable
 
 import lightning as L  # noqa: N812
 import torch
-from lightning.pytorch.callbacks import Callback, ModelCheckpoint
+from lightning.pytorch.callbacks import Callback, DeviceStatsMonitor, ModelCheckpoint
 from lightning.pytorch.utilities import rank_zero_only, rank_zero_warn
 
 from physicalai.eval.video import RecordMode, VideoRecorder
@@ -929,3 +929,64 @@ class SnapFlowPhaseCallback(Callback):
             self._activate(trainer, pl_module)
         if self._activated:
             self._log_phase(pl_module)
+
+
+class DeviceMemoryUtilization(DeviceStatsMonitor):
+    """Log accelerator memory stats on an optimizer-step cadence.
+
+    Device collection is delegated to the Lightning accelerator's
+    ``get_device_stats`` implementation.
+    """
+
+    def __init__(self, *, log_every_n_steps: int = 20, reset_peak_stats_each_log: bool = True) -> None:
+        """Initialize the device memory logger.
+
+        Args:
+            log_every_n_steps: Log cadence in training steps.
+            reset_peak_stats_each_log: Reset peak counters after each log event.
+
+        Raises:
+            ValueError: If ``log_every_n_steps`` is less than 1.
+        """
+        if log_every_n_steps < 1:
+            msg = "log_every_n_steps must be >= 1"
+            raise ValueError(msg)
+
+        super().__init__()
+        self.log_every_n_steps = log_every_n_steps
+        self.reset_peak_stats_each_log = reset_peak_stats_each_log
+        self._last_logged_step = -1
+
+    @override
+    def setup(self, trainer: L.Trainer, pl_module: L.LightningModule, stage: str) -> None:
+        """Allow collection when no external logger is configured."""
+        del trainer, pl_module, stage
+
+    def on_train_batch_end(
+        self,
+        trainer: L.Trainer,
+        pl_module: L.LightningModule,
+        _outputs: object,
+        _batch: object,
+        batch_idx: int,
+    ) -> None:
+        """Log accelerator memory usage every ``log_every_n_steps`` optimizer steps."""
+        del batch_idx
+        if not trainer.training:
+            return
+
+        global_step = trainer.global_step
+        if global_step <= 0 or global_step % self.log_every_n_steps != 0:
+            return
+        if global_step == self._last_logged_step:
+            return
+        if pl_module.device.type not in {"cuda", "xpu"}:
+            return
+
+        super()._get_and_log_device_stats(trainer, "on_train_batch_end")
+        self._last_logged_step = global_step
+
+        if self.reset_peak_stats_each_log:
+            backend = getattr(torch, pl_module.device.type, None)
+            if backend is not None and hasattr(backend, "reset_peak_memory_stats"):
+                backend.reset_peak_memory_stats(pl_module.device)

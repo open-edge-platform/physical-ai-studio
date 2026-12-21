@@ -53,46 +53,66 @@ def resolve_accelerator(device_type: str | None = None) -> str:
     return "cpu"
 
 
-def resolve_strategy(device_type: str | None = None, device_index: int | None = None) -> str | SingleXPUStrategy:
+def resolve_strategy(
+    device_type: str | None = None,
+    device_index: int | list[int] | None = None,
+) -> str | SingleXPUStrategy:
     """Return the Lightning strategy for a training run.
 
-    XPU needs its own single-device strategy; everything else is covered by
-    ``"auto"``.
+    XPU needs its own single-device strategy for one device, and DDP over the
+    ``xccl`` backend once more than one device is requested; everything else
+    is covered by ``"auto"``.
 
     Args:
         device_type: Explicit accelerator, or None to auto-detect.
-        device_index: Zero-based XPU index, or None to use XPU 0.
+        device_index: Zero-based device index, a list of indices for
+            multi-device training, or None for a single auto-picked device.
 
     Returns:
-        An indexed XPU strategy, or ``"auto"`` for other accelerators.
+        An indexed XPU strategy, ``"xpu_ddp"`` for multiple XPUs, or ``"auto"``
+        for other accelerators.
 
     Example:
         >>> resolve_strategy("cpu")
         'auto'
+        >>> resolve_strategy("xpu", [0, 1])
+        'xpu_ddp'
     """
     if resolve_accelerator(device_type) != "xpu":
         return "auto"
+    if isinstance(device_index, list) and len(device_index) > 1:
+        return "xpu_ddp"
 
     from physicalai.devices import SingleXPUStrategy
 
+    if isinstance(device_index, list):
+        selected_index = device_index[0] if device_index else 0
+    else:
+        selected_index = device_index or 0
     # Lightning does not apply `devices` to a single-device strategy's root device.
-    return SingleXPUStrategy(device=f"xpu:{device_index or 0}")
+    return SingleXPUStrategy(device=f"xpu:{selected_index}")
 
 
-def resolve_devices(device_index: int | None = None) -> list[int] | int:
+def resolve_devices(device_index: int | list[int] | None = None) -> list[int] | int:
     """Return the Lightning ``devices`` value for a training run.
 
     Args:
-        device_index: Zero-based index of the accelerator to train on, or None
-            to let Lightning pick one device.
+        device_index: Zero-based index of the accelerator to train on, a list
+            of indices for multi-device training, or None to let Lightning
+            pick one device.
 
     Returns:
-        ``[device_index]`` when an index is given, otherwise ``1``.
+        ``device_index`` as a single-element list when an int is given, the
+        list as-is when already a list, otherwise ``1``.
 
     Example:
         >>> resolve_devices(2)
         [2]
+        >>> resolve_devices([0, 1])
+        [0, 1]
         >>> resolve_devices()
         1
     """
+    if isinstance(device_index, list):
+        return device_index
     return [device_index] if device_index is not None else 1

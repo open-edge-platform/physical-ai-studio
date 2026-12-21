@@ -173,7 +173,8 @@ class TestConfigParsing:
         assert cfg.model.init_args.optimizer_vit_lr == pytest.approx(5e-6)
         assert cfg.model.init_args.optimizer_connector_lr == pytest.approx(5e-6)
         assert cfg.model.init_args.scheduler_decay_steps == 24_000
-        assert cfg.data.init_args.repo_id == "Daankrol/pick-and-place-multi-obj"
+        assert cfg.data.init_args.repo_id == "physicalai-studio/pick-and-place-multi-obj"
+        assert cfg.data.init_args.revision == "9f8dfe8d39fd7b06cb379f58d8e94a81045b81eb"
         assert cfg.trainer.max_epochs == 8
         assert cfg.trainer.val_check_interval == 2000
 

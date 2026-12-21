@@ -19,13 +19,6 @@ if TYPE_CHECKING:
 
     from schemas.project_camera import Camera
 
-DRIVER_KEY_MAP: dict[str, str] = {
-    "uvc": "usb_camera",
-    "realsense": "realsense",
-    "basler": "basler",
-    "ipcam": "ipcam",
-}
-
 
 def build_camera_config(config: Camera) -> Config:
     """Build a camera configuration from a config schema."""

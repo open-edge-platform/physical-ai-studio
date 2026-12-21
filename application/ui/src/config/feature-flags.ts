@@ -10,27 +10,14 @@
  *   setFeatureFlag('someFlag')         // clear override, use build default
  */
 
-type FeatureFlagName = 'ipcam' | 'plugins';
+import { localStorageStore, parseBoolean } from '../components/storage/browser-storage';
 
-const STORAGE_KEY_PREFIX = 'physicalai:featureFlags:';
+type FeatureFlagName = 'ipcam' | 'plugins';
 
 const getEnvValue = (value: string | undefined): boolean => value === 'true' || value === '1';
 
 const getStorageOverride = (name: FeatureFlagName): boolean | undefined => {
-    if (typeof window === 'undefined') {
-        return undefined;
-    }
-
-    try {
-        const raw = window.localStorage.getItem(`${STORAGE_KEY_PREFIX}${name}`);
-
-        if (raw === 'true') return true;
-        if (raw === 'false') return false;
-        return undefined;
-    } catch {
-        // localStorage can throw in locked-down/private browsing contexts.
-        return undefined;
-    }
+    return localStorageStore.getItem(`featureFlags:${name}`, parseBoolean).value;
 };
 
 const resolveFlag = (name: FeatureFlagName, envValue: string | undefined): boolean => {
@@ -64,16 +51,12 @@ export const featureFlags = {
  * `undefined`) to remove the override and fall back to the build-time env var.
  */
 export const setFeatureFlag = (name: FeatureFlagName, value?: boolean): void => {
-    if (typeof window === 'undefined') {
-        return;
-    }
-
-    const key = `${STORAGE_KEY_PREFIX}${name}`;
+    const key = `featureFlags:${name}`;
 
     if (value === undefined) {
-        window.localStorage.removeItem(key);
+        localStorageStore.removeItem(key);
     } else {
-        window.localStorage.setItem(key, String(value));
+        localStorageStore.setItem(key, value);
     }
 };
 

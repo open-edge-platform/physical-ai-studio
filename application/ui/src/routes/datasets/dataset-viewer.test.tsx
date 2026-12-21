@@ -1,65 +1,41 @@
-import { describe, expect, it } from '@rstest/core';
-import { screen } from '@testing-library/react';
+import { rs } from '@rstest/core';
+import { screen, waitFor } from '@testing-library/react';
 import { HttpResponse } from 'msw';
 
 import { http } from '../../api/utils';
 import { server } from '../../msw-node-setup';
+import { getMockedDataset } from '../../test-utils/mocks/mock-dataset';
+import { getMockedEpisode } from '../../test-utils/mocks/mock-episode';
+import { getMockedEpisodeDetail } from '../../test-utils/mocks/mock-episode-detail';
 import { render } from '../../test-utils/render';
 import { DatasetProvider } from './dataset-provider';
 import { DatasetViewer } from './dataset-viewer';
 
-const PROJECT_ID = 'project-1';
-const DATASET_ID = 'dataset-1';
-const ENVIRONMENT_ID = 'environment-1';
+afterEach(() => {
+    rs.restoreAllMocks();
+});
 
-const renderViewer = (cameras: Array<{ id: string; name: string }>) => {
+it('shows episode videos and playback controls without a recording environment', async () => {
+    rs.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
     server.use(
-        http.get('/api/dataset/{dataset_id}', () =>
-            HttpResponse.json({
-                id: DATASET_ID,
-                project_id: PROJECT_ID,
-                environment_id: ENVIRONMENT_ID,
-                name: 'Blocks',
-                path: '/tmp/blocks',
-                default_task: 'Pick block',
-            } as never)
+        http.get('/api/dataset/{dataset_id}', () => HttpResponse.json(getMockedDataset())),
+        http.get('/api/dataset/{dataset_id}/episodes', () => HttpResponse.json([getMockedEpisode()])),
+        http.get('/api/dataset/{dataset_id}/episodes/{episode_index}', () =>
+            HttpResponse.json(getMockedEpisodeDetail())
         ),
-        http.get('/api/dataset/{dataset_id}/episodes', () => HttpResponse.json([] as never)),
-        http.get('/api/projects/{project_id}/environments/{environment_id}', () =>
-            HttpResponse.json({
-                id: ENVIRONMENT_ID,
-                name: 'Bench',
-                robots: [],
-                cameras,
-            } as never)
-        )
+        http.get('/api/dataset/{dataset_id}/recording-environments', () => HttpResponse.json([]))
     );
 
-    return render(
-        <DatasetProvider dataset_id={DATASET_ID}>
+    const { container } = render(
+        <DatasetProvider dataset_id='dataset-1'>
             <DatasetViewer />
         </DatasetProvider>,
         {
-            route: `/projects/${PROJECT_ID}/datasets/${DATASET_ID}`,
-            path: '/projects/:project_id/datasets/:dataset_id',
+            route: '/projects/project-1/datasets/dataset-1/episodes/0',
+            path: '/projects/:project_id/datasets/:dataset_id/episodes/:episode_index',
         }
     );
-};
 
-describe('DatasetViewer', () => {
-    it('disables Start recording and explains why when the environment has no cameras', async () => {
-        renderViewer([]);
-
-        const button = await screen.findByRole('button', { name: 'Start recording' });
-        expect(button).toBeDisabled();
-        expect(screen.getByText(/no cameras/i)).toBeInTheDocument();
-    });
-
-    it('links Start recording when the environment has a camera', async () => {
-        renderViewer([{ id: 'camera-1', name: 'Front' }]);
-
-        const button = await screen.findByRole('button', { name: 'Start recording' });
-        expect(button).toHaveAttribute('href', `/projects/${PROJECT_ID}/datasets/${DATASET_ID}/record`);
-        expect(button).not.toHaveAttribute('aria-disabled', 'true');
-    });
+    expect(await screen.findByRole('button', { name: 'Play' })).toBeInTheDocument();
+    await waitFor(() => expect(container.querySelector('video')).toBeInTheDocument());
 });

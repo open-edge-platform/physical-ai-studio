@@ -8,6 +8,8 @@ import { Button, ButtonGroup, Checkbox, Flex, Heading, Text, TextField, toast, V
 import { $api } from '../../api/client';
 import { getApiErrorMessage } from '../../api/errors';
 import { SchemaEnvironmentWithRelations, SchemaSimulationCameraInfo } from '../../api/openapi-spec';
+import { parseBoolean } from '../../components/storage/browser-storage';
+import { useSessionStorage } from '../../components/storage/use-storage';
 import { useProjectId } from '../projects/use-project';
 import { useSimulatedRobotTypes } from './robot-simulation';
 import { useRobotSimulation } from './use-robot-simulation';
@@ -15,22 +17,6 @@ import { useRobotSimulation } from './use-robot-simulation';
 import classes from './simulation.module.css';
 
 const DISMISSED_PREFIX = 'simulation-cameras-dismissed:';
-
-const isDismissed = (key: string) => {
-    try {
-        return window.sessionStorage.getItem(DISMISSED_PREFIX + key) !== null;
-    } catch {
-        return false;
-    }
-};
-
-const dismiss = (key: string) => {
-    try {
-        window.sessionStorage.setItem(DISMISSED_PREFIX + key, '1');
-    } catch {
-        // Only a convenience: the prompt shows again.
-    }
-};
 
 const SOURCE_LABEL: Record<SchemaSimulationCameraInfo['source'], string> = {
     scene: 'scene',
@@ -51,7 +37,7 @@ const RobotCamerasPrompt = ({
 }) => {
     const { project_id } = useProjectId();
     const dismissKey = `${environment.id}:${robot.id}`;
-    const [isHidden, setIsHidden] = useState(() => isDismissed(dismissKey));
+    const [isHidden, setIsHidden] = useSessionStorage(DISMISSED_PREFIX + dismissKey, false, parseBoolean);
     const { data: simulation } = useRobotSimulation(project_id, robot.id, !isHidden);
     const [selected, setSelected] = useState<Set<string> | undefined>();
     // Only the names the user edited; the rest are named "<robot> <camera>" by the backend.
@@ -163,13 +149,7 @@ const RobotCamerasPrompt = ({
                     Added under the names above. They stream while the simulation runs.
                 </Text>
                 <ButtonGroup>
-                    <Button
-                        variant='secondary'
-                        onPress={() => {
-                            dismiss(dismissKey);
-                            setIsHidden(true);
-                        }}
-                    >
+                    <Button variant='secondary' onPress={() => setIsHidden(true)}>
                         Not now
                     </Button>
                     <Button

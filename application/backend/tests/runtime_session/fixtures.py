@@ -40,7 +40,11 @@ def make_environment(
         }
 
     follower = robot(FOLLOWER_ID, "Follower")
-    teleoperator = {"type": "robot", "robot_id": str(LEADER_ID), "robot": robot(LEADER_ID, "Leader")}
+    teleoperator = {
+        "type": "robot",
+        "robot_id": str(LEADER_ID),
+        "robot": {**robot(LEADER_ID, "Leader"), "type": "SO101_Leader"},
+    }
     if autopilot_url is not None:
         follower = {**follower, "type": "MuJoCo_SO101_Follower", "payload": {"http_url": autopilot_url}}
         teleoperator = {"type": "autopilot"}

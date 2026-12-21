@@ -84,6 +84,7 @@ describe('TrainingRow', () => {
                 })
             ),
             http.get('/api/dataset/{dataset_id}', () => HttpResponse.json(dataset)),
+            http.get('/api/dataset/{dataset_id}/recording-environments', () => HttpResponse.json([])),
             http.get('/api/projects/{project_id}/environments/{environment_id}', () => HttpResponse.json(environment))
         );
     });
@@ -230,11 +231,11 @@ describe('TrainingRow', () => {
         expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
     });
 
-    it('renders the Dataset name and the Environment name resolved via dataset.environment_id', async () => {
+    it('renders the Dataset name and an Environment placeholder when no recording association exists', async () => {
         renderTrainingRow();
 
         await waitFor(() => expect(screen.getByTestId('dataset-cell')).toHaveTextContent(dataset.name));
-        await waitFor(() => expect(screen.getByTestId('environment-cell')).toHaveTextContent(environment.name));
+        expect(screen.getByTestId('environment-cell')).toHaveTextContent('-');
     });
 
     it('shows the remote_trainer_name in the Trainer column when present', async () => {
@@ -546,6 +547,35 @@ describe('TrainingRow', () => {
         expect(await screen.findByRole('tab', { name: 'Model Metrics' })).toBeInTheDocument();
         // TODO: Remove the comment once training datasets are supported
         /*expect(screen.getByRole('tab', { name: 'Training Datasets' })).toBeInTheDocument();*/
+    });
+
+    it.each([
+        { url: 'https://wandb.ai/team/physical-ai-studio/runs/123', showsLink: true },
+        { url: 'https://team.wandb.ai/team/physical-ai-studio/runs/123', showsLink: true },
+        { url: 'https://forge.coreweave.com/wandb/team/physical-ai-studio/runs/123', showsLink: true },
+        { url: 'http://wandb.ai/team/physical-ai-studio/runs/123', showsLink: false },
+        { url: 'https://evil.example.com/runs/123', showsLink: false },
+        { url: 'https://evil-wandb.ai/runs/123', showsLink: false },
+        { url: 'javascript:alert(1)', showsLink: false },
+        { url: undefined, showsLink: false },
+    ])('shows a W&B link under the trainer only for a valid run URL ($url)', ({ url, showsLink }) => {
+        renderTrainingRow({ extra_info: { wandb_run_url: url } });
+        const link = within(screen.getByTestId('trainer-cell')).queryByRole('link', { name: /w&b run/i });
+
+        if (showsLink) {
+            expect(link).toHaveAttribute('href', url);
+            expect(link).toHaveAttribute('target', '_blank');
+        } else {
+            expect(link).not.toBeInTheDocument();
+        }
+    });
+
+    it('does not expand the row when the W&B link is clicked', async () => {
+        renderTrainingRow({ extra_info: { wandb_run_url: 'https://wandb.ai/team/physical-ai-studio/runs/123' } });
+
+        await userEvent.setup().click(screen.getByRole('link', { name: /w&b run/i }));
+
+        expect(screen.queryByRole('tab', { name: 'Model Metrics' })).not.toBeInTheDocument();
     });
 
     // TODO: Unskip this test once training datasets are supported

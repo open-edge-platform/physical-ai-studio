@@ -12,7 +12,7 @@ dependencies = [
   "fastapi[standard]<1",
   "physicalai[capture, transport, observer-rerun]>=0.4.1.dev54,<0.5",
   "rerun-sdk>=0.42.0",
-  "physicalai-train[molmoact2,nncf,pi05,rldx1,smolvla,xr0]~=0.3.0",
+  "physicalai-train[molmoact2,nncf,pi05,rldx1,smolvla,wandb,xr0]~=0.3.0",
   "lerobot[dataset,feetech]==0.7",
   "numpy",
   "websockets",
@@ -34,7 +34,7 @@ dependencies = [
   "sse-starlette>=2.0.0",
   "huggingface-hub>=0.27",
   "psutil~=7.2",
-  "physicalai-studio-plugin~=0.6.0",
+  "physicalai-studio-plugin>=0.6.1.dev0,<0.7",
   "physicalai-so101-plugin~=0.3.0",
   'physicalai-trossen-plugin~=0.3.0; sys_platform == "darwin" or sys_platform == "linux"',
   "asyncssh~=2.24",
@@ -140,9 +140,10 @@ url = "https://download.pytorch.org/whl/xpu"
 explicit = false
 
 [tool.uv.sources]
-# Same Runtime as the library: main includes Patch Policy preprocessing, observation history,
-# `physicalai.isolate`, and task_index preprocessing. Move to the PyPI release once one includes them.
-physicalai = { git = "https://github.com/openvinotoolkit/physicalai.git", rev = "40400a19386c142d12ad8c255babfb5f2345084c" }
+# Keep Runtime aligned with the library and use the SDK from the same commit
+# until a PyPI release includes the camera catalog (openvinotoolkit/physicalai#553).
+physicalai = { git = "https://github.com/openvinotoolkit/physicalai.git", rev = "9ba3f08c60c15f42c0e5500f14d74687f34f15a5" }
+physicalai-studio-plugin = { git = "https://github.com/openvinotoolkit/physicalai.git", rev = "9ba3f08c60c15f42c0e5500f14d74687f34f15a5", subdirectory = "plugins/physicalai-studio-plugin" }
 physicalai-train = { path = "../../library", editable = true }
 torchao = [
     { index = "pytorch-cpu", extra = "cpu" },

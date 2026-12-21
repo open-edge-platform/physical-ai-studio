@@ -9,19 +9,8 @@ export const useCameraFormFields = <T extends CameraDriver>(driver: T) => {
         updateFormData(driver, (prev) => ({ ...prev, [field]: value }));
     };
 
-    const updatePayload = (update: Partial<NonNullable<(typeof formData)['payload']>>) => {
-        updateFormData(driver, (prev) => ({
-            ...prev,
-            payload: {
-                ...prev.payload,
-                ...update,
-            },
-        }));
-    };
-
     return {
         formData,
         updateField,
-        updatePayload,
     };
 };

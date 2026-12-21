@@ -128,6 +128,7 @@ const EnvironmentRow = ({
     const failed = devices.filter(({ state }) => state === 'failed').length;
     const isStarting = devices.some(({ state }) => state === 'starting');
     const canExpand = environment != null && devices.length > 0;
+    const error = failureOf(statuses, 'environment');
 
     return (
         <>
@@ -135,7 +136,7 @@ const EnvironmentRow = ({
                 label='Environment'
                 name={environment?.name}
                 detail={failed > 0 ? `${failed} device${failed === 1 ? '' : 's'} failed` : undefined}
-                error={failureOf(statuses, 'environment')}
+                error={error}
                 light={failed > 0 ? 'negative' : isStarting ? 'notice' : undefined}
                 isLoaded={environment != null}
                 isPending={isPending}
@@ -154,6 +155,11 @@ const EnvironmentRow = ({
                     )
                 }
             />
+            {environment && actions.includes('reload') && !isPending && (failed > 0 || error !== null) && (
+                <ActionButton alignSelf='start' marginStart='size-300' onPress={() => onAction('reload')}>
+                    Reload environment
+                </ActionButton>
+            )}
             {canExpand && isExpanded && <DeviceStatuses devices={devices} environment={environment} />}
         </>
     );
@@ -162,7 +168,7 @@ const EnvironmentRow = ({
 /** What the session has loaded, each part with its status and reload, swap and unload. */
 export const PartsPanel = () => {
     const { state, statuses } = useRuntimeSession();
-    const { pendingPart, act } = usePartControls();
+    const { pendingParts, act } = usePartControls();
 
     const environment = state?.environment;
     const dataset = state?.dataset;
@@ -180,7 +186,7 @@ export const PartsPanel = () => {
     };
 
     const row = (part: SessionPartName) => ({
-        isPending: pendingPart === part,
+        isPending: pendingParts.has(part),
         onAction: (action: PartAction) => act(part, action),
     });
 
@@ -192,7 +198,7 @@ export const PartsPanel = () => {
             <EnvironmentRow
                 environment={environment}
                 statuses={statuses}
-                actions={loaded(environment != null)}
+                actions={loaded(environment != null).filter((action) => action !== 'reload' || !dataset?.is_recording)}
                 {...row('environment')}
             />
             <PartRow

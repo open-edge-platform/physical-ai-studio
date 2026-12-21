@@ -214,13 +214,13 @@ const LoadModelDialog = ({
 };
 
 /** Confirm a load that unloads parts which no longer fit, listing why. */
-const ConfirmUnload = ({ confirmation }: { confirmation: PendingConfirmation }) => (
+const ConfirmUnload = ({ confirmation, onConfirm }: { confirmation: PendingConfirmation; onConfirm: () => void }) => (
     <AlertDialog
         title='Unload parts that no longer fit?'
         variant='warning'
         primaryActionLabel='Unload and continue'
         secondaryActionLabel='Cancel'
-        onPrimaryAction={confirmation.confirm}
+        onPrimaryAction={onConfirm}
         onSecondaryAction={confirmation.cancel}
     >
         <Flex direction='column' gap='size-100'>
@@ -241,8 +241,8 @@ const ConfirmUnload = ({ confirmation }: { confirmation: PendingConfirmation }) 
 );
 
 interface PartControlsValue {
-    /** The part a command or the page's own load is busy with. */
-    pendingPart: SessionPartName | null;
+    /** Parts with commands awaiting replies or being loaded by the page. */
+    pendingParts: ReadonlySet<SessionPartName>;
     act: (part: SessionPartName, action: PartAction) => void;
     /** Load an environment as a swap does: a refusal is shown, and unloading parts that do not fit is asked first. */
     loadEnvironmentDraft: (draft: SchemaEnvironmentDraft) => void;
@@ -262,7 +262,7 @@ export const PartControlsProvider = ({ children }: { children: ReactNode }) => {
     const project = useProject();
     const { state, loading } = useRuntimeSession();
     const { run, confirmation } = usePartCommand();
-    const [commandPart, setCommandPart] = useState<SessionPartName | null>(null);
+    const [commandParts, setCommandParts] = useState<SessionPartName[]>([]);
     const [swapping, setSwapping] = useState<SessionPartName | null>(null);
 
     const { data: environments = [] } = $api.useQuery('get', '/api/projects/{project_id}/environments', {
@@ -275,14 +275,16 @@ export const PartControlsProvider = ({ children }: { children: ReactNode }) => {
     const dataset = state?.dataset;
     const model = state?.model;
 
-    const runFor = async (part: SessionPartName, command: SessionCommand) => {
-        setCommandPart(part);
+    const whilePending = async (part: SessionPartName, command: () => Promise<boolean>) => {
+        setCommandParts((parts) => [...parts, part]);
         try {
-            await run(command);
+            await command();
         } finally {
-            setCommandPart(null);
+            setCommandParts((parts) => parts.toSpliced(parts.indexOf(part), 1));
         }
     };
+
+    const runFor = (part: SessionPartName, command: SessionCommand) => whilePending(part, () => run(command));
 
     const loadEnvironmentDraft = (draft: SchemaEnvironmentDraft) => {
         void runFor('environment', { command: 'load_environment', environment: draft, unload_incompatible: false });
@@ -331,8 +333,13 @@ export const PartControlsProvider = ({ children }: { children: ReactNode }) => {
 
     const close = () => setSwapping(null);
 
+    const pendingParts = new Set(commandParts);
+    if (loading !== null) {
+        pendingParts.add(loading);
+    }
+
     return (
-        <PartControlsContext.Provider value={{ pendingPart: commandPart ?? loading, act, loadEnvironmentDraft }}>
+        <PartControlsContext.Provider value={{ pendingParts, act, loadEnvironmentDraft }}>
             {children}
             <DialogContainer onDismiss={close}>
                 {swapping === 'environment' && (
@@ -372,7 +379,12 @@ export const PartControlsProvider = ({ children }: { children: ReactNode }) => {
                 )}
             </DialogContainer>
             <DialogContainer onDismiss={() => confirmation?.cancel()}>
-                {confirmation !== null && <ConfirmUnload confirmation={confirmation} />}
+                {confirmation !== null && (
+                    <ConfirmUnload
+                        confirmation={confirmation}
+                        onConfirm={() => void whilePending('environment', confirmation.confirm)}
+                    />
+                )}
             </DialogContainer>
         </PartControlsContext.Provider>
     );
