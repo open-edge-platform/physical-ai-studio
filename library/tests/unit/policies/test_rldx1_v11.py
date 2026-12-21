@@ -581,6 +581,32 @@ class TestGraphSafeTextAttention:
         assert weights is None
         assert calls == [(torch.Size([2, 4, 6, 8]), torch.Size([2, 4, 6, 8]), False)]
 
+    def test_gqa_sdpa_keeps_kv_heads(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """With gqa_sdpa the KV heads stay unexpanded and enable_gqa gives the same output."""
+        torch.manual_seed(0)
+        attn = Qwen3VLTextAttention(_tiny_text_config(), layer_idx=0).eval()
+        hidden = torch.randn(2, 6, 32)
+        cos, sin = torch.randn(2, 6, 8), torch.randn(2, 6, 8)
+        pad = torch.tensor([[0, 0, 1, 1, 1, 1], [1, 1, 1, 1, 1, 1]])
+        mask = GraphSafeQwen3VLTextModel._causal_pad_mask(pad, torch.float32, hidden.device)  # noqa: SLF001
+
+        calls: list[tuple[torch.Size, object]] = []
+        sdpa = torch.nn.functional.scaled_dot_product_attention
+
+        def recording_sdpa(q: torch.Tensor, k: torch.Tensor, *args: object, **kwargs: object) -> torch.Tensor:
+            calls.append((k.shape, kwargs.get("enable_gqa", False)))
+            return sdpa(q, k, *args, **kwargs)
+
+        graph_safe = GraphSafeQwen3VLTextAttention(attn)
+        graph_safe.gqa_sdpa = True
+        with torch.no_grad():
+            expected, _ = attn(hidden, position_embeddings=(cos, sin), attention_mask=mask)
+            monkeypatch.setattr(torch.nn.functional, "scaled_dot_product_attention", recording_sdpa)
+            actual, _ = graph_safe(hidden, (cos, sin), attention_mask=mask)
+
+        torch.testing.assert_close(actual, expected, atol=1e-6, rtol=1e-5)
+        assert calls == [(torch.Size([2, 2, 6, 8]), True)]
+
     def test_text_model_swaps_and_restores(self) -> None:
         """The graph-safe text model swaps every layer's attention and restore() undoes it."""
         layer = Qwen3VLTextDecoderLayer(_tiny_text_config(), layer_idx=0)

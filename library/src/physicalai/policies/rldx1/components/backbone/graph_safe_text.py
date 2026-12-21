@@ -40,9 +40,10 @@ class GraphSafeQwen3VLTextAttention(nn.Module):
     """Text self-attention as one 4D SDPA with an additive float mask.
 
     OpenVINO GPU runs ``ScaledDotProductAttention`` fused only for 4D inputs with a
-    non-boolean mask. transformers' SDPA wrapper passes ``enable_gqa=True`` on some
-    torch builds (always on XPU), which traces to a 5D attention that the GPU plugin
-    decomposes into MatMul + Softmax; expanding the KV heads keeps it 4D.
+    non-boolean mask. Before OpenVINO 2027, ``enable_gqa=True`` converts to a 5D
+    attention that the GPU plugin decomposes into MatMul + Softmax, so the KV heads
+    are expanded by default. Set ``gqa_sdpa`` when the converter maps ``enable_gqa``
+    to a 4D SDPA whose KV broadcast the GPU folds in (openvino#39415).
     """
 
     def __init__(self, attn: nn.Module) -> None:
@@ -63,6 +64,7 @@ class GraphSafeQwen3VLTextAttention(nn.Module):
         self.num_key_value_groups = int(attn_any.num_key_value_groups)
         self.scaling = float(attn_any.scaling)
         self._apply_rope = sys.modules[type(attn).__module__].apply_rotary_pos_emb
+        self.gqa_sdpa = False
 
     def forward(
         self,
@@ -83,7 +85,8 @@ class GraphSafeQwen3VLTextAttention(nn.Module):
         value = self.v_proj(hidden_states).view(hidden_shape).transpose(1, 2)
         cos, sin = position_embeddings
         query, key = self._apply_rope(query, key, cos, sin)
-        if self.num_key_value_groups > 1:
+        gqa = self.num_key_value_groups > 1
+        if gqa and not self.gqa_sdpa:
             key = key.repeat_interleave(self.num_key_value_groups, dim=1)
             value = value.repeat_interleave(self.num_key_value_groups, dim=1)
         attn_output = functional.scaled_dot_product_attention(
@@ -94,6 +97,7 @@ class GraphSafeQwen3VLTextAttention(nn.Module):
             dropout_p=0.0,
             scale=self.scaling,
             is_causal=attention_mask is None and query.shape[2] > 1,
+            enable_gqa=gqa and self.gqa_sdpa,
         )
         attn_output = attn_output.transpose(1, 2).reshape(*input_shape, -1).contiguous()
         return self.o_proj(attn_output), None

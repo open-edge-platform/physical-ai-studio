@@ -27,6 +27,7 @@ from physicalai.export.backends import (
     TorchExportParameters,
 )
 from physicalai.policies.rldx1.components.backbone.graph_safe_rldx1 import GraphSafeRldx1Model
+from physicalai.policies.rldx1.components.backbone.graph_safe_text import GraphSafeQwen3VLTextAttention
 from physicalai.policies.rldx1.utils.export import (
     aligned_hidden_widths,
     build_compress_reference_ids,
@@ -53,6 +54,15 @@ if TYPE_CHECKING:
     from .preprocessor import Rldx1Preprocessor
 
 DatasetStats = dict[str, dict[str, Any]]
+
+# First OpenVINO major whose PyTorch frontend converts enable_gqa to a GPU-fusable 4D SDPA (openvino#39415).
+_OPENVINO_GQA_SDPA_MAJOR = 2027
+
+
+def _openvino_converts_gqa_sdpa() -> bool:
+    import openvino as ov  # noqa: PLC0415
+
+    return int(ov.get_version().split(".", 1)[0]) >= _OPENVINO_GQA_SDPA_MAJOR
 
 
 class Rldx1ExportMixin(ExportablePolicyMixin):
@@ -384,6 +394,7 @@ class Rldx1ExportMixin(ExportablePolicyMixin):
         embodiment_id: torch.Tensor,
         num_views: torch.Tensor,
         untie_first_step: bool = False,
+        gqa_sdpa: bool = False,
     ) -> Generator[None, None, None]:
         """Temporarily swap self.model for its graph-safe export view.
 
@@ -399,6 +410,8 @@ class Rldx1ExportMixin(ExportablePolicyMixin):
             untie_first_step: Give the first denoising step its own VL MLP
                 weights to avoid an OpenVINO GPU f16 bug (see
                 ``untie_first_denoising_step``).
+            gqa_sdpa: Keep the text attention's KV heads unexpanded
+                (``enable_gqa=True``) instead of ``repeat_interleave``.
 
         Yields:
             None: Control within a context where ``self.model`` is graph-safe.
@@ -419,6 +432,9 @@ class Rldx1ExportMixin(ExportablePolicyMixin):
             num_views=num_views,
             embodiment_id=embodiment_id,
         )
+        for module in graph_safe.modules():
+            if isinstance(module, GraphSafeQwen3VLTextAttention):
+                module.gqa_sdpa = gqa_sdpa
         msat = original.action_model.model
         try:
             # Pad before the untie, which clones the padded vl_mlp.w3 weights.
@@ -477,6 +493,7 @@ class Rldx1ExportMixin(ExportablePolicyMixin):
                 # TODO(#1428): drop once the OpenVINO GPU f16 shared-weight vl_mlp.w3 bug is fixed.  # noqa: FIX002
                 # https://github.com/open-edge-platform/physical-ai-studio/issues/1428
                 untie_first_step=True,
+                gqa_sdpa=_openvino_converts_gqa_sdpa(),
             ),
         ):
             traced_sample = cast_sample_fp32(input_sample)

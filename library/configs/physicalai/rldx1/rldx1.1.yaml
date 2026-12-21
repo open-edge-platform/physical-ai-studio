@@ -1,7 +1,7 @@
 # RLDX-1.1 SO-101 fine-tuning recipe (YAML port of tmp_scripts/rldx1_so101_train.py).
 # From library/, pass a local dataset path or a Hugging Face repo ID at launch:
-#   physicalai fit --config configs/physicalai/rldx1/so101/rldx1.1.yaml --data.init_args.root=/path/to/dataset
-#   physicalai fit --config configs/physicalai/rldx1/so101/rldx1.1.yaml --data.init_args.repo_id=<user>/<dataset>
+#   physicalai fit --config configs/physicalai/rldx1/rldx1.1.yaml --data.init_args.root=/path/to/dataset
+#   physicalai fit --config configs/physicalai/rldx1/rldx1.1.yaml --data.init_args.repo_id=<user>/<dataset>
 # Resume with --ckpt_path=<checkpoint>.
 model:
   class_path: physicalai.policies.Rldx1
