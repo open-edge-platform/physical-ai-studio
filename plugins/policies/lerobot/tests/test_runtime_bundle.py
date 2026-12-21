@@ -1036,8 +1036,9 @@ def test_openvino_executor_retries_f32_on_non_cpu_parity_failure(
         ov_runtime.OpenVINOBundleExecutor(bundle, manifest, device="GPU", ov_config={"INFERENCE_PRECISION_HINT": "f16"})
     assert seen_configs == [{"INFERENCE_PRECISION_HINT": "f16"}]
 
-    # CPU -> does not retry.
-    seen_configs.clear()
-    with pytest.raises(RuntimeError, match="failed parity check"):
-        ov_runtime.OpenVINOBundleExecutor(bundle, manifest, device="CPU")
-    assert seen_configs == [None]
+    # CPU and NPU (f16/i8 only) -> do not retry with f32.
+    for dev in ("CPU", "NPU"):
+        seen_configs.clear()
+        with pytest.raises(RuntimeError, match="failed parity check"):
+            ov_runtime.OpenVINOBundleExecutor(bundle, manifest, device=dev)
+        assert seen_configs == [None]

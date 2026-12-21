@@ -244,7 +244,10 @@ def _has_explicit_precision_hint(ov_config: Mapping[str, Any] | None) -> bool:
 
 
 def _should_retry_f32(device: str, ov_config: Mapping[str, Any] | None) -> bool:
-    return device.strip().upper() != "CPU" and not _has_explicit_precision_hint(ov_config)
+    normalized = device.strip().upper()
+    if normalized in {"CPU", "NPU"} or normalized.startswith("NPU."):
+        return False
+    return not _has_explicit_precision_hint(ov_config)
 
 
 class _CompiledOVProgram:
