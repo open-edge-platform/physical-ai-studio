@@ -51,11 +51,9 @@ def test_registration_rejects_duplicates_and_does_not_open_hardware():
         "realsense",
         "basler",
         "ipcam",
-        "genicam",
     ]
     with pytest.raises(ValueError, match="Duplicate"):
         registry.register_camera(registry.get_definition("usb_camera"))
-    assert not registry.supports("genicam")
     assert not registry.supports("simulation")
 
 

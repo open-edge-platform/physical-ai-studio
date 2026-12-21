@@ -44,7 +44,6 @@ def test_catalog_lists_types_and_schemas_without_constructing_cameras(catalog):
     client = TestClient(app)
     entries = client.get("/api/cameras/catalog").json()
     assert next(entry for entry in entries if entry["type"] == "custom")["configurable"]
-    assert not next(entry for entry in entries if entry["type"] == "genicam")["configurable"]
     assert not next(entry for entry in entries if entry["type"] == "no_payload")["configurable"]
     assert client.get("/api/cameras/catalog/no_payload/schema").status_code == 404
     schema = client.get("/api/cameras/catalog/custom/schema")

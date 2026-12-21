@@ -10,7 +10,6 @@ from physicalai.config import Config
 from physicalai_studio_plugin import CameraCatalogDefinition, validate_camera_payload_ui
 
 from cameras.basler import studio_catalog as basler
-from cameras.genicam import studio_catalog as genicam
 from cameras.ipcam import studio_catalog as ipcam
 from cameras.realsense import studio_catalog as realsense
 from cameras.usb_camera import studio_catalog as usb_camera
@@ -26,7 +25,7 @@ class CameraCatalogRegistry:
 
     def __init__(self) -> None:
         self._definitions: dict[str, CameraCatalogDefinition[Any]] = {}
-        for catalog in (usb_camera, realsense, basler, ipcam, genicam):
+        for catalog in (usb_camera, realsense, basler, ipcam):
             catalog.register_physicalai_studio_plugin(self)
 
     def register_camera(self, definition: CameraCatalogDefinition[Any]) -> None:

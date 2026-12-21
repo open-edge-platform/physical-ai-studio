@@ -5,7 +5,6 @@ from uuid import UUID
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, TypeAdapter
 
 from cameras.basler.studio_catalog import BaslerCameraPayload
-from cameras.genicam.studio_catalog import GenicamCameraPayload
 from cameras.ipcam.studio_catalog import IPCameraPayload
 from cameras.realsense.studio_catalog import RealsenseCameraPayload
 from cameras.usb_camera.studio_catalog import USBCameraPayload
@@ -16,7 +15,6 @@ SupportedCameraDriver = Literal[
     "ipcam",
     "basler",
     "realsense",
-    "genicam",
     "simulation",
 ]
 
@@ -165,28 +163,6 @@ class RealsenseCamera(BaseCamera):
     )
 
 
-class GenicamCamera(BaseCamera):
-    """GenICam compliant camera using GenicamCapture (Harvesters)."""
-
-    driver: Literal["genicam"] = "genicam"  # type: ignore[assignment]
-    payload: GenicamCameraPayload
-
-    model_config = ConfigDict(
-        json_schema_extra={
-            "example": {
-                "name": "genicam_camera",
-                "driver": "genicam",
-                "fingerprint": {"serial": "GC123456"},
-                "hardware_name": "Genicam camera",
-                "payload": {
-                    "serial_number": "GC123456",
-                    "exposure": 10000,
-                },
-            }
-        }
-    )
-
-
 class DynamicCamera(BaseCamera):
     """A registered camera type whose payload schema is supplied by the catalog."""
 
@@ -202,7 +178,6 @@ def _validate_known_camera(value: Any) -> Any:
             "ipcam": IPCamera,
             "basler": BaslerCamera,
             "realsense": RealsenseCamera,
-            "genicam": GenicamCamera,
             "simulation": SimulationCamera,
         }
         driver = value.get("driver")
@@ -213,13 +188,13 @@ def _validate_known_camera(value: Any) -> Any:
 
 
 Camera = Annotated[
-    USBCamera | IPCamera | BaslerCamera | RealsenseCamera | GenicamCamera | SimulationCamera | DynamicCamera,
+    USBCamera | IPCamera | BaslerCamera | RealsenseCamera | SimulationCamera | DynamicCamera,
     BeforeValidator(_validate_known_camera),
 ]
 
 CameraAdapter: TypeAdapter[Camera] = TypeAdapter(Camera)
 
-StreamedCamera = USBCamera | IPCamera | BaslerCamera | RealsenseCamera | GenicamCamera | DynamicCamera
+StreamedCamera = USBCamera | IPCamera | BaslerCamera | RealsenseCamera | DynamicCamera
 """A camera Studio streams from itself; a simulation camera streams from its simulation."""
 
 
