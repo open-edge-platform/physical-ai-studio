@@ -3550,8 +3550,8 @@ wheels = [
 
 [[package]]
 name = "physicalai"
-version = "0.4.1.dev64+g9ba3f08"
-source = { git = "https://github.com/openvinotoolkit/physicalai.git?rev=9ba3f08c60c15f42c0e5500f14d74687f34f15a5#9ba3f08c60c15f42c0e5500f14d74687f34f15a5" }
+version = "0.5.1.dev13+g0ca3c62"
+source = { git = "https://github.com/openvinotoolkit/physicalai.git?rev=0ca3c624b1ab03ea34a950c7b6f628395c084103#0ca3c624b1ab03ea34a950c7b6f628395c084103" }
 dependencies = [
     { name = "huggingface-hub" },
     { name = "jsonargparse", extra = ["shtab", "signatures"] },
@@ -3563,8 +3563,6 @@ dependencies = [
     { name = "openvino" },
     { name = "openvino-tokenizers" },
     { name = "pydantic" },
-    { name = "pynokhwa" },
-    { name = "pyturbojpeg", marker = "sys_platform == 'linux'" },
     { name = "pyyaml" },
     { name = "safetensors" },
     { name = "transformers" },
@@ -3595,7 +3593,7 @@ requires-dist = [
     { name = "lerobot", extras = ["dataset"], marker = "extra == 'native'", specifier = ">=0.7,<0.8" },
     { name = "lerobot", extras = ["training"], marker = "extra == 'train'", specifier = ">=0.7,<0.8" },
     { name = "numpy", specifier = ">=1.26" },
-    { name = "physicalai", git = "https://github.com/openvinotoolkit/physicalai.git?rev=9ba3f08c60c15f42c0e5500f14d74687f34f15a5" },
+    { name = "physicalai", git = "https://github.com/openvinotoolkit/physicalai.git?rev=0ca3c624b1ab03ea34a950c7b6f628395c084103" },
     { name = "physicalai-train", marker = "extra == 'train'", editable = "." },
     { name = "pytest", marker = "extra == 'tests'", specifier = ">=9.0.3" },
     { name = "safetensors", specifier = ">=0.4.5" },
@@ -3820,7 +3818,7 @@ requires-dist = [
     { name = "peft", marker = "extra == 'cosmos3'", specifier = ">=0.13.0,<1.0.0" },
     { name = "peft", marker = "extra == 'molmoact2'", specifier = ">=0.13.0,<1.0.0" },
     { name = "peft", marker = "extra == 'rldx1'", specifier = ">=0.13.0,<1.0.0" },
-    { name = "physicalai", git = "https://github.com/openvinotoolkit/physicalai.git?rev=9ba3f08c60c15f42c0e5500f14d74687f34f15a5" },
+    { name = "physicalai", git = "https://github.com/openvinotoolkit/physicalai.git?rev=0ca3c624b1ab03ea34a950c7b6f628395c084103" },
     { name = "physicalai-lerobot-policy-plugin", extras = ["train"], marker = "extra == 'lerobot'", editable = "../plugins/policies/lerobot" },
     { name = "physicalai-train", extras = ["cosmos3"], marker = "extra == 'policies'" },
     { name = "physicalai-train", extras = ["diffusion"], marker = "extra == 'policies'" },
@@ -4327,24 +4325,6 @@ wheels = [
 ]
 
 [[package]]
-name = "pynokhwa"
-version = "0.1.4"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/f3/7c/95295fdea2a08c9a1372e1d5e581eedf287d7eca1272bee43a0ebb691dc4/pynokhwa-0.1.4.tar.gz", hash = "sha256:87336555b1e458a81de16de060b9e740de590db2c29fe4c61f7e3a38de222270", size = 27302, upload-time = "2026-10-01T14:53:21.453Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/47/a9/b43703a74ffdb4b2cade062c9b4261096364b3bf02a9f3f2b846e4091f32/pynokhwa-0.1.4-cp314-cp314t-macosx_10_12_x86_64.whl", hash = "sha256:a3bc5e5f95a7a56f2661f27e25ffb378d2c1cff73e979d750be852519c7fa30c", size = 1156701, upload-time = "2026-10-01T14:53:06.753Z" },
-    { url = "https://files.pythonhosted.org/packages/7d/0b/2f931312e70e57dab2646c6fe5c2b25cf36b2eaaf80f9041437217953dbd/pynokhwa-0.1.4-cp314-cp314t-macosx_11_0_arm64.whl", hash = "sha256:c8fd9ceeef2eb36086854dc6de74a72ee43cb80fb32a3ab058e485072f43357b", size = 1114503, upload-time = "2026-10-01T14:53:08.724Z" },
-    { url = "https://files.pythonhosted.org/packages/73/ed/e1238c6d443f3f53454e803e1deb8601f6156d4366642cc79a1af3b55805/pynokhwa-0.1.4-cp314-cp314t-manylinux_2_34_x86_64.whl", hash = "sha256:59623fd9c43aca989fb1be4664627d881d1ec5cd244128416f9242cbeb09ed08", size = 581727, upload-time = "2026-10-01T14:53:10.157Z" },
-    { url = "https://files.pythonhosted.org/packages/62/70/c1f609e4a9cba2389041277a1f5f8357b86310040df0ceaa40fa5bd039f8/pynokhwa-0.1.4-cp314-cp314t-win32.whl", hash = "sha256:4645504c6b0068ee0b4995adbe51c17e5637b1305b14d07de2b293cccfb9020b", size = 348379, upload-time = "2026-10-01T14:53:11.43Z" },
-    { url = "https://files.pythonhosted.org/packages/d3/87/762e19533f72fb1f97654705cb003cec0303079f55795d6564fdc0530e42/pynokhwa-0.1.4-cp314-cp314t-win_amd64.whl", hash = "sha256:bc6284677e9890de41e3557c31962bb77e4392d9de07693d8bc343a012a0ffdd", size = 367669, upload-time = "2026-10-01T14:53:12.908Z" },
-    { url = "https://files.pythonhosted.org/packages/d0/83/17564fe616cc6bea6461ef7944551adcacb4737067938b67b5de773a5e81/pynokhwa-0.1.4-cp39-abi3-macosx_10_12_x86_64.whl", hash = "sha256:a7415a3113e9033a910dfe7857fc4c435aecb86769034619054a038a8830baad", size = 1164622, upload-time = "2026-10-01T14:53:14.304Z" },
-    { url = "https://files.pythonhosted.org/packages/23/78/fdcdcb4ac74402da6b4c09430218a0af88b310898640a976ef057551dc02/pynokhwa-0.1.4-cp39-abi3-macosx_11_0_arm64.whl", hash = "sha256:5810770f0f41b734b5fd84e5cfdb5c63360b6056332fe47dbccd2a3bd6101b7c", size = 1127974, upload-time = "2026-10-01T14:53:15.753Z" },
-    { url = "https://files.pythonhosted.org/packages/e2/c0/0aa163ef98d1efa03ae47dbbe6f902063967010d55ed6a02dac60dfdd001/pynokhwa-0.1.4-cp39-abi3-manylinux_2_34_x86_64.whl", hash = "sha256:143c3c099fe283a77f5f3abb26272b2b8c40ff8c9fe32fd2e7b0bfa7f50c2ab3", size = 592457, upload-time = "2026-10-01T14:53:17.268Z" },
-    { url = "https://files.pythonhosted.org/packages/5c/bd/84131936fadfd6598744a55ef1e9cdd9049215421357b6b2d96a662b73c8/pynokhwa-0.1.4-cp39-abi3-win32.whl", hash = "sha256:cdfb73caea205986103214002c540110c56f8d9db901c1b74a9472eca558dd6f", size = 354979, upload-time = "2026-10-01T14:53:18.76Z" },
-    { url = "https://files.pythonhosted.org/packages/8e/ff/5e1c680c5b1cb2062b95a5e2aeb7dff989b9d1b1b6850f4570b26c3f32f4/pynokhwa-0.1.4-cp39-abi3-win_amd64.whl", hash = "sha256:b46b89096b63d8c6d5566f2731462f22306f5ea44d1e9ca08f69bac0ab02740e", size = 376494, upload-time = "2026-10-01T14:53:20.083Z" },
-]
-
-[[package]]
 name = "pyopengl"
 version = "3.1.10"
 source = { registry = "https://pypi.org/simple" }
@@ -4528,15 +4508,6 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/95/53/d9a9cb99595eb7adc16d8df2d26e0dd5e22d988a191f68c37831390c614e/pytorch_tokenizers-1.6.0-cp314-cp314-manylinux_2_28_x86_64.whl", hash = "sha256:0d873bfc9bf9f2ace9bae1aba2b15afec1edd4080ce421086c92ee4c053d9165", size = 1607184, upload-time = "2026-10-30T02:48:56.596Z" },
     { url = "https://files.pythonhosted.org/packages/bf/9a/f5cdb738180f8ffe238aa8c2b66e709cb0a0b0e9b33e746465b29ca3acad/pytorch_tokenizers-1.6.0-cp314-cp314-win_amd64.whl", hash = "sha256:836cfd56f2d3c5f8d445a7feb07df81773f08644cdb7dcb1c3375f5e85af97d0", size = 896010, upload-time = "2026-10-30T02:48:57.917Z" },
 ]
-
-[[package]]
-name = "pyturbojpeg"
-version = "1.8.3"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "numpy" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/f2/2b/5fc7a7f51af947708a5d75d7637e923d2d4e60f43f6a4cfe55ae1ea241a2/pyturbojpeg-1.8.3.tar.gz", hash = "sha256:c131591a3990cc57f45a8b2705d6261c25df913a19b1fe88de5e911dbe04a1d4", size = 12757, upload-time = "2026-02-17T02:32:53.192Z" }
 
 [[package]]
 name = "pytz"

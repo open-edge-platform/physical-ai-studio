@@ -8,14 +8,12 @@ requires-python = ">=3.13,<3.14"
 dependencies = [
   "opencv-python",
   "fastapi[standard]<1",
-  "physicalai[transport, observer-rerun]>=0.4.1.dev54,<0.5",
+  "physicalai[transport, observer-rerun]~=0.5.0",
   "rerun-sdk>=0.42.0",
   "physicalai-train[molmoact2,nncf,pi05,rldx1,smolvla,wandb,xr0]~=0.3.0",
   "lerobot[dataset,feetech]==0.7.1",
   "numpy",
   "websockets",
-  'pyrealsense2-macosx; sys_platform == "darwin"',
-  'pyrealsense2; sys_platform != "darwin"',
   "aiortc>=1.13.0",
   "pydantic>=2.12,<2.13",
   "pydantic-settings>=2.10.1",
@@ -32,7 +30,10 @@ dependencies = [
   "sse-starlette>=2.0.0",
   "huggingface-hub>=0.27",
   "psutil~=7.2",
-  "physicalai-studio-plugin>=0.6.1.dev0,<0.7",
+  "physicalai-studio-plugin~=0.7.0",
+  "physicalai-uvc-plugin>=0.1.0,<1.0",
+  "physicalai-realsense-plugin>=0.1.0,<1.0",
+  "physicalai-basler-plugin>=0.1.0,<1.0",
   "physicalai-so101-plugin~=0.3.0",
   'physicalai-trossen-plugin~=0.3.0; sys_platform == "darwin" or sys_platform == "linux"',
   "asyncssh~=2.24",
@@ -90,9 +91,10 @@ xpu = [
 
 # Simulation is off unless a simulation plugin is installed: without one Studio offers no
 # simulated robot types, so nothing about simulation shows.
-mujoco = ["physicalai-mujoco-plugin~=0.6.1"]
+mujoco = ["physicalai-mujoco-plugin~=0.6.1", "physicalai-ip-camera-plugin>=0.1.0,<1.0"]
+ipcam = ["physicalai-ip-camera-plugin>=0.1.0,<1.0"]
 
-sim-e2e = ["physicalai-mujoco-plugin~=0.6.1", "defusedxml>=0.7.1"]
+sim-e2e = ["physicalai-mujoco-plugin~=0.6.1", "physicalai-ip-camera-plugin>=0.1.0,<1.0", "defusedxml>=0.7.1"]
 
 tests = [
     "defusedxml>=0.7.1",
@@ -138,10 +140,13 @@ url = "https://download.pytorch.org/whl/xpu"
 explicit = false
 
 [tool.uv.sources]
-# Keep Runtime aligned with the library and use the SDK from the same commit
-# until a PyPI release includes the camera catalog (openvinotoolkit/physicalai#553).
-physicalai = { git = "https://github.com/openvinotoolkit/physicalai.git", rev = "9ba3f08c60c15f42c0e5500f14d74687f34f15a5" }
-physicalai-studio-plugin = { git = "https://github.com/openvinotoolkit/physicalai.git", rev = "9ba3f08c60c15f42c0e5500f14d74687f34f15a5", subdirectory = "plugins/physicalai-studio-plugin" }
+# Pin Runtime and camera plugins to openvinotoolkit/physicalai#554 until published to PyPI.
+physicalai = { git = "https://github.com/openvinotoolkit/physicalai.git", rev = "0ca3c624b1ab03ea34a950c7b6f628395c084103" }
+physicalai-studio-plugin = { git = "https://github.com/openvinotoolkit/physicalai.git", rev = "0ca3c624b1ab03ea34a950c7b6f628395c084103", subdirectory = "plugins/physicalai-studio-plugin" }
+physicalai-uvc-plugin = { git = "https://github.com/openvinotoolkit/physicalai.git", rev = "0ca3c624b1ab03ea34a950c7b6f628395c084103", subdirectory = "plugins/cameras/physicalai-uvc-plugin" }
+physicalai-realsense-plugin = { git = "https://github.com/openvinotoolkit/physicalai.git", rev = "0ca3c624b1ab03ea34a950c7b6f628395c084103", subdirectory = "plugins/cameras/physicalai-realsense-plugin" }
+physicalai-basler-plugin = { git = "https://github.com/openvinotoolkit/physicalai.git", rev = "0ca3c624b1ab03ea34a950c7b6f628395c084103", subdirectory = "plugins/cameras/physicalai-basler-plugin" }
+physicalai-ip-camera-plugin = { git = "https://github.com/openvinotoolkit/physicalai.git", rev = "0ca3c624b1ab03ea34a950c7b6f628395c084103", subdirectory = "plugins/cameras/physicalai-ip-camera-plugin" }
 physicalai-train = { path = "../../library", editable = true }
 torchao = [
     { index = "pytorch-cpu", extra = "cpu" },
