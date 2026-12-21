@@ -2,12 +2,13 @@ import os
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 from fastapi.testclient import TestClient
 from physicalai_studio_plugin import RobotCatalogDefinition
 
-from api.dependencies import get_robot_catalog_service
+from api.dependencies import get_robot_catalog_service, get_robot_manager_service
 from api.robot_catalog import _to_response
 from main import app
 from robots.catalog.assets import resolve_robot_relative_asset_path
@@ -84,6 +85,27 @@ def test_get_external_robot_catalog_schema_returns_pydantic_schema() -> None:
     assert response.status_code == 404
     payload = response.json()
     assert payload["error_code"] == "Robot_not_found"
+
+
+def test_check_robot_online_passes_refreshed_scanner() -> None:
+    manager = Mock(robots=[])
+
+    async def refresh() -> None:
+        manager.robots = ["/dev/ttyACM0"]
+
+    async def online(payload: dict[str, str], scanner: Mock | None = None) -> bool:
+        return scanner is not None and payload["port"] in scanner.robots
+
+    manager.find_robots = AsyncMock(side_effect=refresh)
+    catalog = Mock()
+    catalog.get_definition.return_value = RobotCatalogDefinition(
+        type="Serial_Leader", display_name="Serial", role="leader", probe=Mock(is_online=online)
+    )
+    overrides = {get_robot_catalog_service: lambda: catalog, get_robot_manager_service: lambda: manager}
+    with patch.dict(app.dependency_overrides, overrides):
+        response = TestClient(app).post("/api/robots/catalog/Serial_Leader/is-online", json={"port": "/dev/ttyACM0"})
+    assert response.status_code == 200
+    assert response.json() is True
 
 
 def test_check_robot_online_invalid_payload_returns_validation_error() -> None:
