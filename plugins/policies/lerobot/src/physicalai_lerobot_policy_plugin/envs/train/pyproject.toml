@@ -3,7 +3,7 @@ name = "physicalai-lerobot-worker"
 version = "0.0.0"
 requires-python = ">=3.12,<3.15"
 dependencies = [
-    "lerobot[training,diffusion,smolvla,pi,molmoact2,groot,xvla,eo1,evo1,cosmos3,g05,lawam,vla-jepa,lingbot-va,lingbot-vla-v2,multi-task-dit,wallx,wall-oss-05,dm05,fastwam,longwam,flux3,fineart-vla]>=0.7,<0.8",
+    "lerobot[training,diffusion,smolvla,pi,molmoact2,groot,xvla,eo1,evo1,cosmos3,g05,lawam,vla-jepa,lingbot-va,lingbot-vla-v2,multi-task-dit,wallx,wall-oss-05,dm05,fastwam,longwam,flux3,fineart-vla,nat-vla,praxis]>=0.7,<0.8",
 ]
 
 [project.optional-dependencies]
