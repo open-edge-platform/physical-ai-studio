@@ -12,7 +12,7 @@ import { server } from '../../msw-node-setup';
 import { createQueryClient } from '../../query-client/query-client';
 import { getMockedDataset } from '../../test-utils/mocks/mock-dataset';
 import { render } from '../../test-utils/render';
-import { RenameDatasetDialog } from './rename-dataset-dialog';
+import { ChangeDatasetDialog } from './change-dataset-dialog';
 
 const DATASET_ID = 'dataset-1';
 const PROJECT_ID = 'project-1';
@@ -27,10 +27,10 @@ const projectsListQueryKey = ['get', '/api/projects'] as const;
 
 const dataset = getMockedDataset({ id: DATASET_ID, project_id: PROJECT_ID, name: 'pick-dataset' });
 
-const renderRenameDatasetDialog = (
+const renderChangeDatasetDialog = (
     onDone: (dataset: SchemaDatasetOutput | undefined) => void,
     queryClient: ReturnType<typeof createQueryClient>
-) => render(<RenameDatasetDialog dataset={dataset} onDone={onDone} />, { queryClient });
+) => render(<ChangeDatasetDialog dataset={dataset} onDone={onDone} />, { queryClient });
 
 const renameDataset = async (user: ReturnType<typeof userEvent.setup>, name: string) => {
     const textField = await screen.findByLabelText(/Dataset name/);
@@ -39,7 +39,7 @@ const renameDataset = async (user: ReturnType<typeof userEvent.setup>, name: str
     await user.click(screen.getByRole('button', { name: 'Save' }));
 };
 
-describe('RenameDatasetDialog', () => {
+describe('ChangeDatasetDialog', () => {
     it('submits trimmed name and calls onDone with updated dataset', async () => {
         let receivedBody: unknown;
         let receivedDatasetId: string | undefined;
@@ -55,7 +55,7 @@ describe('RenameDatasetDialog', () => {
 
         const user = userEvent.setup();
         const onDone = rs.fn();
-        renderRenameDatasetDialog(onDone, createQueryClient());
+        renderChangeDatasetDialog(onDone, createQueryClient());
 
         await renameDataset(user, '  renamed  ');
 
@@ -65,7 +65,33 @@ describe('RenameDatasetDialog', () => {
         expect(receivedDatasetId).toBe(DATASET_ID);
     });
 
-    it('invalidates dataset, project, and projects list queries after rename', async () => {
+    it.each(['  Sort the blocks  ', ''])('saves a task-only edit (%j)', async (task) => {
+        let receivedBody: unknown;
+        const updatedDataset = { ...dataset, default_task: task.trim() };
+        server.use(
+            http.put('/api/dataset/{dataset_id}', async ({ request }) => {
+                receivedBody = await request.json();
+                return HttpResponse.json(updatedDataset);
+            })
+        );
+
+        const user = userEvent.setup();
+        const onDone = rs.fn();
+        renderChangeDatasetDialog(onDone, createQueryClient());
+
+        const taskField = await screen.findByRole('textbox', { name: 'Default task' });
+        expect(taskField).toHaveValue(dataset.default_task);
+        await user.clear(taskField);
+        if (task !== '') {
+            await user.type(taskField, task);
+        }
+        await user.click(screen.getByRole('button', { name: 'Save' }));
+
+        await waitFor(() => expect(onDone).toHaveBeenCalledWith(updatedDataset));
+        expect(receivedBody).toEqual({ name: dataset.name, default_task: task.trim() });
+    });
+
+    it('invalidates dataset, project, and projects list queries after saving', async () => {
         server.use(
             http.put('/api/dataset/{dataset_id}', () => HttpResponse.json(getMockedDataset({ name: 'renamed' })))
         );
@@ -76,7 +102,7 @@ describe('RenameDatasetDialog', () => {
         queryClient.setQueryData(projectsListQueryKey, [{ id: PROJECT_ID, name: 'test-project' }]);
 
         const user = userEvent.setup();
-        renderRenameDatasetDialog(rs.fn(), queryClient);
+        renderChangeDatasetDialog(rs.fn(), queryClient);
 
         await renameDataset(user, 'renamed');
 
@@ -98,7 +124,7 @@ describe('RenameDatasetDialog', () => {
 
         const user = userEvent.setup();
         const onDone = rs.fn();
-        renderRenameDatasetDialog(onDone, createQueryClient());
+        renderChangeDatasetDialog(onDone, createQueryClient());
 
         await user.click(await screen.findByRole('button', { name: 'Cancel' }));
 
@@ -106,14 +132,17 @@ describe('RenameDatasetDialog', () => {
         expect(putCalled).toBe(false);
     });
 
-    it('field prefilled and Save disabled unless the name changes to a non-empty value', async () => {
+    it('disables Save for unchanged values and requires a dataset name', async () => {
         const user = userEvent.setup();
-        renderRenameDatasetDialog(rs.fn(), createQueryClient());
+        renderChangeDatasetDialog(rs.fn(), createQueryClient());
 
         const textField = await screen.findByLabelText(/Dataset name/);
         const saveButton = screen.getByRole('button', { name: 'Save' });
 
         expect(textField).toHaveValue(dataset.name);
+        expect(saveButton).toBeDisabled();
+
+        await user.type(textField, '  ');
         expect(saveButton).toBeDisabled();
 
         await user.type(textField, '-2');

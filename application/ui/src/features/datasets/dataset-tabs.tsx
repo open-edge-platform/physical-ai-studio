@@ -12,15 +12,15 @@ import { paths } from '../../paths';
 import { ImportDatasetDialog } from '../../routes/datasets/import/dataset-import-button';
 import { NewDatasetForm } from '../../routes/datasets/new-dataset.component';
 import { useProjectId } from '../projects/use-project';
+import { ChangeDatasetDialog } from './change-dataset-dialog';
 import { DeleteDatasetDialog } from './delete-dataset-dialog';
-import { RenameDatasetDialog } from './rename-dataset-dialog';
 
 import styles from './dataset-tabs.module.css';
 
 type Dataset = SchemaDatasetOutput;
 
 const ACTIONS = [
-    { key: 'rename', label: 'Edit dataset name' },
+    { key: 'edit', label: 'Edit dataset' },
     { key: 'export', label: 'Export dataset' },
     { key: 'delete', label: 'Delete dataset' },
 ] satisfies ManagedTabAction[];
@@ -34,7 +34,7 @@ export const DatasetTabs = ({
 }) => {
     const { project_id } = useProjectId();
     const navigate = useNavigate();
-    const [action, setAction] = useState<null | 'rename' | 'delete' | 'create' | 'import'>(null);
+    const [action, setAction] = useState<null | 'edit' | 'delete' | 'create' | 'import'>(null);
     const selectedDataset = datasets.find((dataset) => dataset.id === selectedDatasetId);
 
     const openDatasetDownload = (datasetId: string) => {
@@ -53,7 +53,7 @@ export const DatasetTabs = ({
                 }
                 return;
             case 'delete':
-            case 'rename':
+            case 'edit':
                 setAction(itemAction);
         }
     };
@@ -148,8 +148,8 @@ export const DatasetTabs = ({
                         <NewDatasetForm project_id={project_id} onDone={handleCreateDataset} />
                     </Suspense>
                 )}
-                {action === 'rename' && selectedDataset !== undefined && (
-                    <RenameDatasetDialog
+                {action === 'edit' && selectedDataset !== undefined && (
+                    <ChangeDatasetDialog
                         dataset={selectedDataset}
                         onDone={() => {
                             setAction(null);
