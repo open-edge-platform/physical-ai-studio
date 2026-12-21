@@ -266,7 +266,7 @@ explicit = false
 # Runtime main, for the camera catalog, Patch Policy preprocessing, temporal resize support, observation history,
 # `physicalai.isolate` with its cache API and external interpreters, and the task_index preprocessor;
 # move to the PyPI release once one includes them.
-physicalai = { git = "https://github.com/openvinotoolkit/physicalai.git", rev = "462d24ef84a82279faa13c8994646d8cb37609a9" }
+physicalai = { git = "https://github.com/openvinotoolkit/physicalai.git", rev = "ad15c4b50bf2ce193d460cd3d607f46d7af67933" }
 physicalai-lerobot-policy-plugin = { path = "../plugins/policies/lerobot", editable = true }
 physicalai-gr00t-policy-plugin = { path = "../plugins/policies/gr00t", editable = true }
 torchcodec = [

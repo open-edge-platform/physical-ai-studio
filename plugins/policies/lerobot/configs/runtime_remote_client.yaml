@@ -40,6 +40,14 @@ runtime:
   callbacks:
     - class_path: physicalai.runtime.ConsoleCallback
       init_args: { throttle_steps: 30 }
+    # Software guardrail — always list last (keep hardware limits & e-stops in place).
+    - class_path: physicalai.runtime.ActionLimitsCallback
+      init_args:
+        check_finite: true
+        # joint_min: -100.0 # CHANGE_ME (scalar or per-joint list)
+        # joint_max: 100.0 # CHANGE_ME (scalar or per-joint list)
+        # max_step_delta: 10.0 # CHANGE_ME (per-tick velocity bound)
+        on_violation: raise # "raise" (fail-closed) or "clip"
 
 run:
   duration_s: 60.0

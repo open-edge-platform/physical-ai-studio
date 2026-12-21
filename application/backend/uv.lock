@@ -2837,8 +2837,8 @@ wheels = [
 
 [[package]]
 name = "physicalai"
-version = "0.4.1.dev65+g462d24e"
-source = { git = "https://github.com/openvinotoolkit/physicalai.git?rev=462d24ef84a82279faa13c8994646d8cb37609a9#462d24ef84a82279faa13c8994646d8cb37609a9" }
+version = "0.4.1.dev72+gad15c4b"
+source = { git = "https://github.com/openvinotoolkit/physicalai.git?rev=ad15c4b50bf2ce193d460cd3d607f46d7af67933#ad15c4b50bf2ce193d460cd3d607f46d7af67933" }
 dependencies = [
     { name = "huggingface-hub" },
     { name = "jsonargparse", extra = ["shtab", "signatures"] },
@@ -3044,11 +3044,11 @@ requires-dist = [
     { name = "numpy" },
     { name = "omegaconf", specifier = ">=2.3.0" },
     { name = "opencv-python" },
-    { name = "physicalai", extras = ["capture", "transport", "observer-rerun"], git = "https://github.com/openvinotoolkit/physicalai.git?rev=462d24ef84a82279faa13c8994646d8cb37609a9" },
+    { name = "physicalai", extras = ["capture", "transport", "observer-rerun"], git = "https://github.com/openvinotoolkit/physicalai.git?rev=ad15c4b50bf2ce193d460cd3d607f46d7af67933" },
     { name = "physicalai-mujoco-plugin", marker = "extra == 'mujoco'", specifier = "~=0.6.1" },
     { name = "physicalai-mujoco-plugin", marker = "extra == 'sim-e2e'", specifier = "~=0.6.1" },
     { name = "physicalai-so101-plugin", specifier = "~=0.3.0" },
-    { name = "physicalai-studio-plugin", git = "https://github.com/openvinotoolkit/physicalai.git?subdirectory=plugins%2Fphysicalai-studio-plugin&rev=462d24ef84a82279faa13c8994646d8cb37609a9" },
+    { name = "physicalai-studio-plugin", git = "https://github.com/openvinotoolkit/physicalai.git?subdirectory=plugins%2Fphysicalai-studio-plugin&rev=ad15c4b50bf2ce193d460cd3d607f46d7af67933" },
     { name = "physicalai-train", extras = ["executorch"], marker = "extra == 'cpu'", editable = "../../library" },
     { name = "physicalai-train", extras = ["executorch"], marker = "extra == 'cuda'", editable = "../../library" },
     { name = "physicalai-train", extras = ["executorch"], marker = "extra == 'xpu'", editable = "../../library" },
@@ -3106,8 +3106,8 @@ lint = [
 
 [[package]]
 name = "physicalai-studio-plugin"
-version = "0.6.1.dev37+g462d24e"
-source = { git = "https://github.com/openvinotoolkit/physicalai.git?subdirectory=plugins%2Fphysicalai-studio-plugin&rev=462d24ef84a82279faa13c8994646d8cb37609a9#462d24ef84a82279faa13c8994646d8cb37609a9" }
+version = "0.6.1.dev44+gad15c4b"
+source = { git = "https://github.com/openvinotoolkit/physicalai.git?subdirectory=plugins%2Fphysicalai-studio-plugin&rev=ad15c4b50bf2ce193d460cd3d607f46d7af67933#ad15c4b50bf2ce193d460cd3d607f46d7af67933" }
 dependencies = [
     { name = "httpx" },
     { name = "physicalai" },
@@ -3211,7 +3211,7 @@ requires-dist = [
     { name = "peft", marker = "extra == 'cosmos3'", specifier = ">=0.13.0,<1.0.0" },
     { name = "peft", marker = "extra == 'molmoact2'", specifier = ">=0.13.0,<1.0.0" },
     { name = "peft", marker = "extra == 'rldx1'", specifier = ">=0.13.0,<1.0.0" },
-    { name = "physicalai", git = "https://github.com/openvinotoolkit/physicalai.git?rev=462d24ef84a82279faa13c8994646d8cb37609a9" },
+    { name = "physicalai", git = "https://github.com/openvinotoolkit/physicalai.git?rev=ad15c4b50bf2ce193d460cd3d607f46d7af67933" },
     { name = "physicalai-gr00t-policy-plugin", extras = ["train"], marker = "extra == 'gr00t'", editable = "../../plugins/policies/gr00t" },
     { name = "physicalai-lerobot-policy-plugin", extras = ["train"], marker = "extra == 'lerobot'", editable = "../../plugins/policies/lerobot" },
     { name = "physicalai-train", extras = ["cosmos3"], marker = "extra == 'policies'" },
