@@ -188,15 +188,12 @@ export const parseObservation = async (
     return { observation, frames };
 };
 
-const CONNECTION_LOST: SchemaErrorMessage = {
-    type: 'error',
-    component: 'session',
-    message:
-        "Lost the connection to the runtime session, and it did not come back. The robot's state is unknown: " +
-        'check the robot before you reconnect.',
-    error_code: 'connection_lost',
-    session_alive: false,
-};
+const closedAck = (request_id: string): SchemaAckMessage => ({
+    type: 'ack',
+    request_id,
+    ok: false,
+    error: { message: 'Connection closed', error_code: 'connection_closed' },
+});
 
 const commandError = (ack: SchemaAckMessage): SchemaErrorMessage => ({
     type: 'error',
@@ -247,14 +244,16 @@ const ProjectRuntimeSession = ({
     const [connection, setConnection] = useState<SessionConnection>('connecting');
     const [connectAttempt, setConnectAttempt] = useState(0);
     const [sessionLost, setSessionLost] = useState(false);
-    // Auto-load only on the page's very first session; after any drop, wait for the user.
+    const environmentKey = JSON.stringify(environment);
+    // Auto-load only on the first session; after a drop, skip auto-load until the environment changes or the user acts.
     const hadSession = useRef(false);
-    const suppressAutoLoad = useRef(false);
-    // Counts closed sockets: a load that started on an older socket stops before its next command.
+    const suppressedEnvironment = useRef<string | null>(null);
+    // Tracks the open socket so commands are never queued for a later one; socketEpoch aborts in-flight loads on close.
+    const socketOpen = useRef(false);
     const socketEpoch = useRef(0);
     const retry = useCallback(() => {
         setSessionLost(false);
-        suppressAutoLoad.current = false;
+        suppressedEnvironment.current = null;
         setAttempt((previous) => previous + 1);
     }, []);
     const reconnect = useCallback(() => {
@@ -287,31 +286,29 @@ const ProjectRuntimeSession = ({
         shouldReconnect: () => !sessionClosed.current,
         reconnectAttempts: 5,
         reconnectInterval: 3000,
-        onOpen: () => setConnection('open'),
+        onOpen: () => {
+            socketOpen.current = true;
+            setConnection('open');
+            setError(null);
+        },
         onReconnectStop: () => {
             setConnection('closed');
-            setError(CONNECTION_LOST);
+            setError(null);
         },
         onClose: () => {
+            socketOpen.current = false;
             socketEpoch.current += 1;
             setConnection(sessionClosed.current ? 'closed' : 'reconnecting');
             if (hadSession.current) {
                 setSessionLost(true);
-                suppressAutoLoad.current = true;
+                suppressedEnvironment.current ??= environmentKey;
             }
             latestState.current = null;
             setState(null);
             setLoading(null);
             setEnvironmentLoad(null);
             setStatuses({});
-            pending.forEach((resolve, request_id) =>
-                resolve({
-                    type: 'ack',
-                    request_id,
-                    ok: false,
-                    error: { message: 'Connection closed', error_code: 'connection_closed' },
-                })
-            );
+            pending.forEach((resolve, request_id) => resolve(closedAck(request_id)));
             pending.clear();
         },
         onMessage: (event: MessageEvent) => {
@@ -358,6 +355,10 @@ const ProjectRuntimeSession = ({
         (command: Command) =>
             new Promise<SchemaAckMessage>((resolve) => {
                 const request_id = uuidv4();
+                if (!socketOpen.current) {
+                    resolve(closedAck(request_id));
+                    return;
+                }
                 if (command.command === 'load_environment') {
                     // A newer load replaces what an older one asked for, even before either answers. Loading the
                     // same environment again keeps why it failed until it answers, so what recovers it stays shown.
@@ -377,19 +378,19 @@ const ProjectRuntimeSession = ({
                     }
                     resolve(ack);
                 });
-                sendJsonMessage({ ...command, request_id });
+                sendJsonMessage({ ...command, request_id }, false);
             }),
         [pending, sendJsonMessage]
     );
 
     // Auto-load on the first session and when the page's environment changes; never by itself after a dropped socket.
-    const environmentKey = JSON.stringify(environment);
     const modelKey = JSON.stringify(model ?? null);
     const hasSession = state !== null;
     useEffect(() => {
-        if (!hasSession || suppressAutoLoad.current) {
+        if (!hasSession || suppressedEnvironment.current === environmentKey) {
             return;
         }
+        suppressedEnvironment.current = null;
         let cancelled = false;
         const epoch = socketEpoch.current;
         const stale = () => cancelled || socketEpoch.current !== epoch;

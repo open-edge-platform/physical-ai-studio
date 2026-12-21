@@ -270,6 +270,12 @@ const InitializingStatus = ({ cancelHref }: { cancelHref: string }) => {
                         Connection lost. The robot&apos;s state is unknown; check it before loading the environment.
                     </InlineAlert>
                 )}
+                {isDisconnected && error === null && (
+                    <InlineAlert variant='error'>
+                        Lost the connection to the runtime session, and it did not come back. The robot&apos;s state is
+                        unknown: check the robot before you reconnect.
+                    </InlineAlert>
+                )}
                 {failure !== null && <InlineAlert variant='error'>{failure}</InlineAlert>}
                 {error !== null && <InlineAlert variant='error'>{error.message}</InlineAlert>}
             </Flex>
@@ -287,19 +293,14 @@ const InitializingStatus = ({ cancelHref }: { cancelHref: string }) => {
                         Reload environment
                     </Button>
                 )}
-                {isFailed && (
-                    <Button variant='secondary' onPress={() => act('environment', 'swap')}>
-                        Load environment…
-                    </Button>
-                )}
                 {isIdle && error !== null && (
                     <Button variant='accent' onPress={retry}>
                         Try again
                     </Button>
                 )}
-                {isIdle && (
+                {(isIdle || isFailed) && (
                     <Button
-                        variant={error !== null ? 'secondary' : 'accent'}
+                        variant={isFailed || error !== null ? 'secondary' : 'accent'}
                         onPress={() => act('environment', 'swap')}
                     >
                         Load environment…
@@ -320,33 +321,16 @@ const InitializingOrStart = ({ cancelHref }: { cancelHref: string }) => {
     );
 };
 
-const Initializing = ({ cancelHref }: { cancelHref: string }) => (
-    // The robot catalog may still load: show the status meanwhile.
-    <Suspense fallback={<InitializingStatus cancelHref={cancelHref} />}>
-        <InitializingOrStart cancelHref={cancelHref} />
-    </Suspense>
-);
-
-/** Over the dock: why the environment failed, with a way to reload it. */
-const EnvironmentFailureBar = () => {
-    const { statuses } = useRuntimeSession();
-    const { pendingParts, act } = usePartControls();
-    const failure = failureOf(statuses, 'environment');
-
-    if (failure === null || pendingParts.has('environment')) {
-        return null;
+const Initializing = ({ cancelHref }: { cancelHref: string }) => {
+    const { environmentLoad } = useRuntimeSession();
+    if (environmentLoad?.error?.error_code !== 'simulation_not_running') {
+        return <InitializingStatus cancelHref={cancelHref} />;
     }
+    // The robot catalog may still load: show the status meanwhile.
     return (
-        <View backgroundColor='gray-100' padding='size-100' borderRadius='regular'>
-            <Flex alignItems='center' justifyContent='space-between' gap='size-100'>
-                <InlineAlert variant='error'>{failure}</InlineAlert>
-                <Flex flexShrink={0}>
-                    <Button variant='accent' onPress={() => act('environment', 'reload')}>
-                        Reload environment
-                    </Button>
-                </Flex>
-            </Flex>
-        </View>
+        <Suspense fallback={<InitializingStatus cancelHref={cancelHref} />}>
+            <InitializingOrStart cancelHref={cancelHref} />
+        </Suspense>
     );
 };
 
@@ -411,7 +395,6 @@ export const SessionViewer = ({ toolbar, cancelHref }: { toolbar?: ReactNode; ca
             >
                 <Flex direction={'column'} height={'100%'} gap='size-100'>
                     {toolbar}
-                    <EnvironmentFailureBar />
                     {/* An environment the workspace could not load over this one, for its simulation does not run. */}
                     <Suspense fallback={null}>
                         <FailedSimulationBar />

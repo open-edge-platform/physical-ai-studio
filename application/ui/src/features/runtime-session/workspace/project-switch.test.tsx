@@ -1,7 +1,7 @@
 // Copyright (C) 2026 Intel Corporation
 // SPDX-License-Identifier: Apache-2.0
 
-import { useCallback, useRef } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 
 import { beforeEach, describe, expect, it, rs } from '@rstest/core';
 import { act, fireEvent, screen, waitFor } from '@testing-library/react';
@@ -24,7 +24,7 @@ const DEFAULT_TASKS: Record<string, string> = {
 };
 const FIXED_TASKS: Record<string, string[]> = { 'model-m': ['pick', 'place'] };
 
-type Options = { onMessage: (event: MessageEvent) => void };
+type Options = { onOpen?: () => void; onMessage: (event: MessageEvent) => void };
 type Sent = { command: string; request_id: string; control?: { task: string } };
 
 /** Each project's session socket, as the provider last set it up, and what was sent on it. */
@@ -39,6 +39,9 @@ rs.mock('react-use-websocket', () => ({
         // Like the real hook: one send for as long as the hook is mounted, on its current socket.
         const latest = useRef({ project, options });
         latest.current = { project, options };
+        useEffect(() => {
+            latest.current.options.onOpen?.();
+        }, []);
         const sendJsonMessage = useCallback((message: Sent) => {
             const current = latest.current;
             sent.push({ ...message, project: current.project });
