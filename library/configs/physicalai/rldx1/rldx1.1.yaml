@@ -19,6 +19,7 @@ model:
     backbone_trainable_params_fp32: true
     state_dropout_prob: 0.3        # 0.3-0.5 for ~150 demos (GR1 used 0.5)
     color_jitter: [0.3, 0.4, 0.5, 0.08]  # upstream (brightness, contrast, saturation, hue); null disables
+    n_action_steps: 40
 
 data:
   class_path: physicalai.data.lerobot.LeRobotDataModule
@@ -45,8 +46,8 @@ trainer:
   callbacks:
     - class_path: lightning.pytorch.callbacks.ModelCheckpoint
       init_args:
-        save_last: true
-        every_n_epochs: 5
+        save_last: false
+        every_n_epochs: 3
         save_weights_only: true
         filename: "rldx1.1-{epoch:03d}"
         auto_insert_metric_name: false
