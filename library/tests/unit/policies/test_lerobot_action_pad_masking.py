@@ -50,7 +50,7 @@ def _losses() -> Tensor:
     return losses
 
 
-def _lerobot_harness(policy_cls: type, losses: Tensor) -> Callable[[dict], tuple]:
+def _lerobot_harness(policy_cls: type[PI0Policy | PI05Policy], losses: Tensor) -> Callable[[dict], tuple]:
     """LeRobot's real ``forward``, bound to a stand-in ``self`` whose model returns fixed losses."""
     harness = SimpleNamespace(
         config=SimpleNamespace(
@@ -70,7 +70,7 @@ def _lerobot_harness(policy_cls: type, losses: Tensor) -> Callable[[dict], tuple
     return partial(policy_cls.forward, harness)
 
 
-def _wrapper(policy_cls: type, losses: Tensor) -> SimpleNamespace:
+def _wrapper(policy_cls: type[PI0Policy | PI05Policy], losses: Tensor) -> SimpleNamespace:
     """Stand-in ``self`` for Studio's ``LeRobotPolicy.forward`` in training mode."""
     return SimpleNamespace(
         training=True,
@@ -99,7 +99,7 @@ def _tail_padded() -> Tensor:
 
 
 @pytest.mark.parametrize("policy_cls", [PI0Policy, PI05Policy], ids=["pi0", "pi05"])
-def test_padded_steps_are_excluded_from_the_loss(policy_cls: type) -> None:
+def test_padded_steps_are_excluded_from_the_loss(policy_cls: type[PI0Policy | PI05Policy]) -> None:
     """Only valid steps count: sample 0 steps [1, 2] + sample 1 steps [1..4], over ACTION_DIM dims."""
     loss, _ = LeRobotPolicy.forward(_wrapper(policy_cls, _losses()), _observation(_tail_padded()))
     torch.testing.assert_close(loss, torch.tensor(26.0 / 12.0))
