@@ -9,11 +9,6 @@ from physicalai.config import Config
 from physicalai_studio_plugin import CameraCatalogDefinition, validate_camera_payload_ui
 from physicalai_studio_plugin import CameraCatalogRegistry as CameraCatalogRegistryProtocol
 
-from cameras.basler import studio_catalog as basler
-from cameras.ipcam import studio_catalog as ipcam
-from cameras.realsense import studio_catalog as realsense
-from cameras.usb_camera import studio_catalog as usb_camera
-
 if TYPE_CHECKING:
     from physicalai.capture import Camera as PhysicalAICamera
 
@@ -71,12 +66,6 @@ class CameraCatalogRegistry(CameraCatalogRegistryProtocol):
     def build_camera_config(self, camera: Camera) -> Config:
         """Return the unconnected camera's construction recipe."""
         return Config.from_instance(self.build_camera(camera))
-
-
-def register_builtin_cameras(registry: CameraCatalogRegistry) -> None:
-    """Register Studio's built-in camera catalogs."""
-    for catalog in (usb_camera, realsense, basler, ipcam):
-        catalog.register_physicalai_studio_plugin(registry)
 
 
 def camera_payload(camera: Camera) -> dict[str, Any]:

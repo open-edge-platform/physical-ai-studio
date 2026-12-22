@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 from physicalai.config import Config
 
-from schemas.project_camera import IPCamera, IPCameraPayload
+from schemas.project_camera import DynamicCamera
 from services.runtime_export import _shared_camera_config
 
 pytestmark = [pytest.mark.integration, pytest.mark.slow]
@@ -73,12 +73,12 @@ def test_camera_latest_frame_does_not_backlog() -> None:
     url = f"http://127.0.0.1:{server.server_address[1]}/stream"
     camera = None
     try:
-        profile = IPCamera(
+        profile = DynamicCamera(
             name="freshness-probe",
             driver="ipcam",
             fingerprint={"url": url},
             hardware_name="MJPEG freshness probe",
-            payload=IPCameraPayload(url=url, fps=fps),
+            payload={"url": url, "fps": fps},
         )
         camera = Config.from_dict(_shared_camera_config(profile)).instantiate()
         camera.connect()

@@ -22,7 +22,7 @@ from exceptions import (
     SimulationNotSupportedError,
 )
 from main import app
-from schemas.project_camera import IPCamera, SimulationCamera
+from schemas.project_camera import DynamicCamera, SimulationCamera
 from schemas.simulation import RobotSimulation
 
 PROJECT_ID = uuid4()
@@ -110,8 +110,13 @@ def test_errors_map_to_their_codes(stub: StubService, error: Exception, status_c
     assert response.json()["error_code"] == error_code
 
 
-PLAIN = IPCamera(
-    id=uuid4(), name="Top", fingerprint={"url": "rtsp://x"}, hardware_name="Top", payload={"url": "rtsp://x"}
+PLAIN = DynamicCamera(
+    driver="ipcam",
+    id=uuid4(),
+    name="Top",
+    fingerprint={"url": "rtsp://x"},
+    hardware_name="Top",
+    payload={"url": "rtsp://x"},
 )
 SIMULATED = SimulationCamera(
     id=uuid4(),

@@ -7,7 +7,7 @@ from uuid import UUID, uuid4
 import pytest
 
 from runtime_session.resolve import project_resolvers
-from schemas.project_camera import IPCamera, SimulationCamera
+from schemas.project_camera import DynamicCamera, SimulationCamera
 from schemas.runtime_session import EnvironmentDraft
 from tests.runtime_session.fixtures import FOLLOWER_ID, LEADER_ID, make_environment
 
@@ -71,7 +71,8 @@ async def test_simulation_cameras_stream_from_where_their_simulation_runs_now() 
         hardware_name="wrist",
         payload={"robot_id": FOLLOWER_ID, "camera": "wrist"},
     )
-    streaming = IPCamera(
+    streaming = DynamicCamera(
+        driver="ipcam",
         id=stored.id,
         name=stored.name,
         fingerprint=stored.fingerprint,
