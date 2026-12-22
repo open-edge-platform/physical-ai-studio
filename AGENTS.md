@@ -18,10 +18,8 @@ Physical AI Studio is the training-side repo for the Physical AI workflow: colle
 
 ## Build, Test, Lint
 
-- Run repo hooks with `prek run --all-files` from the repo root.
-- Limit hooks to the library with `prek run --all-files library/`.
-- Limit hooks to the backend with `prek run --all-files application/backend/`.
-- Limit hooks to the UI with `prek run --all-files application/ui/` (requires `npm install` in `application/ui/` first).
+- Run repo hooks on staged changes with `prek run`, explicit paths with `prek run --files <paths>`, or committed branch changes with `prek run --from-ref origin/main --to-ref HEAD` from the repo root. Reserve `--all-files` for CI or explicit repo-wide sweeps so autofixers do not dirty untouched files.
+- Limit hooks to a single workspace project using `prek`'s positional project selector (`library/`, `application/backend/`, or `application/ui/` — for example `prek run library/` or `prek run --from-ref origin/main --to-ref HEAD library/`; UI hooks require `npm install` in `application/ui/` first).
 - Regenerate UI API types with `npm run build:api:download && npm run build:api` from `application/ui/` while the backend is serving OpenAPI.
 
 ## Cross-Repo Rules
@@ -38,6 +36,14 @@ Physical AI Studio is the training-side repo for the Physical AI workflow: colle
 - New action heads subclass `ActionHead` (one-shot) or `IterativeActionHead` (flow matching / diffusion) from `physicalai.policies.components.action_heads`. Heads take a `dict[str, Tensor]` context and return unreduced per-element losses.
 - Keep `denoise` and `step` graph-capturable: tensor ops only, no `.item()`, no Python-side randomness, fixed shapes.
 - Do not refactor existing policy heads onto these classes without keeping module attribute names unchanged and checking the policy's LoRA target regexes and Hugging Face key remapping; `state_dict` keys must not change.
+
+## Change Discipline
+
+- Minimize blast radius, not raw line count: touch only files and lines required by the task, while still adding focused tests and removing dead code made obsolete by your change.
+- State the goal, explicit non-goals, and target files before editing non-trivial changes; keep behavior-preserving refactors in separate commits or PRs from functional changes.
+- Do not perform drive-by refactors, reformatting, renaming, or docstring/type-hint sweeps in untouched code.
+- Do not add speculative abstractions, feature flags, fallback paths, or compatibility shims unless requested.
+- Leave unrelated bugs or cleanup opportunities untouched and note them in `## Follow-ups` (or a separate issue).
 
 ## Contribution Notes
 
