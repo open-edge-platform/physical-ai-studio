@@ -22,12 +22,9 @@ class _FakeDefinition:
         self.role = role
 
 
-class _FakeRegistry:
-    """Minimal registry stub exposing the attribution API used by the manager."""
-
-    def __init__(self, definitions: list[_FakeDefinition], dist_robots: dict[str, list[str]]) -> None:
+class _FakeRobotRegistry:
+    def __init__(self, definitions: list[_FakeDefinition]) -> None:
         self._definitions = definitions
-        self._dist_robots = dist_robots
 
     def list_definitions(self) -> list[_FakeDefinition]:
         return self._definitions
@@ -35,8 +32,35 @@ class _FakeRegistry:
     def get_definition(self, robot_type: str) -> _FakeDefinition | None:
         return next((definition for definition in self._definitions if definition.type == robot_type), None)
 
+
+class _FakeCameraRegistry:
+    def __init__(self, definitions: list[SimpleNamespace] | None = None) -> None:
+        self._definitions = definitions or []
+
+    def get_definition(self, camera_type: str) -> SimpleNamespace | None:
+        return next((definition for definition in self._definitions if definition.type == camera_type), None)
+
+
+class _FakeCatalogRegistry:
+    """Minimal unified catalog registry stub exposing the attribution API used by the manager."""
+
+    def __init__(
+        self,
+        definitions: list[_FakeDefinition],
+        dist_robots: dict[str, list[str]],
+        camera_definitions: list[SimpleNamespace] | None = None,
+        dist_cameras: dict[str, list[str]] | None = None,
+    ) -> None:
+        self.robots = _FakeRobotRegistry(definitions)
+        self.cameras = _FakeCameraRegistry(camera_definitions)
+        self._dist_robots = dist_robots
+        self._dist_cameras = dist_cameras or {}
+
     def robot_types_for_distribution(self, distribution: str) -> list[str]:
         return self._dist_robots.get(distribution, [])
+
+    def camera_types_for_distribution(self, distribution: str) -> list[str]:
+        return self._dist_cameras.get(distribution, [])
 
 
 def _manifest_entry(plugin_id: str = "demo-plugin") -> PluginManifestEntry:
@@ -55,11 +79,11 @@ def _manifest_entry(plugin_id: str = "demo-plugin") -> PluginManifestEntry:
 
 def _manager(
     manifest: list[PluginManifestEntry] | None = None,
-    registry: _FakeRegistry | None = None,
+    catalog_registry: _FakeCatalogRegistry | None = None,
 ) -> PluginManager:
     return PluginManager(
         manifest=manifest if manifest is not None else [_manifest_entry()],
-        registry=registry if registry is not None else _FakeRegistry([], {}),
+        catalog_registry=catalog_registry if catalog_registry is not None else _FakeCatalogRegistry([], {}),
     )
 
 
@@ -88,11 +112,11 @@ def test_list_plugins_reports_available_when_not_installed(monkeypatch: pytest.M
 
 def test_list_plugins_reports_installed_with_version(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(metadata, "distribution", _fake_distribution({"demo-plugin"}))
-    registry = _FakeRegistry(
+    catalog_registry = _FakeCatalogRegistry(
         [_FakeDefinition("Demo_Follower", "Demo Follower", "follower")],
         {"demo-plugin": ["Demo_Follower", "Demo_Leader"]},
     )
-    manager = _manager(registry=registry)
+    manager = _manager(catalog_registry=catalog_registry)
 
     plugin = manager.list_plugins()[0]
 
@@ -104,14 +128,14 @@ def test_list_plugins_reports_installed_with_version(monkeypatch: pytest.MonkeyP
 
 def test_list_plugins_merges_catalog_types_from_distribution(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(metadata, "distribution", _fake_distribution({"demo-plugin"}))
-    registry = _FakeRegistry(
+    catalog_registry = _FakeCatalogRegistry(
         [
             _FakeDefinition("Demo_Follower", "Demo Follower", "follower"),
             _FakeDefinition("Demo_Leader", "Demo Leader", "leader"),
         ],
         {"demo-plugin": ["Demo_Follower", "Demo_Leader"]},
     )
-    manager = _manager(registry=registry)
+    manager = _manager(catalog_registry=catalog_registry)
 
     plugin = manager.list_plugins()[0]
 
@@ -183,14 +207,14 @@ def test_uninstall_not_installed_raises(monkeypatch: pytest.MonkeyPatch) -> None
 
 def test_robot_types_combines_manifest_and_installed_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(metadata, "distribution", _fake_distribution({"demo-plugin"}))
-    registry = _FakeRegistry(
+    catalog_registry = _FakeCatalogRegistry(
         [
             _FakeDefinition("Demo_Follower", "Demo Follower", "follower"),
             _FakeDefinition("Extra_Follower", "Extra Follower", "follower"),
         ],
         {"demo-plugin": ["Demo_Follower", "Extra_Follower"]},
     )
-    manager = _manager(registry=registry)
+    manager = _manager(catalog_registry=catalog_registry)
 
     assert manager.robot_types("demo-plugin") == ["Demo_Follower", "Demo_Leader", "Extra_Follower"]
 

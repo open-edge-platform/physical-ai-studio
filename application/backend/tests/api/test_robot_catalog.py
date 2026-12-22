@@ -11,12 +11,12 @@ from physicalai_studio_plugin import RobotCatalogDefinition
 from api.dependencies import get_robot_catalog_service, get_robot_manager_service
 from api.robot_catalog import _to_response
 from main import app
+from plugins.catalog_registry import get_robot_catalog_registry
 from robots.catalog.assets import resolve_robot_relative_asset_path
-from robots.catalog.registry import RobotCatalogRegistry
 
 
 def test_get_robot_catalog_urdf_returns_plugin_file() -> None:
-    definition = RobotCatalogRegistry().get_definition("SO101_Follower")
+    definition = get_robot_catalog_registry().get_definition("SO101_Follower")
     assert definition is not None
     assert definition.asset is not None
     assert definition.asset.root_resolver is not None
@@ -195,7 +195,7 @@ def test_get_robot_catalog_asset_unknown_robot_type_returns_not_found() -> None:
 
 
 def test_get_robot_catalog_asset_returns_plugin_file() -> None:
-    definition = RobotCatalogRegistry().get_definition("SO101_Follower")
+    definition = get_robot_catalog_registry().get_definition("SO101_Follower")
     assert definition is not None
     assert definition.asset is not None
     asset_path = resolve_robot_relative_asset_path(definition, Path("assets/base_so101_v2.stl"))
@@ -282,7 +282,7 @@ def test_robot_type_without_asset_advertises_no_urdf() -> None:
 
 
 def test_robot_type_with_asset_advertises_its_urdf() -> None:
-    definition = RobotCatalogRegistry().get_definition("SO101_Follower")
+    definition = get_robot_catalog_registry().get_definition("SO101_Follower")
     assert definition is not None
 
     response = _to_response(definition)

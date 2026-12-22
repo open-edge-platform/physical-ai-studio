@@ -1,12 +1,13 @@
 from physicalai_studio_plugin import RobotCatalogDefinition
 
 from exceptions import ResourceNotFoundError, ResourceType
+from plugins.catalog_registry import get_robot_catalog_registry
 from robots.catalog.registry import RobotCatalogRegistry
 
 
 class RobotCatalogService:
-    def __init__(self) -> None:
-        self._registry: RobotCatalogRegistry = RobotCatalogRegistry()
+    def __init__(self, registry: RobotCatalogRegistry | None = None) -> None:
+        self._registry: RobotCatalogRegistry = registry if registry is not None else get_robot_catalog_registry()
 
     @property
     def registry(self) -> RobotCatalogRegistry:

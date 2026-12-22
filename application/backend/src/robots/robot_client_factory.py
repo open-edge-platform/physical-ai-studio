@@ -5,6 +5,7 @@ from physicalai.robot import SharedRobot
 from physicalai_studio_plugin import CatalogRobotFactory, RobotCatalogDefinition, shared_robot_name
 
 from exceptions import RobotPluginUnavailableError
+from plugins.catalog_registry import get_robot_catalog_registry
 from robots.catalog.registry import RobotCatalogRegistry
 from schemas import SerialPortInfo
 from schemas.robot import ReadableRobot, UnavailableRobot
@@ -22,7 +23,7 @@ class RobotClientFactory:
         catalog_registry: RobotCatalogRegistry | None = None,
     ) -> None:
         self.robot_manager = robot_manager
-        self.catalog_registry = catalog_registry or RobotCatalogRegistry()
+        self.catalog_registry = catalog_registry or get_robot_catalog_registry()
 
     async def build_robot_driver(
         self, robot: ReadableRobot, port_finder: CatalogRobotFactory

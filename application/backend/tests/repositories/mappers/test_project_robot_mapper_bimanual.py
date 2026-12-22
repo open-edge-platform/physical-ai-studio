@@ -10,8 +10,8 @@ from uuid import uuid4
 import pytest
 from physicalai_trossen_plugin.studio_catalog import TrossenBimanualPayload
 
+from plugins.catalog_registry import get_robot_catalog_registry
 from repositories.mappers.project_robot_mapper import ProjectRobotMapper
-from robots.catalog.registry import RobotCatalogRegistry
 from schemas.environment import RobotWithTeleoperator, TeleoperatorNoneWithRobot
 from schemas.robot import RobotAdapter, UnavailableRobot
 
@@ -40,7 +40,7 @@ class TestProjectRobotMapperBimanual:
     )
     def test_from_schema_returns_bimanual_robot(self, robot_type):
         db_model = _make_bimanual_db_model(robot_type)
-        result = ProjectRobotMapper.from_schema(db_model, RobotCatalogRegistry())
+        result = ProjectRobotMapper.from_schema(db_model, get_robot_catalog_registry())
 
         assert result.type == robot_type
         assert isinstance(result.payload, TrossenBimanualPayload)
@@ -78,7 +78,7 @@ class TestProjectRobotMapperBimanual:
         db_model.created_at = None
         db_model.updated_at = None
 
-        restored = ProjectRobotMapper.from_schema(db_model, RobotCatalogRegistry())
+        restored = ProjectRobotMapper.from_schema(db_model, get_robot_catalog_registry())
 
         assert restored.payload.connection_string_left == "192.168.10.1"
         assert restored.payload.connection_string_right == "192.168.10.2"
@@ -86,7 +86,7 @@ class TestProjectRobotMapperBimanual:
     def test_from_schema_preserves_robot_from_unavailable_plugin(self):
         db_model = _make_bimanual_db_model("Missing_Plugin_Follower")
 
-        result = ProjectRobotMapper.from_schema(db_model, RobotCatalogRegistry())
+        result = ProjectRobotMapper.from_schema(db_model, get_robot_catalog_registry())
 
         assert isinstance(result, UnavailableRobot)
         assert result.type == "Missing_Plugin_Follower"
@@ -94,7 +94,7 @@ class TestProjectRobotMapperBimanual:
         assert result.payload == db_model.payload
 
     def test_from_schema_uses_schema_adapter_for_available_robot(self):
-        registry = RobotCatalogRegistry()
+        registry = get_robot_catalog_registry()
         db_model = _make_bimanual_db_model("Trossen_Bimanual_WidowXAI_Follower")
 
         result = ProjectRobotMapper.from_schema(db_model, registry)

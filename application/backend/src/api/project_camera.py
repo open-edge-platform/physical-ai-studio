@@ -4,8 +4,9 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, status
 
 from api.dependencies import CameraClaimRegistryDep, get_camera_service
-from cameras.registry import camera_payload, get_camera_catalog_registry
+from cameras.registry import camera_payload
 from exceptions import RecordingLockError
+from plugins.catalog_registry import get_camera_catalog_registry
 from schemas.project_camera import Camera, DynamicCamera
 from services import ProjectCameraService
 from services.camera_claims import CameraClaimRegistry

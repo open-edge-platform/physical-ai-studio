@@ -29,7 +29,7 @@ from exceptions import (
     SimulationNameInUseError,
     SimulationNotSupportedError,
 )
-from robots.catalog.registry import RobotCatalogRegistry
+from plugins.catalog_registry import get_robot_catalog_registry
 from robots.robot_service import RobotService
 from schemas.environment import Environment, RobotEnvironmentConfiguration, TeleoperatorNone, TeleoperatorRobot
 from schemas.robot import RobotAdapter, UnavailableRobot
@@ -1108,7 +1108,7 @@ async def test_a_session_stores_the_simulations_port_on_a_virtual_leader_in_the_
         async with sessions() as session:
             yield session
 
-    registry = RobotCatalogRegistry()
+    registry = get_robot_catalog_registry()
     project_id, follower_id, leader_id = uuid4(), uuid4(), uuid4()
     try:
         async with engine.begin() as connection:
@@ -1161,7 +1161,7 @@ async def test_a_failed_address_write_keeps_nothing_and_the_next_start_moves_eve
         async with sessions() as session:
             yield session
 
-    registry = RobotCatalogRegistry()
+    registry = get_robot_catalog_registry()
     project_id, environment_id = uuid4(), uuid4()
     follower, first, second = uuid4(), uuid4(), uuid4()
 

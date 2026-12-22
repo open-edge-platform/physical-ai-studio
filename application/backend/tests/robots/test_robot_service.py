@@ -7,7 +7,7 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from db.schema import Base, ProjectDB
-from robots.catalog.registry import RobotCatalogRegistry
+from plugins.catalog_registry import get_robot_catalog_registry
 from robots.robot_service import RobotService
 from schemas.robot import RobotAdapter
 
@@ -26,7 +26,7 @@ async def service() -> AsyncIterator[RobotService]:
         async with AsyncSession(engine, expire_on_commit=False) as session:
             session.add(ProjectDB(id=str(PROJECT_ID), name="Project"))
             await session.commit()
-            yield RobotService(session, RobotCatalogRegistry())
+            yield RobotService(session, get_robot_catalog_registry())
     finally:
         await engine.dispose()
 

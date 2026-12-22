@@ -30,7 +30,7 @@ FAKE_STUDIO = textwrap.dedent(
     from types import SimpleNamespace
     from uuid import uuid4
 
-    from robots.catalog.registry import RobotCatalogRegistry
+    from plugins.catalog_registry import get_robot_catalog_registry
     from schemas.simulation import SimulationStatus, StartSimulationRequest
     from services.simulation_manager import SimulationManager
 
@@ -45,7 +45,7 @@ FAKE_STUDIO = textwrap.dedent(
             pass
 
     async def main():
-        registry = RobotCatalogRegistry()
+        registry = get_robot_catalog_registry()
         definition = registry.get_definition("MuJoCo_SO101_Follower")
         robot = SimpleNamespace(name="Sim", type=definition.type, payload=definition.robot_payload(name=sys.argv[1]))
         manager = SimulationManager(registry, Robots(robot))

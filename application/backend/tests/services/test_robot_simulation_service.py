@@ -28,9 +28,9 @@ from exceptions import (
     SimulationNotServingError,
     SimulationNotSupportedError,
 )
+from plugins.catalog_registry import get_robot_catalog_registry
 from repositories.project_camera_repo import ProjectCameraRepository
 from repositories.project_environment_repo import ProjectEnvironmentRepository
-from robots.catalog.registry import RobotCatalogRegistry
 from robots.robot_service import RobotService as RealRobotService
 from schemas.environment import CameraEnvironmentConfiguration, Environment
 from schemas.project_camera import IPCamera, IPCameraPayload, SimulationCamera, SimulationCameraPayload
@@ -495,7 +495,7 @@ async def test_concurrent_additions_of_the_same_camera_make_one_camera(robot: Si
     first, second = await asyncio.gather(add(), add())
 
     async with studio_db() as session:
-        stored = await ProjectCameraService(session, RobotCatalogRegistry()).get_camera_list(PROJECT_ID)
+        stored = await ProjectCameraService(session, get_robot_catalog_registry()).get_camera_list(PROJECT_ID)
     assert [camera.id for camera in stored] == [first[0].id] == [second[0].id]
     assert await linked_cameras(studio_db) == [str(first[0].id)]
 
@@ -509,14 +509,14 @@ async def test_a_robot_deleted_during_an_addition_keeps_no_camera(robot: SimpleN
             await add_with_database(session, two_camera_api(delete_the_robot), "wrist")
 
     async with studio_db() as session:
-        assert await ProjectCameraService(session, RobotCatalogRegistry()).get_camera_list(PROJECT_ID) == []
+        assert await ProjectCameraService(session, get_robot_catalog_registry()).get_camera_list(PROJECT_ID) == []
     assert await linked_cameras(studio_db) == []
 
 
 async def test_adding_cameras_keeps_a_change_made_to_the_environment_meanwhile(
     robot: SimpleNamespace, studio_db: Any
 ) -> None:
-    registry = RobotCatalogRegistry()
+    registry = get_robot_catalog_registry()
     removed = _ip_camera("rtsp://192.168.1.100:554/stream1")
     async with studio_db() as session:
         await ProjectCameraService(session, registry).create_camera(PROJECT_ID, removed)
@@ -541,7 +541,7 @@ async def test_adding_cameras_keeps_a_change_made_to_the_environment_meanwhile(
 
 
 async def test_a_failed_addition_keeps_no_new_camera(robot: SimpleNamespace, studio_db: Any) -> None:
-    registry = RobotCatalogRegistry()
+    registry = get_robot_catalog_registry()
     existing = _ip_camera("rtsp://192.168.1.100:554/stream1")
     async with studio_db() as session:
         await ProjectCameraService(session, registry).create_camera(PROJECT_ID, existing)
@@ -561,7 +561,7 @@ async def test_a_failed_addition_keeps_no_new_camera(robot: SimpleNamespace, stu
 
 
 async def test_deleting_a_robots_simulation_cameras_unlinks_them_and_keeps_the_others(studio_db: Any) -> None:
-    registry = RobotCatalogRegistry()
+    registry = get_robot_catalog_registry()
     other_robot = uuid4()
     mine = _simulation_camera(ROBOT_ID, "wrist")
     theirs = _simulation_camera(other_robot, "wrist")
@@ -603,7 +603,7 @@ async def _add_robot(sessions: Any, *, in_environment: bool) -> None:
 async def _add_camera_of_the_robot(sessions: Any) -> SimulationCamera:
     camera = _simulation_camera(ROBOT_ID, "wrist")
     async with sessions() as session:
-        registry = RobotCatalogRegistry()
+        registry = get_robot_catalog_registry()
         await ProjectCameraService(session, registry).create_camera(PROJECT_ID, camera)
         await ProjectEnvironmentRepository(session, PROJECT_ID, registry).link_cameras(ENVIRONMENT_ID, [camera.id])
         await session.commit()
@@ -615,10 +615,10 @@ async def test_deleting_a_robot_deletes_its_simulation_cameras(studio_db: Any) -
     await _add_camera_of_the_robot(studio_db)
 
     async with studio_db() as session:
-        await RealRobotService(session, RobotCatalogRegistry()).delete_robot(PROJECT_ID, ROBOT_ID)
+        await RealRobotService(session, get_robot_catalog_registry()).delete_robot(PROJECT_ID, ROBOT_ID)
 
     async with studio_db() as session:
-        assert await ProjectCameraService(session, RobotCatalogRegistry()).get_camera_list(PROJECT_ID) == []
+        assert await ProjectCameraService(session, get_robot_catalog_registry()).get_camera_list(PROJECT_ID) == []
     assert await linked_cameras(studio_db) == []
 
 
@@ -628,10 +628,10 @@ async def test_a_robot_that_cannot_be_deleted_keeps_its_simulation_cameras(studi
 
     async with studio_db() as session:
         with pytest.raises(ResourceInUseError):
-            await RealRobotService(session, RobotCatalogRegistry()).delete_robot(PROJECT_ID, ROBOT_ID)
+            await RealRobotService(session, get_robot_catalog_registry()).delete_robot(PROJECT_ID, ROBOT_ID)
 
     async with studio_db() as session:
-        stored = await ProjectCameraService(session, RobotCatalogRegistry()).get_camera_list(PROJECT_ID)
+        stored = await ProjectCameraService(session, get_robot_catalog_registry()).get_camera_list(PROJECT_ID)
     assert [c.id for c in stored] == [camera.id]
     assert await linked_cameras(studio_db) == [str(camera.id)]
 

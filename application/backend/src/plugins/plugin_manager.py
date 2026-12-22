@@ -10,8 +10,8 @@ from importlib import metadata
 from typing import TYPE_CHECKING, Literal
 
 from exceptions import PluginOperationError, ResourceNotFoundError, ResourceType
-from robots.catalog.registry import RobotCatalogRegistry
 
+from .catalog_registry import CatalogRegistry, get_catalog_registry
 from .manifest import PluginManifestEntry, load_plugin_manifest
 
 if TYPE_CHECKING:
@@ -47,10 +47,10 @@ class PluginManager:
     def __init__(
         self,
         manifest: list[PluginManifestEntry] | None = None,
-        registry: RobotCatalogRegistry | None = None,
+        catalog_registry: CatalogRegistry | None = None,
     ) -> None:
         self._manifest = manifest if manifest is not None else load_plugin_manifest()
-        self._registry = registry
+        self._catalog_registry = catalog_registry
         # Serializes install/uninstall so concurrent requests cannot race `uv pip`
         # against the same environment. Install/uninstall run in a worker thread
         # so a long download does not block the event loop; the lock is acquired
@@ -59,11 +59,11 @@ class PluginManager:
         self._operation_lock = asyncio.Lock()
 
     @property
-    def registry(self) -> RobotCatalogRegistry:
-        """Return the catalog registry, discovering plugin entry points once."""
-        if self._registry is None:
-            self._registry = RobotCatalogRegistry()
-        return self._registry
+    def catalog_registry(self) -> CatalogRegistry:
+        """Return the unified catalog registry, loading plugin entry points once."""
+        if self._catalog_registry is None:
+            self._catalog_registry = get_catalog_registry()
+        return self._catalog_registry
 
     def list_plugins(self) -> list[PluginInfo]:
         """Return manifest plugins merged with installed distribution state."""
@@ -78,7 +78,7 @@ class PluginManager:
         entry = self._resolve(plugin_id)
         types = [robot.type for robot in entry.robots]
         if self._installed_dist(plugin_id) is not None:
-            types.extend(self.registry.robot_types_for_distribution(entry.id))
+            types.extend(self.catalog_registry.robot_types_for_distribution(entry.id))
         return list(dict.fromkeys(types))
 
     async def install(self, plugin_id: str) -> None:
@@ -133,25 +133,25 @@ class PluginManager:
 
     def _to_info(self, entry: PluginManifestEntry, dist: Distribution | None) -> PluginInfo:
         installed = dist is not None
-        definitions = self.registry.list_definitions()
-        definitions_by_type = {definition.type: definition for definition in definitions}
-
+        robot_types = self.catalog_registry.robot_types_for_distribution(entry.id) if installed else []
+        registered_robot_types = {
+            robot_type
+            for robot_type in robot_types
+            if self.catalog_registry.robots.get_definition(robot_type) is not None
+        }
         robots = [
             PluginRobot(
                 type=robot.type,
                 display_name=robot.display_name,
                 role=robot.role,
-                installed=robot.type in definitions_by_type,
+                installed=robot.type in registered_robot_types,
             )
             for robot in entry.robots
         ]
         known_robot_types = {robot.type for robot in robots}
-
-        if installed:
-            for robot_type in self.registry.robot_types_for_distribution(entry.id):
-                definition = definitions_by_type.get(robot_type)
-                if definition is None or robot_type in known_robot_types:
-                    continue
+        for robot_type in robot_types:
+            definition = self.catalog_registry.robots.get_definition(robot_type)
+            if definition is not None and robot_type not in known_robot_types:
                 robots.append(
                     PluginRobot(
                         type=definition.type,

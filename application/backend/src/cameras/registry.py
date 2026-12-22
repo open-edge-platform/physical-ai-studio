@@ -1,13 +1,13 @@
-"""Registry-backed construction of Studio's built-in cameras."""
+"""Registry-backed construction from registered camera catalog definitions."""
 
 from __future__ import annotations
 
-from functools import lru_cache
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
 from physicalai.config import Config
 from physicalai_studio_plugin import CameraCatalogDefinition, validate_camera_payload_ui
+from physicalai_studio_plugin import CameraCatalogRegistry as CameraCatalogRegistryProtocol
 
 from cameras.basler import studio_catalog as basler
 from cameras.ipcam import studio_catalog as ipcam
@@ -20,13 +20,11 @@ if TYPE_CHECKING:
     from schemas.project_camera import Camera
 
 
-class CameraCatalogRegistry:
+class CameraCatalogRegistry(CameraCatalogRegistryProtocol):
     """One definition per persisted driver; registration never opens hardware."""
 
     def __init__(self) -> None:
         self._definitions: dict[str, CameraCatalogDefinition[Any]] = {}
-        for catalog in (usb_camera, realsense, basler, ipcam):
-            catalog.register_physicalai_studio_plugin(self)
 
     def register_camera(self, definition: CameraCatalogDefinition[Any]) -> None:
         """Register a definition, rejecting duplicate driver names."""
@@ -35,6 +33,10 @@ class CameraCatalogRegistry:
         if definition.camera_payload is not None:
             validate_camera_payload_ui(definition.camera_payload)
         self._definitions[definition.type] = definition
+
+    def unregister_camera(self, driver: str) -> None:
+        """Remove a registered camera driver if present."""
+        self._definitions.pop(driver, None)
 
     def get_definition(self, driver: str) -> CameraCatalogDefinition[Any] | None:
         """Look up a persisted camera driver."""
@@ -71,10 +73,10 @@ class CameraCatalogRegistry:
         return Config.from_instance(self.build_camera(camera))
 
 
-@lru_cache
-def get_camera_catalog_registry() -> CameraCatalogRegistry:
-    """Return the process-wide built-in camera registry."""
-    return CameraCatalogRegistry()
+def register_builtin_cameras(registry: CameraCatalogRegistry) -> None:
+    """Register Studio's built-in camera catalogs."""
+    for catalog in (usb_camera, realsense, basler, ipcam):
+        catalog.register_physicalai_studio_plugin(registry)
 
 
 def camera_payload(camera: Camera) -> dict[str, Any]:

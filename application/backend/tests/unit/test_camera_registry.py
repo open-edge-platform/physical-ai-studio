@@ -8,7 +8,8 @@ from physicalai.config import Config, export_config, instantiate
 from physicalai_studio_plugin import CameraCatalogDefinition, CameraFormat
 from pydantic import BaseModel, ConfigDict
 
-from cameras.registry import CameraCatalogRegistry
+from cameras.registry import CameraCatalogRegistry, register_builtin_cameras
+from plugins.catalog_registry import get_camera_catalog_registry
 from schemas.project_camera import CameraAdapter, USBCameraPayload
 
 
@@ -22,6 +23,12 @@ def camera(driver="usb_camera", fingerprint=None, payload=None):
             "payload": payload or {"width": 640, "height": 480, "fps": 30},
         }
     )
+
+
+def _builtin_registry() -> CameraCatalogRegistry:
+    registry = CameraCatalogRegistry()
+    register_builtin_cameras(registry)
+    return registry
 
 
 @pytest.mark.parametrize(
@@ -38,14 +45,14 @@ def test_config_matches_existing_constructor_recipe(driver, class_path, identity
     if driver == "ipcam":
         payload.update(identity)
     expected = Config(class_path, {"width": 640, "height": 480, "fps": 30, **identity})
-    registry = CameraCatalogRegistry()
+    registry = get_camera_catalog_registry()
     actual = registry.build_camera_config(camera(driver, payload=payload))
     assert actual.to_dict() == Config.from_instance(instantiate(expected)).to_dict()
     assert not instantiate(actual).is_connected
 
 
-def test_registration_rejects_duplicates_and_does_not_open_hardware():
-    registry = CameraCatalogRegistry()
+def test_registration_rejects_duplicates_and_supports_unregister():
+    registry = _builtin_registry()
     assert [definition.type for definition in registry.list_definitions()] == [
         "usb_camera",
         "realsense",
@@ -55,6 +62,10 @@ def test_registration_rejects_duplicates_and_does_not_open_hardware():
     with pytest.raises(ValueError, match="Duplicate"):
         registry.register_camera(registry.get_definition("usb_camera"))
     assert not registry.supports("simulation")
+
+    registry.unregister_camera("usb_camera")
+    assert registry.get_definition("usb_camera") is None
+    assert not registry.supports("usb_camera")
 
 
 @export_config
@@ -88,7 +99,7 @@ def test_builder_receives_typed_payload():
 
 
 def test_builder_errors_propagate():
-    registry = CameraCatalogRegistry()
+    registry = get_camera_catalog_registry()
     with pytest.raises(ValueError, match="reselected"):
         registry.build_camera_config(camera().model_copy(update={"fingerprint": None}))
     with pytest.raises(ValueError, match="serial"):
@@ -112,14 +123,14 @@ async def test_catalog_probe_keeps_usb_discovery_off_loop(monkeypatch):
     monkeypatch.setattr("cameras._capture_probe.import_module", lambda _module: SimpleNamespace(UVCCamera=runtime))
     repair = Mock(side_effect=lambda: threads.append(threading.get_ident()))
     monkeypatch.setattr("utils.v4l2_frame_interval.fix_zero_frame_intervals", repair)
-    devices = await CameraCatalogRegistry().get_definition("usb_camera").probe.discover(only_usable=False)
+    devices = await get_camera_catalog_registry().get_definition("usb_camera").probe.discover(only_usable=False)
     assert devices[0].fingerprint == {"id": "usb"}
     runtime.discover.assert_called_once_with(only_usable=False)
     assert len(threads) == 2 and loop_thread not in threads
 
 
 async def test_basler_probe_preserves_existing_profile_choices():
-    probe = CameraCatalogRegistry().get_definition("basler").probe
+    probe = get_camera_catalog_registry().get_definition("basler").probe
     assert await probe.query_formats({"serial": "test"}) == [
         CameraFormat(640, 480, 30),
         CameraFormat(768, 480, 30),
@@ -128,7 +139,7 @@ async def test_basler_probe_preserves_existing_profile_choices():
 
 
 def test_unsupported_driver_lists_only_registered_builders():
-    registry = CameraCatalogRegistry()
+    registry = _builtin_registry()
     registry.register_camera(
         CameraCatalogDefinition(
             type="custom",

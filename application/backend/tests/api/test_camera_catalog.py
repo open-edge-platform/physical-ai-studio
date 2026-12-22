@@ -9,8 +9,9 @@ from physicalai_studio_plugin import CameraCatalogDefinition, CameraDeviceInfo, 
 from pydantic import ValidationError
 
 from api.project_camera import _validate_catalog_camera
-from cameras.registry import CameraCatalogRegistry, get_camera_catalog_registry
+from cameras.registry import CameraCatalogRegistry, register_builtin_cameras
 from main import app
+from plugins.catalog_registry import get_camera_catalog_registry
 from repositories.mappers.project_camera_mapper import ProjectCameraMapper
 from schemas.project_camera import CameraAdapter, USBCameraPayload
 
@@ -18,6 +19,7 @@ from schemas.project_camera import CameraAdapter, USBCameraPayload
 @pytest.fixture
 def catalog(monkeypatch):
     registry = CameraCatalogRegistry()
+    register_builtin_cameras(registry)
     monkeypatch.setattr("cameras._capture_probe.CaptureProbe.discover", AsyncMock(return_value=[]))
     registry.register_camera(
         CameraCatalogDefinition(

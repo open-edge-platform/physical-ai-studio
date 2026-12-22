@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 from importlib.metadata import entry_points
 from uuid import uuid4
 
-CATALOG_PLUGIN_ENTRYPOINT_GROUP = "physicalai.studio.catalog_plugins"
+from plugins.catalog_registry import CATALOG_PLUGIN_ENTRYPOINT_GROUP
 
 
 def _installed_catalog_plugins() -> set[tuple[str, str, str]]:

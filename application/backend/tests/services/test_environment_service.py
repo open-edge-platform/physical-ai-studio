@@ -5,7 +5,7 @@ from sqlalchemy import event, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from db.schema import Base, DatasetDB, DatasetRecordingEnvironmentDB, ProjectDB, ProjectEnvironmentDB
-from robots.catalog.registry import RobotCatalogRegistry
+from plugins.catalog_registry import get_robot_catalog_registry
 from services.environment_service import EnvironmentService
 
 
@@ -41,7 +41,7 @@ def test_delete_environment_removes_recording_association_without_deleting_datas
                 )
                 await session.commit()
 
-                service = EnvironmentService(session, RobotCatalogRegistry())
+                service = EnvironmentService(session, get_robot_catalog_registry())
                 await service.delete_environment(project_id, environment_id)
                 assert await session.scalar(select(DatasetDB.id)) == str(dataset_id)
                 assert await session.scalar(select(ProjectEnvironmentDB.id)) is None

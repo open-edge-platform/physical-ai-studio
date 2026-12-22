@@ -2,7 +2,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import Field, TypeAdapter, create_model
 
-from robots.catalog.registry import RobotCatalogRegistry
+from plugins.catalog_registry import get_robot_catalog_registry
 from schemas.robot_type import BaseRobot, RobotType
 
 __all__ = [
@@ -20,7 +20,7 @@ __all__ = [
 # Discriminated union of all robot types — built dynamically from registry
 # ============================================================================
 
-_registry = RobotCatalogRegistry()
+_registry = get_robot_catalog_registry()
 Robot = _registry.make_robot_type()
 RobotAdapter: TypeAdapter = _registry.get_robot_adapter()
 
