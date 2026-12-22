@@ -161,6 +161,7 @@ def test_available_policies_include_display_and_vram_metadata(monkeypatch, tmp_p
         "description": "Action Chunking with Transformers, lightweight and fast to train (BSD 3-Clause license)",
         "min_vram": 2 * 1024**3,
     }
+    assert policies["patch_policy"]["min_vram"] == 4 * 1024**3
 
 
 def test_unsupported_library_policies_are_not_selectable(monkeypatch, tmp_path: Path) -> None:

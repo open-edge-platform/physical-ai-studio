@@ -109,7 +109,7 @@ _STUDIO_POLICIES = {
         id="patch_policy",
         name="Patch Policy",
         description="Dense visual policy with VQ-BeT or diffusion action generation (Apache 2.0 license)",
-        min_vram=None,
+        min_vram=4 * 1024**3,
     ),
     "pi05": AvailablePolicy(
         id="pi05",
