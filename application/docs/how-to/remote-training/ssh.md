@@ -31,6 +31,24 @@ Verify the file has permissions `0440` (`sudo chmod 0440 /etc/sudoers.d/physical
 
 :::
 
+## Register an SSH trainer in Studio
+
+SSH training targets require the Studio backend to bind to loopback (the default).
+
+1. Open **Settings > Training Targets** and select **SSH Remote Trainer**.
+2. Enter a target name.
+3. Choose either an **SSH config alias** from `~/.ssh/config` on the Studio backend host or **Connection details** (**Host**, **Port**, **User**, and **Key path** resolved on the backend host).
+4. Optionally enable **Set up Docker and GPU support** for an Ubuntu host with passwordless sudo configured above.
+5. Save the target, confirm the SSH host key fingerprint when prompted, and verify its status. Studio assigns a local loopback tunnel port automatically.
+
+## Register a Self Managed Remote Trainer (direct URL)
+
+If you already run `physicalai-trainer` on a trusted host (or behind your own reverse proxy / tunnel):
+
+1. Open **Settings > Training Targets** and select **Self Managed Remote Trainer**.
+2. Enter a name and the trainer URL (default service port `8001`). Use HTTPS and network restrictions for any cross-host connection; the trainer service has no built-in authentication.
+3. Save the target and verify its health status before starting a job.
+
 ## Next
 
 - Create and start a job in [Training](../training.md).

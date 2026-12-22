@@ -23,9 +23,6 @@ Curated plugins are listed on Studio's **Plugins** page.
 The restart is required because Python entry points and the robot catalog are
 loaded when the backend starts.
 
-[//]: # "Screenshot suggestion: Plugins page showing available and installed plugin rows with an Install button."
-[//]: # "Screenshot suggestion: Plugin installation progress followed by the restart-required prompt."
-
 ## Use A Plugin Robot
 
 After the plugin has been installed and Studio has restarted:
@@ -42,9 +39,6 @@ fields and connection controls.
 
 A **follower** executes actions during teleoperation or inference. A **leader**
 provides input for teleoperation.
-
-[//]: # "Screenshot suggestion: Robot type picker showing a newly available plugin robot after restart."
-[//]: # "Screenshot suggestion: Plugin-provided robot configuration form with a connection selector and advanced options."
 
 ## Install An Unofficial Plugin
 
@@ -330,8 +324,6 @@ dotted path such as `left_arm.connection_string`.
 
 Explicit UI items customize only the fields they place or own. Fields that are
 not mentioned continue to render automatically from JSON Schema.
-
-[//]: # "Screenshot suggestion: Plugin form showing a connection item, a section, an advanced-options switch, and inline information text."
 
 ## Add A Plugin To The Plugins Page
 

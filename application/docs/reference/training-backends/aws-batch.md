@@ -6,19 +6,17 @@ sidebar_position: 5
 
 The **AWS** target submits one-off policy training jobs to AWS Batch in your account. Studio stages a dataset snapshot in S3, tracks progress, and downloads model artifacts when the job finishes.
 
-## Prepare and register
+For step-by-step stack deployment, robot identity provisioning, and registration, follow [How-to: AWS Batch](../../how-to/remote-training/aws-batch.md).
 
-1. Verify account permissions, supported region, service quotas, and policy-compatible GPU capacity.
-2. In **Settings > Training Targets**, select **AWS**.
-3. Deploy the supplied compatible CloudFormation stack, or use an existing deployment.
-4. Wait for creation and copy the `StackIdentifier` output.
-5. Register the target, configure authentication, and validate the connection.
+## Authentication and contract
 
-The production guidance uses a provisioned robot identity to obtain temporary AWS credentials. Host AWS profiles are documented for development only. Follow the exact IAM and certificate steps in [Remote training](../../how-to/remote-training/aws-batch.md#provision-robot-identity) and review its known security limitations before deployment.
+- **Production:** provisioned robot identity via AWS IoT Greengrass (`GREENGRASS_CONFIG_PATH`, default `/var/snap/aws-iot-greengrass/common/greengrass/v2/config.yaml`) exchanging an X.509 certificate for temporary `StudioRole` credentials.
+- **Development only:** named AWS profiles from `~/.aws` on the Studio backend host.
+- **CloudFormation template:** `application/cloudformation/aws-batch-trainer.yaml` (register via its `StackIdentifier` output).
 
-## Train and retrieve
+## Instance mapping
 
-Choose your **AWS** target when creating a model job. Studio selects the instance type, queue, and job definition automatically:
+Studio selects the instance type, queue, and job definition automatically per policy:
 
 | Policy       | Instance type  |
 | ------------ | -------------- |
@@ -26,13 +24,11 @@ Choose your **AWS** target when creating a model job. Studio selects the instanc
 | Pi0.5        | `g6e.2xlarge`  |
 | MolmoAct2    | `g7e.8xlarge`  |
 
-Studio uploads the snapshot, submits work, streams status, logs, and metrics, and retrieves the export. Cancellation terminates the Batch job; verify provider state if connectivity fails.
+Studio uploads the snapshot to S3, submits work, streams status, logs, and metrics, and retrieves the export. Cancellation terminates the Batch job; verify provider state if connectivity fails.
 
-Remote compute receives dataset content and may need model-download credentials. Use scoped tokens and review S3 retention, logs, and access control with your data policy.
+## Cost, security, and cleanup
 
-## Cost and cleanup
-
-The supplied stack scales compute to zero when idle, but storage and other resources can still incur charges. Confirm job completion or cancellation and retention separately from removing a Studio registration. Deprovision robot identities before deleting the stack.
+The supplied stack scales compute to zero when idle, but S3 storage and other resources can still incur charges. Deprovision robot identities before deleting the stack. Review credential handling and known limitations in [Security and known limitations](../../how-to/remote-training/security.md#aws-batch).
 
 For a continuously running GPU server instead, use [EC2 over SSH](aws-ec2.md); its cost and lifecycle model differs.
 
