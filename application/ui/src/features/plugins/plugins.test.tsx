@@ -16,6 +16,7 @@ const installedPlugin = {
     installed: true,
     installed_version: '0.1.0',
     robot_count: 1,
+    camera_count: 0,
 };
 
 const availablePlugin = {
@@ -26,6 +27,7 @@ const availablePlugin = {
     installed: false,
     installed_version: null,
     robot_count: 1,
+    camera_count: 0,
 };
 
 const lerobotPlugin = {
@@ -36,6 +38,7 @@ const lerobotPlugin = {
     installed: true,
     installed_version: '0.1.0',
     robot_count: 0,
+    camera_count: 0,
 };
 
 describe('PluginsView', () => {

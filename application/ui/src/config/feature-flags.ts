@@ -12,7 +12,7 @@
 
 import { localStorageStore, parseBoolean } from '../components/storage/browser-storage';
 
-type FeatureFlagName = 'ipcam' | 'plugins';
+type FeatureFlagName = 'plugins';
 
 const getEnvValue = (value: string | undefined): boolean => value === 'true' || value === '1';
 
@@ -37,9 +37,6 @@ void resolveFlag;
  *   },
  */
 export const featureFlags = {
-    get ipCamera(): boolean {
-        return resolveFlag('ipcam', typeof process !== 'undefined' ? process.env.PUBLIC_ENABLE_IP_CAM : undefined);
-    },
     get plugins(): boolean {
         return resolveFlag('plugins', typeof process !== 'undefined' ? process.env.PUBLIC_ENABLE_PLUGINS : 'true');
     },

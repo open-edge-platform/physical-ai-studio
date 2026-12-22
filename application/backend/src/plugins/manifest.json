@@ -1,5 +1,37 @@
 [
   {
+    "id": "physicalai-uvc-plugin",
+    "name": "USB Camera Plugin",
+    "description": "USB camera discovery and capture integration.",
+    "repo_url": "https://github.com/openvinotoolkit/physicalai",
+    "install_source": "physicalai-uvc-plugin>=0.1.0",
+    "cameras": [{"type": "usb_camera", "display_name": "USB Camera"}]
+  },
+  {
+    "id": "physicalai-realsense-plugin",
+    "name": "RealSense Camera Plugin",
+    "description": "Intel RealSense camera integration.",
+    "repo_url": "https://github.com/openvinotoolkit/physicalai",
+    "install_source": "physicalai-realsense-plugin>=0.1.0",
+    "cameras": [{"type": "realsense", "display_name": "RealSense"}]
+  },
+  {
+    "id": "physicalai-basler-plugin",
+    "name": "Basler Camera Plugin",
+    "description": "Basler industrial camera integration.",
+    "repo_url": "https://github.com/openvinotoolkit/physicalai",
+    "install_source": "physicalai-basler-plugin>=0.1.0",
+    "cameras": [{"type": "basler", "display_name": "Basler"}]
+  },
+  {
+    "id": "physicalai-ip-camera-plugin",
+    "name": "IP Camera Plugin",
+    "description": "Manual RTSP and HTTP streams, also used by simulation cameras.",
+    "repo_url": "https://github.com/openvinotoolkit/physicalai",
+    "install_source": "physicalai-ip-camera-plugin>=0.1.0",
+    "cameras": [{"type": "ipcam", "display_name": "IP Camera"}]
+  },
+  {
     "id": "physicalai-so101-plugin",
     "name": "SO101 Robot Plugin",
     "description": "SO101 robot integrations.",

@@ -260,7 +260,7 @@ async def _unresolved(_what):
 
 def _streamed_from(fake_cameras) -> str:
     """The stream the camera connected to last."""
-    return fake_cameras.call_args.kwargs["config"].payload.url
+    return fake_cameras.call_args.kwargs["config"].payload["url"]
 
 
 async def test_reloading_looks_the_environment_up_again(new_session, fake_cameras) -> None:
@@ -470,7 +470,7 @@ async def test_a_follow_the_socket_leaves_while_reconnecting_finishes_before_tea
     build = fake_cameras.side_effect
 
     def slow_to_open(**kwargs):
-        if kwargs["config"].payload.url.startswith(SIM_B):
+        if kwargs["config"].payload["url"].startswith(SIM_B):
             reconnecting.set()
             release.wait(5)
         return fake_cameras.return_value

@@ -13,33 +13,33 @@ describe('feature flag storage overrides', () => {
     });
 
     it('reads JSON boolean overrides and falls back to the environment when cleared', () => {
-        rs.stubEnv('PUBLIC_ENABLE_IP_CAM', 'false');
-        window.localStorage.setItem('physicalai:featureFlags:ipcam', 'true');
-        expect(featureFlags.ipCamera).toBe(true);
-        setFeatureFlag('ipcam', false);
-        expect(featureFlags.ipCamera).toBe(false);
-        expect(window.localStorage.getItem('physicalai:featureFlags:ipcam')).toBe('false');
-        setFeatureFlag('ipcam');
-        expect(window.localStorage.getItem('physicalai:featureFlags:ipcam')).toBeNull();
-        expect(featureFlags.ipCamera).toBe(false);
+        rs.stubEnv('PUBLIC_ENABLE_PLUGINS', 'false');
+        window.localStorage.setItem('physicalai:featureFlags:plugins', 'true');
+        expect(featureFlags.plugins).toBe(true);
+        setFeatureFlag('plugins', false);
+        expect(featureFlags.plugins).toBe(false);
+        expect(window.localStorage.getItem('physicalai:featureFlags:plugins')).toBe('false');
+        setFeatureFlag('plugins');
+        expect(window.localStorage.getItem('physicalai:featureFlags:plugins')).toBeNull();
+        expect(featureFlags.plugins).toBe(false);
     });
 
     it('uses the environment when an override is invalid', () => {
-        rs.stubEnv('PUBLIC_ENABLE_IP_CAM', 'true');
-        window.localStorage.setItem('physicalai:featureFlags:ipcam', 'not a boolean');
-        expect(featureFlags.ipCamera).toBe(true);
+        rs.stubEnv('PUBLIC_ENABLE_PLUGINS', 'true');
+        window.localStorage.setItem('physicalai:featureFlags:plugins', 'not a boolean');
+        expect(featureFlags.plugins).toBe(true);
     });
 
     it('does not throw when overrides cannot be read, written or cleared', () => {
-        rs.stubEnv('PUBLIC_ENABLE_IP_CAM', 'true');
+        rs.stubEnv('PUBLIC_ENABLE_PLUGINS', 'true');
         const blocked = () => {
             throw new DOMException('blocked', 'SecurityError');
         };
         rs.spyOn(Storage.prototype, 'getItem').mockImplementation(blocked);
         rs.spyOn(Storage.prototype, 'setItem').mockImplementation(blocked);
         rs.spyOn(Storage.prototype, 'removeItem').mockImplementation(blocked);
-        expect(featureFlags.ipCamera).toBe(true);
-        expect(() => setFeatureFlag('ipcam', false)).not.toThrow();
-        expect(() => setFeatureFlag('ipcam')).not.toThrow();
+        expect(featureFlags.plugins).toBe(true);
+        expect(() => setFeatureFlag('plugins', false)).not.toThrow();
+        expect(() => setFeatureFlag('plugins')).not.toThrow();
     });
 });

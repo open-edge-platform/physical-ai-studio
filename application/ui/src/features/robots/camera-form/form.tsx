@@ -5,7 +5,6 @@ import { Divider, Flex, Loading, Text, View } from '@geti-ui/ui';
 import { $api } from '../../../api/client';
 import { FormHeading } from '../../../components/form-heading/form-heading';
 import { RadioDisclosure } from '../../../components/radio-disclosure-group/radio-disclosure-group';
-import { featureFlags } from '../../../config/feature-flags';
 import { useProjectId } from '../../../features/projects/use-project';
 import { paths } from '../../../paths';
 import { CameraIcon } from './camera-icon';
@@ -22,10 +21,7 @@ const CameraFormFields = ({ isEdit }: { isEdit: boolean }) => {
     const { data: catalog, isPending: isCatalogPending } = $api.useQuery('get', '/api/cameras/catalog');
     const { data: hardware, isPending: isHardwarePending } = useAvailableCameras(!isEdit);
     const entries = (catalog ?? []).filter(
-        (entry) =>
-            entry.configurable &&
-            (!entry.discoverable || hardware?.some(({ driver }) => driver === entry.type)) &&
-            (entry.type !== 'ipcam' || featureFlags.ipCamera)
+        (entry) => entry.configurable && (!entry.discoverable || hardware?.some(({ driver }) => driver === entry.type))
     );
     useEffect(() => {
         if (!isEdit && catalog && hardware && !entries.some((entry) => entry.type === state.activeDriver)) {
@@ -50,7 +46,7 @@ const CameraFormFields = ({ isEdit }: { isEdit: boolean }) => {
     const items = entries.map((entry) => ({
         label: entry.display_name,
         value: entry.type,
-        icon: <CameraIcon type={entry.type} width='24px' />,
+        icon: <CameraIcon width='24px' />,
         content: <CatalogCameraFields entry={entry} />,
     }));
     return (

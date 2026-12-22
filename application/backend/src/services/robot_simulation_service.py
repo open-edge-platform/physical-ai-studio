@@ -25,7 +25,7 @@ from repositories.project_camera_repo import ProjectCameraRepository
 from repositories.project_environment_repo import ProjectEnvironmentRepository
 from robots.catalog.registry import RobotCatalogRegistry
 from robots.robot_service import RobotService
-from schemas.project_camera import Camera, IPCamera, IPCameraPayload, SimulationCamera, SimulationCameraPayload
+from schemas.project_camera import Camera, DynamicCamera, SimulationCamera, SimulationCameraPayload
 from schemas.robot import UnavailableRobot
 from schemas.simulation import (
     ProjectRobotSimulation,
@@ -273,14 +273,18 @@ class RobotSimulationService:
                     f"for camera {camera.name!r}."
                 )
             resolved.append(
-                IPCamera(
+                DynamicCamera(
+                    driver="ipcam",
                     id=camera.id,
                     name=camera.name,
                     fingerprint=camera.fingerprint,
                     hardware_name=camera.hardware_name,
-                    payload=IPCameraPayload(
-                        url=source.stream_url, width=source.width, height=source.height, fps=source.fps
-                    ),
+                    payload={
+                        "url": source.stream_url,
+                        "width": source.width,
+                        "height": source.height,
+                        "fps": source.fps,
+                    },
                 )
             )
         return resolved
