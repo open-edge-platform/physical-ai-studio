@@ -91,6 +91,23 @@ def test_huggingface_access_lists_xr0_requirements(monkeypatch, tmp_path: Path) 
     ]
 
 
+def test_huggingface_access_lists_patch_policy_requirements(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("SETTINGS_FILE", str(tmp_path / "settings.json"))
+
+    with TestClient(app) as client:
+        response = client.get("/api/policies/patch_policy/training-backend/local/huggingface-access")
+
+    assert response.status_code == 200
+    assert response.json()["requirements"] == [
+        {
+            "repository": "timm/vit_small_patch14_dinov2.lvd142m",
+            "status": "missing_token",
+            "access_url": "https://huggingface.co/timm/vit_small_patch14_dinov2.lvd142m",
+            "required": False,
+        }
+    ]
+
+
 def test_huggingface_access_unknown_policy_is_404(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setenv("SETTINGS_FILE", str(tmp_path / "settings.json"))
 
