@@ -63,17 +63,21 @@ prek install
 ### Run Hooks Manually
 
 ```bash
-# All files
-prek run --all-files
-
-# Library only
-prek run --all-files library/
-
-# Backend only
-prek run --all-files application/backend/
-
 # Staged files (default)
 prek run
+
+# Committed changes on your branch
+prek run --from-ref origin/main --to-ref HEAD
+
+# Explicit paths (including unstaged edits)
+prek run --files path/to/file.py
+
+# Single workspace project (staged or branch diff)
+prek run library/
+prek run --from-ref origin/main --to-ref HEAD application/backend/
+
+# Full repo sweep (use for CI or explicit repo-wide maintenance only)
+prek run --all-files
 ```
 
 ## Commit Messages

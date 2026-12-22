@@ -62,7 +62,7 @@ From `library/`:
 ```bash
 uv run --no-sync pytest tests/unit/policies -k <name>
 physicalai fit --config configs/physicalai/<policy>/<embodiment>/<config>.yaml --trainer.fast_dev_run=true
-prek run --all-files library/
+prek run --files <changed-files>  # or: prek run --from-ref origin/main --to-ref HEAD
 ```
 
 ## References
