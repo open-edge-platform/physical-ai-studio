@@ -105,6 +105,12 @@ _STUDIO_POLICIES = {
         description="Vision-Language-Action model with flow-matching action generation (Apache 2.0 license)",
         min_vram=80 * 1024**3,
     ),
+    "patch_policy": AvailablePolicy(
+        id="patch_policy",
+        name="Patch Policy",
+        description="Dense visual policy with VQ-BeT or diffusion action generation (Apache 2.0 license)",
+        min_vram=None,
+    ),
     "pi05": AvailablePolicy(
         id="pi05",
         name="Pi0.5",

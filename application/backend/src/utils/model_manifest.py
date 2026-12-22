@@ -7,7 +7,7 @@ from collections.abc import Mapping
 from pathlib import PurePosixPath, PureWindowsPath
 
 EXPORT_BACKENDS = ("torch", "openvino", "onnx", "executorch")
-SUPPORTED_POLICIES = frozenset({"act", "smolvla", "pi05", "rldx1", "molmoact2", "xr0"})
+SUPPORTED_POLICIES = frozenset({"act", "smolvla", "pi05", "rldx1", "molmoact2", "patch_policy", "xr0"})
 
 
 def manifest_artifact(manifest: Mapping[str, object], backend: str, label: str) -> str:
