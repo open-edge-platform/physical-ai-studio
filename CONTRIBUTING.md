@@ -89,12 +89,48 @@ Use [conventional commits](https://www.conventionalcommits.org/):
 
 Write clear, concise messages. Reference issue numbers when applicable.
 
+## External Contributions
+
+We welcome meaningful external contributions — new capabilities, substantial fixes, and well-scoped improvements backed by a clear problem statement.
+
+- **Start with an issue or discussion.** Before opening an external PR, open an issue (or pick an issue labeled `help wanted` / `accepted`) and align on scope and design with maintainers. Unsolicited drive-by PRs (speculative micro-fixes, unsolicited refactors, or style tweaks) may be closed without detailed review and redirected to an issue.
+- **Prefer plugins for new hardware and frameworks.** Build new robot integrations as external plugins first (see Runtime's `pai-create-robot-plugin` skill) rather than modifying Studio core; reserve core PRs for shared abstractions and accepted issues.
+- **First-time fork CI.** GitHub Actions workflows on external fork PRs require maintainer approval before running.
+
+## Verification Tiers
+
+Match verification to what the PR touches and report non-CI results (plus any untested paths) under `## Verification & Regressions`:
+
+| Change boundary                                                                                                                         | Required verification                                                                                                                           |
+| --------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Pure software** (UI, FastAPI backend, config/schema, CLI routing, docs)                                                               | Standard CI + focused unit/integration tests                                                                                                    |
+| **Policies, training/eval loops, benchmarks** (`library/src/physicalai/policies/`, `train/`, `benchmark/`)                              | Simulation/gym benchmarks (e.g. PushT, Libero) or numerical parity checks                                                                       |
+| **Hardware-coupled & accelerator paths** (CUDA/XPU training, OpenVINO/ONNX/ExecuTorch export parity, live robot/camera recording flows) | Target hardware run (device, driver/SDK version, observed metrics/parity deltas), unless a maintainer explicitly agrees to validate on hardware |
+
+If you do not have access to the hardware affected by a bug, open a detailed bug report instead of an untested PR.
+
+## AI-Assisted Contributions
+
+AI coding tools and harnesses are welcome. Contributors remain accountable for:
+
+- **Architectural direction** — owning the design choices, boundaries, and tradeoffs.
+- **Scoped, coherent diffs** — curating agent output so PRs stay focused without unrelated edits, dead code, or boilerplate sprawl.
+- **Real verification** — running the appropriate verification tier above and stating untested gaps honestly.
+- **Direct review engagement** — answering design feedback directly rather than pasting reviewer comments blindly into an agent loop.
+
+Unsolicited, unverified, or sprawling PRs may be closed without detailed review.
+
 ## Pull Requests
 
-- Follow conventional commit format for PR title
-- Fill out the PR template completely
-- Provide usage examples for new features
-- Note any breaking changes
+- Follow Conventional Commits for the PR title (`feat:`, `fix:`, `docs:`, `refactor:`, `test:`, `chore:`, `ci:`, `perf:`, `revert:`).
+- Follow [`.github/pull_request_template.md`](./.github/pull_request_template.md): explain concepts with ASCII diagrams and language-tagged pseudocode/snippets, delete unused sections, and report only non-CI evidence.
+- Link the tracked issue (`Fixes #123` / `Refs #123`) under `## Goal` (required for external PRs).
+- Sign commits with `git commit -s` (DCO).
+
+## Agent Guidance
+
+- [AGENTS.md](./AGENTS.md) — canonical repo guide for humans and coding agents.
+- [skills/README.md](./skills/README.md) — repo-specific agent skills (including `create-pr`).
 
 ## Coding Standards
 
