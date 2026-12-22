@@ -1,6 +1,6 @@
 ## Goal
 
-<!-- 2-3 sentences: the problem, the chosen approach, and explicit non-goals.
+<!-- 1-3 sentences: the problem, the chosen approach, and explicit non-goals when scope boundaries matter.
 State the point first in active voice. Link the issue or design doc (`Fixes #123`). -->
 
 ## Concept

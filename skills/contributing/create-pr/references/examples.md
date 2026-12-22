@@ -4,14 +4,12 @@ Use these to calibrate length, diagram density, and what belongs in `## Verifica
 
 ## Example 1: Small fix (CI is sufficient)
 
-Notice: no architecture diagram, no `## Verification & Regressions` (covered by unit tests in CI), no file list.
+Notice: no `## Concept` heading, no `## Verification & Regressions` (covered by unit tests in CI), no file list.
 
 ````markdown
 ## Goal
 
 Reject swapped leader/follower robot roles before constructing a runtime environment so invalid configs fail fast with a validation error instead of timing out during serial open. Fixes #1628.
-
-## Concept
 
 ```python
 # Before: role mismatch only surfaced later inside driver.connect()

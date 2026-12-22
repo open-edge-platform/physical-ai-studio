@@ -36,7 +36,7 @@ A PR description explains the **concept, contract, and non-CI evidence** so revi
 Account for every item before running `gh pr create` or `gh pr edit`:
 
 - **Conventional Commit title** — matches `.github/workflows/pr-title.yml`.
-- **Point first** — `## Goal` states the problem, chosen approach, and explicit non-goals in 2–3 sentences.
+- **Point first** — `## Goal` states the problem and chosen approach in 1–3 sentences (include explicit non-goals when scope boundaries matter).
 - **Visual and compact** — non-trivial changes explain flow and contracts with ASCII diagrams (`text` fence) and language-tagged pseudocode or snippets (`python`, `ts`, `bash`) instead of multi-paragraph prose or file-by-file changelogs.
 - **Zero CI duplication** — no pass/fail tables or checklists echoing `prek`, `ruff`, `mypy`, `pytest`, or build checks already reported by GitHub Checks.
 - **Honest gaps** — untested hardware, opt-in suites, or deferred paths are called out explicitly.
