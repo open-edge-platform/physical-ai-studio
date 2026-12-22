@@ -41,14 +41,6 @@ class CatalogRegistry(CatalogRegistryProtocol):
         """Forward a camera catalog definition to the camera registry."""
         self.cameras.register_camera(definition)
 
-    def get_robot_distribution(self, robot_type: str) -> str | None:
-        """Return the canonical distribution name that contributed a robot type, if any."""
-        return self._robot_distributions.get(robot_type)
-
-    def get_camera_distribution(self, driver: str) -> str | None:
-        """Return the canonical distribution name that contributed a camera driver, if any."""
-        return self._camera_distributions.get(driver)
-
     def robot_types_for_distribution(self, distribution: str) -> list[str]:
         """Return robot types registered by the given distribution."""
         canonical = canonicalize_name(distribution)

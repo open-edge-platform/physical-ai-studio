@@ -100,8 +100,6 @@ def test_mixed_plugin_forwards_registrations_once_and_canonicalizes_distribution
     assert calls == 1
     assert registry.robots.get_definition("Demo_Follower") is not None
     assert registry.cameras.get_definition("demo_cam") is not None
-    assert registry.get_robot_distribution("Demo_Follower") == "demo-plugin"
-    assert registry.get_camera_distribution("demo_cam") == "demo-plugin"
     assert registry.robot_types_for_distribution("Demo_Plugin") == ["Demo_Follower"]
     assert registry.robot_types_for_distribution("demo-plugin") == ["Demo_Follower"]
     assert registry.camera_types_for_distribution("Demo_Plugin") == ["demo_cam"]
@@ -139,8 +137,7 @@ def test_so101_types_are_discovered_from_the_installed_plugin() -> None:
 
     assert {robot_type for robot_type in discovered_types if robot_type in expected_types} == expected_types
     assert all(discovered_types.count(robot_type) == 1 for robot_type in expected_types)
-    distributions = {registry.get_robot_distribution(robot_type) for robot_type in expected_types}
-    assert distributions == {"physicalai-so101-plugin"}
+    assert expected_types <= set(registry.robot_types_for_distribution("physicalai-so101-plugin"))
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="The Trossen plugin is not supported on Windows.")
@@ -155,6 +152,4 @@ def test_trossen_types_are_discovered_from_the_installed_plugin() -> None:
     }
 
     assert expected_types <= {definition.type for definition in registry.robots.list_definitions()}
-    assert {registry.get_robot_distribution(robot_type) for robot_type in expected_types} == {
-        "physicalai-trossen-plugin"
-    }
+    assert expected_types <= set(registry.robot_types_for_distribution("physicalai-trossen-plugin"))
