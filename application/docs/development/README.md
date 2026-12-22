@@ -11,6 +11,7 @@ Contributor documentation for Studio itself: setting up a development environmen
 | ------------------------------------------------------- | --------------------------------------------------------------------------------- |
 | [Contributing](contributing.md)                         | Development setup, local Runtime and plugin testing, hooks, and pull requests      |
 | [Robot plugins](robot-plugins.md)                       | Install, use, and develop robot plugins that extend Studio's robot catalog         |
+| [Camera plugins](camera-plugins.md)                     | Install, use, and develop camera plugins that extend Studio's camera catalog       |
 | [Testing and standards](testing-and-standards.md)       | Coding standards, end-to-end simulation testing, and model export structure        |
 
 ## Where Studio fits

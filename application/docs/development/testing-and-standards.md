@@ -1,5 +1,5 @@
 ---
-sidebar_position: 3
+sidebar_position: 4
 ---
 
 # Testing and standards
@@ -131,5 +131,5 @@ See the [model export notes](https://github.com/open-edge-platform/physical-ai-s
 ## Next
 
 - [Contributing](contributing.md) for development setup and hooks.
-- [Robot plugins](robot-plugins.md) for plugin development.
+- [Robot plugins](robot-plugins.md) and [Camera plugins](camera-plugins.md) for plugin development.
 - [Troubleshooting](../how-to/troubleshooting.md) if a test or export fails.

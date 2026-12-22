@@ -29,4 +29,4 @@ If a plugin is not listed on the **Plugins** page, install it directly into `app
 
 - Configure installed hardware in [Environments](environments.md).
 - Run Studio without physical hardware in [Simulation](simulation.md).
-- Build or publish your own plugin in [Robot plugins](../development/robot-plugins.md).
+- Build or publish your own plugin in [Robot plugins](../development/robot-plugins.md) or [Camera plugins](../development/camera-plugins.md).

@@ -42,7 +42,7 @@ Follow this path from a fresh install to a policy running on hardware:
 | I want to...                                          | Go to                                                                     |
 | ----------------------------------------------------- | ------------------------------------------------------------------------- |
 | Set up a development environment and open a pull request | [Contributing](development/contributing.md)                            |
-| Add or change a robot integration                     | [Robot plugins](development/robot-plugins.md)                             |
+| Add or change a robot or camera integration           | [Robot plugins](development/robot-plugins.md), [Camera plugins](development/camera-plugins.md) |
 | Follow coding standards or run end-to-end tests       | [Testing and standards](development/testing-and-standards.md)             |
 | Understand the internal design                        | [Runtime session architecture](explanation/runtime-session-architecture.md) |
 

@@ -91,7 +91,7 @@ Changing camera placement, joint units, or robot calibration changes the learnin
 
 ## Add a robot or camera integration
 
-Studio discovers robot and camera integrations through plugins. See [Plugins](plugins.md) to install a curated plugin from the UI, [Robot plugins](../development/robot-plugins.md) to develop your own, and [Robot plugin architecture](../explanation/robot-plugin-architecture.md) for the internal design.
+Studio discovers robot and camera integrations through plugins. See [Plugins](plugins.md) to install a curated plugin from the UI, [Robot plugins](../development/robot-plugins.md) or [Camera plugins](../development/camera-plugins.md) to develop your own, and [Robot plugin architecture](../explanation/robot-plugin-architecture.md) for the internal design.
 
 ## Next
 
