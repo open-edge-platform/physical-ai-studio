@@ -10,7 +10,6 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, cast
 
 from loguru import logger
-from physicalai.capture import ColorMode, SharedCamera
 from physicalai.config import Config, validate_config
 from physicalai_studio_plugin import shared_robot_name
 
@@ -58,6 +57,8 @@ async def _shared_robot_config(
 
 
 def _shared_camera_config(camera: Camera) -> dict[str, Any]:
+    from physicalai.capture import ColorMode, SharedCamera
+
     if not is_migrated(camera.driver):
         raise ValueError(f"Camera driver {camera.driver!r} is not supported by the runtime")
     shared_camera = SharedCamera(

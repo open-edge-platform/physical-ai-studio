@@ -8,7 +8,6 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.exceptions import HTTPException
 from fastapi.responses import FileResponse
 from physicalai.config import Config
-from physicalai.export.backends import ExportBackend
 from pydantic import BaseModel, StringConstraints
 from sse_starlette import EventSourceResponse
 from starlette import status
@@ -34,7 +33,7 @@ from internal_datasets.utils import get_internal_read_dataset
 from robots.robot_client_factory import RobotClientFactory
 from runtime_session.registry import RuntimeSessionRegistry
 from schemas import Model, ModelDetailResponse
-from schemas.job import ModelExportJob, TrainJob
+from schemas.job import ExportBackend, ModelExportJob, TrainJob
 from schemas.job_response import JobResponse
 from schemas.model import ModelExportAction
 from schemas.model_export import VariantId

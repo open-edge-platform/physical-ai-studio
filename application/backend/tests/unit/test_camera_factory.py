@@ -33,7 +33,7 @@ def test_realsense_depth_streaming_follows_requested_output(output_type: str | N
         "enable_depth": enable_depth,
     }
 
-    with patch("utils.camera_factory.SharedCamera") as shared:
+    with patch("physicalai.capture.SharedCamera") as shared:
         build_shared_camera(camera)
     assert shared.call_args.kwargs["camera"] == recipe
 

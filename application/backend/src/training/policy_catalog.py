@@ -155,13 +155,15 @@ def missing_policy_dependencies(name: str) -> list[str]:
 def available_policy_classes(
     missing_dependencies: Callable[[str], list[str]] = missing_policy_dependencies,
     warning: Callable[..., None] = logger.warning,
+    *,
+    policy: str | None = None,
 ) -> dict[str, tuple[type, list[str]]]:
     """Resolve policies and backends installed in this Python environment."""
     from physicalai.policies import get_physicalai_policy_class, list_physicalai_policies
 
     classes = {}
     for name in list_physicalai_policies():
-        if name not in _STUDIO_POLICIES:
+        if name not in _STUDIO_POLICIES or (policy is not None and name != policy):
             continue
         if missing := missing_dependencies(name):
             warning("Policy {} is unavailable (missing optional dependencies): {}", name, ", ".join(missing))

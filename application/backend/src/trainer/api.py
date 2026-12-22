@@ -190,7 +190,7 @@ async def submit_job(body: SubmitJobRequest, request: Request) -> SubmitJobRespo
     """Enqueue a job, awaiting upload for HTTP transfers."""
     from training.policy_catalog import available_policy_classes, missing_policy_dependencies
 
-    if body.spec.policy not in available_policy_classes():
+    if body.spec.policy not in available_policy_classes(policy=body.spec.policy):
         missing = missing_policy_dependencies(body.spec.policy)
         detail = (
             f"Policy {body.spec.policy!r} is missing: {', '.join(missing)}"

@@ -9,12 +9,12 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from loguru import logger
-from physicalai.capture import ColorMode, SharedCamera
 
 from plugins.catalog_registry import get_camera_catalog_registry
 from utils.v4l2_frame_interval import fix_zero_frame_intervals
 
 if TYPE_CHECKING:
+    from physicalai.capture import SharedCamera
     from physicalai.config import Config
 
     from schemas.project_camera import Camera
@@ -58,6 +58,8 @@ def build_shared_camera(
     Returns:
         A configured (but not yet connected) SharedCamera instance.
     """
+    from physicalai.capture import ColorMode, SharedCamera
+
     if config.driver == "usb_camera":
         # A replugged UVC camera may report a 1/0 frame interval, which fails the open.
         fix_zero_frame_intervals()

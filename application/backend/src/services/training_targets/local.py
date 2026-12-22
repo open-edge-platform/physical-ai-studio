@@ -21,7 +21,7 @@ class LocalTrainingTargetHandler:
                 device_type=payload.device.type,
                 supported=SystemService.supported_training_device_types(),
             )
-        if payload.policy not in available_policy_classes():
+        if payload.policy not in available_policy_classes(policy=payload.policy):
             raise InvalidResourceError("policy", f"{payload.policy!r} is not available on this machine")
         return payload
 

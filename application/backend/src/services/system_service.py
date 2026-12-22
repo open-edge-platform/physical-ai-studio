@@ -3,6 +3,7 @@
 
 """Service for querying system hardware information."""
 
+import asyncio
 import os
 from functools import lru_cache
 from importlib import import_module
@@ -262,7 +263,8 @@ class SystemService:
     @classmethod
     async def get_available_training_devices(cls) -> TrainingDevices:
         """Return this Studio host's local training capabilities."""
-        return TrainingDevices(mode="local", remote_available=True, devices=cls.get_training_devices())
+        devices = await asyncio.to_thread(cls.get_training_devices)
+        return TrainingDevices(mode="local", remote_available=True, devices=devices)
 
     @classmethod
     def is_device_supported_for_training(cls, device_type: str) -> bool:
