@@ -123,7 +123,7 @@ Unsolicited, unverified, or sprawling PRs may be closed without detailed review.
 ## Pull Requests
 
 - Follow Conventional Commits for the PR title (`feat:`, `fix:`, `docs:`, `refactor:`, `test:`, `chore:`, `ci:`, `perf:`, `revert:`).
-- Follow [`.github/pull_request_template.md`](./.github/pull_request_template.md): explain concepts with ASCII diagrams and language-tagged pseudocode/snippets, delete unused sections, and report only non-CI evidence.
+- Follow [`.github/pull_request_template.md`](./.github/pull_request_template.md): explain concepts with ASCII diagrams and/or (for code changes) language-tagged pseudocode or snippets — whichever adds distinct signal — delete unused sections, and report only non-CI evidence.
 - Link the tracked issue (`Fixes #123` / `Refs #123`) under `## Goal` (required for external PRs).
 - Sign commits with `git commit -s` (DCO).
 
