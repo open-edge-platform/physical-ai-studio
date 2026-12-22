@@ -13,18 +13,26 @@ This guide describes how users train models from the Models page. Studio creates
 
 ## Train a new model policy
 
-Once you've collected enough episodes for your dataset you can begin to train a new model policy. First, choose the model policy. Studio currently supports:
+Once you've collected enough episodes for your dataset you can begin to train a new model policy. First, choose the model policy:
 
-- ACT
-- SmolVLA
-- Pi0.5
-- RLDX-1
-- XR0
-- MolmoAct2
+| Policy | Min VRAM | Hugging Face Hub assets | LoRA / DoRA | SnapFlow | AWS Batch instance |
+| ------ | -------- | ----------------------- | ----------- | -------- | ------------------ |
+| **ACT** | 2 GiB | None | No | No | `g4dn.2xlarge` |
+| **SmolVLA** | 3 GiB | `lerobot/smolvla_base` (optional token) | No | Yes | `g4dn.2xlarge` |
+| **Pi0.5** | 40 GiB | `lerobot/pi05_base`, `google/paligemma-3b-pt-224` (token required) | Yes | Yes | `g6e.2xlarge` |
+| **RLDX-1** | 40 GiB | `RLWRLD/RLDX-1-PT` (optional token) | No | No | — |
+| **XR0** | 60 GiB | `XiaomiRobotics/Xiaomi-Robotics-0-Pretrain`, `Qwen/Qwen3-VL-4B-Instruct` (optional token) | No | No | — |
+| **MolmoAct2** | 80 GiB | `allenai/MolmoAct2` (optional token) | Yes | No | `g7e.8xlarge` |
 
 Some policies download assets from Hugging Face Hub during setup or training. Configure a Hugging Face token before training Hub-backed policies such as SmolVLA or Pi0.5, especially on shared networks or when using gated or private models.
 
-Depending on the amount of VRAM available on your GPU, you may need to adjust the advanced settings. These settings include _batch size_, _training steps_, _amount of data workers_, _precision_, and an option to _compile model_ before training. You may need to tune these settings to get an optimal result.
+Depending on the amount of VRAM available on your GPU, you may need to adjust the advanced settings. These settings include _batch size_ (or _Auto batch size_), _training steps_ / _epochs_, _amount of data workers_, _precision_ (`32-true`, `bf16-mixed`, `bf16-true`), _image augmentation_, and an option to _compile model_ before training.
+
+Policy-specific options in the training dialog:
+
+- **Camera slots (SmolVLA):** map your environment's cameras to the pretrained **Overview** (`camera1`, required), **Gripper** (`camera2`, optional), and **Extra** (`camera3`, optional) slots so the policy sees the views it expects.
+- **LoRA / DoRA (Pi0.5, MolmoAct2):** train low-rank adapters to reduce GPU memory usage.
+- **SnapFlow distillation (Pi0.5, SmolVLA):** enable self-distillation with a distillation budget to speed up flow-matching inference.
 
 The installed Studio picker is the available UI surface. Newer library documentation may list additional policy families; do not assume every library policy appears in Studio.
 
@@ -102,6 +110,11 @@ For remote training, the trainer must also support stopping and keeping checkpoi
 | ![Download optimized model formats](../assets/06-models-formats.png) |
 
 When training finishes we export the model to all its supported backends: [PyTorch](https://github.com/pytorch/pytorch), [OpenVINO](https://github.com/openvinotoolkit/openvino), [ONNX](https://github.com/onnx/onnx) and [ExecuTorch](https://github.com/pytorch/executorch).
+
+From an expanded model row, you can also manage additional formats without retraining:
+
+- **Add a missing backend:** select **Add model format** to export the saved checkpoint to another supported backend.
+- **Optimize to OpenVINO INT8:** on an OpenVINO export card, select **Optimize** (or choose **OpenVINO · INT8** in **Add model format**) and confirm **Optimize to INT8**. Studio applies symmetric INT8 weight compression and saves it alongside the **Original** (FP16) export without modifying the original package.
 
 Download the model and then use [OpenVINO PhysicalAI](https://github.com/openvinotoolkit/physicalai) to deploy it on your hardware. A missing format can reflect an unavailable optional dependency, an unsupported policy backend, or a failed export. In-app execution supports a narrower set than all downloadable formats; see [Deployment](deployment.md).
 
