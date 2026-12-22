@@ -444,3 +444,74 @@ def test_export_aliases_dataset_cameras_to_processor_video_keys(tmp_path: Path) 
             dataset_path=dataset,
             embodiment_tag="libero_sim",
         )
+
+
+def _camera_export(tmp_path: Path) -> tuple[Path, Path]:
+    dataset = tmp_path / "dataset"
+    (dataset / "meta").mkdir(parents=True)
+    (dataset / "meta" / "modality.json").write_text(json.dumps(LIBERO_MODALITY), encoding="utf-8")
+    checkpoint = tmp_path / "checkpoint"
+    checkpoint.mkdir()
+    (checkpoint / "config.json").write_text('{"model_name": "nvidia/Cosmos-Reason2-2B"}', encoding="utf-8")
+    return checkpoint, dataset
+
+
+@pytest.mark.parametrize("backend", ["native", "openvino"])
+def test_export_renames_dataset_cameras(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, backend: str) -> None:
+    checkpoint, dataset = _camera_export(tmp_path)
+
+    def fake_run_job(*_args: object, **kwargs: Any) -> dict[str, Any]:  # ruff: ignore[any-type]
+        ov_dir = Path(kwargs["kwargs"]["output_dir"])
+        (ov_dir / "config").mkdir(parents=True)
+        (ov_dir / "model_fp16.xml").write_text("<net/>", encoding="utf-8")
+        return {"precision": "fp16"}
+
+    monkeypatch.setattr(engine, "run_job", fake_run_job)
+    output = Gr00tEngine.export(
+        checkpoint,
+        tmp_path / "package",
+        backend,
+        dataset_path=dataset,
+        embodiment_tag="LIBERO_PANDA",
+        cameras={"wrist_image": "image2"},
+    )
+
+    descriptor = json.loads((output / "gr00t_n1d7.gr00t" / "package.json").read_text(encoding="utf-8"))
+    assert descriptor["io"]["cameras"] == {"image": "image", "wrist_image": "image2"}
+    manifest = json.loads((output / "manifest.json").read_text(encoding="utf-8"))
+    names = [feature["init_args"]["name"] for feature in manifest["model"]["input_features"]]
+    assert names == ["images.image", "images.image2", "state", "task"]
+
+
+def test_export_can_swap_camera_names(tmp_path: Path) -> None:
+    checkpoint, dataset = _camera_export(tmp_path)
+    output = Gr00tEngine.export_native(
+        checkpoint,
+        tmp_path / "package",
+        dataset_path=dataset,
+        embodiment_tag="LIBERO_PANDA",
+        cameras={"image": "wrist_image", "wrist_image": "image"},
+    )
+    descriptor = json.loads((output / "gr00t_n1d7.gr00t" / "package.json").read_text(encoding="utf-8"))
+    assert descriptor["io"]["cameras"] == {"image": "wrist_image", "wrist_image": "image"}
+
+
+@pytest.mark.parametrize(
+    ("cameras", "message"),
+    [
+        ({"wrist": "image2"}, r"Cannot rename cameras \['wrist'\]: the dataset has \['image', 'wrist_image'\]"),
+        ({"wrist_image": "image"}, "the same name"),
+        ({"wrist_image": ""}, "non-empty strings"),
+    ],
+)
+def test_export_rejects_invalid_camera_names(tmp_path: Path, cameras: dict[str, str], message: str) -> None:
+    checkpoint, dataset = _camera_export(tmp_path)
+    with pytest.raises(ValueError, match=message):
+        Gr00tEngine.export_native(
+            checkpoint,
+            tmp_path / "package",
+            dataset_path=dataset,
+            embodiment_tag="LIBERO_PANDA",
+            cameras=cameras,
+        )
+    assert not (tmp_path / "package").exists()

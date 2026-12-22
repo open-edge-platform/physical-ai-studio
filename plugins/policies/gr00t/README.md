@@ -110,10 +110,11 @@ Gr00tEngine.export_openvino(
 )
 ```
 
-Two export options decide what Runtime sends the robot; every export method takes them:
+Three export options fit the package to the robot or simulator; every export method takes them:
 
 - `n_action_steps` runs only the first _n_ actions of each predicted chunk before predicting again (Runtime's `action_chunk_trimmer`). By default Runtime runs the whole chunk.
 - `gripper` sends a binary command in place of the gripper prediction, for a model that learned another gripper convention than the robot or simulator takes.
+- `cameras` renames the dataset's cameras to the names the robot or simulator sends, such as `{"wrist_image": "image2"}` for Studio's LIBERO gym. Cameras left out keep the dataset's name.
 
 NVIDIA's own LIBERO evaluation runs the released checkpoints with 8 actions per chunk and converts their gripper (learned in [0, 1] with 1 = open) to LIBERO's -1 = open, +1 = close. `LIBERO_GRIPPER` does the same:
 
@@ -130,7 +131,7 @@ Gr00tEngine.export_native(
 )
 ```
 
-To drive a robot or a simulator, give the package to Runtime's control loop. `PolicySource` names each camera's image after its key in `cameras`, so the keys must be the dataset's camera names:
+To drive a robot or a simulator, give the package to Runtime's control loop. `PolicySource` names each camera's image after its key in `cameras`, so the keys must be the dataset's camera names, or the ones the `cameras` export option gave them:
 
 ```python
 from physicalai.inference import InferenceModel
