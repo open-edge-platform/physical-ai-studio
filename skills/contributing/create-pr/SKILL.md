@@ -14,12 +14,12 @@ A PR description explains the **concept, contract, and non-CI evidence** so revi
    - Done when: target repository, base branch, scope, and Conventional Commit title are confirmed.
 2. **Read `.github/pull_request_template.md` and size the description.** Match structure to the scope rather than filling every section mechanically:
    - **Small fix or chore** — `## Goal` plus an optional short before/after snippet. Omit `## Concept`, `## Verification & Regressions`, and `## Follow-ups` when they add no new information.
-   - **Feature, refactor, or architecture change** — `## Goal`, `## Concept` (ASCII diagram + pseudocode or minimal API/CLI snippets), `## Verification & Regressions` (only when non-CI evidence or gaps exist), and `## Follow-ups` when work continues in subsequent PRs.
+   - **Feature, refactor, or architecture change** — `## Goal`, `## Concept` (ASCII diagram and/or, for code changes, pseudocode or minimal API/CLI snippets), `## Verification & Regressions` (only when non-CI evidence or gaps exist), and `## Follow-ups` when work continues in subsequent PRs.
    - Read `references/examples.md` to calibrate density, diagram style, and length.
    - Done when: every kept section carries distinct signal and unused sections are deleted (no `N/A` placeholders).
-3. **Explain the concept, not the file list.** Replace diff narration with the mental model:
+3. **Explain the concept, not the file list.** Replace diff narration with the mental model, picking only the representations that add distinct signal (do not repeat the same flow in both a diagram and pseudocode):
    - Draw an **ASCII diagram** (`text` code fence) for module boundaries, ownership, or data flow (renders identically in GitHub web, `gh pr view`, and terminal diffs). Reach for Mermaid only when sequence or state-machine semantics need it.
-   - Show core behavior with **pseudocode**, a **minimal API/CLI usage snippet**, or a **before/after** comparison in a language-tagged fence (`python`, `ts`, `bash`) rather than `text` so GitHub syntax-highlights control flow and comments.
+   - For code, API, or CLI changes, show core behavior with **pseudocode**, a **minimal usage snippet**, or a **before/after** comparison in a language-tagged fence (`python`, `ts`, `bash`) rather than `text` so GitHub syntax-highlights control flow and comments. Skip pseudocode on pure docs/policy PRs or when the diagram already explains the change.
    - Capture non-obvious invariants or tradeoffs as single-line bullets.
    - Done when: a reviewer understands the architecture and public contract before opening the Files Changed tab.
 4. **Report only non-CI evidence in `## Verification & Regressions`.** GitHub Checks already own lint, formatting, type-checking, builds, and standard unit tests — omit CI pass/fail tables and test checklists. Include only:
@@ -37,7 +37,7 @@ Account for every item before running `gh pr create` or `gh pr edit`:
 
 - **Conventional Commit title** — matches `.github/workflows/pr-title.yml`.
 - **Point first** — `## Goal` states the problem and chosen approach in 1–3 sentences (include explicit non-goals when scope boundaries matter).
-- **Visual and compact** — non-trivial changes explain flow and contracts with ASCII diagrams (`text` fence) and language-tagged pseudocode or snippets (`python`, `ts`, `bash`) instead of multi-paragraph prose or file-by-file changelogs.
+- **Visual and compact** — non-trivial changes explain flow or contracts with an ASCII diagram (`text` fence) and/or language-tagged pseudocode or snippets (`python`, `ts`, `bash`) — whichever adds distinct signal — instead of multi-paragraph prose or file-by-file changelogs.
 - **Zero CI duplication** — no pass/fail tables or checklists echoing `prek`, `ruff`, `mypy`, `pytest`, or build checks already reported by GitHub Checks.
 - **Honest gaps** — untested hardware, opt-in suites, or deferred paths are called out explicitly.
 - **Clean output** — unused headings and HTML `<!-- ... -->` template comments are stripped.

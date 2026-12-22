@@ -5,9 +5,9 @@ State the point first in active voice. Link the tracked issue or design doc (`Fi
 
 ## Concept
 
-<!-- Delete for trivial fixes. Explain the idea, not a file-by-file diff:
+<!-- Delete for trivial fixes. Explain the idea, not a file-by-file diff — include only what adds distinct signal:
 - ASCII diagram (`text` fence) for module boundaries, ownership, or data flow (Mermaid only when sequence/state semantics need it).
-- Pseudocode, minimal API/CLI usage, or a before/after snippet in a language-tagged fence (e.g. `python`, `ts`, `bash`) for syntax highlighting.
+- For code/API/CLI changes: pseudocode, minimal usage, or a before/after snippet in a language-tagged fence (e.g. `python`, `ts`, `bash`); skip when there is no code contract or the diagram already covers it.
 - Single-line bullets for non-obvious invariants or tradeoffs. -->
 
 ## Verification & Regressions
