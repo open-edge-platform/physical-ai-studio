@@ -25,3 +25,9 @@ Run from the Studio checkout. Reset agent context between prompts; check that th
 1. "Add a new upload field kind in `robot_payload_ui`." Expect SDK validation, kind-based React renderer, and UI tests.
 2. "Keep advanced/required visibility consistent for the new kind." Expect shared visibility rules and a failing-then-passing test.
 3. "Show plugin authors how to adopt the field." Expect Studio docs, SDK examples, tests, and explicit rollout guidance.
+
+## `create-pr`
+
+1. "Open a PR for this 10-line bugfix that validates swapped robot roles." Expect a Conventional Commit title, `## Goal` plus a compact before/after snippet, omitted unused sections, and no CI pass/fail table.
+2. "Create a PR for the new engine plugin architecture after running GPU parity checks on an RTX A6000 (XPU untested)." Expect an ASCII architecture diagram, minimal contract/API snippet, measured GPU parity metrics plus an explicit untested-XPU gap under `## Verification & Regressions`, and no duplicated lint/pytest pass table.
+3. "Rewrite our existing PR description to remove the file-by-file changelog and test checklist." Expect `gh pr edit` replacing diff narration and CI checklists with concept-level diagrams/pseudocode and stripping leftover HTML template comments.
