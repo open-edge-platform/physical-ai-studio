@@ -51,6 +51,7 @@ from .cli import (
     device_from_cli,
     flatten_settings,
     host_lerobot_version,
+    load_native_config,
     native_value,
     resolve_worker_device,
     settings_device,
@@ -503,13 +504,35 @@ def _prepare_run_flags(
 
     if not is_resume:
         # A resumed run keeps the Hub settings its checkpoint's train_config.json recorded.
-        for name, value in _RUN_DEFAULTS.items():
+        for name, value in _run_defaults(flattened.get("config_path")).items():
             flattened.setdefault(name, value)
 
     resolved_device, accelerator = _resolve_run_device(flattened, device=device)
     _apply_run_io_settings(flattened, dataset=dataset, output_dir=output_dir, is_resume=is_resume)
     flattened["policy.device"] = resolved_device
     return [f"--{name}={native_value(value)}" for name, value in flattened.items()], resolved_device, accelerator
+
+
+def _run_defaults(config_path: object) -> dict[str, object]:
+    """Return the ``_RUN_DEFAULTS`` that *config_path* leaves unset, since command-line flags override the file.
+
+    A config that cannot be read here, such as one on the Hub, may set any of them, so none are returned.
+
+    Returns:
+        The default for each setting the run should pass as a flag.
+    """
+    if config_path is None:
+        return dict(_RUN_DEFAULTS)
+    config = load_native_config(Path(str(config_path)))
+    if not isinstance(config, dict):
+        return {}
+    defaults: dict[str, object] = {}
+    for name, value in _RUN_DEFAULTS.items():
+        section, _, key = name.partition(".")
+        settings = config.get(section)
+        if not isinstance(settings, dict) or key not in settings:
+            defaults[name] = value
+    return defaults
 
 
 def _resolve_run_device(flattened: Mapping[str, object], *, device: str) -> tuple[str, str]:

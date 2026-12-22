@@ -508,6 +508,34 @@ def test_new_runs_keep_the_policy_and_trackio_logs_off_the_hub_unless_settings_s
     assert "--trackio.push_to_hub=false" not in overridden
 
 
+@pytest.mark.parametrize(
+    ("config", "expected"),
+    [
+        ({"policy": {"push_to_hub": True}, "trackio": {"push_to_hub": True}}, set()),
+        ({"policy": {"type": "act", "push_to_hub": True}}, {"--trackio.push_to_hub=false"}),
+        ({"policy": {"type": "act"}, "trackio": None}, {"--policy.push_to_hub=false", "--trackio.push_to_hub=false"}),
+        # LeRobot reads a config this process cannot, such as one on the Hub, so its settings stand.
+        (None, set()),
+    ],
+)
+def test_hub_defaults_do_not_override_a_config_file(
+    started: list[tuple[str, str, list[str]]],
+    tmp_path: Path,
+    config: dict[str, object] | None,
+    expected: set[str],
+) -> None:
+    config_path = "me/act"
+    if config is not None:
+        config_file = tmp_path / "train_config.json"
+        config_file.write_text(json.dumps(config), encoding="utf-8")
+        config_path = str(config_file)
+
+    LeRobotEngine.run({"config_path": config_path}, dataset=tmp_path / "data", output_dir=tmp_path / "a", device="cpu")
+
+    ((_, _, argv),) = started
+    assert {flag for flag in argv if "push_to_hub" in flag} == expected
+
+
 def test_lerobot_policies_discovery_is_torch_and_lerobot_free_in_clean_subprocess() -> None:
     code = (
         "import sys; "

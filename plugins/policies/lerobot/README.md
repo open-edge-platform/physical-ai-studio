@@ -31,7 +31,7 @@ pai train lerobot --policy.type=act --policy.device=xpu --dataset.repo_id=lerobo
 pai train --interpreter /opt/lerobot/bin/python lerobot --help
 ```
 
-LeRobot pushes the trained policy and its Trackio logs to the Hugging Face Hub by default. `--policy.push_to_hub=false` is required unless you also pass `--policy.repo_id`, and `--trackio.push_to_hub=false` keeps Trackio logs local (`trackio show`) instead of syncing them to a Space. `LeRobotEngine.run()` defaults both to `false` unless its settings set them.
+LeRobot pushes the trained policy and its Trackio logs to the Hugging Face Hub by default. `--policy.push_to_hub=false` is required unless you also pass `--policy.repo_id`, and `--trackio.push_to_hub=false` keeps Trackio logs local (`trackio show`) instead of syncing them to a Space. `LeRobotEngine.run()` defaults both to `false` unless its settings or `config_path` file set them.
 
 When fine-tuning a pretrained policy whose camera names differ from your dataset's, map them with `--rename_map`, for example `--rename_map='{"observation.images.front": "observation.images.camera1"}'`. The dataset may have fewer cameras than the pretrained policy; see [Runtime Packages](#runtime-packages) for how export handles that.
 
