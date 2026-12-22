@@ -22,8 +22,8 @@ from physicalai.isolate import BundledProject, Environment, SyncProfile
 PLUGIN_DISTRIBUTION = "physicalai-lerobot-policy-plugin"
 PLUGIN_ROOT = resources.files("physicalai_lerobot_policy_plugin")
 ENVS_ROOT = resources.files(__package__)
-LEROBOT_EXPORT_UPSTREAM_REV = "4e618de14b4a22e87a18d93f8ffe79bfa6efd6bc"
-LEROBOT_EXPORT_UPSTREAM_REF = f"https://github.com/shoumikhin/lerobot@{LEROBOT_EXPORT_UPSTREAM_REV}"
+LEROBOT_EXPORT_UPSTREAM_REV = "8f00284b59d0257868719f7083e99d5e9a856128"
+LEROBOT_EXPORT_UPSTREAM_REF = f"https://github.com/n3puiol/lerobot@{LEROBOT_EXPORT_UPSTREAM_REV}"
 
 WORKER_DIR = PLUGIN_ROOT / "worker"
 TRAIN_WORKER = WORKER_DIR / "train.py"
