@@ -13,7 +13,6 @@ A training backend determines where a job runs. Studio registers it as a **train
 | [AWS Batch](aws-batch.md)                    | On-demand jobs in your AWS account      | Snapshot staged in S3; Batch job executes remotely                          |
 | [AWS EC2 over SSH](aws-ec2.md)               | A persistent GPU trainer                | SSH-based remote workflow; instance remains running until terminated         |
 | [Modal](modal.md)                            | On-demand GPU functions on Modal        | Snapshot uploaded to a Modal Volume; one GPU call per job                    |
-| [Other providers](other-providers.md)        | User-managed orchestration              | Verify contracts, dependencies, security, and lifecycle first                |
 
 For the difference between the two AWS resource models, see [AWS targets](aws.md). Local, remote, and cloud backend integrations are orchestration choices, not interchangeable policy-training engines.
 
