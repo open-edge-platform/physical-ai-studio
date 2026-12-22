@@ -124,6 +124,16 @@ def test_a_multi_task_model_only_runs_one_of_its_tasks() -> None:
         store.unlink()
 
 
+def test_a_vision_only_model_can_fit_the_follower() -> None:
+    store = Store.create(SPEC, uuid4().hex)
+    try:
+        model = _FarModel()
+        model.inputs = ModelInputs(state_size=0, images={})
+        ModelControl(store, model, ModelControlConfig())  # type: ignore[arg-type]
+    finally:
+        store.unlink()
+
+
 def test_an_export_for_other_joints_or_cameras_does_not_fit(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="3 joints"):
         model_inputs(_export(tmp_path / "a", joints=3), SPEC)

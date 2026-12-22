@@ -66,7 +66,7 @@ class ModelControl(Control):
     def __init__(
         self, store: Store, model: ProcessModel, config: ModelControlConfig, *, observer: RerunObserver | None = None
     ) -> None:
-        if model.inputs.state_size != len(store.spec.joint_names):
+        if model.inputs.state_size and model.inputs.state_size != len(store.spec.joint_names):
             raise ValueError("The loaded model does not fit the follower")
         if model.inputs.tasks and config.task not in model.inputs.tasks:
             raise ValueError(f"Pick one of the model's tasks: {', '.join(model.inputs.tasks)}")

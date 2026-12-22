@@ -196,6 +196,7 @@ class ProcessModel:
             feature_names=self.inputs.feature_names,
             observation_history=self.inputs.observation_history,
             history_prefix=self._history_prefix,
+            state_size=self.inputs.state_size,
         )
         self._session_id = session_id
         self._bus: Bus | None = None
@@ -311,14 +312,17 @@ class ProcessModel:
         if history is None:
             raise ValueError("Observation history is not enabled")
         steps = history.n_obs_steps
-        state = observation[model_rpc.STATE]
-        if (
-            not isinstance(state, tuple)
-            or len(state) != steps
-            or any(frame.shape != (1, self.inputs.state_size) for frame in state)
-        ):
-            raise ValueError("Invalid observation history state selection")
-        request = InferRequest(state=[frame[0].tolist() for frame in state], task=task, rtc=rtc)
+        state: list[list[float]] = []
+        if self.inputs.state_size:
+            state_window = observation[model_rpc.STATE]
+            if (
+                not isinstance(state_window, tuple)
+                or len(state_window) != steps
+                or any(frame.shape != (1, self.inputs.state_size) for frame in state_window)
+            ):
+                raise ValueError("Invalid observation history state selection")
+            state = [frame[0].tolist() for frame in state_window]
+        request = InferRequest(state=state, task=task, rtc=rtc)
         layout, size = model_rpc.history_image_layout(self._spec, self.inputs.images, steps)
         block = None
         try:
