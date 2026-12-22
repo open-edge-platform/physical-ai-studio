@@ -24,10 +24,16 @@ Use `--extra cpu` or `--extra xpu` instead when appropriate. This host extra con
 `pai train lerobot` passes native arguments to LeRobot's `lerobot-train` command. The worker's standard output, standard error, and exit code are passed through unchanged:
 
 ```bash
-pai train lerobot --policy.type=act --policy.device=cuda --dataset.repo_id=lerobot/pusht --steps=20000
-pai train lerobot --policy.type=act --policy.device=xpu --dataset.repo_id=lerobot/pusht
+pai train lerobot --policy.type=act --policy.device=cuda --dataset.repo_id=lerobot/pusht --steps=20000 \
+  --policy.push_to_hub=false --trackio.push_to_hub=false
+pai train lerobot --policy.type=act --policy.device=xpu --dataset.repo_id=lerobot/pusht \
+  --policy.push_to_hub=false --trackio.push_to_hub=false
 pai train --interpreter /opt/lerobot/bin/python lerobot --help
 ```
+
+LeRobot pushes the trained policy and its Trackio logs to the Hugging Face Hub by default. `--policy.push_to_hub=false` is required unless you also pass `--policy.repo_id`, and `--trackio.push_to_hub=false` keeps Trackio logs local (`trackio show`) instead of syncing them to a Space. `LeRobotEngine.run()` defaults both to `false` unless its settings set them.
+
+When fine-tuning a pretrained policy whose camera names differ from your dataset's, map them with `--rename_map`, for example `--rename_map='{"observation.images.front": "observation.images.camera1"}'`. The dataset may have fewer cameras than the pretrained policy; see [Runtime Packages](#runtime-packages) for how export handles that.
 
 LeRobot's native `--policy.device` selects the policy device and matching worker torch extra (`cuda` → `cu132`, `xpu` → `xpu`, `cpu` → `cpu`). If the native config does not specify a device, the engine detects available XPU, then CUDA, then CPU without relying on the host torch build. Native arguments pass through unchanged. `--interpreter` skips managed provisioning; the supplied Python must already have the torch build required by the native device.
 
@@ -73,6 +79,8 @@ Exporting a LeRobot checkpoint produces a Runtime package under one of three bac
 - `native` (default): packages the unchanged `pretrained_model/` files under a `.lerobot` artifact directory. The native Runtime adapter loads LeRobot's saved pre/postprocessor pipelines in-process, calls `select_action()`, and forwards resets to the policy and processors. _(Note: host-side native loading requires any policy-specific optional extras — such as `lerobot[groot]` or `lerobot[pi]` — to be installed in the host environment; exported `openvino` and `executorch_openvino` bundles have no such host dependency.)_
 - `openvino`: compiles the policy inside the isolated `envs/export/` worker to direct OpenVINO IR (`.xml` + `.bin`, with optional NNCF `fp16` / `int8` / `int4` weight compression) inside a dual-compatible `.lerobot-bundle` package. The bundle Runtime adapter executes it in-process using only `openvino`, `numpy`, and `safetensors` (zero PyTorch, zero LeRobot, zero `physicalai.isolate`).
 - `executorch_openvino`: compiles the policy inside `envs/export/` to ExecuTorch `.pte` with the OpenVINO delegate inside a `.lerobot-bundle` package. The bundle Runtime adapter verifies environment provenance with `isolate.require_environment(...)` and runs `worker/bundle.py`'s `BundlePolicy` handler through `EXPORT_ENV.worker(...)` (or a user-managed `--interpreter` via `isolate.ExternalInterpreter`), keeping PyTorch out of RAM (`torch_loaded=False`).
+
+Bundle export reads the robot's observations from the dataset the checkpoint was trained on, which `train_config.json` records: the exported bundle takes the dataset's camera and state names and shapes, and the saved preprocessor applies the training `rename_map`. This matters for fine-tuned VLAs, whose `config.json` keeps the pretrained policy's input features (for example SmolVLA's three 256×256 cameras or Pi0.5's 32-dimension state): a pretrained camera the dataset does not provide is left out of the bundle, and the policy handles its absence as it did in training. If the dataset is not at its recorded path on the exporting machine, pass it with `--export_options.dataset=<path or repo_id>`; without a dataset, the export falls back to `config.json`'s input features.
 
 The plugin exposes the full LeRobot 0.7 policy catalog across training, `cli()`, native packaging, and bundle export while enforcing structural safety checks (`validation.py`): valid policy identifiers, `lerobot.*` processor classes and safe `.safetensors` state files without symlinks or path traversal, strict `export.json` `runtime_imports` allowlisting, and reward-model training rejection. Policy families known to fetch unpinned remote Hugging Face code (`fineart_vla`, `gaussian_actor`, `groot`, `pi0_fast`, `wall_x`) log a warning when selected.
 

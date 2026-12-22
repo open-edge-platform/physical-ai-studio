@@ -382,6 +382,132 @@ def test_export_bundle_raises_actionable_error_for_peft_failure(
         LeRobotEngine.export(peft_dir, tmp_path / "pkg_ov", backend="openvino")
 
 
+class _ExportStoppedError(Exception):
+    """Raised by the fake export worker once it has recorded its arguments."""
+
+
+def _export_argv(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    *,
+    train_config: dict[str, object] | None,
+    **export_options: object,
+) -> list[str]:
+    """Export a minimal SmolVLA checkpoint, stopping where the export worker would start.
+
+    Returns:
+        The ``lerobot-export`` arguments the worker would get.
+    """
+    model_dir = tmp_path / "pretrained_model"
+    model_dir.mkdir()
+    (model_dir / "config.json").write_text(json.dumps({"type": "smolvla"}), encoding="utf-8")
+    (model_dir / "model.safetensors").write_bytes(b"weights")
+    (model_dir / "policy_preprocessor.json").write_text(json.dumps({"steps": []}), encoding="utf-8")
+    (model_dir / "policy_postprocessor.json").write_text(json.dumps({"steps": []}), encoding="utf-8")
+    if train_config is not None:
+        (model_dir / "train_config.json").write_text(json.dumps(train_config), encoding="utf-8")
+    argv: list[str] = []
+
+    def record_run_job(*args: object, **kwargs: object) -> dict[str, str]:
+        del args
+        job_kwargs = kwargs["kwargs"]
+        assert isinstance(job_kwargs, dict)
+        argv.extend(job_kwargs["argv"])
+        raise _ExportStoppedError
+
+    monkeypatch.setattr(lerobot_engine_module, "run_job", record_run_job)
+    with pytest.raises(_ExportStoppedError):
+        LeRobotEngine.export(model_dir, tmp_path / "pkg", backend="openvino", **export_options)
+    return argv
+
+
+def test_export_reads_robot_observations_from_the_recorded_training_dataset(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """A fine-tuned VLA's config.json keeps pretrained cameras; the training dataset gives the robot's."""
+    dataset = tmp_path / "datasets" / "so101"
+    dataset.mkdir(parents=True)
+
+    argv = _export_argv(
+        monkeypatch,
+        tmp_path,
+        train_config={"dataset": {"repo_id": "local/so101", "root": str(dataset)}},
+    )
+
+    assert {"--dataset.repo_id=local", f"--dataset.root={dataset.resolve()}"} <= set(argv)
+
+
+def test_export_falls_back_to_config_features_when_the_training_dataset_is_elsewhere(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    missing = tmp_path / "trained-on-another-machine"
+
+    with caplog.at_level("WARNING"):
+        argv = _export_argv(
+            monkeypatch,
+            tmp_path,
+            train_config={"dataset": {"repo_id": "local/so101", "root": str(missing)}},
+        )
+
+    assert not any(flag.startswith("--dataset.") for flag in argv)
+    assert str(missing) in caplog.text
+
+
+@pytest.mark.parametrize(
+    "train_config",
+    [None, {"dataset": {"repo_id": "lerobot/pusht", "root": None}}, {"dataset": None}],
+    ids=["no-train-config", "hub-dataset", "no-dataset"],
+)
+def test_export_without_a_local_training_dataset_passes_no_dataset(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    train_config: dict[str, object] | None,
+) -> None:
+    argv = _export_argv(monkeypatch, tmp_path, train_config=train_config)
+
+    assert not any(flag.startswith("--dataset.") for flag in argv)
+
+
+def test_export_dataset_option_wins_over_the_recorded_training_dataset(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    recorded = tmp_path / "recorded"
+    recorded.mkdir()
+
+    argv = _export_argv(
+        monkeypatch,
+        tmp_path,
+        train_config={"dataset": {"repo_id": "local/recorded", "root": str(recorded)}},
+        dataset="lerobot/pusht",
+    )
+
+    assert "--dataset.repo_id=lerobot/pusht" in argv
+    assert not any(flag.startswith("--dataset.root=") for flag in argv)
+
+
+def test_new_runs_keep_the_policy_and_trackio_logs_off_the_hub_unless_settings_say_otherwise(
+    started: list[tuple[str, str, list[str]]],
+    tmp_path: Path,
+) -> None:
+    LeRobotEngine.run({"policy": {"type": "act"}}, dataset=tmp_path / "data", output_dir=tmp_path / "a", device="cpu")
+    LeRobotEngine.run(
+        {"policy": {"type": "act", "push_to_hub": True, "repo_id": "me/act"}, "trackio.push_to_hub": True},
+        dataset=tmp_path / "data",
+        output_dir=tmp_path / "b",
+        device="cpu",
+    )
+
+    (_, _, defaults), (_, _, overridden) = started
+    assert {"--policy.push_to_hub=false", "--trackio.push_to_hub=false"} <= set(defaults)
+    assert {"--policy.push_to_hub=true", "--policy.repo_id=me/act", "--trackio.push_to_hub=true"} <= set(overridden)
+    assert "--policy.push_to_hub=false" not in overridden
+    assert "--trackio.push_to_hub=false" not in overridden
+
+
 def test_lerobot_policies_discovery_is_torch_and_lerobot_free_in_clean_subprocess() -> None:
     code = (
         "import sys; "

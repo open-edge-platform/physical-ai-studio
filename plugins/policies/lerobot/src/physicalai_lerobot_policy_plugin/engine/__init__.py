@@ -6,10 +6,12 @@
 from __future__ import annotations
 
 import ast
+import json
+import logging
 import re
 import tempfile
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from importlib import import_module, resources  # nosemgrep  # Python 3.10+ only.
 from importlib import util as importlib_util
@@ -60,10 +62,14 @@ if TYPE_CHECKING:
 
     from lerobot.configs.train import TrainPipelineConfig
 
+logger = logging.getLogger(__name__)
+
 _HUB_REPO_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*")
 # LeRobot trains `reward_model` instead of `policy` when one is set; the worker also checks this.
 _REWARD_MODEL_UNSUPPORTED = "LeRobot reward-model training is not supported; set only `policy` options."
 _EXPORT_BACKENDS = frozenset({"native", "openvino", "executorch_openvino"})
+# LeRobot pushes the policy and its Trackio logs to the Hugging Face Hub by default; Studio runs keep both local.
+_RUN_DEFAULTS: dict[str, object] = {"policy.push_to_hub": False, "trackio.push_to_hub": False}
 # Canonical policy catalog locked in envs/train/uv.lock (lerobot==0.7.1), used as fallback when
 # host `lerobot` is not installed (e.g., torch-free plugin installs) while preserving all worker policies.
 _LOCKED_POLICIES: tuple[str, ...] = (
@@ -107,7 +113,10 @@ class LeRobotExportOptions:
 
     Attributes:
         task: Task prompt for task-conditioned policies.
-        dataset: Optional Hugging Face Hub dataset ``repo_id`` or local dataset directory.
+        dataset: Optional Hugging Face Hub dataset ``repo_id`` or local dataset directory. When unset, the
+            local dataset recorded in the checkpoint's ``train_config.json`` is used if it exists on this
+            machine, so the bundle takes the robot's observations as they were recorded (before the
+            training ``rename_map``) instead of the pretrained policy's input features.
         dtype: Optional policy dtype override during export (``float32``, ``bfloat16``, ``float16``).
         device: Target OpenVINO device used for export-time self-check (e.g. ``"CPU"``, ``"GPU"``).
         quantize: Optional weight compression mode (e.g. ``"fp16"``, ``"int8"``, ``"int4"``).
@@ -368,6 +377,9 @@ class LeRobotEngine(TrainingEngine):
 
         policy_source, policy_type = _resolve_export_source(source, revision=options.revision, use_ema=use_ema)
         validated_policy = require_supported_policy(policy_type)
+        if options.dataset is None and (training_dataset := _training_dataset_root(Path(policy_source))) is not None:
+            logger.info("Exporting with the training dataset recorded in train_config.json: %s", training_dataset)
+            options = replace(options, dataset=str(training_dataset))
         is_peft = (Path(policy_source) / "adapter_config.json").is_file()
 
         output_candidate = output_path.expanduser()
@@ -489,6 +501,11 @@ def _prepare_run_flags(
         msg = "Cannot combine `resume=True` with `policy.path`; pass only `config_path` to resume."
         raise ValueError(msg)
 
+    if not is_resume:
+        # A resumed run keeps the Hub settings its checkpoint's train_config.json recorded.
+        for name, value in _RUN_DEFAULTS.items():
+            flattened.setdefault(name, value)
+
     resolved_device, accelerator = _resolve_run_device(flattened, device=device)
     _apply_run_io_settings(flattened, dataset=dataset, output_dir=output_dir, is_resume=is_resume)
     flattened["policy.device"] = resolved_device
@@ -585,6 +602,34 @@ def _resolve_export_source(
     if adapter_config.exists() or adapter_config.is_symlink():
         validate_peft_adapter_config(native_dir)
     return str(native_dir), policy_name_from_dir(native_dir)
+
+
+def _training_dataset_root(model_dir: Path) -> Path | None:
+    """Return the local dataset directory *model_dir*'s ``train_config.json`` records, if it exists here.
+
+    A fine-tuned VLA's ``config.json`` keeps its pretrained input features (for example a third camera the
+    robot does not have), while the dataset gives the observations the policy was actually trained on.
+    """
+    train_config = model_dir / "train_config.json"
+    if not train_config.is_file():
+        return None
+    try:
+        dataset = json.loads(train_config.read_text(encoding="utf-8")).get("dataset")
+    except (OSError, ValueError, AttributeError):
+        return None
+    root = dataset.get("root") if isinstance(dataset, dict) else None
+    if not isinstance(root, str) or not root:
+        return None
+    path = Path(root).expanduser()
+    if not path.is_dir():
+        logger.warning(
+            "train_config.json records dataset root %s, which does not exist here; the export uses the input "
+            "features in config.json. Pass the dataset (export option `dataset`) if the policy reads fewer "
+            "cameras than its pretrained config lists.",
+            root,
+        )
+        return None
+    return path
 
 
 def _build_export_cli_args(
