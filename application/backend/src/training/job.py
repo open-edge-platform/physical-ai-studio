@@ -94,6 +94,9 @@ PEFT_POLICIES = frozenset({"pi05", "molmoact2"})
 """Policies whose ``Config`` mixes in ``physicalai.policies.mixins.peft.PeftConfigMixin`` and
 support LoRA/DoRA fine-tuning."""
 
+AUTO_SCALE_BATCH_UNSUPPORTED_POLICIES = frozenset({"patch_policy"})
+"""Policies whose training preparation cannot be run with ``BatchSizeFinder``."""
+
 
 class RunOptions(BaseModel):
     """Runtime-only controls which are not part of the training payload."""

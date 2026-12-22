@@ -2,6 +2,7 @@ import { useEffect, useMemo, useReducer } from 'react';
 
 import { $api } from '../../../api/client';
 import { SchemaPolicyCameraSlot, SchemaPolicyTrainingConfiguration } from '../../../api/openapi-spec';
+import { supportsAutoScaleBatch } from '../shared/auto-scale-batch';
 import { supportsLora } from '../shared/peft';
 import { supportsSnapflow } from '../shared/snapflow';
 import {
@@ -87,7 +88,7 @@ export const useTrainingConfig = ({
         dispatch({ type: 'syncDevicePrecision', deviceType });
     }, [deviceType]);
 
-    const isAutoScaleBatchSupported = deviceType === 'cuda';
+    const isAutoScaleBatchSupported = deviceType === 'cuda' && supportsAutoScaleBatch(selectedPolicy);
     const autoScaleBatchSize = isAutoScaleBatchSupported && state.autoScaleBatchSizeRequested;
 
     const isLoraSupported = supportsLora(selectedPolicy);

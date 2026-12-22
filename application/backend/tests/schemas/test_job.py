@@ -102,6 +102,17 @@ class TestRemoteTarget:
         assert payload.training_target is TrainingTarget.REMOTE
 
 
+class TestAutoBatchSize:
+    @pytest.mark.parametrize("policy", ["patch_policy", "Patch_Policy"])
+    def test_patch_policy_rejects_auto_batch_size(self, policy: str) -> None:
+        with pytest.raises(ValidationError, match="Auto batch sizing"):
+            LocalTrainJobPayload(**{**_base_kwargs(), "policy": policy}, auto_scale_batch_size=True)
+
+    def test_other_policies_accept_auto_batch_size(self) -> None:
+        payload = LocalTrainJobPayload(**_base_kwargs(), auto_scale_batch_size=True)
+        assert payload.auto_scale_batch_size
+
+
 class TestCameraMapping:
     """The mapping is keyed the way the policy reads its images, not the dataset."""
 

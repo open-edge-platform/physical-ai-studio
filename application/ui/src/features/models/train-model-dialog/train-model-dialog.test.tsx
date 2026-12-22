@@ -87,6 +87,7 @@ const mockProjectWithRemoteTrainer = (datasets = [testDataset, otherDataset]) =>
                 { id: 'act', name: 'ACT', description: 'ACT policy', min_vram: 2 * 1024 ** 3 },
                 { id: 'smolvla', name: 'SmolVLA', description: 'SmolVLA policy', min_vram: 3 * 1024 ** 3 },
                 { id: 'molmoact2', name: 'MolmoAct2', description: 'MolmoAct2 policy', min_vram: 80 * 1024 ** 3 },
+                { id: 'patch_policy', name: 'Patch Policy', description: 'Patch Policy', min_vram: null },
                 { id: 'pi05', name: 'Pi0.5', description: 'Pi0.5 policy', min_vram: 40 * 1024 ** 3 },
                 { id: 'rldx1', name: 'RLDX-1', description: 'RLDX-1 policy', min_vram: 40 * 1024 ** 3 },
                 { id: 'xr0', name: 'XR0', description: 'XR0 policy', min_vram: 60 * 1024 ** 3 },
@@ -95,6 +96,7 @@ const mockProjectWithRemoteTrainer = (datasets = [testDataset, otherDataset]) =>
         http.get('/api/policies/backends', () =>
             HttpResponse.json({
                 act: ['torch', 'openvino', 'onnx', 'executorch'],
+                patch_policy: ['torch', 'openvino'],
                 smolvla: ['torch', 'openvino'],
                 pi05: ['torch', 'openvino'],
                 xr0: ['torch', 'openvino'],
@@ -1075,6 +1077,33 @@ describe('TrainModelDialog', () => {
                 auto_scale_batch_size: type === 'cuda',
             })
         );
+    });
+
+    it('hides Auto batch sizing for Patch Policy on CUDA', async () => {
+        const user = userEvent.setup();
+        mockProjectWithRemoteTrainer([testDataset]);
+        const configuration = getMockedPolicyTrainingConfiguration();
+        configuration.defaults.auto_scale_batch_size = true;
+        server.use(
+            http.get('/api/policies/{policy}/default-training-config', () => HttpResponse.json(configuration)),
+            http.get('/api/system/devices/training', () =>
+                HttpResponse.json({
+                    mode: 'local',
+                    remote_available: true,
+                    devices: [
+                        getMockedDeviceInfo({ type: 'cpu', index: null, name: 'CPU', memory: null }),
+                        getMockedDeviceInfo({ type: 'cuda', index: 0, name: 'GPU' }),
+                    ],
+                })
+            )
+        );
+
+        renderDialog();
+        await user.click(await screen.findByLabelText('Select Patch Policy policy'));
+        await user.click(await screen.findByRole('button', { name: /Next/ }));
+
+        expect(screen.queryByRole('switch', { name: 'Auto' })).not.toBeInTheDocument();
+        expect(screen.getByRole('slider', { name: 'Batch Size' })).toBeEnabled();
     });
 
     it.each([

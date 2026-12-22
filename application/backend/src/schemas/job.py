@@ -13,7 +13,7 @@ from schemas.hardware import DeviceType
 from schemas.model_export import VariantId, VariantOperation
 from schemas.remote_trainer import ModalGpu
 from training.budget import DEFAULT_MAX_EPOCHS, TrainingBudget
-from training.job import PEFT_POLICIES, SNAPFLOW_POLICIES
+from training.job import AUTO_SCALE_BATCH_UNSUPPORTED_POLICIES, PEFT_POLICIES, SNAPFLOW_POLICIES
 
 ModalCallId = Annotated[str, Field(pattern=r"^fc-[a-zA-Z0-9]+$", max_length=128)]
 RemoteJobId = UUID | ModalCallId
@@ -408,6 +408,13 @@ class TrainJobRequestPayloadBase(TrainJobPayloadBase):
         budget = TrainingBudget.from_limits(requested_epochs, self.max_steps)
         self.max_epochs = budget.teacher_count if budget.unit == "epochs" else None
         self.max_steps = budget.teacher_count if budget.unit == "steps" else None
+        return self
+
+    @model_validator(mode="after")
+    def validate_auto_batch_size(self) -> "TrainJobRequestPayloadBase":
+        """Reject batch-size tuning for policies whose preparation does not support it."""
+        if self.auto_scale_batch_size and self.policy.lower() in AUTO_SCALE_BATCH_UNSUPPORTED_POLICIES:
+            raise ValueError(f"Auto batch sizing is not available for policy {self.policy!r}.")
         return self
 
     @model_validator(mode="after")
