@@ -5,7 +5,7 @@ sidebar_label: AWS Batch
 
 # AWS Batch
 
-The **AWS Provider** training target runs one-off training jobs on AWS Batch.
+The **AWS** training target runs one-off training jobs on AWS Batch.
 
 For cloud-based remote training, the Hugging Face token may be exposed in logs depending on your cloud provider settings. We recommend using short-lived tokens scoped to the access required for training.
 
@@ -13,7 +13,7 @@ The supplied stack scales compute to zero when idle. Keep it deployed for future
 
 ## Deploy the stack
 
-1. In Studio, open **Settings**, then **Training Targets**, and select **AWS Provider**.
+1. In Studio, open **Settings**, then **Training Targets**, and select **AWS**.
 2. Select **Deploy AWS Batch stack** to open the CloudFormation template in the AWS Console, or use an existing deployment. Switch the AWS Console to a region supported by the template.
 3. Select the IAM acknowledgement checkbox and create the stack.
 4. Wait until the stack status is `CREATE_COMPLETE`, then copy `StackIdentifier` (`<account-id>-<region>-<stack-uuid>`) from the stack's **Outputs** tab.
@@ -71,7 +71,7 @@ application/cloudformation/deprovision-robot.sh \
 
 ## Register the training target
 
-Return to the **Deploy and configure AWS stack** dialog in Studio (**Settings > Training Targets > AWS Provider**):
+Return to the **Deploy and configure AWS stack** dialog in Studio (**Settings > Training Targets > AWS**):
 
 1. Enter a **Name** for the training target.
 2. Paste `StackIdentifier` into **AWS stack ID**.
@@ -101,7 +101,7 @@ Select the profile in Studio when connecting the target (reopen the dropdown to 
 
 ## Train with AWS Batch
 
-Select **AWS Provider** in the training dialog and choose a policy. Studio selects the instance type, queue, and job definition automatically:
+Select your **AWS** target in the training dialog and choose a policy. Studio selects the instance type, queue, and job definition automatically:
 
 | Policy       | Instance type  |
 | ------------ | -------------- |

@@ -13,7 +13,7 @@ Modal is a provider integration for on-demand remote training. Studio deploys an
 
 ## Deploy from Studio
 
-1. In **Settings > Training Targets > Modal Provider**, enter a name.
+1. In **Settings > Training Targets**, select **Modal**, and enter a name.
 2. Under **Advanced settings**, optionally choose an existing Modal environment and a named Hugging Face Secret as a fallback when Studio has no configured token. Credentials and secret contents are never entered into the form.
 3. Review the cloud-cost notice and select **Deploy and connect**. This action confirms creation of a new app and storage Volume; there is no separate setup mode or confirmation checkbox.
 4. Wait for deployment. The first image build can take several minutes. Studio saves the target first, then reports deployment progress and errors through its health status. You can close the dialog without stopping deployment.

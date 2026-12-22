@@ -134,7 +134,7 @@ prek run
 ## Tests
 
 - Run Python tests with `uv run pytest` from the relevant project directory.
-- Use Vitest for frontend unit tests and Playwright for end-to-end tests.
+- Use Rstest for frontend unit tests (`npm run test:unit`) and Playwright for component tests (`npm run test:component`).
 - Mock external services and hardware unless a test is explicitly marked as integration or download-dependent.
 
 See [Testing and standards](testing-and-standards.md) for the end-to-end simulation suite and its local run commands.

@@ -28,7 +28,7 @@ For cloud-based remote training, the Hugging Face token may be exposed in logs d
 Use the dedicated [AWS Batch setup page](aws-batch.md) for this provider's registration, identity, job lifecycle, and cleanup.
 
 1. Confirm account permissions, region support, service quotas, and policy-compatible capacity.
-2. In **Settings > Training Targets**, select **AWS Provider**.
+2. In **Settings > Training Targets**, select **AWS**.
 3. Deploy the supplied Batch stack or use an existing compatible deployment.
 4. Copy its `StackIdentifier` output and register the target.
 5. Configure authentication following the [provisioning steps](../../how-to/remote-training/aws-batch.md#provision-robot-identity), then validate the connection.

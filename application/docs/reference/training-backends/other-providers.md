@@ -1,5 +1,5 @@
 ---
-sidebar_position: 8
+sidebar_position: 7
 ---
 
 # Other providers
@@ -8,7 +8,7 @@ Integrate your own compute orchestration around Studio's dataset, job, and artif
 
 ## Current documentation scope
 
-The Studio documentation covers local training, the self-hosted trainer service, AWS EC2 over SSH, AWS Batch, and Modal. For Nebius, see the [Nebius page](nebius.md): a self-managed GPU host can use the self-hosted remote workflow, but no native provider adapter is documented.
+The Studio documentation covers local training, the self-hosted trainer service, AWS EC2 over SSH, AWS Batch, and Modal.
 
 A GPU host from another cloud can use the documented [self-hosted remote workflow](remote.md) if it meets that workflow's requirements; that is distinct from a native provider integration.
 

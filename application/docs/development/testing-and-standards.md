@@ -48,7 +48,7 @@ This applies to comments, docstrings, commit messages, and PR descriptions.
 - Run Python tests with `uv run pytest` from the relevant project directory.
 - Keep Python tests under `tests/unit/`, `tests/integration/` and, for the library's seeded regression suite, `tests/regression/`.
 - Mock external services and hardware unless a test is explicitly marked as integration or download-dependent.
-- Use Vitest for frontend unit tests and Playwright for end-to-end tests.
+- Use Rstest for frontend unit tests (`npm run test:unit`) and Playwright for component tests (`npm run test:component`).
 - Version-control training configs.
 - Log metrics and artifacts for training and evaluation runs.
 - Lazy-load heavy dependencies.

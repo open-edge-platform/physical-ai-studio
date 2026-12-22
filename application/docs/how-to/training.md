@@ -13,14 +13,14 @@ This guide describes how users train models from the Models page. Studio creates
 
 ## Train a new model policy
 
-Once you've collected enough episodes for your dataset you can begin to train a new model policy. First, choose the model policy. We currently support:
+Once you've collected enough episodes for your dataset you can begin to train a new model policy. First, choose the model policy. Studio currently supports:
 
 - ACT
 - SmolVLA
 - Pi0.5
-- Patch Policy
-
-Patch Policy predicts actions from camera images and needs a dataset with at least one camera. Studio uses DINOv2 with a VQ-BeT action head. Set the batch size manually and use FP32 (the default) or BF16 Mixed. Each new model fits an action tokenizer before the training loss curve starts, so progress may stay at zero during setup. Trained models can be exported to Torch or OpenVINO.
+- RLDX-1
+- XR0
+- MolmoAct2
 
 Some policies download assets from Hugging Face Hub during setup or training. Configure a Hugging Face token before training Hub-backed policies such as SmolVLA or Pi0.5, especially on shared networks or when using gated or private models.
 

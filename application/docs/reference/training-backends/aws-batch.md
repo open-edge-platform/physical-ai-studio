@@ -4,12 +4,12 @@ sidebar_position: 5
 
 # AWS Batch
 
-The AWS Provider target submits one-off policy training jobs to AWS Batch in your account. Studio stages a dataset snapshot in S3, tracks progress, and downloads model artifacts when the job finishes.
+The **AWS** target submits one-off policy training jobs to AWS Batch in your account. Studio stages a dataset snapshot in S3, tracks progress, and downloads model artifacts when the job finishes.
 
 ## Prepare and register
 
 1. Verify account permissions, supported region, service quotas, and policy-compatible GPU capacity.
-2. In **Settings > Training Targets**, select **AWS Provider**.
+2. In **Settings > Training Targets**, select **AWS**.
 3. Deploy the supplied compatible CloudFormation stack, or use an existing deployment.
 4. Wait for creation and copy the `StackIdentifier` output.
 5. Register the target, configure authentication, and validate the connection.
@@ -18,7 +18,7 @@ The production guidance uses a provisioned robot identity to obtain temporary AW
 
 ## Train and retrieve
 
-Choose AWS Provider when creating a model job. Studio selects the instance type, queue, and job definition automatically:
+Choose your **AWS** target when creating a model job. Studio selects the instance type, queue, and job definition automatically:
 
 | Policy       | Instance type  |
 | ------------ | -------------- |

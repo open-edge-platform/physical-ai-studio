@@ -109,11 +109,11 @@ physicalai-my-robot-plugin/
 └── tests/
 ```
 
-The packages in [`openvinotoolkit/physicalai/packages`][physicalai-packages]
+The packages in [`openvinotoolkit/physicalai/plugins/robots`][physicalai-packages]
 contain complete examples. They demonstrate multiple robot types, serial
 discovery, payload validation, URDF assets, and driver builders.
 
-[physicalai-packages]: https://github.com/openvinotoolkit/physicalai/tree/main/packages
+[physicalai-packages]: https://github.com/openvinotoolkit/physicalai/tree/main/plugins/robots
 
 Install the SDK used by a plugin with:
 
