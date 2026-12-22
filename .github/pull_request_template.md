@@ -6,8 +6,8 @@ State the point first in active voice. Link the issue or design doc (`Fixes #123
 ## Concept
 
 <!-- Delete for trivial fixes. Explain the idea, not a file-by-file diff:
-- ASCII diagram for module boundaries, ownership, or data flow (Mermaid only when sequence/state semantics need it).
-- Pseudocode, minimal API/CLI usage, or a before/after snippet showing the contract.
+- ASCII diagram (`text` fence) for module boundaries, ownership, or data flow (Mermaid only when sequence/state semantics need it).
+- Pseudocode, minimal API/CLI usage, or a before/after snippet in a language-tagged fence (e.g. `python`, `ts`, `bash`) for syntax highlighting.
 - Single-line bullets for non-obvious invariants or tradeoffs. -->
 
 ## Verification & Regressions

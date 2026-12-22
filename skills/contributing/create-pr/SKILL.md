@@ -19,7 +19,7 @@ A PR description explains the **concept, contract, and non-CI evidence** so revi
    - Done when: every kept section carries distinct signal and unused sections are deleted (no `N/A` placeholders).
 3. **Explain the concept, not the file list.** Replace diff narration with the mental model:
    - Draw an **ASCII diagram** (`text` code fence) for module boundaries, ownership, or data flow (renders identically in GitHub web, `gh pr view`, and terminal diffs). Reach for Mermaid only when sequence or state-machine semantics need it.
-   - Show core behavior with **pseudocode**, a **minimal API/CLI usage snippet**, or a **before/after** comparison.
+   - Show core behavior with **pseudocode**, a **minimal API/CLI usage snippet**, or a **before/after** comparison in a language-tagged fence (`python`, `ts`, `bash`) rather than `text` so GitHub syntax-highlights control flow and comments.
    - Capture non-obvious invariants or tradeoffs as single-line bullets.
    - Done when: a reviewer understands the architecture and public contract before opening the Files Changed tab.
 4. **Report only non-CI evidence in `## Verification & Regressions`.** GitHub Checks already own lint, formatting, type-checking, builds, and standard unit tests — omit CI pass/fail tables and test checklists. Include only:
@@ -37,7 +37,7 @@ Account for every item before running `gh pr create` or `gh pr edit`:
 
 - **Conventional Commit title** — matches `.github/workflows/pr-title.yml`.
 - **Point first** — `## Goal` states the problem, chosen approach, and explicit non-goals in 2–3 sentences.
-- **Visual and compact** — non-trivial changes explain flow and contracts with ASCII diagrams, pseudocode, or minimal snippets instead of multi-paragraph prose or file-by-file changelogs.
+- **Visual and compact** — non-trivial changes explain flow and contracts with ASCII diagrams (`text` fence) and language-tagged pseudocode or snippets (`python`, `ts`, `bash`) instead of multi-paragraph prose or file-by-file changelogs.
 - **Zero CI duplication** — no pass/fail tables or checklists echoing `prek`, `ruff`, `mypy`, `pytest`, or build checks already reported by GitHub Checks.
 - **Honest gaps** — untested hardware, opt-in suites, or deferred paths are called out explicitly.
 - **Clean output** — unused headings and HTML `<!-- ... -->` template comments are stripped.
