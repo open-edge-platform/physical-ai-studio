@@ -143,20 +143,23 @@ class Inference:
             observation[TASK] = [request.task]
         return observation
 
+    def _history_state(self, request: InferRequest, steps: int) -> dict[str, Any]:
+        state = np.asarray(request.state, dtype=np.float32)
+        expected_state_size = len(self.store.spec.joint_names) if self.state_size is None else self.state_size
+        if not expected_state_size:
+            if state.size:
+                raise ValueError("Unexpected observation history state")
+            return {}
+        if state.shape != (steps, expected_state_size):
+            raise ValueError("Invalid observation history state shape")
+        return {STATE: ObservationWindow(row[np.newaxis] for row in state)}
+
     def _history_input(self, request: InferRequest) -> dict[str, Any]:
         history = self.observation_history
         if history is None:
             raise ValueError("Observation history is not enabled")
         steps = history.n_obs_steps
-        state = np.asarray(request.state, dtype=np.float32)
-        expected_state_size = len(self.store.spec.joint_names) if self.state_size is None else self.state_size
-        observation: dict[str, Any] = {}
-        if expected_state_size:
-            if state.shape != (steps, expected_state_size):
-                raise ValueError("Invalid observation history state shape")
-            observation[STATE] = ObservationWindow(row[np.newaxis] for row in state)
-        elif state.size:
-            raise ValueError("Unexpected observation history state")
+        observation = self._history_state(request, steps)
         layout, size = history_image_layout(self.store.spec, self.images, steps)
         if size:
             name = request.history_images

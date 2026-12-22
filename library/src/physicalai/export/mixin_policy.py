@@ -103,7 +103,7 @@ class ExportablePolicyMixin:
 
     @property
     def export_name(self) -> str:
-        """Return the stable policy name used in export artifacts and manifests."""
+        """Stable policy name used in export artifacts and manifests."""
         return self.__class__.__name__.lower()
 
     @property

@@ -195,5 +195,5 @@ def test_backends_cover_every_selectable_policy(monkeypatch, tmp_path: Path) -> 
         response = client.get("/api/policies/backends")
 
     backends = response.json()
-    assert set(backends) == {"act", "molmoact2", "pi05", "rldx1", "smolvla", "xr0"}
+    assert set(backends) == {"act", "molmoact2", "patch_policy", "pi05", "rldx1", "smolvla", "xr0"}
     assert backends["xr0"]

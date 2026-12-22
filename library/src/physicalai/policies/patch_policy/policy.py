@@ -165,7 +165,7 @@ class PatchPolicy(PatchPolicyExportMixin, Policy):
 
     @property
     def export_name(self) -> str:
-        """Return the canonical policy registry name for exported artifacts."""
+        """Canonical policy registry name for exported artifacts."""
         return "patch_policy"
 
     @property
