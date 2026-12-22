@@ -25,7 +25,7 @@ graph LR
 
 ## Before you start
 
-- A supported robot, calibrated, with its emergency stop reachable.
+- A supported robot, calibrated, with its emergency stop reachable — or [MuJoCo simulation](../how-to/simulation.md) if you want to try Studio without physical hardware.
 - One or more cameras.
 - Disk space for datasets and model exports.
 - Compute appropriate to the policy you intend to train.

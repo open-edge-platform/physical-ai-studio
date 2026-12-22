@@ -37,6 +37,22 @@ Generate an OpenAPI JSON file for development tooling from `application/backend`
 uv run physicalai-studio gen-api --target-path ../ui/src/api/openapi-spec.json
 ```
 
+### Hugging Face Hub CLI (`physicalai-studio hf`)
+
+Inspect, import, and publish Studio datasets and models on Hugging Face Hub directly against local Studio storage (uses the same `STORAGE_DIR` and `SETTINGS_FILE` as the backend):
+
+```bash
+uv run physicalai-studio hf dataset inspect OWNER/DATASET --json
+uv run physicalai-studio hf dataset import OWNER/DATASET --project-id <project-uuid>
+uv run physicalai-studio hf dataset export <dataset-uuid> OWNER/DATASET
+
+uv run physicalai-studio hf model inspect OWNER/MODEL --json
+uv run physicalai-studio hf model import OWNER/MODEL --project-id <project-uuid> --dataset-id <dataset-uuid>
+uv run physicalai-studio hf model export <model-uuid> OWNER/MODEL
+```
+
+Transfers support `--dry-run`, `--json`, and `--resume <transfer-uuid>`. New export repositories are private unless `--public` is supplied. Run `uv run physicalai-studio hf --help` for all options.
+
 ## Studio UI
 
 From `application/ui`, with Node.js 26.3.0 or later and npm 12.2.3 or later:

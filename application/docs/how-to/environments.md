@@ -89,9 +89,9 @@ After saving, open the environment and verify all robots and cameras appear as e
 
 Changing camera placement, joint units, or robot calibration changes the learning problem. Keep a record of environment changes and evaluate whether existing datasets and models remain compatible.
 
-## Add a robot integration
+## Add a robot or camera integration
 
-Studio discovers robot integrations through plugins. See [Robot plugins](../development/robot-plugins.md) to install a curated plugin or develop your own, and [Robot plugin architecture](../explanation/robot-plugin-architecture.md) for the internal design.
+Studio discovers robot and camera integrations through plugins. See [Plugins](plugins.md) to install a curated plugin from the UI, [Robot plugins](../development/robot-plugins.md) to develop your own, and [Robot plugin architecture](../explanation/robot-plugin-architecture.md) for the internal design.
 
 ## Next
 

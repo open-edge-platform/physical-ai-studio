@@ -11,7 +11,9 @@ Goal-oriented guides for specific tasks in an existing Studio workflow. Each gui
 
 - [Install Studio](../getting-started/installation.md).
 - [Update an existing installation](updating.md).
+- [Install robot, camera, and simulation plugins](plugins.md).
 - [Configure robots, cameras, and environments](environments.md).
+- [Try Studio with MuJoCo simulation](simulation.md).
 - [Connect a robot over a virtual serial port](virtual-usb-ports.md).
 
 ## Collect and train

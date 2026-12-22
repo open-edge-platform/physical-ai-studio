@@ -28,6 +28,7 @@ Follow this path from a fresh install to a policy running on hardware:
 | I want to...                                     | Go to                                                                                    |
 | ------------------------------------------------ | ---------------------------------------------------------------------------------------- |
 | Install or update Studio                         | [Installation](getting-started/installation.md), [Updating Studio](how-to/updating.md)    |
+| Install robot, camera, or simulation plugins     | [Plugins](how-to/plugins.md), [Simulation](how-to/simulation.md)                          |
 | Configure robots, cameras, and environments      | [Environments](how-to/environments.md)                                                   |
 | Record, review, import, or export datasets       | [Datasets](how-to/datasets.md)                                                           |
 | Train a policy locally or remotely               | [Training](how-to/training.md), [Remote training](how-to/remote-training/README.md)              |
