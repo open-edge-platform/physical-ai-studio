@@ -180,6 +180,17 @@ class ExportWrapper(ExportablePolicyMixin):
         return [ExportBackend.TORCH, ExportBackend.ONNX, ExportBackend.OPENVINO, ExportBackend.EXECUTORCH]
 
 
+def test_export_name_preserves_default_and_allows_override() -> None:
+    class NamedExportWrapper(ExportWrapper):
+        @property
+        def export_name(self) -> str:
+            return "canonical_name"
+
+    model = ModelWithSampleInput()
+    assert ExportWrapper(model).export_name == "exportwrapper"
+    assert NamedExportWrapper(model).export_name == "canonical_name"
+
+
 class TestToOnnx:
     """Tests for to_onnx method."""
 

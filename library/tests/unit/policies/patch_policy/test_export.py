@@ -173,8 +173,8 @@ def test_torch_export_round_trip_is_offline(tiny_encoder, small_config, tmp_path
     export_dir = tmp_path / "export"
     policy.to_torch(export_dir)
     manifest = Manifest.load(export_dir)
-    assert manifest.policy.name == "patchpolicy"
-    assert manifest.model.artifacts == {"torch": "patchpolicy.pt"}
+    assert manifest.policy.name == "patch_policy"
+    assert manifest.model.artifacts == {"torch": "patch_policy.pt"}
     assert (export_dir / manifest.model.artifacts["torch"]).is_file()
     assert manifest.model.observation_history == ObservationHistorySpec(
         n_obs_steps=small_config.n_obs_steps,
@@ -248,12 +248,12 @@ def test_openvino_export_matches_torch(tiny_encoder, small_config, tmp_path, act
 
     policy.export(tmp_path, backend="openvino")
     manifest = Manifest.load(tmp_path)
-    assert manifest.model.artifacts == {"openvino": "patchpolicy.xml"}
+    assert manifest.model.artifacts == {"openvino": "patch_policy.xml"}
     assert manifest.model.observation_history == ObservationHistorySpec(
         n_obs_steps=config.n_obs_steps,
         stride=1,
     )
-    graph = ov.Core().read_model(tmp_path / "patchpolicy.xml")
+    graph = ov.Core().read_model(tmp_path / "patch_policy.xml")
     assert graph.input(0).get_names() == {"images.front"}
     assert graph.output(0).get_names() == {"action"}
     with InferenceModel(tmp_path, device="CPU", INFERENCE_PRECISION_HINT="f32") as model:
