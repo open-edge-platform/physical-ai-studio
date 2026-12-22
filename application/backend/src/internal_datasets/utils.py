@@ -3,19 +3,21 @@ from pathlib import Path
 
 from internal_datasets.access_mode import DatasetAccessMode
 from internal_datasets.dataset_client import DatasetClient
-from internal_datasets.lerobot.lerobot_dataset import InternalLeRobotDataset
-from internal_datasets.lerobot.video_encoding_settings import resolve_video_encoding_settings
 from schemas import Dataset
 from settings import get_settings
 
 
 def get_internal_dataset(dataset: Dataset, mode: DatasetAccessMode = DatasetAccessMode.READ_ONLY) -> DatasetClient:
     """Load dataset from dataset data class."""
+    from internal_datasets.lerobot.lerobot_dataset import InternalLeRobotDataset
+
     return InternalLeRobotDataset(Path(dataset.path), access_mode=mode)
 
 
 @lru_cache(maxsize=8)
 def _load_read_dataset(path: str, _metadata_version: tuple[int, int] | None) -> DatasetClient:
+    from internal_datasets.lerobot.lerobot_dataset import InternalLeRobotDataset
+
     return InternalLeRobotDataset(Path(path), access_mode=DatasetAccessMode.READ_ONLY)
 
 
@@ -30,6 +32,9 @@ def get_internal_read_dataset(dataset: Dataset) -> DatasetClient:
 
 def get_internal_recording_dataset(dataset: Dataset) -> DatasetClient:
     """Load a dataset in recording-mutation mode for worker flows, encoding with the configured preset."""
+    from internal_datasets.lerobot.lerobot_dataset import InternalLeRobotDataset
+    from internal_datasets.lerobot.video_encoding_settings import resolve_video_encoding_settings
+
     return InternalLeRobotDataset(
         Path(dataset.path),
         access_mode=DatasetAccessMode.RECORDING_MUTATION,

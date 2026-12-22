@@ -7,7 +7,6 @@ from loguru import logger
 
 from api.dependencies import RobotConnectionManagerDep
 from schemas import SerialPortInfo
-from workers.robots.so101_setup_worker import SO101SetupWorker
 from workers.transport.websocket_transport import WebSocketTransport
 
 router = APIRouter(prefix="/api/projects/{project_id}/robots", tags=["Robot Setup"])
@@ -57,6 +56,8 @@ async def robot_setup_websocket(
     await websocket.accept()
 
     try:
+        from workers.robots.so101_setup_worker import SO101SetupWorker
+
         serial_port = SerialPortInfo(
             connection_string=connection_string,
             serial_number=serial_number,

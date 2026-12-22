@@ -7,7 +7,6 @@ from io import BytesIO
 from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
 
-import pandas as pd
 from loguru import logger
 from physicalai.data.archive_safety import (
     InvalidArchiveError,
@@ -62,6 +61,8 @@ class LeRobotV3Adapter(DatasetImportAdapter):
         if not episode_shards:
             report.add_error("No episode parquet found under 'meta/episodes/chunk-*/file-*.parquet'.")
             return episode_count, frame_count, tasks
+
+        import pandas as pd
 
         episode_shards.sort(key=lambda item: (item[0], item[1], item[2]))
 
