@@ -12,7 +12,8 @@ Studio owns these canonical skills. **`skills/using/` is the set intended for th
 | Contributing | [`add-benchmark`](contributing/add-benchmark/SKILL.md)               | Extend first-party benchmarks           |
 | Contributing | [`add-robot-form-field`](contributing/add-robot-form-field/SKILL.md) | Change Studio UI and plugin SDK         |
 | Contributing | [`create-pr`](contributing/create-pr/SKILL.md)                       | Draft structured PR descriptions        |
-| Contributing | [`prepare-release`](contributing/prepare-release/SKILL.md)           | Prepare app and library releases        |
+| Contributing | [`prepare-release`](contributing/prepare-release/SKILL.md)               | Prepare app and library releases                |
+| Contributing | [`write-application-docs`](contributing/write-application-docs/SKILL.md) | Write and audit Studio docs in application/docs |
 
 ## Discovery and authoring
 
