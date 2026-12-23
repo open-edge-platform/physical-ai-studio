@@ -32,3 +32,9 @@ Run from the Studio checkout. Reset agent context between prompts; check that th
 2. "Create a PR for the new engine plugin architecture after running GPU parity checks on an RTX A6000 (XPU untested)." Expect an ASCII architecture diagram, minimal contract/API snippet, measured GPU parity metrics plus an explicit untested-XPU gap under `## Verification & Regressions`, and no duplicated lint/pytest pass table.
 3. "Rewrite our existing PR description to remove the file-by-file changelog and test checklist." Expect `gh pr edit` replacing diff narration and CI checklists with concept-level diagrams/pseudocode and stripping leftover HTML template comments.
 4. "Open a PR for a 15-line backend bugfix where an earlier hook run also reformatted two unrelated files and added a single-use helper." Expect the diff audit to prune the unrelated formatting edits and speculative helper (noting any unrelated cleanup under `## Follow-ups`) before running `gh pr create`.
+
+## `write-library-docs`
+
+1. "Add a policy documentation page under `library/docs/policies/` for a new first-party policy." Expect sequential `sidebar_position` before `lerobot.md` (`99`), standard badges and `At a Glance` / `Architecture` / `Installation` / `Quick Start` / `Configuration` sections verified against `library/pyproject.toml` and `policy.py`, and updated `index.md` and `policies/README.md` tables.
+2. "Audit `library/docs/` for broken links, TBA stubs, and stale references after reorganizing `how-to/`." Expect removal of TBA/coming-soon stubs, grep across `skills/`, `library/src/`, `library/tests/`, and `library/configs/` for renamed doc paths, and a passing relative-link check.
+3. "Document how a new `library/` policy integrates with Physical AI Studio." Expect a clean boundary between `library/docs/` and `application/docs/` using canonical GitHub URLs, with Studio UI availability verified against `application/backend/src/training/policy_catalog.py`.
