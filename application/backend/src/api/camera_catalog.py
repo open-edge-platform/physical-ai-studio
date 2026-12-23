@@ -7,7 +7,8 @@ from fastapi import APIRouter, Depends, HTTPException
 from physicalai_studio_plugin import CameraCatalogDefinition
 from pydantic import BaseModel
 
-from cameras.registry import CameraCatalogRegistry, get_camera_catalog_registry
+from cameras.registry import CameraCatalogRegistry
+from plugins.catalog_registry import get_camera_catalog_registry
 from schemas.camera import Camera, CameraProfile, SupportedCameraFormat
 
 router = APIRouter(prefix="/api/cameras/catalog", tags=["Camera Catalog"])

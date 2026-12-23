@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 
 from db.schema import Base, EnvironmentRobotDB, ProjectDB
 from exceptions import SimulationNotSupportedError
-from robots.catalog.registry import RobotCatalogRegistry
+from plugins.catalog_registry import get_robot_catalog_registry
 from robots.robot_service import RobotService
 from schemas.environment import Environment, TeleoperatorAutopilot, TeleoperatorAutopilotWithRobot
 from schemas.robot import RobotAdapter
@@ -19,7 +19,7 @@ from services.environment_service import EnvironmentService
 PROJECT_ID = uuid4()
 SIMULATED_ID = uuid4()
 HARDWARE_ID = uuid4()
-REGISTRY = RobotCatalogRegistry()
+REGISTRY = get_robot_catalog_registry()
 
 
 @pytest.fixture

@@ -25,7 +25,7 @@ from api.dependencies import (
 )
 from api.runtime_ws import _follow_simulations, observation_message
 from main import app
-from robots.catalog.registry import RobotCatalogRegistry
+from plugins.catalog_registry import get_robot_catalog_registry
 from schemas.runtime_session import ObservationFrame, ObservationMessage
 from schemas.simulation import Simulation, SimulationStatus, simulation_run
 from tests.runtime_session.fixtures import FOLLOWER_ID, LEADER_ID, make_environment
@@ -324,7 +324,7 @@ def test_recording_commands_over_the_socket(client: TestClient) -> None:
 def test_load_and_reload_reject_wrong_robot_roles_without_replacing_the_environment(
     client: TestClient, registry, robot_factory
 ) -> None:
-    catalog = RobotCatalogRegistry()
+    catalog = get_robot_catalog_registry()
     robot_factory.catalog_registry.get_definition.side_effect = catalog.get_definition
     with client.websocket_connect(_url()) as websocket:
         websocket.receive_json()

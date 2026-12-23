@@ -1,7 +1,6 @@
 import {
     SchemaBaslerCameraInput,
     SchemaDynamicCameraInput,
-    SchemaGenicamCameraInput,
     SchemaIpCameraInput,
     SchemaRealsenseCameraInput,
     SchemaSimulationCameraInput,
@@ -12,7 +11,6 @@ import {
 export type SchemaProjectCamera =
     | SchemaUsbCameraInput
     | SchemaBaslerCameraInput
-    | SchemaGenicamCameraInput
     | SchemaIpCameraInput
     | SchemaRealsenseCameraInput
     | SchemaSimulationCameraInput

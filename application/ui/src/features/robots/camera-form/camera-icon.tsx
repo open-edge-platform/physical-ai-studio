@@ -1,4 +1,3 @@
-import { ReactComponent as GenICamIcon } from '../../../assets/icons/genicam.svg';
 import { ReactComponent as IpCameraIcon } from '../../../assets/icons/ip-camera.svg';
 import { ReactComponent as WebcamIcon } from '../../../assets/icons/webcam.svg';
 import { CameraDriver } from './provider';
@@ -20,9 +19,6 @@ export const CameraIcon = ({ type, width }: SourceIconProps) => {
     }
     if (type === 'basler') {
         return <WebcamIcon width={width} />;
-    }
-    if (type === 'genicam') {
-        return <GenICamIcon width={width} />;
     }
 
     return <WebcamIcon width={width} />;

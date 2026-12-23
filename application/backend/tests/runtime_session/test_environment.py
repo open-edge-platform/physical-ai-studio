@@ -8,7 +8,7 @@ from uuid import uuid4
 
 import pytest
 
-from robots.catalog.registry import RobotCatalogRegistry
+from plugins.catalog_registry import get_robot_catalog_registry
 from runtime_session.bus import publish_status
 from runtime_session.environment import _enter_concurrently, describe_environment
 from runtime_session.store import ImageSpec
@@ -85,7 +85,7 @@ async def test_describe_environment_rejects_wrong_role_before_any_driver_build(
     else:
         row.robot = RobotAdapter.validate_python({**row.robot.model_dump(), "type": "SO101_Leader"})
     role = "leader" if bad_assignment == "follower" else "follower"
-    factory.catalog_registry = RobotCatalogRegistry()
+    factory.catalog_registry = get_robot_catalog_registry()
     factory.build_robot_driver.side_effect = ValueError("Could not resolve a serial port")
 
     with pytest.raises(ValueError, match=f"is a {role} and cannot be used as a {bad_assignment}"):
@@ -103,7 +103,7 @@ async def test_describe_environment_accepts_correct_or_unspecified_robot_roles(
     )
     row.tele_operator = TeleoperatorRobotWithRobot(robot_id=leader.id, robot=leader)
     if definitions == "catalog":
-        factory.catalog_registry = RobotCatalogRegistry()
+        factory.catalog_registry = get_robot_catalog_registry()
     else:
         factory.catalog_registry.get_definition.return_value = (
             object() if definitions == "missing-role" else SimpleNamespace(role=None)
@@ -123,7 +123,7 @@ async def test_describe_environment_builds_only_follower_without_a_robot_teleope
     row = test_environment.robots[0]
     if autopilot:
         row.tele_operator = TeleoperatorAutopilotWithRobot()
-    factory.catalog_registry = RobotCatalogRegistry()
+    factory.catalog_registry = get_robot_catalog_registry()
 
     description = await describe_environment(test_environment, factory)
 

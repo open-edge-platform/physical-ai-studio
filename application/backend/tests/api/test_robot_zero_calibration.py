@@ -13,6 +13,7 @@ from pydantic import BaseModel
 
 from api.dependencies import get_robot_catalog_service, get_robot_client_factory
 from main import app
+from plugins.catalog_registry import get_robot_catalog_registry
 from robots.catalog.registry import RobotCatalogRegistry
 from workers.robot_worker import claim_devices
 
@@ -79,6 +80,8 @@ def _zero_calibration() -> RobotZeroCalibration:
 class _FakeCatalogService:
     def __init__(self) -> None:
         self.registry = RobotCatalogRegistry()
+        for definition in get_robot_catalog_registry().list_definitions():
+            self.registry.register_robot(definition)
         self.registry.register_robot(
             RobotCatalogDefinition(
                 type=ROBOT_TYPE,

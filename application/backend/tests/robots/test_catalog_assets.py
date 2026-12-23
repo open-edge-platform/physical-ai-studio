@@ -5,13 +5,13 @@ import pytest
 from fastapi import HTTPException
 
 import robots.catalog.assets as assets
-from robots.catalog.registry import RobotCatalogRegistry
+from plugins.catalog_registry import get_robot_catalog_registry
 
 
 def test_resolve_so101_plugin_assets_uses_plugin_root_resolver(monkeypatch) -> None:
     builtin_root = Path("/builtin-assets")
     monkeypatch.setattr(assets, "BUILTIN_ROBOT_ASSETS_ROOT", builtin_root)
-    definition = RobotCatalogRegistry().get_definition("SO101_Follower")
+    definition = get_robot_catalog_registry().get_definition("SO101_Follower")
 
     assert definition is not None
     assert definition.asset is not None
@@ -29,7 +29,7 @@ def test_resolve_so101_plugin_assets_uses_plugin_root_resolver(monkeypatch) -> N
 
 
 def test_resolve_relative_asset_rejects_ambiguous_package_roots() -> None:
-    definition = RobotCatalogRegistry().get_definition("SO101_Follower")
+    definition = get_robot_catalog_registry().get_definition("SO101_Follower")
 
     assert definition is not None
     assert definition.asset is not None

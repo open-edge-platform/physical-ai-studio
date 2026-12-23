@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 from loguru import logger
 from physicalai.capture import ColorMode, SharedCamera
 
-from cameras.registry import get_camera_catalog_registry
+from plugins.catalog_registry import get_camera_catalog_registry
 from utils.v4l2_frame_interval import fix_zero_frame_intervals
 
 if TYPE_CHECKING:

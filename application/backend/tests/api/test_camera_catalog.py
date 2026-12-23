@@ -9,8 +9,9 @@ from physicalai_studio_plugin import CameraCatalogDefinition, CameraDeviceInfo, 
 from pydantic import ValidationError
 
 from api.project_camera import _validate_catalog_camera
-from cameras.registry import CameraCatalogRegistry, get_camera_catalog_registry
+from cameras.registry import CameraCatalogRegistry, register_builtin_cameras
 from main import app
+from plugins.catalog_registry import get_camera_catalog_registry
 from repositories.mappers.project_camera_mapper import ProjectCameraMapper
 from schemas.project_camera import CameraAdapter, USBCameraPayload
 
@@ -18,6 +19,7 @@ from schemas.project_camera import CameraAdapter, USBCameraPayload
 @pytest.fixture
 def catalog(monkeypatch):
     registry = CameraCatalogRegistry()
+    register_builtin_cameras(registry)
     monkeypatch.setattr("cameras._capture_probe.CaptureProbe.discover", AsyncMock(return_value=[]))
     registry.register_camera(
         CameraCatalogDefinition(
@@ -44,7 +46,6 @@ def test_catalog_lists_types_and_schemas_without_constructing_cameras(catalog):
     client = TestClient(app)
     entries = client.get("/api/cameras/catalog").json()
     assert next(entry for entry in entries if entry["type"] == "custom")["configurable"]
-    assert not next(entry for entry in entries if entry["type"] == "genicam")["configurable"]
     assert not next(entry for entry in entries if entry["type"] == "no_payload")["configurable"]
     assert client.get("/api/cameras/catalog/no_payload/schema").status_code == 404
     schema = client.get("/api/cameras/catalog/custom/schema")

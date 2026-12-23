@@ -8,7 +8,6 @@ requires-python = ">=3.13,<3.14"
 dependencies = [
   "opencv-python",
   "cv2-enumerate-cameras",
-  'harvesters; sys_platform != "darwin"',
   "fastapi[standard]<1",
   "physicalai[capture, transport, observer-rerun]>=0.4.1.dev54,<0.5",
   "rerun-sdk>=0.42.0",

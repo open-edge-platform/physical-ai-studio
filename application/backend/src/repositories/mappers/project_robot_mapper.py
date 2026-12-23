@@ -1,4 +1,5 @@
 from db.schema import ProjectRobotDB
+from plugins.catalog_registry import get_robot_catalog_registry
 from repositories.mappers.base_mapper_interface import IBaseMapper
 from robots.catalog.registry import RobotCatalogRegistry
 from schemas.robot import Robot, RobotAdapter, UnavailableRobot
@@ -23,7 +24,7 @@ class ProjectRobotMapper(IBaseMapper[ProjectRobotDB, Robot | UnavailableRobot]):
         catalog_registry: RobotCatalogRegistry | None = None,
     ) -> Robot | UnavailableRobot:
         """Convert Robot db entity to schema."""
-        catalog_registry = catalog_registry or RobotCatalogRegistry()
+        catalog_registry = catalog_registry or get_robot_catalog_registry()
         robot = {
             "id": model.id,
             "name": model.name,
