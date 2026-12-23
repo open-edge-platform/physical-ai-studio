@@ -10,7 +10,6 @@ Contributor guidance for `library/` (`physicalai-train`).
 - [Security Rules](security.md) — required rules for writing, editing, or reviewing code under `library/`.
 - [Add a Model Plugin](add-a-model-plugin.md) — build native framework engine model plugins.
 - [Physical AI Studio](physical-ai-studio.md) — how `library/` integrates into Studio and how to contribute.
-- [Adding Plugins](adding-plugins.md) — placeholder for upcoming plugin guidance.
 
 ## Pyrefly Baseline
 

@@ -23,10 +23,12 @@ Studio's backend and its editable `physicalai-train` dependency share one Python
 
 ## Code quality checks
 
-The repository uses [prek](https://prek.j178.dev/) for code quality hooks. To check only the library:
+The repository uses [prek](https://prek.j178.dev/) for code quality hooks. To check staged or branch changes in the library:
 
 ```bash
-prek run --all-files library/
+prek run library/
+# Or committed branch changes:
+prek run --from-ref origin/main --to-ref HEAD library/
 ```
 
 ## Tests
@@ -65,5 +67,7 @@ See uv's [per-invocation dependency documentation](https://docs.astral.sh/uv/con
 ## Contributing
 
 - [Studio contributor guide](https://github.com/open-edge-platform/physical-ai-studio/blob/main/application/docs/development/contributing.md)
+- [Studio model policies reference](https://github.com/open-edge-platform/physical-ai-studio/blob/main/application/docs/reference/policies.md)
+- [Studio robot plugins](https://github.com/open-edge-platform/physical-ai-studio/blob/main/application/docs/development/robot-plugins.md) and [camera plugins](https://github.com/open-edge-platform/physical-ai-studio/blob/main/application/docs/development/camera-plugins.md)
 - [Repository `CONTRIBUTING.md`](https://github.com/open-edge-platform/physical-ai-studio/blob/main/CONTRIBUTING.md)
 - [Library security rules](security.md)

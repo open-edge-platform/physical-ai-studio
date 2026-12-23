@@ -33,20 +33,13 @@ Goal-oriented guides for specific tasks. Each guide assumes you've completed the
 | Guide                                     | Description                                    |
 | ----------------------------------------- | ---------------------------------------------- |
 | [Benchmark Guide](benchmark.md) | Evaluate policies on standardized environments |
-| Custom Benchmarks                         | TBA - Create your own evaluation environments  |
 
-## Export
+## Export & Deployment
 
-| Guide                                            | Description                 |
-| ------------------------------------------------ | --------------------------- |
-| [Export & Inference](export-inference.md) | Deploy models to production |
-
-## Deployment
-
-| Guide                 | Description                     |
-| --------------------- | ------------------------------- |
-| Real Robot Deployment | TBA - Deploy to physical robots |
-| Edge Deployment       | TBA - Deploy to edge devices    |
+| Guide                                            | Description                                                               |
+| ------------------------------------------------ | ------------------------------------------------------------------------- |
+| [Export & Inference](export-inference.md)        | Export trained checkpoints to OpenVINO, ONNX, Torch, or ExecuTorch        |
+| [Run a Policy on a Robot](https://github.com/openvinotoolkit/physicalai/blob/main/docs/how-to/runtime/run-policy-on-robot.md) | Deploy exported models with Physical AI Runtime |
 
 ## Quick Links
 

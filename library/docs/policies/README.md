@@ -21,16 +21,18 @@ first-party policies can be appended before it.
 
 ## First-Party Policies
 
-| Policy                                | Classes                                  | Package                        | Export backends                                      |
-| ------------------------------------- | ---------------------------------------- | ------------------------------ | ---------------------------------------------------- |
-| [ACT](act.md)                         | `ACT` / `ACTConfig` / `ACTModel`         | `physicalai.policies.act`      | Torch, OpenVINO, ONNX, ExecuTorch                    |
-| [SmolVLA](smolvla.md)                 | `SmolVLA` / `SmolVLAConfig` / `SmolVLAModel` | `physicalai.policies.smolvla` | Torch, OpenVINO, ExecuTorch                        |
-| [Pi0.5](pi05.md)                      | `Pi05` / `Pi05Config` / `Pi05Model`      | `physicalai.policies.pi05`     | Torch, OpenVINO, ExecuTorch                          |
-| [MolmoAct2](molmoact2.md)             | `MolmoAct2` / `MolmoAct2Config` / `MolmoAct2Model` | `physicalai.policies.molmoact2` | Torch, OpenVINO                     |
-| [RLDX-1](rldx1.md)                    | `Rldx1` / `Rldx1Config` / `Rldx1Model`   | `physicalai.policies.rldx1`    | Torch, ONNX, OpenVINO                                |
-| [XR0](xr0.md)                         | `XR0` / `XR0Config` / `XR0Model`         | `physicalai.policies.xr0`      | Torch, OpenVINO                                      |
-| [Cosmos3](cosmos3.md)                 | `Cosmos3` / `Cosmos3Config` / `Cosmos3Model` | `physicalai.policies.cosmos3` | Not supported by design (native PyTorch inference) |
-| [PatchPolicy](patch-policy.md)        | `PatchPolicy` / `PatchPolicyConfig` / `PatchPolicyModel` | `physicalai.policies.patch_policy` | Torch, OpenVINO               |
+| Policy                                | Classes                                  | Package                        | Export backends                                      | Studio UI |
+| ------------------------------------- | ---------------------------------------- | ------------------------------ | ---------------------------------------------------- | --------- |
+| [ACT](act.md)                         | `ACT` / `ACTConfig` / `ACTModel`         | `physicalai.policies.act`      | Torch, OpenVINO, ONNX, ExecuTorch                    | Yes |
+| [SmolVLA](smolvla.md)                 | `SmolVLA` / `SmolVLAConfig` / `SmolVLAModel` | `physicalai.policies.smolvla` | Torch, OpenVINO, ExecuTorch                        | Yes |
+| [Pi0.5](pi05.md)                      | `Pi05` / `Pi05Config` / `Pi05Model`      | `physicalai.policies.pi05`     | Torch, OpenVINO, ExecuTorch                          | Yes |
+| [MolmoAct2](molmoact2.md)             | `MolmoAct2` / `MolmoAct2Config` / `MolmoAct2Model` | `physicalai.policies.molmoact2` | Torch, OpenVINO                     | Yes |
+| [RLDX-1](rldx1.md)                    | `Rldx1` / `Rldx1Config` / `Rldx1Model`   | `physicalai.policies.rldx1`    | Torch, ONNX, OpenVINO                                | Yes |
+| [XR0](xr0.md)                         | `XR0` / `XR0Config` / `XR0Model`         | `physicalai.policies.xr0`      | Torch, OpenVINO                                      | Yes |
+| [Cosmos3](cosmos3.md)                 | `Cosmos3` / `Cosmos3Config` / `Cosmos3Model` | `physicalai.policies.cosmos3` | Not supported by design (native PyTorch inference) | Library only |
+| [PatchPolicy](patch-policy.md)        | `PatchPolicy` / `PatchPolicyConfig` / `PatchPolicyModel` | `physicalai.policies.patch_policy` | Torch, OpenVINO               | Library only |
+
+See [Studio model policies reference](https://github.com/open-edge-platform/physical-ai-studio/blob/main/application/docs/reference/policies.md) for how library policies are exposed in Studio's training wizard.
 
 Model-specific dependencies are shipped as optional extras in
 `library/pyproject.toml`: `patch_policy`, `pi05`, `smolvla`, `molmoact2`,
