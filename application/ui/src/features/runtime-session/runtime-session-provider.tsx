@@ -22,6 +22,7 @@ import {
     SchemaEnvironmentOutput,
     SchemaEnvironmentWithRelations,
     SchemaErrorMessage,
+    SchemaLeaderPose,
     SchemaLoadDatasetCommand,
     SchemaLoadEnvironmentCommand,
     SchemaLoadModelCommand,
@@ -148,6 +149,7 @@ interface RuntimeSessionContextValue {
     loading: SessionPartName | null;
     isLoading: boolean;
     observations: Channel<SchemaObservationMessage>;
+    leaderPose: Channel<SchemaLeaderPose | null>;
     frame: (key: string) => Channel<Blob>;
     send: (command: Command) => Promise<SchemaAckMessage>;
     /** Load what the page asked for again, after it was refused (a device a closing session still held, say). */
@@ -157,6 +159,17 @@ interface RuntimeSessionContextValue {
 const RuntimeSessionContext = createContext<RuntimeSessionContextValue | null>(null);
 
 const SESSION_HZ = 20;
+const LEADER_POSE_TTL_MS = 750;
+const POSE_TRANSITIONS = new Set(['load_environment', 'reload_environment', 'unload_environment', 'set_control']);
+
+const poseScope = (state: SchemaSessionState | null) =>
+    JSON.stringify([
+        state?.session_id,
+        state?.environment?.environment_id,
+        state?.environment?.robot_id,
+        state?.environment?.leader_id,
+        state?.control?.type,
+    ]);
 
 const sessionSocketUrl = (project_id: string) =>
     fetchClient.PATH('/api/projects/{project_id}/runtime/ws', { params: { path: { project_id } } });
@@ -228,6 +241,21 @@ const ProjectRuntimeSession = ({
     const [attempt, setAttempt] = useState(0);
     const retry = useCallback(() => setAttempt((previous) => previous + 1), []);
     const observations = useRef(new Channel<SchemaObservationMessage>()).current;
+    const leaderPose = useRef(new Channel<SchemaLeaderPose | null>()).current;
+    const poseUpdates = useRef({
+        received: 0,
+        applied: 0,
+        pending: 0,
+        expiry: undefined as ReturnType<typeof setTimeout> | undefined,
+    });
+    const clearLeaderPose = useCallback(() => {
+        const updates = poseUpdates.current;
+        // An older binary frame can finish decoding after a lifecycle message.
+        updates.applied = ++updates.received;
+        clearTimeout(updates.expiry);
+        leaderPose.publish(null);
+    }, [leaderPose]);
+    useEffect(() => clearLeaderPose, [clearLeaderPose]);
     const frames = useRef(new Map<string, Channel<Blob>>()).current;
     const pending = useRef(new Map<string, (ack: SchemaAckMessage) => void>()).current;
     const sessionClosed = useRef(false);
@@ -252,6 +280,7 @@ const ProjectRuntimeSession = ({
         reconnectAttempts: 5,
         reconnectInterval: 3000,
         onClose: () => {
+            clearLeaderPose();
             latestState.current = null;
             setState(null);
             setEnvironmentLoad(null);
@@ -268,7 +297,31 @@ const ProjectRuntimeSession = ({
         },
         onMessage: (event: MessageEvent) => {
             if (event.data instanceof Blob) {
+                const updates = poseUpdates.current;
+                const order = ++updates.received;
+                const expiresAt = performance.now() + LEADER_POSE_TTL_MS;
                 void parseObservation(event.data).then(({ observation, frames: jpegs }) => {
+                    const pose = observation.leader_pose;
+                    if (pose !== undefined && order > updates.applied) {
+                        updates.applied = order;
+                        clearTimeout(updates.expiry);
+                        const current = latestState.current;
+                        const remaining = expiresAt - performance.now();
+                        if (
+                            pose &&
+                            remaining > 0 &&
+                            !updates.pending &&
+                            !current?.control &&
+                            current?.session_id === pose.session_id &&
+                            current.environment?.robot_id === pose.robot_id &&
+                            current.environment?.leader_id === pose.leader_id
+                        ) {
+                            leaderPose.publish(pose);
+                            updates.expiry = setTimeout(() => leaderPose.publish(null), remaining);
+                        } else {
+                            leaderPose.publish(null);
+                        }
+                    }
                     observations.publish(observation);
                     jpegs.forEach((jpeg, key) => frame(key).publish(jpeg));
                 });
@@ -277,14 +330,17 @@ const ProjectRuntimeSession = ({
             const message = JSON.parse(event.data) as JsonServerMessage;
             switch (message.type) {
                 case 'state':
+                    if (poseScope(latestState.current) !== poseScope(message.data)) clearLeaderPose();
                     latestState.current = message.data;
                     setState(message.data);
                     break;
                 case 'error':
                     sessionClosed.current = !message.session_alive;
+                    if (!message.session_alive) clearLeaderPose();
                     setError(message);
                     break;
                 case 'status':
+                    if (['environment', 'environment/leader', 'control'].includes(message.component)) clearLeaderPose();
                     setStatuses((previous) => withStatus(previous, message));
                     if (message.component === 'control' && message.state === 'failed') {
                         // The follower holds; nothing else shows a control.
@@ -306,6 +362,11 @@ const ProjectRuntimeSession = ({
         (command: Command) =>
             new Promise<SchemaAckMessage>((resolve) => {
                 const request_id = uuidv4();
+                const changesPose = POSE_TRANSITIONS.has(command.command);
+                if (changesPose) {
+                    poseUpdates.current.pending++;
+                    clearLeaderPose();
+                }
                 if (command.command === 'load_environment') {
                     // A newer load replaces what an older one asked for, even before either answers. Loading the
                     // same environment again keeps why it failed until it answers, so what recovers it stays shown.
@@ -320,6 +381,10 @@ const ProjectRuntimeSession = ({
                     }));
                 }
                 pending.set(request_id, (ack) => {
+                    if (changesPose) {
+                        poseUpdates.current.pending--;
+                        clearLeaderPose();
+                    }
                     if (command.command === 'load_environment' && latestLoad.current === request_id) {
                         setEnvironmentLoad({ draft: command.environment, error: ack.ok ? null : commandError(ack) });
                     }
@@ -327,7 +392,7 @@ const ProjectRuntimeSession = ({
                 });
                 sendJsonMessage({ ...command, request_id });
             }),
-        [pending, sendJsonMessage]
+        [clearLeaderPose, pending, sendJsonMessage]
     );
 
     // Reload whenever the environment changes, and on every new socket (a new session).
@@ -406,11 +471,12 @@ const ProjectRuntimeSession = ({
             loading,
             isLoading: loading !== null,
             observations,
+            leaderPose,
             frame,
             send,
             retry,
         }),
-        [draft, environmentLoad, state, error, statuses, loading, observations, frame, send, retry]
+        [draft, environmentLoad, state, error, statuses, loading, observations, leaderPose, frame, send, retry]
     );
 
     return <RuntimeSessionContext.Provider value={value}>{children}</RuntimeSessionContext.Provider>;

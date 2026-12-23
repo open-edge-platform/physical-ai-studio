@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import asyncio
 import datetime
+import math
 import time
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, replace
@@ -44,6 +45,7 @@ from internal_datasets.mutations.recording_mutation import (
     UnconfirmedCleanupError,
     UnusedCacheCleanupError,
 )
+from robots.features import feature_names, observation_to_dict
 from runtime_session.autopilot_recording import AutopilotRecording
 from runtime_session.bus import (
     DEADLINE,
@@ -73,6 +75,7 @@ from schemas.runtime_session import (
     CommandDone,
     DiscardEpisodeCommand,
     ErrorMessage,
+    LeaderPose,
     LoadDatasetCommand,
     LoadEnvironmentCommand,
     LoadModelCommand,
@@ -112,7 +115,7 @@ if TYPE_CHECKING:
     from runtime_session.controls import Control
     from runtime_session.environment import EnvironmentDescription
     from runtime_session.registry import RuntimeSessionRegistry
-    from runtime_session.store import FeatureSpec
+    from runtime_session.store import FeatureSpec, Sample
     from schemas.dataset import Dataset
     from schemas.environment import EnvironmentWithRelations
     from schemas.model import Model
@@ -191,6 +194,7 @@ class RuntimeSession:
         self._camera_claims = camera_claims
         self._robot_factory = robot_factory
         self._lock = asyncio.Lock()
+        self._leader_preview: tuple[LeaderPose, float] | None = None
         self._environment: Slot[LoadedEnvironment] = Slot("environment")
         self._control: Slot[Control] = Slot("control")
         """Uses the environment's store and leader, so it is unloaded before the environment."""
@@ -347,6 +351,61 @@ class RuntimeSession:
         loaded = self._environment.value
         return loaded.environment.leader if loaded is not None else None
 
+    @property
+    def leader_preview(self) -> LeaderPose | None:
+        """The latest valid preview, without waiting for the leader or the session lock."""
+        loaded = self._environment.value
+        if self._leader_preview is None or loaded is None or self.closed.is_set() or self._control.value is not None:
+            return None
+        pose, sampled_at = self._leader_preview
+        if loaded.environment.failure is not None or sampled_at < loaded.environment.devices_started_at:
+            return None
+        return pose if _fresh_pose(sampled_at) else None
+
+    async def refresh_leader_preview(self) -> None:
+        """Refresh from the socket's single sampler task, independent of the live stream."""
+        store = self._store
+        if store is None or (state := store.read(STATE)) is None:
+            self._leader_preview = None
+            return
+        pose = await self.leader_pose(store, state)
+        self._leader_preview = (pose, state.timestamp) if pose is not None else None
+
+    async def leader_pose(self, store: Store, state: Sample) -> LeaderPose | None:
+        """Observe an already-connected leader only when teleop would use its readings directly."""
+        if self._lock.locked() or self.closed.is_set():
+            return None
+        async with self._lock:
+            loaded = self._environment.value
+            if loaded is None or self._control.value is not None or store is not self._store:
+                return None
+            environment, leader = loaded.environment, loaded.environment.leader
+            description = environment.description
+            if (
+                leader is None
+                or description.leader is None
+                or environment.failure is not None
+                or not _preview_units_match(
+                    description.leader.driver["init_args"], description.follower.driver["init_args"]
+                )
+                or state.timestamp < environment.devices_started_at
+                or not _fresh_pose(state.timestamp)
+                or not all(map(math.isfinite, state.value))
+            ):
+                return None
+            # The session lock keeps control startup and device teardown out of this read.
+            joints = await anyio.to_thread.run_sync(_read_leader_joints, leader, description.spec.joint_names)
+            if (
+                joints is None
+                or self.closed.is_set()
+                or environment.failure is not None
+                or not _fresh_pose(state.timestamp)
+            ):
+                return None
+            return LeaderPose(
+                session_id=self.id, robot_id=loaded.state.robot_id, leader_id=description.leader.robot_id, joints=joints
+            )
+
     def state(self) -> SessionState:
         control, dataset, model = self._control.value, self._dataset.value, self._model.value
         return SessionState(
@@ -417,6 +476,7 @@ class RuntimeSession:
                 keep_model = None
             if incompatible and not unload_incompatible:
                 raise IncompatiblePartsError(incompatible)
+            self._leader_preview = None
             await self._stop_autopilot("Another environment was loaded.")
             await self._control.unload()
             await self._environment.unload()
@@ -577,6 +637,7 @@ class RuntimeSession:
 
     async def _switch_control(self, environment: Environment, config: ControlConfig | None) -> None:
         """Hold the lock. One control at a time, by construction: the old one is joined before the next starts."""
+        self._leader_preview = None
         await self._stop_autopilot("The control was switched.")
         # An episode records one way of driving the follower; a switch mid-episode would mix two.
         await self._stop_recording()
@@ -829,6 +890,7 @@ class RuntimeSession:
                     lookup_failed(error)
                     return False
             # The control borrows the leader, and the episode records the devices being replaced.
+            self._leader_preview = None
             await self._stop_autopilot("The environment was reloaded.")
             await self._control.unload()
             await self._stop_recording()
@@ -945,6 +1007,7 @@ class RuntimeSession:
         async with self._lock:
             if (environment := self.environment) is None:
                 return
+            self._leader_preview = None
             await self._stop_autopilot("The environment was unloaded.")
             await self._control.unload()
             await self._environment.unload()
@@ -1214,6 +1277,47 @@ def _describe_control(config: ControlConfig) -> str:
     fields = config.model_dump(exclude={"type"})
     fields.update(fields.pop("execution", {}))
     return ", ".join(f"{name}={value!r}" for name, value in fields.items())
+
+
+def _preview_units_match(leader_args: dict[str, Any], follower_args: dict[str, Any]) -> bool:
+    # The viewer has no per-component unit conversion for composite driver recipes.
+    def has_child_unit(value: object) -> bool:
+        if isinstance(value, dict):
+            args = value.get("init_args")
+            # Config omits SO101's default normalized unit, including in bimanual recipes.
+            return (
+                value.get("class_path") == "physicalai_so101_plugin.SO101"
+                or (isinstance(args, dict) and "unit" in args)
+                or any(map(has_child_unit, value.values()))
+            )
+        return isinstance(value, (list, tuple)) and any(map(has_child_unit, value))
+
+    unit = follower_args.get("unit")
+    return (
+        unit in (None, "normalized", "degrees")
+        and unit == leader_args.get("unit")
+        and not has_child_unit(leader_args)
+        and not has_child_unit(follower_args)
+    )
+
+
+def _fresh_pose(timestamp: float) -> bool:
+    return 0 <= time.monotonic() - timestamp <= 0.5
+
+
+def _read_leader_joints(leader: Robot, joint_names: tuple[str, ...]) -> dict[str, float] | None:
+    try:
+        names = list(leader.joint_names)
+        if not names or tuple(feature_names(names)) != joint_names or not leader.is_connected():
+            return None
+        sample = leader.get_observation()
+        if sample.joint_positions.shape != (len(names),) or not _fresh_pose(sample.timestamp):
+            return None
+        joints = observation_to_dict(names, sample)
+        return joints if all(map(math.isfinite, joints.values())) else None
+    except Exception as error:
+        logger.debug("Could not observe the idle leader: {}", error)
+        return None
 
 
 def _hold(store: Store) -> None:

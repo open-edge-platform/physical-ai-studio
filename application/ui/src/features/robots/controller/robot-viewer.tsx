@@ -1,12 +1,12 @@
 /* eslint-disable react/no-unknown-property */
 
-import { Suspense, useEffect, useRef } from 'react';
+import { Suspense, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 
 import { OrbitControls, PerspectiveCamera } from '@react-three/drei';
 import { Canvas } from '@react-three/fiber';
 import * as THREE from 'three';
 import { degToRad } from 'three/src/math/MathUtils.js';
-import { URDFRobot } from 'urdf-loader';
+import { URDFJoint, URDFRobot } from 'urdf-loader';
 
 import { useContainerSize } from '../../../components/zoom/use-container-size';
 import { useRobotCatalogDefinitionQuery } from '../robot-catalog.hooks';
@@ -79,8 +79,80 @@ const useBrightenDarkMaterials = (model: URDFRobot | undefined, enabled: boolean
     }, [model, enabled]);
 };
 
-// This is a wrapper component for the loaded URDF model
-const ActualURDFModel = ({ model, isTrossen }: { model: URDFRobot; isTrossen: boolean }) => {
+interface GhostProps {
+    model: URDFRobot;
+    angles: Record<string, number>;
+    jointMap: Record<string, string[]>;
+    robot: RobotModelConfig;
+}
+
+const getDrivenJoints = (roots: URDFJoint[]) => {
+    const driven = new Set(roots);
+    for (const joint of driven) {
+        joint.mimicJoints.forEach((mimic) => driven.add(mimic));
+    }
+    return driven;
+};
+
+const hasCompleteGhostPose = (model: URDFRobot, mappedNames: string[]) => {
+    const joints = Object.values(model.joints);
+    const dependent = new Set<URDFJoint>(joints.flatMap((joint) => joint.mimicJoints));
+    const roots = mappedNames.map((name) => model.joints[name]);
+    if (
+        new Set(mappedNames).size !== mappedNames.length ||
+        roots.some((joint) => !['revolute', 'prismatic'].includes(joint?.jointType) || dependent.has(joint))
+    ) {
+        return false;
+    }
+
+    const driven = getDrivenJoints(roots);
+    // Otherwise the clone keeps part of the measured pose, not the leader pose.
+    return joints.every((joint) => joint.jointType === 'fixed' || driven.has(joint));
+};
+
+const AlignmentGhost = ({ model, angles, jointMap, robot }: GhostProps) => {
+    const { overlay, material: overlayMaterial } = useMemo(() => {
+        const ghost = model.clone();
+        const material = new THREE.MeshBasicMaterial({
+            color: '#38bdf8',
+            transparent: true,
+            opacity: 0.32,
+            depthWrite: false,
+        });
+        const drivenJoints: ReadonlySet<THREE.Object3D> = getDrivenJoints(
+            Object.values(jointMap)
+                .flat()
+                .map((name) => ghost.joints[name])
+        );
+        ghost.traverse((node) => {
+            if (!(node instanceof THREE.Mesh)) return;
+            // Fixed base geometry already appears on the measured model.
+            let parent = node.parent;
+            while (parent && !drivenJoints.has(parent)) parent = parent.parent;
+            node.visible = node.visible && parent !== null;
+            node.material = material;
+            node.castShadow = node.receiveShadow = false;
+        });
+        return { overlay: ghost, material };
+    }, [model, jointMap]);
+    useEffect(() => () => overlayMaterial.dispose(), [overlayMaterial]);
+    useLayoutEffect(() => {
+        for (const [name, value] of Object.entries(angles)) {
+            mapJointToURDFJoint({ name, value }, overlay, jointMap, robot);
+        }
+    }, [angles, overlay, jointMap, robot]);
+    return <primitive object={overlay} dispose={null} />;
+};
+
+const ActualURDFModel = ({
+    model,
+    isTrossen,
+    ghost,
+}: {
+    model: URDFRobot;
+    isTrossen: boolean;
+    ghost?: Omit<GhostProps, 'model'>;
+}) => {
     // Rotate -90 degrees around X-axis (π/2 radians)
     const rotation = [-Math.PI / 2, 0, (-1 * Math.PI) / 4] as const;
     const scale = [3, 3, 3] as const;
@@ -91,12 +163,14 @@ const ActualURDFModel = ({ model, isTrossen }: { model: URDFRobot; isTrossen: bo
     return (
         <group rotation={rotation} scale={scale}>
             <primitive object={model} />
+            {ghost && <AlignmentGhost model={model} {...ghost} />}
         </group>
     );
 };
 
 interface RobotViewerProps {
     robot: RobotModelConfig;
+    ghostAngles?: Record<string, number>;
     featureValues?: number[];
     featureNames?: string[];
 }
@@ -113,7 +187,12 @@ export const UnavailableRobotViewer = ({ robotType }: { robotType: string }) => 
     </div>
 );
 
-export const RobotViewer = ({ robot = { type: 'SO101_Follower' }, featureValues, featureNames }: RobotViewerProps) => {
+export const RobotViewer = ({
+    robot = { type: 'SO101_Follower' },
+    featureValues,
+    featureNames,
+    ghostAngles,
+}: RobotViewerProps) => {
     const angle = degToRad(-45);
     const isTrossen = robot.type.toLowerCase().includes('trossen');
 
@@ -122,6 +201,21 @@ export const RobotViewer = ({ robot = { type: 'SO101_Follower' }, featureValues,
     const hasModel = robotModelPath(definition) !== null;
 
     const { data: model, error, isPending } = useLoadModelQuery(robot.type);
+    const ghostFeatures = Object.keys(ghostAngles ?? {});
+    const ghost =
+        model &&
+        ghostAngles &&
+        ghostFeatures.length > 0 &&
+        ghostFeatures.every(
+            (name) => name.endsWith('.pos') && Number.isFinite(ghostAngles[name]) && jointMap[name]?.length
+        ) &&
+        Object.keys(jointMap).every((name) => !jointMap[name].length || Object.hasOwn(ghostAngles, name)) &&
+        hasCompleteGhostPose(
+            model,
+            ghostFeatures.flatMap((name) => jointMap[name])
+        )
+            ? { angles: ghostAngles, robot, jointMap }
+            : undefined;
     const ref = useRef<HTMLDivElement>(null);
     const size = useContainerSize(ref);
 
@@ -151,7 +245,7 @@ export const RobotViewer = ({ robot = { type: 'SO101_Follower' }, featureValues,
                     {model && (
                         <group key={model.uuid} position={[0, 0, 0]} rotation={[0, angle, 0]}>
                             <Suspense fallback={null}>
-                                <ActualURDFModel model={model} isTrossen={isTrossen} />
+                                <ActualURDFModel model={model} isTrossen={isTrossen} ghost={ghost} />
                             </Suspense>
                         </group>
                     )}

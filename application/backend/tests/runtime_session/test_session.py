@@ -9,7 +9,7 @@ import anyio
 import pytest
 
 from exceptions import DeviceInUseError, RuntimeSessionCommandError, SimulationNotRunningError
-from runtime_session.session import Resolvers
+from runtime_session.session import Resolvers, _preview_units_match
 from runtime_session.store import ACTION, STATE
 from schemas.environment import EnvironmentWithRelations
 from schemas.runtime_session import EnvironmentDraft
@@ -44,6 +44,168 @@ async def test_loading_connects_everything_and_publishes_state(new_session, regi
         assert store.read(ACTION).value.tolist() == [1.0, 2.0]  # seeded: the arm holds still
     finally:
         await session.stop()
+
+
+def test_preview_units_match_excludes_raw_ticks_and_nested_units() -> None:
+    assert _preview_units_match({"unit": "normalized"}, {"unit": "normalized"})
+    assert not _preview_units_match({"unit": "ticks"}, {"unit": "ticks"})
+    composite = {"component": {"class_path": "test.Driver", "init_args": {"unit": "normalized"}}}
+    assert not _preview_units_match(composite, composite)
+
+
+@pytest.mark.parametrize(("leader_joints", "leader_unit"), [(["lift", "roll"], "degrees"), (["roll", "lift"], "ticks")])
+async def test_leader_pose_rejects_mismatched_joints_or_units_without_reading(
+    new_session, robot_factory, tmp_path, leader_joints, leader_unit
+) -> None:
+    from unittest.mock import patch
+
+    from tests.workers.fake_robot import FakeRobot
+
+    async def build(robot, _port_finder):
+        names, unit = (leader_joints, leader_unit) if robot.id == LEADER_ID else (["roll", "lift"], "degrees")
+        return FakeRobot(str(tmp_path / str(robot.id)), names, [3.0, 9.0], unit=unit), object()
+
+    robot_factory.build_robot_driver.side_effect = build
+    session = await new_session()
+    await session.load_environment(make_environment(cameras=0))
+    store = session.store
+    await _until(lambda: store.read(STATE) is not None)
+    with patch.object(session.leader, "get_observation") as read:
+        assert await session.leader_pose(store, store.read(STATE)) is None
+        read.assert_not_called()
+
+
+async def test_leader_pose_rejects_stale_or_invalid_samples(new_session) -> None:
+    from unittest.mock import patch
+
+    import numpy as np
+
+    from tests.workers.fake_robot import FakeObservation
+
+    session = await new_session()
+    await session.load_environment(make_environment(cameras=0))
+    store = session.store
+    await _until(lambda: store.read(STATE) is not None)
+    now = time.monotonic()
+    for observation in (
+        FakeObservation(np.array([1.0, 2.0]), now - 1),
+        FakeObservation(np.array([1.0, np.nan]), now),
+        FakeObservation(np.array([[1.0], [2.0]]), now),
+    ):
+        with patch.object(session.leader, "get_observation", return_value=observation) as read:
+            assert await session.leader_pose(store, store.read(STATE)) is None
+            read.assert_called_once()
+
+
+async def test_cached_leader_preview_is_not_reused_after_reload_or_control_switch(new_session) -> None:
+    from schemas.runtime_session import TeleopControlConfig
+
+    session = await new_session()
+    await session.load_environment(make_environment(cameras=0))
+    store = session.store
+    await _until(lambda: store.read(STATE) is not None)
+    await session.refresh_leader_preview()
+    assert session.leader_preview is not None
+
+    await session.reload_environment()
+    assert session.store is store
+    assert session.leader_preview is None
+    await _until(lambda: store.read(STATE) is not None)
+    await session.refresh_leader_preview()
+    assert session.leader_preview is not None
+
+    await session.set_control(TeleopControlConfig())
+    assert session.leader_preview is None
+    await session.set_control(None)
+    assert session.leader_preview is None
+
+
+def test_preview_rejects_bimanual_so101_with_implicit_normalized_child_units() -> None:
+    from physicalai.config import Config
+    from physicalai_so101_plugin import SO101, BimanualSO101
+
+    calibration = {
+        joint: {"id": index, "drive_mode": 0, "homing_offset": 0, "range_min": 1000, "range_max": 3000}
+        for index, joint in enumerate(SO101.JOINT_ORDER, 1)
+    }
+    driver = BimanualSO101(
+        SO101(port="fake-left", calibration=calibration), SO101(port="fake-right", calibration=calibration)
+    )
+    args = Config.from_instance(driver).to_dict()["init_args"]
+    assert "unit" not in args["left"]["init_args"]  # export omits the driver's default
+    assert not _preview_units_match(args, args)
+
+
+async def test_idle_so101_pose_uses_the_open_leader_and_finishes_before_reload(
+    new_session, robot_factory, tmp_path, monkeypatch
+) -> None:
+    from unittest.mock import Mock
+
+    from physicalai_so101_plugin import so101
+
+    from tests.workers.fake_robot import FakeRobot
+
+    port, sync_read, sync_write = Mock(), Mock(), Mock()
+    open_port = Mock(return_value=port)
+    torque = Mock()
+    monkeypatch.setattr(so101, "PortHandler", open_port)
+    monkeypatch.setattr(so101, "PacketHandler", Mock())
+    monkeypatch.setattr(so101, "GroupSyncRead", Mock(return_value=sync_read))
+    monkeypatch.setattr(so101, "GroupSyncWrite", Mock(return_value=sync_write))
+    monkeypatch.setattr(so101.SO101, "_ping_servos", Mock())
+    monkeypatch.setattr(so101.SO101, "_configure_servos", Mock())
+    monkeypatch.setattr(so101.SO101, "_set_torque", torque)
+    calibration = {
+        joint: {"id": index, "drive_mode": 0, "homing_offset": 0, "range_min": 1000, "range_max": 3000}
+        for index, joint in enumerate(so101.SO101.JOINT_ORDER, 1)
+    }
+
+    async def build(robot, _port_finder):
+        if robot.id == LEADER_ID:
+            return so101.SO101(port="fake-so101", calibration=calibration, role="leader"), object()
+        joints = so101.SO101.JOINT_ORDER
+        return FakeRobot(str(tmp_path / "follower"), joints, [0.0] * len(joints)), object()
+
+    robot_factory.build_robot_driver.side_effect = build
+    session = await new_session()
+    await session.load_environment(make_environment(cameras=0))
+    assert session.state().control is None
+    open_port.assert_called_once_with("fake-so101")
+    torque.assert_called_once_with(enabled=False)
+    store = session.store
+    await _until(lambda: store.read(STATE) is not None)
+    read_started, release_read = threading.Event(), threading.Event()
+
+    def read_packet() -> int:
+        read_started.set()
+        if not release_read.wait(5):
+            raise TimeoutError("test did not release the leader read")
+        return 0
+
+    sync_read.txRxPacket.side_effect = read_packet
+    sync_read.getData.return_value = 2500
+    old_state = store.read(STATE)
+    sampling = asyncio.create_task(session.leader_pose(store, old_state))
+    try:
+        assert await asyncio.to_thread(read_started.wait, 2)
+        assert await session.leader_pose(store, old_state) is None  # no second reader
+        reloading = asyncio.create_task(session.reload_environment())
+        await asyncio.sleep(0)  # let reload take its turn on the session lock
+        port.closePort.assert_not_called()
+        assert not reloading.done()
+    finally:
+        release_read.set()
+    pose = await asyncio.wait_for(sampling, 2)
+    assert pose is not None
+    assert pose.joints == dict.fromkeys(store.spec.joint_names, 50.0) | {"gripper.pos": 75.0}
+    sync_read.txRxPacket.assert_called_once()
+    assert sync_write.mock_calls == []
+    await asyncio.wait_for(reloading, 10)
+    port.closePort.assert_called_once()
+    assert open_port.call_count == 2  # only the actual reload opened it again
+    assert session.store is store
+    assert await session.leader_pose(store, old_state) is None
+    sync_read.txRxPacket.assert_called_once()
 
 
 async def test_unloading_releases_everything(new_session, registry, camera_claims, fake_cameras) -> None:
