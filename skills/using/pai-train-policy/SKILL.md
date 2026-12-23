@@ -8,7 +8,7 @@ license: Apache-2.0
 
 Training uses `physicalai.train.Trainer` with a `Policy` and a `DataModule`. Both entry points work from an installed `physicalai-train` package; the Studio repository contains example configs and implementation code for reference:
 
-- **CLI** — `physicalai fit` (and `validate`, `test`, `predict`): jsonargparse YAML in your project (examples live under Studio's `library/configs/`), overrides on the command line; checkpoints under `experiments/{name}/version_N/` by default. See the [CLI guide](https://github.com/open-edge-platform/physical-ai-studio/blob/main/library/docs/how-to/training/cli.md).
+- **CLI** — `physicalai fit` (and `validate`, `test`, `predict`): jsonargparse YAML in your project (examples live under Studio's `library/configs/`), overrides on the command line; checkpoints under `experiments/{name}/version_N/` by default. See the [CLI guide](https://github.com/open-edge-platform/physical-ai-studio/blob/main/library/docs/how-to/cli.md).
 - **Python API** — construct `Policy`, `LeRobotDataModule` (or another datamodule), and `Trainer`, then `trainer.fit(model=policy, datamodule=datamodule)` (and `validate` / `test` / `predict` with a checkpoint as needed). See the [quickstart](https://github.com/open-edge-platform/physical-ai-studio/blob/main/library/docs/getting-started/quickstart.md).
 
 The CLI subcommands and the Python API share the same objects; YAML `class_path` / `init_args` should match what you would wire in code.

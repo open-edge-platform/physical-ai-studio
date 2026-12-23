@@ -1,3 +1,8 @@
+---
+sidebar_position: 6
+sidebar_label: Benchmarking
+---
+
 # Benchmark Guide
 
 Evaluate trained policies on standardized environments.

@@ -1,3 +1,8 @@
+---
+sidebar_position: 3
+sidebar_label: Image Augmentations
+---
+
 # Image Augmentations
 
 ## Why Use Image Augmentations?

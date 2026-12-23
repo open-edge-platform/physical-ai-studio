@@ -14,7 +14,7 @@
 [Benchmark](#benchmark) •
 [Export](#export) •
 [Inference](#inference) •
-[Docs](docs/README.md)
+[Docs](docs/index.md)
 
 </div>
 

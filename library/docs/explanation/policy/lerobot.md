@@ -4,7 +4,7 @@
 
 The Lightning wrapper described here remains available for existing first-party
 training workflows. For LeRobot's native trainer and isolated worker environment,
-see [`LeRobotEngine`](engine-and-frameworks.md#lerobot-lerobotengine).
+see [`LeRobotEngine`](engine-and-frameworks.md#lerobot).
 
 PhysicalAI integrates LeRobot policies through a single base class
 (`LeRobotPolicy`) and one thin alias per first-class supported policy

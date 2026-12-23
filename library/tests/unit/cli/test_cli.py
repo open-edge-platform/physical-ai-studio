@@ -383,7 +383,7 @@ class TestDispatch:
         Passing either through to ``load_from_checkpoint`` would overwrite the
         checkpoint's saved pretrained path / dataset stats and, for ``dataset_stats``,
         prevent the policy from being built eagerly (regression: see
-        ``docs/how-to/training/snapflow_distillation.md``).
+        ``docs/how-to/snapflow-distillation.md``).
         """
         parser = fit_module.register().parser
         cfg = parser.parse_args(

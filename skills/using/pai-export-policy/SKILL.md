@@ -6,7 +6,7 @@ license: Apache-2.0
 
 # Exporting and Validating Studio Policies
 
-The `physicalai-train` package exposes `ExportBackend` (`onnx`, `openvino`, `torch`, `executorch`) and `policy.export(output_dir, backend=...)`; `physicalai export` offers the CLI equivalent. Studio owns export; Runtime owns loading. See the [export how-to](https://github.com/open-edge-platform/physical-ai-studio/blob/main/library/docs/how-to/export/export_inference.md) and Runtime's [manifest schema](https://github.com/openvinotoolkit/physicalai/blob/main/docs/reference/manifest-schema.md).
+The `physicalai-train` package exposes `ExportBackend` (`onnx`, `openvino`, `torch`, `executorch`) and `policy.export(output_dir, backend=...)`; `physicalai export` offers the CLI equivalent. Studio owns export; Runtime owns loading. See the [export how-to](https://github.com/open-edge-platform/physical-ai-studio/blob/main/library/docs/how-to/export-inference.md) and Runtime's [manifest schema](https://github.com/openvinotoolkit/physicalai/blob/main/docs/reference/manifest-schema.md).
 
 ## Workflow
 

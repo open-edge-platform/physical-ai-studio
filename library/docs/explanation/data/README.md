@@ -158,4 +158,4 @@ sequenceDiagram
 
 - [LeRobot Integration](lerobot.md) - HuggingFace dataset details
 - [Observation Format](observation.md) - Data representation
-- [Gym Design](../gyms/overview.md) - Environment wrappers
+- [Gym Design](../gyms/README.md) - Environment wrappers

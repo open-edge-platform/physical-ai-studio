@@ -7,12 +7,21 @@ Documentation for the PhysicalAI command-line interface implementation.
 The CLI module provides a powerful, flexible interface for training
 policies using jsonargparse parsers registered into the shared `physicalai` host.
 
+Command-line interface built on jsonargparse and the shared `physicalai` host.
+
 ## Documentation Structure
 
-1. **[Overview](overview.md)** - High-level CLI architecture and design
-   philosophy
-2. **[Subcommand Integration](lightning_cli.md)** - Details on the studio
+1. **[Subcommand Integration](lightning_cli.md)** - Details on the studio
    subcommands, entry points, and configuration flow
+
+## Components
+
+- Runtime-owned `physicalai` console script
+- Studio subcommand entry points in `physicalai.cli.subcommands`
+- YAML/JSON config files with CLI overrides
+- Export commands backed by the policy `export()` contract
+- Type validation from type hints
+- Dynamic class loading via `class_path`
 
 ## Key Features
 
@@ -24,7 +33,7 @@ policies using jsonargparse parsers registered into the shared `physicalai` host
 
 ## Quick Links
 
-- [Configuration Examples](../../../../configs/) - Example YAML configurations
+- [Configuration Examples](https://github.com/open-edge-platform/physical-ai-studio/tree/main/library/configs) - Example YAML configurations
 - [Configuration (Runtime)](https://github.com/openvinotoolkit/physicalai/blob/main/docs/explanation/configuration.md) — `physicalai.config`
 
 ## Example Usage

@@ -1,15 +1,21 @@
+---
+sidebar_position: 2
+sidebar_label: Getting Started
+---
+
 # Getting Started
 
 Learn PhysicalAI through hands-on tutorials. Each guide builds on the previous one.
 
 ## Tutorials
 
-| Tutorial                                | Description                           |
-| --------------------------------------- | ------------------------------------- |
-| [Installation](installation.md)         | Install the library and prerequisites |
-| [Quickstart](quickstart.md)             | Train your first policy               |
-| [First Benchmark](first-benchmark.md)   | Evaluate your trained policy          |
-| [First Deployment](first-deployment.md) | Export and deploy to production       |
+| Tutorial                                    | Description                           |
+| ------------------------------------------- | ------------------------------------- |
+| [Installation](installation.md)             | Install the library and prerequisites |
+| [Quickstart](quickstart.md)                 | Train your first policy               |
+| [First Benchmark](first-benchmark.md)       | Evaluate your trained policy          |
+| [First Deployment](first-deployment.md)     | Export and deploy to production       |
+| [Physical AI Studio](physical-ai-studio.md) | Manage workflows in the Studio web UI |
 
 ## Learning Path
 
@@ -39,5 +45,5 @@ By the end of these tutorials, you'll have:
 
 After completing the Getting Started tutorials:
 
-- [How-To Guides](../how-to/) - Solve specific problems
-- [Explanation](../explanation/) - Understand the architecture
+- [How-To Guides](../how-to/README.md) - Solve specific problems
+- [Explanation](../explanation/README.md) - Understand the architecture

@@ -1,3 +1,8 @@
+---
+sidebar_position: 4
+sidebar_label: SnapFlow Distillation
+---
+
 # Train a policy with SnapFlow (1-step action generation)
 
 ## What SnapFlow is
@@ -16,7 +21,7 @@ results: on Pi0.5 / LIBERO it reaches 98.75% success against 97.75% for the
 10-step teacher, with a 9.6x denoising speedup (274 ms -> 83 ms end to end); on
 SmolVLA it cuts offline action MSE by 8.3% with a 3.56x end-to-end speedup.
 
-Both [`Pi05`](../../explanation/policy/README.md) and `SmolVLA` support it.
+Both [`Pi05`](../explanation/policy/README.md) and `SmolVLA` support it.
 
 ## Why it needs two phases
 
@@ -52,7 +57,7 @@ phase boundary and rebuilds the optimizer over the now-trainable parameters. No
 checkpoint handoff, no second command.
 
 A complete worked config ships at
-[`configs/physicalai/pi05/so101/finetune_and_snapflow.yaml`](../../../configs/physicalai/pi05/so101/finetune_and_snapflow.yaml):
+[`configs/physicalai/pi05/so101/finetune_and_snapflow.yaml`](https://github.com/open-edge-platform/physical-ai-studio/blob/main/library/configs/physicalai/pi05/so101/finetune_and_snapflow.yaml):
 
 ```bash
 physicalai fit --config configs/physicalai/pi05/so101/finetune_and_snapflow.yaml
@@ -400,4 +405,4 @@ physicalai export --policy physicalai.policies.Pi05 \
     --backend openvino --output_dir ./exports/pi05_snapflow
 ```
 
-See [Export and deploy](../export/export_inference.md).
+See [Export and deploy](export-inference.md).

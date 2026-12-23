@@ -1,3 +1,8 @@
+---
+sidebar_position: 1
+sidebar_label: Record a Dataset
+---
+
 # How to record a dataset for imitation learning
 
 A goal-oriented guide for recording demonstration datasets that actually train
@@ -10,9 +15,9 @@ data recommendations.
 This guide covers **what to record and why**. For the click-by-click mechanics
 of the recorder and the episode viewer, see the Physical AI Studio guides:
 
-- [Recording Datasets](../../../../application/docs/05-recording-datasets.md) —
+- [Recording Datasets](https://github.com/open-edge-platform/physical-ai-studio/blob/main/application/docs/how-to/datasets.md) —
   creating a dataset, the record loop, reviewing and exporting episodes.
-- [Training Policies](../../../../application/docs/06-training-policies.md) —
+- [Training Policies](https://github.com/open-edge-platform/physical-ai-studio/blob/main/application/docs/how-to/training.md) —
   training a model from the Models page.
 
 Physical AI Studio identifies datasets by their own dataset ID, not a Hugging
@@ -129,7 +134,7 @@ Costs nothing to write, gives the language encoder something to work with.
 ## Recording and reviewing in Physical AI Studio
 
 Full click-by-click walkthrough with screenshots:
-[Recording Datasets](../../../../application/docs/05-recording-datasets.md).
+[Recording Datasets](https://github.com/open-edge-platform/physical-ai-studio/blob/main/application/docs/how-to/datasets.md).
 Summary of the loop:
 
 1. Reset your physical scene.
@@ -184,13 +189,13 @@ physicalai fit --config configs/physicalai/pi05/aloha/default.yaml --trainer.max
 physicalai fit --config configs/physicalai/act/pusht/default.yaml --trainer.max_steps 40000
 ```
 
-See [CLI Training](../training/cli.md) for the full set of override flags
+See [CLI Training](cli.md) for the full set of override flags
 (batch size, precision, devices, callbacks).
 
 ### Training from the Studio GUI
 
 The Models page training settings ask for a **training steps** value (see
-[Training Policies](../../../../application/docs/06-training-policies.md)),
+[Training Policies](https://github.com/open-edge-platform/physical-ai-studio/blob/main/application/docs/how-to/training.md)),
 not epochs directly. Use the conversion above with your dataset's total frame
 count and chosen batch size to translate a target epoch count into that field.
 
