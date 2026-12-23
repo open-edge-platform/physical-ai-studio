@@ -11,6 +11,7 @@ Studio reference describes application operations and integration boundaries, no
 - [Training backends](training-backends/README.md) compares local, self-hosted, and cloud workflows, including dataset transfer, cancellation, and resource ownership.
 - [Robot plugins](robot-plugins.md) documents the robot catalog contract, UI schema item kinds, and curated robot plugins.
 - [Camera plugins](camera-plugins.md) documents the camera catalog contract, `CameraProbe`, UI schema item kinds, and curated camera plugins.
+- [Model policies](policies.md) documents how Studio's policy catalog exposes `physicalai-train` policies in the UI and links to the library policy guides.
 
 The Studio backend's FastAPI/OpenAPI schema from the installed version is authoritative for client integration. These repository files own implementation detail:
 
