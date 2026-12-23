@@ -86,8 +86,8 @@ class Gr00tEngine(TrainingEngine):
         Args:
             interpreter: User-managed interpreter for the ``default`` environment.
             project: Isaac-GR00T checkout used by *interpreter*.
-            device: ``auto``, ``cuda``, or ``cuda:N``; GR00T fine-tuning requires CUDA and
-                runs on one GPU: ``cuda:N``, or else the first one ``CUDA_VISIBLE_DEVICES`` lists.
+            device: ``auto``, ``cuda``, ``cuda:N``, or several GPUs as in ``cuda:0,1``; GR00T
+                fine-tuning requires CUDA and trains on the first ``num_gpus`` of them.
             backbone_source: Development-only replacement for the checkpoint's backbone
                 repository, for when the upstream backbone repository is unavailable;
                 packages record the substitution. ``PHYSICALAI_GR00T_BACKBONE_SOURCE``
@@ -95,7 +95,7 @@ class Gr00tEngine(TrainingEngine):
         """
         self._interpreter = interpreter
         self._project = project
-        self._env = visible_devices(device)
+        self._env = _select_devices(device)
         if backbone_source:
             self._env[BACKBONE_SOURCE_ENV] = backbone_source
 
@@ -330,6 +330,15 @@ class Gr00tEngine(TrainingEngine):
             msg = f"Unknown {FRAMEWORK} policy {policy!r}."
             raise ValueError(msg)
         return config_schema()
+
+
+def _select_devices(device: str) -> dict[str, str]:
+    """Return `visible_devices` of *device*, which may list several GPUs, as in ``cuda:0,1``."""
+    kind, _, indices = device.partition(":")
+    if "," not in indices:
+        return visible_devices(device)
+    selected = [visible_devices(f"{kind}:{index.strip()}")["CUDA_VISIBLE_DEVICES"] for index in indices.split(",")]
+    return {"CUDA_VISIBLE_DEVICES": ",".join(selected)}
 
 
 def _checkpoint(source: Run | str | Path) -> Path:

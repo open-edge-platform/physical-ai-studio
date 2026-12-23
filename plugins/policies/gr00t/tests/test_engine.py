@@ -222,6 +222,12 @@ def test_training_runs_the_native_worker_through_core_and_records_provenance(
     Gr00tEngine(device="cuda:0").train(["--max-steps", "1"])
     assert calls[1]["kwargs"]["argv"] == ["--max-steps", "1"]
     assert calls[1]["extra_env"] == {"CUDA_VISIBLE_DEVICES": "0"}
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "4,5,6,7")
+    Gr00tEngine(device="cuda:1,3").train(["--num-gpus", "2"])
+    assert calls[2]["extra_env"] == {"CUDA_VISIBLE_DEVICES": "5,7"}
+    for device in ("cuda:0,x", "cuda:0,"):
+        with pytest.raises(ValueError, match="not a CUDA device"):
+            Gr00tEngine(device=device)
 
 
 _TYRO_PROBE = """
