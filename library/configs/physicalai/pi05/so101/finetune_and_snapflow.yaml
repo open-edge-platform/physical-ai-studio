@@ -23,7 +23,7 @@
 # Phase 2 is short because the target-time embedding is zero-initialised: the
 # model starts phase 2 numerically identical to the phase-1 teacher.
 #
-# See docs/how-to/training/snapflow_distillation.md for the full guide.
+# See docs/how-to/snapflow-distillation.md for the full guide.
 # Paper reference: arXiv:2604.05656 (SnapFlow).
 
 model:
@@ -146,7 +146,7 @@ trainer:
         num_inference_steps: 1 # 1-NFE inference
     # Monitored -> best_model_path restores the best phase-1 teacher before
     # SnapFlow activates, then gets reset to track phase-2's own best (see
-    # snapflow_distillation.md). save_top_k=1 keeps the best of each phase.
+    # snapflow-distillation.md). save_top_k=1 keeps the best of each phase.
     - class_path: lightning.pytorch.callbacks.ModelCheckpoint
       init_args:
         monitor: val/loss

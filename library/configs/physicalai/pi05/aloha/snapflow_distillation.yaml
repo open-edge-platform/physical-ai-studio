@@ -33,7 +33,7 @@
 #   SnapFlowPhaseCallback to run both phases in one `physicalai fit`, with no
 #   checkpoint handoff.
 #
-# See docs/how-to/training/snapflow_distillation.md.
+# See docs/how-to/snapflow-distillation.md.
 # Paper reference: arXiv:2604.05656 (SnapFlow)
 
 model:

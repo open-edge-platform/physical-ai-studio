@@ -178,7 +178,7 @@ class DefaultImageAugmentations(RandomChoice):
     """The recommended image augmentation pipeline, ready to use.
 
     Bundles the six transforms documented in
-    ``docs/how-to/training/image_augmentations.md`` (brightness, contrast,
+    ``docs/how-to/image-augmentations.md`` (brightness, contrast,
     saturation, hue, sharpness, and a small affine jitter) into a single
     callable, so enabling augmentations does not require spelling the whole
     pool out in YAML. See the guide for the exact ranges.
