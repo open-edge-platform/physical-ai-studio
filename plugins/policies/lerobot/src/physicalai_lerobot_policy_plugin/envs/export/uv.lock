@@ -821,7 +821,7 @@ wheels = [
 [[package]]
 name = "lerobot"
 version = "0.7.1"
-source = { git = "https://github.com/shoumikhin/lerobot.git?rev=4e618de14b4a22e87a18d93f8ffe79bfa6efd6bc#4e618de14b4a22e87a18d93f8ffe79bfa6efd6bc" }
+source = { git = "https://github.com/n3puiol/lerobot.git?rev=8f00284b59d0257868719f7083e99d5e9a856128#8f00284b59d0257868719f7083e99d5e9a856128" }
 dependencies = [
     { name = "cmake" },
     { name = "draccus" },
@@ -1530,7 +1530,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
-    { name = "lerobot", extras = ["export", "dataset", "diffusion", "smolvla", "pi", "molmoact2", "groot", "xvla", "eo1", "evo1", "cosmos3", "g05", "lawam", "vla-jepa", "lingbot-va", "lingbot-vla-v2", "multi-task-dit", "wallx", "wall-oss-05", "dm05", "fastwam", "longwam", "flux3", "fineart-vla"], git = "https://github.com/shoumikhin/lerobot.git?rev=4e618de14b4a22e87a18d93f8ffe79bfa6efd6bc" },
+    { name = "lerobot", extras = ["export", "dataset", "diffusion", "smolvla", "pi", "molmoact2", "groot", "xvla", "eo1", "evo1", "cosmos3", "g05", "lawam", "vla-jepa", "lingbot-va", "lingbot-vla-v2", "multi-task-dit", "wallx", "wall-oss-05", "dm05", "fastwam", "longwam", "flux3", "fineart-vla"], git = "https://github.com/n3puiol/lerobot.git?rev=8f00284b59d0257868719f7083e99d5e9a856128" },
     { name = "nncf", specifier = ">=2.16.0" },
     { name = "openvino", specifier = ">=2025.0" },
 ]

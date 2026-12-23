@@ -188,7 +188,7 @@ def _device_from_config(config_path: str | None, *, policy_config: bool = False)
         return None
 
     for candidate in candidates:
-        data = _load_native_config(candidate)
+        data = load_native_config(candidate)
         if not isinstance(data, Mapping):
             continue
         policy = data.get("policy")
@@ -202,7 +202,12 @@ def _device_from_config(config_path: str | None, *, policy_config: bool = False)
     return None
 
 
-def _load_native_config(path: Path) -> object:
+def load_native_config(path: Path) -> object:
+    """Read a local LeRobot JSON or YAML config.
+
+    Returns:
+        The parsed content, or ``None`` if the file cannot be read or parsed.
+    """
     try:
         content = path.read_text(encoding="utf-8")
     except (OSError, UnicodeError):

@@ -22,7 +22,7 @@ url = "https://download.pytorch.org/whl/cpu"
 explicit = true
 
 [tool.uv.sources]
-lerobot = { git = "https://github.com/shoumikhin/lerobot.git", rev = "4e618de14b4a22e87a18d93f8ffe79bfa6efd6bc" }
+lerobot = { git = "https://github.com/n3puiol/lerobot.git", rev = "8f00284b59d0257868719f7083e99d5e9a856128" }
 torchcodec = [
     { index = "pytorch-cpu", marker = "sys_platform == 'linux' and (platform_machine == 'x86_64' or platform_machine == 'AMD64' or platform_machine == 'aarch64' or platform_machine == 'arm64')" },
 ]
