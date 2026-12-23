@@ -386,14 +386,22 @@ class _ExportStoppedError(Exception):
     """Raised by the fake export worker once it has recorded its arguments."""
 
 
+def _local_dataset(root: Path) -> Path:
+    (root / "meta").mkdir(parents=True)
+    (root / "meta" / "info.json").write_text("{}", encoding="utf-8")
+    return root
+
+
 def _export_argv(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     *,
     train_config: dict[str, object] | None,
+    link_train_config: bool = False,
+    hub_repo_id: str | None = None,
     **export_options: object,
 ) -> list[str]:
-    """Export a minimal SmolVLA checkpoint, stopping where the export worker would start.
+    """Export a minimal SmolVLA checkpoint, from the Hub if *hub_repo_id* is set, stopping where the export worker would start.
 
     Returns:
         The ``lerobot-export`` arguments the worker would get.
@@ -405,7 +413,12 @@ def _export_argv(
     (model_dir / "policy_preprocessor.json").write_text(json.dumps({"steps": []}), encoding="utf-8")
     (model_dir / "policy_postprocessor.json").write_text(json.dumps({"steps": []}), encoding="utf-8")
     if train_config is not None:
-        (model_dir / "train_config.json").write_text(json.dumps(train_config), encoding="utf-8")
+        train_config_file = tmp_path / "linked.json" if link_train_config else model_dir / "train_config.json"
+        train_config_file.write_text(json.dumps(train_config), encoding="utf-8")
+        if link_train_config:
+            (model_dir / "train_config.json").symlink_to(train_config_file)
+    if hub_repo_id is not None:
+        monkeypatch.setattr("huggingface_hub.snapshot_download", lambda **_: str(model_dir))
     argv: list[str] = []
 
     def record_run_job(*args: object, **kwargs: object) -> dict[str, str]:
@@ -417,7 +430,7 @@ def _export_argv(
 
     monkeypatch.setattr(lerobot_engine_module, "run_job", record_run_job)
     with pytest.raises(_ExportStoppedError):
-        LeRobotEngine.export(model_dir, tmp_path / "pkg", backend="openvino", **export_options)
+        LeRobotEngine.export(hub_repo_id or model_dir, tmp_path / "pkg", backend="openvino", **export_options)
     return argv
 
 
@@ -426,8 +439,7 @@ def test_export_reads_robot_observations_from_the_recorded_training_dataset(
     tmp_path: Path,
 ) -> None:
     """A fine-tuned VLA's config.json keeps pretrained cameras; the training dataset gives the robot's."""
-    dataset = tmp_path / "datasets" / "so101"
-    dataset.mkdir(parents=True)
+    dataset = _local_dataset(tmp_path / "datasets" / "so101")
 
     argv = _export_argv(
         monkeypatch,
@@ -471,12 +483,77 @@ def test_export_without_a_local_training_dataset_passes_no_dataset(
     assert not any(flag.startswith("--dataset.") for flag in argv)
 
 
+@pytest.mark.parametrize("root", ["~no-such-user/so101", "x" * 5000], ids=["unknown-user", "name-too-long"])
+def test_export_ignores_a_recorded_dataset_path_that_is_invalid(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    root: str,
+) -> None:
+    argv = _export_argv(monkeypatch, tmp_path, train_config={"dataset": {"repo_id": "local/so101", "root": root}})
+
+    assert not any(flag.startswith("--dataset.") for flag in argv)
+
+
+def test_export_ignores_a_recorded_directory_that_is_not_a_dataset(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    folder = tmp_path / "not-a-dataset"
+    folder.mkdir()
+
+    with caplog.at_level("WARNING"):
+        argv = _export_argv(
+            monkeypatch,
+            tmp_path,
+            train_config={"dataset": {"repo_id": "local/so101", "root": str(folder)}},
+        )
+
+    assert not any(flag.startswith("--dataset.") for flag in argv)
+    assert str(folder) in caplog.text
+
+
+@pytest.mark.parametrize(
+    "source",
+    [{"hub_repo_id": "someone/smolvla"}, {"link_train_config": True}],
+    ids=["hub-checkpoint", "linked-train-config"],
+)
+def test_export_does_not_follow_the_dataset_of_an_untrusted_train_config(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    source: dict[str, object],
+) -> None:
+    dataset = _local_dataset(tmp_path / "datasets" / "so101")
+
+    argv = _export_argv(
+        monkeypatch,
+        tmp_path,
+        train_config={"dataset": {"repo_id": "local/so101", "root": str(dataset)}},
+        **source,
+    )
+
+    assert not any(flag.startswith("--dataset.") for flag in argv)
+
+
+def test_export_follows_a_linked_training_dataset(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    dataset = _local_dataset(tmp_path / "big-disk" / "so101")
+    link = tmp_path / "so101"
+    link.symlink_to(dataset, target_is_directory=True)
+
+    argv = _export_argv(
+        monkeypatch,
+        tmp_path,
+        train_config={"dataset": {"repo_id": "local/so101", "root": str(link)}},
+    )
+
+    assert f"--dataset.root={dataset.resolve()}" in argv
+
+
 def test_export_dataset_option_wins_over_the_recorded_training_dataset(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    recorded = tmp_path / "recorded"
-    recorded.mkdir()
+    recorded = _local_dataset(tmp_path / "recorded")
 
     argv = _export_argv(
         monkeypatch,

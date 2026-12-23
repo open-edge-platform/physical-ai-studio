@@ -378,9 +378,14 @@ class LeRobotEngine(TrainingEngine):
 
         policy_source, policy_type = _resolve_export_source(source, revision=options.revision, use_ema=use_ema)
         validated_policy = require_supported_policy(policy_type)
-        if options.dataset is None and (training_dataset := _training_dataset_root(Path(policy_source))) is not None:
-            logger.info("Exporting with the training dataset recorded in train_config.json: %s", training_dataset)
-            options = replace(options, dataset=str(training_dataset))
+        if options.dataset is None and _is_hub_source(source):
+            # A downloaded checkpoint must not choose which local directory the export reads.
+            logger.info("Exporting a Hub checkpoint with the inputs in config.json; pass `dataset` to change them.")
+        elif options.dataset is None:
+            training_dataset = _training_dataset_root(Path(policy_source))
+            if training_dataset is not None:
+                logger.info("Exporting with the training dataset recorded in train_config.json: %s", training_dataset)
+                options = replace(options, dataset=str(training_dataset))
         is_peft = (Path(policy_source) / "adapter_config.json").is_file()
 
         output_candidate = output_path.expanduser()
@@ -591,6 +596,14 @@ def _normalize_config_path(raw_path: object) -> str:
     return str(raw_path)
 
 
+def _is_hub_source(source: Run | str | Path) -> bool:
+    return (
+        isinstance(source, str)
+        and not Path(source).expanduser().exists()
+        and _HUB_REPO_RE.fullmatch(source) is not None
+    )
+
+
 def _resolve_export_source(
     source: Run | str | Path,
     *,
@@ -607,7 +620,7 @@ def _resolve_export_source(
     """
     from .packaging import native_model_directory, policy_name_from_dir  # ruff: ignore[import-outside-top-level]
 
-    if isinstance(source, str) and not Path(source).expanduser().exists() and _HUB_REPO_RE.fullmatch(source):
+    if _is_hub_source(source):
         from huggingface_hub import snapshot_download  # ruff: ignore[import-outside-top-level]
 
         snapshot_dir = Path(snapshot_download(repo_id=source, revision=revision)).resolve(strict=True)
@@ -634,6 +647,9 @@ def _training_dataset_root(model_dir: Path) -> Path | None:
     robot does not have), while the dataset gives the observations the policy was actually trained on.
     """
     train_config = model_dir / "train_config.json"
+    if train_config.is_symlink():
+        logger.warning("Ignoring the training dataset %s records, because the file is a symbolic link.", train_config)
+        return None
     if not train_config.is_file():
         return None
     try:
@@ -643,12 +659,17 @@ def _training_dataset_root(model_dir: Path) -> Path | None:
     root = dataset.get("root") if isinstance(dataset, dict) else None
     if not isinstance(root, str) or not root:
         return None
-    path = Path(root).expanduser()
-    if not path.is_dir():
+    try:
+        path = Path(root).expanduser()
+        # LeRobot looks on the Hub for a dataset whose metadata is missing locally.
+        is_dataset = (path / "meta" / "info.json").is_file()
+    except (OSError, RuntimeError, ValueError):  # For example an unknown `~user` or a name that is too long.
+        is_dataset = False
+    if not is_dataset:
         logger.warning(
-            "train_config.json records dataset root %s, which does not exist here; the export uses the input "
-            "features in config.json. Pass the dataset (export option `dataset`) if the policy reads fewer "
-            "cameras than its pretrained config lists.",
+            "train_config.json records dataset root %s, which is not a LeRobot dataset on this machine; the export "
+            "uses the input features in config.json. Pass the dataset (export option `dataset`) if the policy reads "
+            "fewer cameras than its pretrained config lists.",
             root,
         )
         return None
