@@ -44,11 +44,11 @@ Inspect, import, and publish Studio datasets and models on Hugging Face Hub dire
 ```bash
 uv run physicalai-studio hf dataset inspect OWNER/DATASET --json
 uv run physicalai-studio hf dataset import OWNER/DATASET --project-id <project-uuid>
-uv run physicalai-studio hf dataset export <dataset-uuid> OWNER/DATASET
+uv run physicalai-studio hf dataset export OWNER/DATASET --dataset-id <dataset-uuid>
 
 uv run physicalai-studio hf model inspect OWNER/MODEL --json
 uv run physicalai-studio hf model import OWNER/MODEL --project-id <project-uuid> --dataset-id <dataset-uuid>
-uv run physicalai-studio hf model export <model-uuid> OWNER/MODEL
+uv run physicalai-studio hf model export OWNER/MODEL --model-id <model-uuid>
 ```
 
 Transfers support `--dry-run`, `--json`, and `--resume <transfer-uuid>`. New export repositories are private unless `--public` is supplied. Run `uv run physicalai-studio hf --help` for all options.
@@ -88,8 +88,10 @@ The stack is served at `http://localhost:7860`. See the [Docker guide](https://g
 From `application/backend`, or inside the backend container:
 
 ```bash
-uv run physicalai-trainer
+uv run --no-sync physicalai-trainer
 ```
+
+Pass `--no-sync` (or repeat the `--extra <cuda|xpu|cpu>` flag) so `uv run` does not resync without the hardware extra and replace the installed PyTorch wheels.
 
 The trainer serves training jobs over HTTP and is separate from the Studio backend. Both call the same training code, so a policy trains identically whether it runs locally or on the trainer. See the [remote trainer contract](https://github.com/open-edge-platform/physical-ai-studio/blob/main/application/backend/docs/remote-trainer.md) and [Self-hosted remote training](training-backends/remote.md).
 
