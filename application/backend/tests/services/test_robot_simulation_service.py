@@ -33,7 +33,7 @@ from repositories.project_camera_repo import ProjectCameraRepository
 from repositories.project_environment_repo import ProjectEnvironmentRepository
 from robots.robot_service import RobotService as RealRobotService
 from schemas.environment import CameraEnvironmentConfiguration, Environment
-from schemas.project_camera import IPCamera, IPCameraPayload, SimulationCamera, SimulationCameraPayload
+from schemas.project_camera import DynamicCamera, SimulationCamera, SimulationCameraPayload
 from schemas.simulation import Simulation, SimulationStatus
 from services.environment_service import EnvironmentService
 from services.project_camera_service import ProjectCameraService
@@ -288,8 +288,10 @@ def _simulation_camera(robot_id: UUID, camera: str, name: str = "cam") -> Simula
     )
 
 
-def _ip_camera(url: str) -> IPCamera:
-    return IPCamera(id=uuid4(), name="cam", fingerprint={"url": url}, hardware_name="cam", payload={"url": url})
+def _ip_camera(url: str) -> DynamicCamera:
+    return DynamicCamera(
+        driver="ipcam", id=uuid4(), name="cam", fingerprint={"url": url}, hardware_name="cam", payload={"url": url}
+    )
 
 
 async def test_the_robots_camera_the_project_has_is_reused_under_its_own_name(
@@ -351,14 +353,15 @@ async def test_a_simulation_camera_streams_from_where_its_simulation_runs_now(ro
 
     assert resolved[1] is other
     assert resolved[0] == resolved[2]
-    assert isinstance(resolved[0], IPCamera)
+    assert isinstance(resolved[0], DynamicCamera)
+    assert resolved[0].driver == "ipcam"
     assert (resolved[0].id, resolved[0].name, resolved[0].fingerprint, resolved[0].hardware_name) == (
         wrist.id,
         "Wrist",
         wrist.fingerprint,
         "wrist",
     )
-    assert resolved[0].payload == IPCameraPayload(url=f"{STUDIO}/cameras/wrist/mjpeg", width=640, height=480, fps=30)
+    assert resolved[0].payload == {"url": f"{STUDIO}/cameras/wrist/mjpeg", "width": 640, "height": 480, "fps": 30}
     assert probes == 1
 
 

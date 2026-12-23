@@ -33,15 +33,19 @@ markupsafe = false
 openvino = false
 openvino-tokenizers = false
 physicalai = false
+physicalai-basler-plugin = false
 physicalai-bimanual-so101-plugin = false
+physicalai-ip-camera-plugin = false
 physicalai-lerobot-plugin = false
 physicalai-mujoco-plugin = false
 physicalai-openarm-plugin = false
+physicalai-realsense-plugin = false
 physicalai-rebot-b601-plugin = false
 physicalai-so101-plugin = false
 physicalai-stararm-plugin = false
 physicalai-studio-plugin = false
 physicalai-trossen-plugin = false
+physicalai-uvc-plugin = false
 pynokhwa = false
 pyrealsense2 = { timestamp = "0001-01-01T00:00:00Z", span = "P1D" }
 
@@ -672,20 +676,6 @@ nvrtc = [
 ]
 nvtx = [
     { name = "nvidia-nvtx", marker = "(platform_machine == 'aarch64' and platform_python_implementation == 'CPython' and sys_platform == 'linux' and extra != 'extra-17-physicalai-studio-cpu' and extra != 'extra-17-physicalai-studio-xpu') or (platform_machine == 'aarch64' and sys_platform == 'linux' and extra == 'extra-17-physicalai-studio-cuda') or (platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'extra-17-physicalai-studio-cuda') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra == 'extra-17-physicalai-studio-cuda') or (extra == 'extra-17-physicalai-studio-cpu' and extra == 'extra-17-physicalai-studio-cuda') or (extra == 'extra-17-physicalai-studio-cpu' and extra == 'extra-17-physicalai-studio-xpu') or (extra == 'extra-17-physicalai-studio-cuda' and extra == 'extra-17-physicalai-studio-xpu')" },
-]
-
-[[package]]
-name = "cv2-enumerate-cameras"
-version = "1.4.0"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "pyobjc-framework-avfoundation", marker = "sys_platform == 'darwin'" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/de/61/65ea4f16f211b6bd90c18384296a6a79e7d5f49f56082ee36a2185a8f5d6/cv2_enumerate_cameras-1.4.0.tar.gz", hash = "sha256:d6f39a236e15cc1bddf00e852a4c6bdfea94d3eebb2d3213848bb5c4036b0689", size = 12315, upload-time = "2026-09-26T14:09:42.754Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/48/2f/5277bcabd62e675b85f00825d8ebc3ceaa23c7fd6362a4dc09f3accc716e/cv2_enumerate_cameras-1.4.0-cp310-abi3-win32.whl", hash = "sha256:9c5cd79dd6e8d2b6450e40bb208d968f50976cf15f276c5e10c9880498e23b25", size = 211333, upload-time = "2026-09-26T14:09:32.664Z" },
-    { url = "https://files.pythonhosted.org/packages/e8/6d/15b6f504b79749a45a53304310c1665044f03d1b79ec2b00598924fc0d99/cv2_enumerate_cameras-1.4.0-cp310-abi3-win_amd64.whl", hash = "sha256:0dcc60c0cc1638bbfb381d0430391d3aabb70324e5eef338d018831207813060", size = 209221, upload-time = "2026-09-26T14:09:34.228Z" },
-    { url = "https://files.pythonhosted.org/packages/5f/99/e7ab30db5eb4f2f87be9f419eda101ba1cdba6192c5cfdc7ef60305866e7/cv2_enumerate_cameras-1.4.0-py3-none-any.whl", hash = "sha256:ef3db06a004ada2e82b62efaac69f37223f1505b64954bf0f838d21f4cf237cc", size = 13334, upload-time = "2026-09-26T14:09:41.693Z" },
 ]
 
 [[package]]
@@ -2812,8 +2802,8 @@ wheels = [
 
 [[package]]
 name = "physicalai"
-version = "0.4.1.dev64+g9ba3f08"
-source = { git = "https://github.com/openvinotoolkit/physicalai.git?rev=9ba3f08c60c15f42c0e5500f14d74687f34f15a5#9ba3f08c60c15f42c0e5500f14d74687f34f15a5" }
+version = "0.5.1.dev13+g0ca3c62"
+source = { git = "https://github.com/openvinotoolkit/physicalai.git?rev=0ca3c624b1ab03ea34a950c7b6f628395c084103#0ca3c624b1ab03ea34a950c7b6f628395c084103" }
 dependencies = [
     { name = "huggingface-hub" },
     { name = "jsonargparse", extra = ["shtab", "signatures"] },
@@ -2825,8 +2815,6 @@ dependencies = [
     { name = "openvino" },
     { name = "openvino-tokenizers" },
     { name = "pydantic" },
-    { name = "pynokhwa" },
-    { name = "pyturbojpeg", marker = "sys_platform == 'linux'" },
     { name = "pyyaml" },
     { name = "safetensors" },
     { name = "transformers" },
@@ -2834,15 +2822,6 @@ dependencies = [
 ]
 
 [package.optional-dependencies]
-capture = [
-    { name = "eclipse-zenoh" },
-    { name = "iceoryx2" },
-    { name = "msgpack" },
-    { name = "opencv-python-headless" },
-    { name = "pypylon" },
-    { name = "pyrealsense2", marker = "sys_platform != 'darwin'" },
-    { name = "pyrealsense2-macosx", marker = "sys_platform == 'darwin'" },
-]
 observer-rerun = [
     { name = "psutil" },
     { name = "rerun-sdk" },
@@ -2851,6 +2830,31 @@ transport = [
     { name = "eclipse-zenoh" },
     { name = "iceoryx2" },
     { name = "msgpack" },
+]
+
+[[package]]
+name = "physicalai-basler-plugin"
+version = "0.1.1.dev353+g0ca3c624b"
+source = { git = "https://github.com/openvinotoolkit/physicalai.git?subdirectory=plugins%2Fcameras%2Fphysicalai-basler-plugin&rev=0ca3c624b1ab03ea34a950c7b6f628395c084103#0ca3c624b1ab03ea34a950c7b6f628395c084103" }
+dependencies = [
+    { name = "loguru" },
+    { name = "opencv-python-headless" },
+    { name = "physicalai" },
+    { name = "physicalai-studio-plugin" },
+    { name = "pydantic" },
+    { name = "pypylon" },
+]
+
+[[package]]
+name = "physicalai-ip-camera-plugin"
+version = "0.1.1.dev353+g0ca3c624b"
+source = { git = "https://github.com/openvinotoolkit/physicalai.git?subdirectory=plugins%2Fcameras%2Fphysicalai-ip-camera-plugin&rev=0ca3c624b1ab03ea34a950c7b6f628395c084103#0ca3c624b1ab03ea34a950c7b6f628395c084103" }
+dependencies = [
+    { name = "loguru" },
+    { name = "opencv-python-headless" },
+    { name = "physicalai" },
+    { name = "physicalai-studio-plugin" },
+    { name = "pydantic" },
 ]
 
 [[package]]
@@ -2875,6 +2879,20 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/59/1a/b016aa365ea1f85ccba8a2ba30a89fcc856065097649eb72157918b10ad4/physicalai_mujoco_plugin-0.6.1.tar.gz", hash = "sha256:4b5996d9fec164b5886c13974d29575db948930f78850a1475ca26c65f84d869", size = 7235450, upload-time = "2026-12-01T14:42:16.925Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/e9/a0/15a72cabfa5da5f3095dd7a83b5f6967b3c23c34fec1d9e6ca27494b696f/physicalai_mujoco_plugin-0.6.1-py3-none-any.whl", hash = "sha256:3265d2217a35beb1aa87b46b3ea6007ba4f3f6d768ff513f6e609866f96e67d3", size = 7251698, upload-time = "2026-12-01T14:42:14.748Z" },
+]
+
+[[package]]
+name = "physicalai-realsense-plugin"
+version = "0.1.1.dev353+g0ca3c624b"
+source = { git = "https://github.com/openvinotoolkit/physicalai.git?subdirectory=plugins%2Fcameras%2Fphysicalai-realsense-plugin&rev=0ca3c624b1ab03ea34a950c7b6f628395c084103#0ca3c624b1ab03ea34a950c7b6f628395c084103" }
+dependencies = [
+    { name = "loguru" },
+    { name = "numpy" },
+    { name = "physicalai" },
+    { name = "physicalai-studio-plugin" },
+    { name = "pydantic" },
+    { name = "pyrealsense2", marker = "sys_platform != 'darwin'" },
+    { name = "pyrealsense2-macosx", marker = "sys_platform == 'darwin'" },
 ]
 
 [[package]]
@@ -2907,7 +2925,6 @@ dependencies = [
     { name = "asyncssh" },
     { name = "boto3", extra = ["crt"] },
     { name = "click" },
-    { name = "cv2-enumerate-cameras" },
     { name = "fastapi", extra = ["standard"] },
     { name = "greenlet" },
     { name = "huggingface-hub" },
@@ -2917,16 +2934,17 @@ dependencies = [
     { name = "numpy" },
     { name = "omegaconf" },
     { name = "opencv-python" },
-    { name = "physicalai", extra = ["capture", "observer-rerun", "transport"] },
+    { name = "physicalai", extra = ["observer-rerun", "transport"] },
+    { name = "physicalai-basler-plugin" },
+    { name = "physicalai-realsense-plugin" },
     { name = "physicalai-so101-plugin" },
     { name = "physicalai-studio-plugin" },
     { name = "physicalai-train", extra = ["molmoact2", "nncf", "pi05", "rldx1", "smolvla", "wandb", "xr0"] },
     { name = "physicalai-trossen-plugin", marker = "sys_platform == 'darwin' or sys_platform == 'linux'" },
+    { name = "physicalai-uvc-plugin" },
     { name = "psutil" },
     { name = "pydantic" },
     { name = "pydantic-settings" },
-    { name = "pyrealsense2", marker = "sys_platform != 'darwin'" },
-    { name = "pyrealsense2-macosx", marker = "sys_platform == 'darwin'" },
     { name = "rerun-sdk" },
     { name = "sigstore" },
     { name = "sqlalchemy" },
@@ -2955,11 +2973,16 @@ cuda = [
     { name = "torchcodec", version = "0.17.0+cu132", source = { registry = "https://download.pytorch.org/whl/cu132" } },
     { name = "torchvision", version = "0.29.2+cu132", source = { registry = "https://download.pytorch.org/whl/cu132" } },
 ]
+ipcam = [
+    { name = "physicalai-ip-camera-plugin" },
+]
 mujoco = [
+    { name = "physicalai-ip-camera-plugin" },
     { name = "physicalai-mujoco-plugin" },
 ]
 sim-e2e = [
     { name = "defusedxml" },
+    { name = "physicalai-ip-camera-plugin" },
     { name = "physicalai-mujoco-plugin" },
 ]
 tests = [
@@ -3005,7 +3028,6 @@ requires-dist = [
     { name = "asyncssh", specifier = "~=2.24" },
     { name = "boto3", extras = ["crt"], specifier = ">=1.42" },
     { name = "click", specifier = ">=8.3.0" },
-    { name = "cv2-enumerate-cameras" },
     { name = "defusedxml", marker = "extra == 'sim-e2e'", specifier = ">=0.7.1" },
     { name = "defusedxml", marker = "extra == 'tests'", specifier = ">=0.7.1" },
     { name = "fastapi", extras = ["standard"], specifier = "<1" },
@@ -3018,21 +3040,25 @@ requires-dist = [
     { name = "numpy" },
     { name = "omegaconf", specifier = ">=2.3.0" },
     { name = "opencv-python" },
-    { name = "physicalai", extras = ["capture", "transport", "observer-rerun"], git = "https://github.com/openvinotoolkit/physicalai.git?rev=9ba3f08c60c15f42c0e5500f14d74687f34f15a5" },
+    { name = "physicalai", extras = ["transport", "observer-rerun"], git = "https://github.com/openvinotoolkit/physicalai.git?rev=0ca3c624b1ab03ea34a950c7b6f628395c084103" },
+    { name = "physicalai-basler-plugin", git = "https://github.com/openvinotoolkit/physicalai.git?subdirectory=plugins%2Fcameras%2Fphysicalai-basler-plugin&rev=0ca3c624b1ab03ea34a950c7b6f628395c084103" },
+    { name = "physicalai-ip-camera-plugin", marker = "extra == 'ipcam'", git = "https://github.com/openvinotoolkit/physicalai.git?subdirectory=plugins%2Fcameras%2Fphysicalai-ip-camera-plugin&rev=0ca3c624b1ab03ea34a950c7b6f628395c084103" },
+    { name = "physicalai-ip-camera-plugin", marker = "extra == 'mujoco'", git = "https://github.com/openvinotoolkit/physicalai.git?subdirectory=plugins%2Fcameras%2Fphysicalai-ip-camera-plugin&rev=0ca3c624b1ab03ea34a950c7b6f628395c084103" },
+    { name = "physicalai-ip-camera-plugin", marker = "extra == 'sim-e2e'", git = "https://github.com/openvinotoolkit/physicalai.git?subdirectory=plugins%2Fcameras%2Fphysicalai-ip-camera-plugin&rev=0ca3c624b1ab03ea34a950c7b6f628395c084103" },
     { name = "physicalai-mujoco-plugin", marker = "extra == 'mujoco'", specifier = "~=0.6.1" },
     { name = "physicalai-mujoco-plugin", marker = "extra == 'sim-e2e'", specifier = "~=0.6.1" },
+    { name = "physicalai-realsense-plugin", git = "https://github.com/openvinotoolkit/physicalai.git?subdirectory=plugins%2Fcameras%2Fphysicalai-realsense-plugin&rev=0ca3c624b1ab03ea34a950c7b6f628395c084103" },
     { name = "physicalai-so101-plugin", specifier = "~=0.3.0" },
-    { name = "physicalai-studio-plugin", git = "https://github.com/openvinotoolkit/physicalai.git?subdirectory=plugins%2Fphysicalai-studio-plugin&rev=9ba3f08c60c15f42c0e5500f14d74687f34f15a5" },
+    { name = "physicalai-studio-plugin", git = "https://github.com/openvinotoolkit/physicalai.git?subdirectory=plugins%2Fphysicalai-studio-plugin&rev=0ca3c624b1ab03ea34a950c7b6f628395c084103" },
     { name = "physicalai-train", extras = ["executorch"], marker = "extra == 'cpu'", editable = "../../library" },
     { name = "physicalai-train", extras = ["executorch"], marker = "extra == 'cuda'", editable = "../../library" },
     { name = "physicalai-train", extras = ["executorch"], marker = "extra == 'xpu'", editable = "../../library" },
     { name = "physicalai-train", extras = ["molmoact2", "nncf", "pi05", "rldx1", "smolvla", "wandb", "xr0"], editable = "../../library" },
     { name = "physicalai-trossen-plugin", marker = "sys_platform == 'darwin' or sys_platform == 'linux'", specifier = "~=0.3.0" },
+    { name = "physicalai-uvc-plugin", git = "https://github.com/openvinotoolkit/physicalai.git?subdirectory=plugins%2Fcameras%2Fphysicalai-uvc-plugin&rev=0ca3c624b1ab03ea34a950c7b6f628395c084103" },
     { name = "psutil", specifier = "~=7.2" },
     { name = "pydantic", specifier = ">=2.12,<2.13" },
     { name = "pydantic-settings", specifier = ">=2.10.1" },
-    { name = "pyrealsense2", marker = "sys_platform != 'darwin'" },
-    { name = "pyrealsense2-macosx", marker = "sys_platform == 'darwin'" },
     { name = "pytest", marker = "extra == 'tests'" },
     { name = "pytest-asyncio", marker = "extra == 'tests'" },
     { name = "pytest-mock", marker = "extra == 'tests'" },
@@ -3057,7 +3083,7 @@ requires-dist = [
     { name = "types-aiofiles", specifier = ">=25.1.0.20251011" },
     { name = "websockets" },
 ]
-provides-extras = ["cpu", "cuda", "xpu", "mujoco", "sim-e2e", "tests"]
+provides-extras = ["cpu", "cuda", "xpu", "mujoco", "ipcam", "sim-e2e", "tests"]
 
 [package.metadata.requires-dev]
 all = [
@@ -3080,8 +3106,8 @@ lint = [
 
 [[package]]
 name = "physicalai-studio-plugin"
-version = "0.6.1.dev36+g9ba3f08"
-source = { git = "https://github.com/openvinotoolkit/physicalai.git?subdirectory=plugins%2Fphysicalai-studio-plugin&rev=9ba3f08c60c15f42c0e5500f14d74687f34f15a5#9ba3f08c60c15f42c0e5500f14d74687f34f15a5" }
+version = "0.7.1.dev15+g0ca3c62"
+source = { git = "https://github.com/openvinotoolkit/physicalai.git?subdirectory=plugins%2Fphysicalai-studio-plugin&rev=0ca3c624b1ab03ea34a950c7b6f628395c084103#0ca3c624b1ab03ea34a950c7b6f628395c084103" }
 dependencies = [
     { name = "httpx" },
     { name = "physicalai" },
@@ -3185,7 +3211,7 @@ requires-dist = [
     { name = "peft", marker = "extra == 'cosmos3'", specifier = ">=0.13.0,<1.0.0" },
     { name = "peft", marker = "extra == 'molmoact2'", specifier = ">=0.13.0,<1.0.0" },
     { name = "peft", marker = "extra == 'rldx1'", specifier = ">=0.13.0,<1.0.0" },
-    { name = "physicalai", git = "https://github.com/openvinotoolkit/physicalai.git?rev=9ba3f08c60c15f42c0e5500f14d74687f34f15a5" },
+    { name = "physicalai", git = "https://github.com/openvinotoolkit/physicalai.git?rev=0ca3c624b1ab03ea34a950c7b6f628395c084103" },
     { name = "physicalai-lerobot-policy-plugin", extras = ["train"], marker = "extra == 'lerobot'", editable = "../../plugins/policies/lerobot" },
     { name = "physicalai-train", extras = ["cosmos3"], marker = "extra == 'policies'" },
     { name = "physicalai-train", extras = ["diffusion"], marker = "extra == 'policies'" },
@@ -3274,6 +3300,20 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/1b/92/acea08856663a651b60c186de2e3881745c7ff2f2be2b6f419685ae23f87/physicalai_trossen_plugin-0.3.0.tar.gz", hash = "sha256:da54ad347b35d30640098d9131b8afd051fa6738453c102860fed2411ef24bf6", size = 2525795, upload-time = "2026-11-06T15:04:05.952Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/21/97/d934698683242e2e90442e1b816d79f29e8a36955c64f04e5563a4c29431/physicalai_trossen_plugin-0.3.0-py3-none-any.whl", hash = "sha256:390b1803b30b81aee53e0902b2c02a78ae8a5c52af7c710eb006352d945bbb65", size = 2516756, upload-time = "2026-11-06T15:04:04.015Z" },
+]
+
+[[package]]
+name = "physicalai-uvc-plugin"
+version = "0.1.1.dev353+g0ca3c624b"
+source = { git = "https://github.com/openvinotoolkit/physicalai.git?subdirectory=plugins%2Fcameras%2Fphysicalai-uvc-plugin&rev=0ca3c624b1ab03ea34a950c7b6f628395c084103#0ca3c624b1ab03ea34a950c7b6f628395c084103" }
+dependencies = [
+    { name = "loguru" },
+    { name = "numpy" },
+    { name = "physicalai" },
+    { name = "physicalai-studio-plugin" },
+    { name = "pydantic" },
+    { name = "pynokhwa" },
+    { name = "pyturbojpeg", marker = "sys_platform == 'linux'" },
 ]
 
 [[package]]
@@ -3613,88 +3653,6 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/e2/c0/0aa163ef98d1efa03ae47dbbe6f902063967010d55ed6a02dac60dfdd001/pynokhwa-0.1.4-cp39-abi3-manylinux_2_34_x86_64.whl", hash = "sha256:143c3c099fe283a77f5f3abb26272b2b8c40ff8c9fe32fd2e7b0bfa7f50c2ab3", size = 592457, upload-time = "2026-10-01T14:53:17.268Z" },
     { url = "https://files.pythonhosted.org/packages/5c/bd/84131936fadfd6598744a55ef1e9cdd9049215421357b6b2d96a662b73c8/pynokhwa-0.1.4-cp39-abi3-win32.whl", hash = "sha256:cdfb73caea205986103214002c540110c56f8d9db901c1b74a9472eca558dd6f", size = 354979, upload-time = "2026-10-01T14:53:18.76Z" },
     { url = "https://files.pythonhosted.org/packages/8e/ff/5e1c680c5b1cb2062b95a5e2aeb7dff989b9d1b1b6850f4570b26c3f32f4/pynokhwa-0.1.4-cp39-abi3-win_amd64.whl", hash = "sha256:b46b89096b63d8c6d5566f2731462f22306f5ea44d1e9ca08f69bac0ab02740e", size = 376494, upload-time = "2026-10-01T14:53:20.083Z" },
-]
-
-[[package]]
-name = "pyobjc-core"
-version = "13.1"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/36/5f/b14b6b66a38f628af7a0983728f8d7360f17b68075bcd86631872aa7bb71/pyobjc_core-13.1.tar.gz", hash = "sha256:fd73c9020389c325d2045992134a8d89f8f554b46084c8ff36fe05a54bc9996e", size = 1084546, upload-time = "2026-11-24T20:24:42.003Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/72/7b/a7302a7acbca02a4ee074825ce03a4dafac769f2a7ab147d6eb45181a9b6/pyobjc_core-13.1-cp313-cp313-macosx_10_13_universal2.whl", hash = "sha256:1afdf8c1b153c34f21fe1ec55638752bc319e44cc323b56c3ff330e8e2b4b80c", size = 773640, upload-time = "2026-11-24T20:13:10.571Z" },
-    { url = "https://files.pythonhosted.org/packages/fe/7a/7343c6026988200d957074a3b3a943848895690047c967ec1f516c0913f4/pyobjc_core-13.1-cp313-cp313t-macosx_10_13_universal2.whl", hash = "sha256:91dfc1f50fa16753817eeb6b7fbd5de1290e3ebfe1bbfce677fe914de8365122", size = 816344, upload-time = "2026-11-24T20:13:11.968Z" },
-]
-
-[[package]]
-name = "pyobjc-framework-avfoundation"
-version = "13.1"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "pyobjc-core" },
-    { name = "pyobjc-framework-cocoa" },
-    { name = "pyobjc-framework-coreaudio" },
-    { name = "pyobjc-framework-coremedia" },
-    { name = "pyobjc-framework-quartz" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/65/86/ec6e443c174f0e11ce5fe60fe43ced8c84af75cb21057dcbd5ff185e16ff/pyobjc_framework_avfoundation-13.1.tar.gz", hash = "sha256:1a6b24d10864da5b80d1a4daccae7152c8de9eb8cb0f09c4ba327ad03a61cfcf", size = 424512, upload-time = "2026-11-24T20:24:53.744Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/16/59/9bc08ff2923d8c5be80781cc9ed0e7d63dcc2d37c311be70953ad751335c/pyobjc_framework_avfoundation-13.1-cp313-cp313-macosx_10_13_universal2.whl", hash = "sha256:a44163f124ce9f8e1d28ff80c6bfe6d7a1def253378272a4863bf3cf2b538ffd", size = 87634, upload-time = "2026-11-24T20:14:17.304Z" },
-    { url = "https://files.pythonhosted.org/packages/c3/37/b223e9de749ae2de10668e6d05b56006ecf19c56df93be9c4d6bdcd2b68a/pyobjc_framework_avfoundation-13.1-cp313-cp313t-macosx_10_13_universal2.whl", hash = "sha256:743f779b2e37c6d65d5e828c3d2ab093fb96e5f65bbe965835646ab7177d7d3c", size = 88183, upload-time = "2026-11-24T20:14:18.124Z" },
-]
-
-[[package]]
-name = "pyobjc-framework-cocoa"
-version = "13.1"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "pyobjc-core" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/8d/f9/20f550e334092a7e762fc9a9e8214ea4750b622c08b594c20782910daa31/pyobjc_framework_cocoa-13.1.tar.gz", hash = "sha256:2f373dedbfffc236ed2f6278b45ea5f053940e621a486b2e9f4d23a06b06ba22", size = 3135708, upload-time = "2026-11-24T20:25:04.293Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/f5/71/afdc9f7c89a5448538ce362c2d4d4592669fe2e13367be84cdd70a0d8ca1/pyobjc_framework_cocoa-13.1-cp313-cp313-macosx_10_13_universal2.whl", hash = "sha256:a1c1de3cdb469d66a7514a4c038f41eb8410f8ae1bbaf5fc56a297cd1607bf7a", size = 391768, upload-time = "2026-11-24T20:15:13.6Z" },
-    { url = "https://files.pythonhosted.org/packages/64/90/92882da221ae4a8f00e4eb14512fb392158ba203275bb5926a27cbf486aa/pyobjc_framework_cocoa-13.1-cp313-cp313t-macosx_10_13_universal2.whl", hash = "sha256:1316e2863994355be6d57cf63a7f370484adcfb068610e69d1c3d2640d6c5e66", size = 395764, upload-time = "2026-11-24T20:15:14.807Z" },
-]
-
-[[package]]
-name = "pyobjc-framework-coreaudio"
-version = "13.1"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "pyobjc-core" },
-    { name = "pyobjc-framework-cocoa" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/d1/ca/97fb0bfe7a193ea66a198fe4b84f862dce05b09112fd2f812d566bb32d53/pyobjc_framework_coreaudio-13.1.tar.gz", hash = "sha256:60ed313619f2edcb9d0d5ba2223fd0361a9e8db136578fe3963b02822c118e81", size = 81122, upload-time = "2026-11-24T20:25:09.243Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/77/12/bb6752845848d156a149fffce28704811b425d4ff207f067141006256ce0/pyobjc_framework_coreaudio-13.1-cp313-cp313-macosx_10_13_universal2.whl", hash = "sha256:a4bf9b4a66b3ca88a5e6324c924605999e6907136110675a149dd5b8257f6a8c", size = 35124, upload-time = "2026-11-24T20:15:38.085Z" },
-    { url = "https://files.pythonhosted.org/packages/e8/fe/ab685d9324f3b123074c83bc32065b793bfd4a975aec4936d961fda22acd/pyobjc_framework_coreaudio-13.1-cp313-cp313t-macosx_10_13_universal2.whl", hash = "sha256:3023dcdc903d2d1ec7052221088e9aba35dac504bf5b2905773c99534611f54c", size = 37924, upload-time = "2026-11-24T20:15:39.02Z" },
-]
-
-[[package]]
-name = "pyobjc-framework-coremedia"
-version = "13.1"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "pyobjc-core" },
-    { name = "pyobjc-framework-cocoa" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/64/06/03d13bb96dcf1a83b877a9a32989e9056e0fa5ad3fc6c71fd936e6ba8b1a/pyobjc_framework_coremedia-13.1.tar.gz", hash = "sha256:bdfe430324b55c2e99455847261836d9e5086e42156530c0b1bb5009ea83fb08", size = 99957, upload-time = "2026-11-24T20:25:14.622Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/df/27/f0c04acafac25bf624c1735dd959b118957de259835529ed7f15f6339995/pyobjc_framework_coremedia-13.1-cp313-cp313-macosx_10_13_universal2.whl", hash = "sha256:f6988a4ca64eadc192a2eafbb008364d5fefa4244572c5c24f0108b34991dffa", size = 29312, upload-time = "2026-11-24T20:16:12.279Z" },
-    { url = "https://files.pythonhosted.org/packages/5a/7e/2e769cba5d060bfdf703a4b7b0fac7f5b7f589152473aa253118d01bc9e9/pyobjc_framework_coremedia-13.1-cp313-cp313t-macosx_10_13_universal2.whl", hash = "sha256:8fba97248a6cf7b7e061f9d788be506675cd4d90fc9eee1fdbfaa4f4455c42f6", size = 29393, upload-time = "2026-11-24T20:16:13.012Z" },
-]
-
-[[package]]
-name = "pyobjc-framework-quartz"
-version = "13.1"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "pyobjc-core" },
-    { name = "pyobjc-framework-cocoa" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/76/07/8593e98a622f08b80b0d7622d1598be25ccdb506fce1bb38f5d46a2e6aec/pyobjc_framework_quartz-13.1.tar.gz", hash = "sha256:08ac31f4193e8f433cadc53d4e3681cc39021c5846de75424a317e51d20885b1", size = 3396157, upload-time = "2026-11-24T20:26:22.141Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/8c/15/6e0152b49d00468f98efe8113df47889974d8031233f99afd3bb57fa0c4a/pyobjc_framework_quartz-13.1-cp313-cp313-macosx_10_13_universal2.whl", hash = "sha256:a0cedaea6c500fa991c99153a8e6ff6ac9e5ca74269dbda980c81a6216c6461f", size = 213066, upload-time = "2026-11-24T20:21:52.9Z" },
-    { url = "https://files.pythonhosted.org/packages/20/71/cef1cbec983710749cc4e39fb4aec841a86ba940748894be8fb1f5a76dab/pyobjc_framework_quartz-13.1-cp313-cp313t-macosx_10_13_universal2.whl", hash = "sha256:9f863103b14b05e59ea6de90b598c71f2c61edf7e8c6cd9160ca109789f6a2bd", size = 218250, upload-time = "2026-11-24T20:21:53.994Z" },
 ]
 
 [[package]]

@@ -1,4 +1,4 @@
-"""Schema-driven camera APIs without external camera packages or hardware."""
+"""Schema-driven camera APIs with installed plugins and mocked hardware."""
 
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -6,31 +6,44 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from fastapi.testclient import TestClient
 from physicalai_studio_plugin import CameraCatalogDefinition, CameraDeviceInfo, CameraFormat
-from pydantic import ValidationError
+from pydantic import BaseModel, Field, ValidationError
 
 from api.project_camera import _validate_catalog_camera
-from cameras.registry import CameraCatalogRegistry, register_builtin_cameras
+from cameras.registry import CameraCatalogRegistry
 from main import app
 from plugins.catalog_registry import get_camera_catalog_registry
 from repositories.mappers.project_camera_mapper import ProjectCameraMapper
-from schemas.project_camera import CameraAdapter, USBCameraPayload
+from schemas.project_camera import CameraAdapter
+
+
+class FakeCameraPayload(BaseModel):
+    width: int = Field(..., ge=160)
+    height: int = Field(..., ge=120)
+    fps: int = Field(..., ge=1)
 
 
 @pytest.fixture
 def catalog(monkeypatch):
     registry = CameraCatalogRegistry()
-    register_builtin_cameras(registry)
-    monkeypatch.setattr("cameras._capture_probe.CaptureProbe.discover", AsyncMock(return_value=[]))
     registry.register_camera(
         CameraCatalogDefinition(
             type="custom",
             display_name="Custom",
-            camera_payload=USBCameraPayload,
+            camera_payload=FakeCameraPayload,
             camera_builder=Mock(),
             probe=SimpleNamespace(
                 discover=AsyncMock(return_value=[CameraDeviceInfo({"id": "custom"}, "Custom Camera")]),
                 query_formats=AsyncMock(return_value=[CameraFormat(640, 480, 30), CameraFormat(640, 480, 15)]),
             ),
+        )
+    )
+    registry.register_camera(
+        CameraCatalogDefinition(
+            type="other",
+            display_name="Other",
+            camera_payload=FakeCameraPayload,
+            camera_builder=Mock(),
+            probe=SimpleNamespace(discover=AsyncMock(return_value=[])),
         )
     )
     registry.register_camera(
@@ -54,18 +67,25 @@ def test_catalog_lists_types_and_schemas_without_constructing_cameras(catalog):
     catalog.get_definition("custom").camera_builder.assert_not_called()
 
 
-def test_builtin_layouts_expose_only_the_previous_form_controls(catalog):
+def test_catalog_orders_discoverable_entries_before_manual_alphabetically(catalog):
+    catalog.register_camera(
+        CameraCatalogDefinition(
+            type="manual_a",
+            display_name="Alpha Manual",
+            camera_payload=FakeCameraPayload,
+            camera_builder=Mock(),
+        )
+    )
     client = TestClient(app)
-    for driver in ("usb_camera", "realsense", "basler"):
-        schema = client.get(f"/api/cameras/catalog/{driver}/schema").json()
-        assert [control["kind"] for control in schema["x-physicalai-ui"]] == ["camera_device", "stream_profile"]
-        assert schema["x-physicalai-ui"][1]["bind"] == {"width": "width", "height": "height", "fps": "fps"}
-        assert {"width", "height", "fps"} <= schema["properties"].keys()
-
-    ip_schema = client.get("/api/cameras/catalog/ipcam/schema").json()
-    assert ip_schema["x-physicalai-ui"] == [{"kind": "field", "name": "url", "fingerprint_key": "url"}]
-    assert ip_schema["x-physicalai-form-defaults"] == {"width": 640, "height": 480, "fps": 30, "url": ""}
-    assert ip_schema["properties"]["fps"]["default"] == 25
+    entries = client.get("/api/cameras/catalog").json()
+    assert entries == sorted(
+        entries,
+        key=lambda entry: (not entry["discoverable"], entry["display_name"].lower(), entry["type"]),
+    )
+    discoverable_indices = [i for i, entry in enumerate(entries) if entry["discoverable"]]
+    manual_indices = [i for i, entry in enumerate(entries) if not entry["discoverable"]]
+    assert discoverable_indices and manual_indices
+    assert max(discoverable_indices) < min(manual_indices)
 
 
 def test_discovery_only_calls_the_selected_probe(catalog):
@@ -74,12 +94,12 @@ def test_discovery_only_calls_the_selected_probe(catalog):
     assert response.status_code == 200
     assert response.json()[0]["fingerprint"] == {"id": "custom"}
     catalog.get_definition("custom").probe.discover.assert_awaited_once_with(only_usable=False)
-    catalog.get_definition("usb_camera").probe.discover.assert_not_awaited()
+    catalog.get_definition("other").probe.discover.assert_not_awaited()
 
 
 @pytest.mark.parametrize("all_devices", [True, False])
 def test_hardware_discovery_includes_custom_cameras_even_if_another_probe_fails(catalog, all_devices):
-    catalog.get_definition("usb_camera").probe.discover.side_effect = ImportError("SDK unavailable")
+    catalog.get_definition("other").probe.discover.side_effect = ImportError("SDK unavailable")
     probe = catalog.get_definition("custom").probe
     probe.discover.return_value.append(CameraDeviceInfo({}, "Missing fingerprint"))
 
@@ -121,16 +141,18 @@ def test_dynamic_camera_is_validated_and_round_trips_through_storage(catalog):
         _validate_catalog_camera(camera.model_copy(update={"payload": {"width": 1, "height": 480, "fps": 30}}))
 
 
-def test_generic_fallback_does_not_bypass_known_driver_validation():
+def test_generic_fallback_does_not_bypass_known_driver_validation(catalog):
     with pytest.raises(ValidationError):
-        CameraAdapter.validate_python(
-            {
-                "driver": "usb_camera",
-                "name": "Invalid",
-                "hardware_name": "USB",
-                "fingerprint": {"id": "usb"},
-                "payload": {"width": 1, "height": 480, "fps": 30},
-            }
+        _validate_catalog_camera(
+            CameraAdapter.validate_python(
+                {
+                    "driver": "custom",
+                    "name": "Invalid",
+                    "hardware_name": "Custom",
+                    "fingerprint": {"id": "custom"},
+                    "payload": {"width": 1, "height": 480, "fps": 30},
+                }
+            )
         )
 
 

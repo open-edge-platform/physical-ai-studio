@@ -12,7 +12,7 @@ from packaging.utils import canonicalize_name
 from physicalai_studio_plugin import CameraCatalogDefinition, RobotCatalogDefinition
 from physicalai_studio_plugin import CatalogRegistry as CatalogRegistryProtocol
 
-from cameras.registry import CameraCatalogRegistry, register_builtin_cameras
+from cameras.registry import CameraCatalogRegistry
 from robots.catalog.registry import RobotCatalogRegistry
 
 CATALOG_PLUGIN_ENTRYPOINT_GROUP = "physicalai.studio.catalog_plugins"
@@ -118,9 +118,8 @@ class CatalogRegistry(CatalogRegistryProtocol):
 
 @lru_cache
 def get_catalog_registry() -> CatalogRegistry:
-    """Return the process-wide catalog registry with built-in cameras and installed plugins loaded once."""
+    """Return the process-wide catalog registry with installed plugins loaded once."""
     registry = CatalogRegistry()
-    register_builtin_cameras(registry.cameras)
     registry.load_external_plugins()
     return registry
 

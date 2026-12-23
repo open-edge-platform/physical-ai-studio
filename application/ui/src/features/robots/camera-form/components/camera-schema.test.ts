@@ -7,6 +7,18 @@ import {
 } from './camera-schema';
 
 describe('Camera schema adaptation', () => {
+    it('requires an explicitly selected SDK profile using its declared payload bindings', () => {
+        const schema = {
+            properties: { columns: { default: 640 }, rows: { default: 480 }, rate: { default: 30 } },
+            'x-physicalai-ui': [
+                { kind: 'stream_profile' as const, bind: { width: 'columns', height: 'rows', fps: 'rate' } },
+            ],
+        };
+        expect(payloadDefaults(schema)).toEqual({});
+        expect(isCameraPayloadReady(schema, { width: 640, height: 480, fps: 30 })).toBe(false);
+        expect(isCameraPayloadReady(schema, { columns: 640, rows: 480, rate: 30 })).toBe(true);
+    });
+
     it('resolves nullable numeric fields without dropping their bounds', () => {
         expect(
             resolveCameraField({ title: 'Width', anyOf: [{ type: 'integer', minimum: 160 }, { type: 'null' }] }, {})

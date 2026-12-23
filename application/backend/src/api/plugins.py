@@ -20,6 +20,7 @@ class PluginResponse(BaseModel):
     installed: bool = Field(..., description="Whether the plugin distribution is installed")
     installed_version: str | None = Field(default=None, description="Installed plugin version")
     robot_count: int = Field(..., description="Number of robot types contributed by the plugin")
+    camera_count: int = Field(default=0, description="Number of camera types contributed by the plugin")
 
 
 class PluginOperationResponse(BaseModel):
@@ -48,6 +49,7 @@ def _to_response(plugin: PluginInfo) -> PluginResponse:
         installed=plugin.installed,
         installed_version=plugin.installed_version,
         robot_count=len(plugin.robots),
+        camera_count=len(plugin.cameras),
     )
 
 

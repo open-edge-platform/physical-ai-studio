@@ -48,7 +48,7 @@ dependencies = [
     # Provides the `physicalai` CLI host and the `physicalai.cli._spec`
     # SubcommandSpec contract that the studio subcommands plug into. Must be a
     # release that ships the CLI host; older runtimes lack `physicalai.cli`.
-    "physicalai>=0.4.1.dev57,<0.5",
+    "physicalai~=0.5.0",
 ]
 
 [project.optional-dependencies]
@@ -261,10 +261,8 @@ explicit = false
 
 # PyTorch sources configuration
 [tool.uv.sources]
-# Runtime main, for the camera catalog, Patch Policy preprocessing, temporal resize support, observation history,
-# `physicalai.isolate` with its cache API and external interpreters, and the task_index preprocessor;
-# move to the PyPI release once one includes them.
-physicalai = { git = "https://github.com/openvinotoolkit/physicalai.git", rev = "9ba3f08c60c15f42c0e5500f14d74687f34f15a5" }
+# Pin Runtime to openvinotoolkit/physicalai#554 until published to PyPI.
+physicalai = { git = "https://github.com/openvinotoolkit/physicalai.git", rev = "0ca3c624b1ab03ea34a950c7b6f628395c084103" }
 physicalai-lerobot-policy-plugin = { path = "../plugins/policies/lerobot", editable = true }
 torchcodec = [
     { index = "pytorch-cpu", extra = "cpu" },

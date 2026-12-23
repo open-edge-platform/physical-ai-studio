@@ -1,4 +1,4 @@
-"""Schema-driven camera forms, backed by Studio's internal catalog."""
+"""Schema-driven camera forms, backed by installed camera catalog plugins."""
 
 import json
 from typing import Annotated, Any
@@ -32,6 +32,10 @@ def _definition(registry: CameraCatalogRegistry, camera_type: str) -> CameraCata
 @router.get("")
 async def list_catalog(registry: RegistryDep) -> list[CameraCatalogEntry]:
     """List supported and unavailable camera definitions without opening hardware."""
+    definitions = sorted(
+        registry.list_definitions(),
+        key=lambda definition: (definition.probe is None, definition.display_name.lower(), definition.type),
+    )
     return [
         CameraCatalogEntry(
             type=d.type,
@@ -39,7 +43,7 @@ async def list_catalog(registry: RegistryDep) -> list[CameraCatalogEntry]:
             configurable=d.camera_builder is not None and d.camera_payload is not None,
             discoverable=d.probe is not None,
         )
-        for d in registry.list_definitions()
+        for d in definitions
     ]
 
 
