@@ -2,7 +2,7 @@
 sidebar_label: Dummy Policy
 ---
 
-{/* markdownlint-disable MD013 */}
+{/_markdownlint-disable MD013_/}
 
 # Dummy
 

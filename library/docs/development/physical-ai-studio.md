@@ -9,11 +9,11 @@ Physical AI Studio is a monorepo where `library/` (`physicalai-train`) is the st
 
 ## Monorepo layout
 
-| Component                     | Location               | Description                                    |
-| ----------------------------- | ---------------------- | ---------------------------------------------- |
-| **Library** (VLA framework)   | `library/`             | Core vision-language-action policy framework   |
-| **Backend** (FastAPI server)  | `application/backend/` | API server built on top of the library         |
-| **Frontend** (React UI)       | `application/ui/`      | Web interface for interacting with the backend |
+| Component                    | Location               | Description                                    |
+| ---------------------------- | ---------------------- | ---------------------------------------------- |
+| **Library** (VLA framework)  | `library/`             | Core vision-language-action policy framework   |
+| **Backend** (FastAPI server) | `application/backend/` | API server built on top of the library         |
+| **Frontend** (React UI)      | `application/ui/`      | Web interface for interacting with the backend |
 
 The library is standalone, while the application (backend and frontend) provides a GUI on top of it.
 

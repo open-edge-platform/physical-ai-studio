@@ -9,12 +9,12 @@ Learn PhysicalAI through hands-on tutorials. Each guide builds on the previous o
 
 ## Tutorials
 
-| Tutorial                                | Description                           |
-| --------------------------------------- | ------------------------------------- |
-| [Installation](installation.md)         | Install the library and prerequisites |
-| [Quickstart](quickstart.md)             | Train your first policy               |
-| [First Benchmark](first-benchmark.md)   | Evaluate your trained policy          |
-| [First Deployment](first-deployment.md) | Export and deploy to production       |
+| Tutorial                                    | Description                           |
+| ------------------------------------------- | ------------------------------------- |
+| [Installation](installation.md)             | Install the library and prerequisites |
+| [Quickstart](quickstart.md)                 | Train your first policy               |
+| [First Benchmark](first-benchmark.md)       | Evaluate your trained policy          |
+| [First Deployment](first-deployment.md)     | Export and deploy to production       |
 | [Physical AI Studio](physical-ai-studio.md) | Manage workflows in the Studio web UI |
 
 ## Learning Path

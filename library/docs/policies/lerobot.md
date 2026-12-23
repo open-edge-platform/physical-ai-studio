@@ -19,13 +19,13 @@ PhysicalAI integrates third-party LeRobot policies in two ways:
 
 ## At a Glance
 
-| Item             | Value                                      |
-| ---------------- | ------------------------------------------ |
-| Package          | `physicalai.policies.lerobot`              |
-| Named aliases    | 8 curated aliases                          |
-| Dynamic wrapper  | `LeRobotPolicy(policy_name=...)`           |
-| Native engine    | `LeRobotEngine`                            |
-| Extra            | `physicalai-train[lerobot]`                |
+| Item            | Value                            |
+| --------------- | -------------------------------- |
+| Package         | `physicalai.policies.lerobot`    |
+| Named aliases   | 8 curated aliases                |
+| Dynamic wrapper | `LeRobotPolicy(policy_name=...)` |
+| Native engine   | `LeRobotEngine`                  |
+| Extra           | `physicalai-train[lerobot]`      |
 
 ## Architecture
 
@@ -72,15 +72,15 @@ Each alias lives in `physicalai/policies/lerobot/aliases.py` as a thin
 flows through LeRobot's own `PreTrainedConfig` dataclasses (`ACTConfig`,
 `DiffusionConfig`, and so on).
 
-| Alias       | `POLICY_NAME` | Notes                                                                                                        |
-| ----------- | ------------- | ------------------------------------------------------------------------------------------------------------ |
-| `ACT`       | `act`         | LeRobot ACT (Action Chunking Transformer) policy.                                                            |
-| `Diffusion` | `diffusion`   | LeRobot Diffusion Policy.                                                                                    |
-| `SmolVLA`   | `smolvla`     | LeRobot SmolVLA policy.                                                                                      |
-| `PI0`       | `pi0`         | LeRobot PI0 policy.                                                                                          |
-| `PI05`      | `pi05`        | LeRobot PI0.5 policy.                                                                                        |
-| `PI0Fast`   | `pi0_fast`    | LeRobot PI0Fast policy.                                                                                      |
-| `Groot`     | `groot`       | NVIDIA GR00T-N1. Upstream hardcodes `flash_attention_2`, unavailable on CPU and on GPUs without `flash-attn`; equivalence is registered as `xfail`. |
+| Alias       | `POLICY_NAME` | Notes                                                                                                                                                                                                                     |
+| ----------- | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ACT`       | `act`         | LeRobot ACT (Action Chunking Transformer) policy.                                                                                                                                                                         |
+| `Diffusion` | `diffusion`   | LeRobot Diffusion Policy.                                                                                                                                                                                                 |
+| `SmolVLA`   | `smolvla`     | LeRobot SmolVLA policy.                                                                                                                                                                                                   |
+| `PI0`       | `pi0`         | LeRobot PI0 policy.                                                                                                                                                                                                       |
+| `PI05`      | `pi05`        | LeRobot PI0.5 policy.                                                                                                                                                                                                     |
+| `PI0Fast`   | `pi0_fast`    | LeRobot PI0Fast policy.                                                                                                                                                                                                   |
+| `Groot`     | `groot`       | NVIDIA GR00T-N1. Upstream hardcodes `flash_attention_2`, unavailable on CPU and on GPUs without `flash-attn`; equivalence is registered as `xfail`.                                                                       |
 | `XVLA`      | `xvla`        | LeRobot X-VLA. Upstream `XVLAConfig` requires an explicit `vision_config` kwarg that cannot be derived from a `LeRobotDataset` alone, so `from_dataset` is not exercised; direct construction with `vision_config` works. |
 
 The package also defines:

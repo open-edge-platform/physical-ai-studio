@@ -20,13 +20,13 @@ of future actions.
 
 ## At a Glance
 
-| Item                  | Value                                                                       |
-| --------------------- | --------------------------------------------------------------------------- |
-| Policy class          | `physicalai.policies.MolmoAct2` (`physicalai.policies.molmoact2.MolmoAct2`) |
-| Config / model        | `MolmoAct2Config` / `MolmoAct2Model`                                        |
-| Default checkpoint    | `allenai/MolmoAct2`                                                         |
-| Extra                 | `physicalai-train[molmoact2]`                                               |
-| Export backends       | Torch, OpenVINO                                                             |
+| Item               | Value                                                                       |
+| ------------------ | --------------------------------------------------------------------------- |
+| Policy class       | `physicalai.policies.MolmoAct2` (`physicalai.policies.molmoact2.MolmoAct2`) |
+| Config / model     | `MolmoAct2Config` / `MolmoAct2Model`                                        |
+| Default checkpoint | `allenai/MolmoAct2`                                                         |
+| Extra              | `physicalai-train[molmoact2]`                                               |
+| Export backends    | Torch, OpenVINO                                                             |
 
 ## Architecture
 
@@ -72,33 +72,33 @@ policy = policy.to(dtype=torch.bfloat16).eval()
 
 ## Configuration
 
-| Group              | Option                                   | Default                                    |
-| ------------------ | ---------------------------------------- | ------------------------------------------ |
-| I/O                | `input_features` / `output_features`     | empty lists (`list[Feature]`)              |
-|                    | `chunk_size` / `n_action_steps`          | `30` / `30`                                |
-|                    | `n_obs_steps`                            | `1`                                        |
-|                    | `setup_type` / `control_mode`            | `""` / `""`                                |
-|                    | `max_action_dim`                         | `32`                                       |
-| Normalization      | `normalization_mode`                     | `"QUANTILES"`                              |
-|                    | `normalize_gripper`                      | `False`                                    |
-|                    | `preserve_pretrained_normalization_in_training` | `False`                              |
-| Flow matching      | `flow_matching_num_steps`                | `10`                                       |
-|                    | `num_flow_timesteps`                     | `8`                                        |
-|                    | `use_random_input_noise`                 | `True`                                     |
-| SO-101             | `adapt_to_so101` / `calibration`         | `False` / `None`                           |
-| PEFT               | `lora_enabled` / `lora_rank`             | `False` / `64`                             |
-|                    | `lora_alpha` / `lora_dropout`            | `16` / `0.05`                              |
-|                    | `lora_adapter_dtype` / `lora_use_dora`   | `"float32"` / `False`                      |
-| Tokenizer          | `tokenizer_name_or_path`                 | `allenai/MolmoAct2` (pinned revision)      |
-|                    | `tokenizer_max_length`                   | `256`                                      |
-| Optimizer          | `optimizer_lr` / `optimizer_vit_lr`      | `5e-5` / `5e-5`                            |
-|                    | `optimizer_connector_lr` / `optimizer_action_expert_lr` | `5e-5` / `5e-5`                |
-|                    | `optimizer_betas` / `optimizer_eps`      | `(0.9, 0.95)` / `1e-6`                     |
-|                    | `optimizer_weight_decay` / `optimizer_grad_clip_norm` | `0.0` / `1.0`                  |
-| Scheduler          | `scheduler_warmup_steps`                 | `200`                                      |
-|                    | `scheduler_decay_steps` / `scheduler_decay_lr` | `None` / `1e-6`                     |
-| Memory / compile   | `gradient_checkpointing` / `compile_model` | `True` / `False`                          |
-|                    | `openvino_compress_to_fp16`              | `False`                                    |
+| Group            | Option                                                  | Default                               |
+| ---------------- | ------------------------------------------------------- | ------------------------------------- |
+| I/O              | `input_features` / `output_features`                    | empty lists (`list[Feature]`)         |
+|                  | `chunk_size` / `n_action_steps`                         | `30` / `30`                           |
+|                  | `n_obs_steps`                                           | `1`                                   |
+|                  | `setup_type` / `control_mode`                           | `""` / `""`                           |
+|                  | `max_action_dim`                                        | `32`                                  |
+| Normalization    | `normalization_mode`                                    | `"QUANTILES"`                         |
+|                  | `normalize_gripper`                                     | `False`                               |
+|                  | `preserve_pretrained_normalization_in_training`         | `False`                               |
+| Flow matching    | `flow_matching_num_steps`                               | `10`                                  |
+|                  | `num_flow_timesteps`                                    | `8`                                   |
+|                  | `use_random_input_noise`                                | `True`                                |
+| SO-101           | `adapt_to_so101` / `calibration`                        | `False` / `None`                      |
+| PEFT             | `lora_enabled` / `lora_rank`                            | `False` / `64`                        |
+|                  | `lora_alpha` / `lora_dropout`                           | `16` / `0.05`                         |
+|                  | `lora_adapter_dtype` / `lora_use_dora`                  | `"float32"` / `False`                 |
+| Tokenizer        | `tokenizer_name_or_path`                                | `allenai/MolmoAct2` (pinned revision) |
+|                  | `tokenizer_max_length`                                  | `256`                                 |
+| Optimizer        | `optimizer_lr` / `optimizer_vit_lr`                     | `5e-5` / `5e-5`                       |
+|                  | `optimizer_connector_lr` / `optimizer_action_expert_lr` | `5e-5` / `5e-5`                       |
+|                  | `optimizer_betas` / `optimizer_eps`                     | `(0.9, 0.95)` / `1e-6`                |
+|                  | `optimizer_weight_decay` / `optimizer_grad_clip_norm`   | `0.0` / `1.0`                         |
+| Scheduler        | `scheduler_warmup_steps`                                | `200`                                 |
+|                  | `scheduler_decay_steps` / `scheduler_decay_lr`          | `None` / `1e-6`                       |
+| Memory / compile | `gradient_checkpointing` / `compile_model`              | `True` / `False`                      |
+|                  | `openvino_compress_to_fp16`                             | `False`                               |
 
 MolmoAct2 defaults to quantile normalization for state and action features. If a
 dataset has not been converted with quantile statistics, add them with:

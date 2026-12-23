@@ -2,18 +2,18 @@
 
 Studio owns these canonical skills. **`skills/using/` is the set intended for the OEP catalog; `skills/contributing/` stays in this repository.** A using skill must work in a customer project with the installed packages, without a Studio source checkout. A contributing skill changes Studio or Runtime source. An external robot plugin belongs to `using/`; changes to Studio's curated manifest or UI belong to contributors.
 
-| Audience     | Skill                                                                | Workflow                                |
-| ------------ | -------------------------------------------------------------------- | --------------------------------------- |
-| Using        | [`pai-train-policy`](using/pai-train-policy/SKILL.md)                | Train, validate, test, predict          |
-| Using        | [`pai-work-with-datasets`](using/pai-work-with-datasets/SKILL.md)    | Use LeRobot datasets and datamodules    |
-| Using        | [`pai-export-policy`](using/pai-export-policy/SKILL.md)              | Export and check deployment parity      |
-| Using        | [`pai-benchmark-policy`](using/pai-benchmark-policy/SKILL.md)        | Evaluate a policy in a gym              |
-| Contributing | [`add-policy`](contributing/add-policy/SKILL.md)                     | Extend the library with a policy family |
-| Contributing | [`add-benchmark`](contributing/add-benchmark/SKILL.md)               | Extend first-party benchmarks           |
-| Contributing | [`add-robot-form-field`](contributing/add-robot-form-field/SKILL.md) | Change Studio UI and plugin SDK         |
-| Contributing | [`create-pr`](contributing/create-pr/SKILL.md)                       | Draft structured PR descriptions        |
-| Contributing | [`prepare-release`](contributing/prepare-release/SKILL.md)         | Prepare app and library releases             |
-| Contributing | [`write-library-docs`](contributing/write-library-docs/SKILL.md)   | Write and audit library docs in library/docs |
+| Audience     | Skill                                                                | Workflow                                     |
+| ------------ | -------------------------------------------------------------------- | -------------------------------------------- |
+| Using        | [`pai-train-policy`](using/pai-train-policy/SKILL.md)                | Train, validate, test, predict               |
+| Using        | [`pai-work-with-datasets`](using/pai-work-with-datasets/SKILL.md)    | Use LeRobot datasets and datamodules         |
+| Using        | [`pai-export-policy`](using/pai-export-policy/SKILL.md)              | Export and check deployment parity           |
+| Using        | [`pai-benchmark-policy`](using/pai-benchmark-policy/SKILL.md)        | Evaluate a policy in a gym                   |
+| Contributing | [`add-policy`](contributing/add-policy/SKILL.md)                     | Extend the library with a policy family      |
+| Contributing | [`add-benchmark`](contributing/add-benchmark/SKILL.md)               | Extend first-party benchmarks                |
+| Contributing | [`add-robot-form-field`](contributing/add-robot-form-field/SKILL.md) | Change Studio UI and plugin SDK              |
+| Contributing | [`create-pr`](contributing/create-pr/SKILL.md)                       | Draft structured PR descriptions             |
+| Contributing | [`prepare-release`](contributing/prepare-release/SKILL.md)           | Prepare app and library releases             |
+| Contributing | [`write-library-docs`](contributing/write-library-docs/SKILL.md)     | Write and audit library docs in library/docs |
 
 ## Discovery and authoring
 

@@ -17,14 +17,14 @@ a Lightning module. It supports fine-tuning from the released checkpoint
 
 ## At a Glance
 
-| Item                  | Value                                                                 |
-| --------------------- | --------------------------------------------------------------------- |
-| Policy class          | `physicalai.policies.SmolVLA` (`physicalai.policies.smolvla.SmolVLA`) |
-| Config / model        | `SmolVLAConfig` / `SmolVLAModel`                                      |
-| Default checkpoint    | `lerobot/smolvla_base`                                                |
-| VLM backbone          | `HuggingFaceTB/SmolVLM2-500M-Video-Instruct`                          |
-| Extra                 | `physicalai-train[smolvla]`                                           |
-| Export backends       | Torch, OpenVINO, ExecuTorch                                           |
+| Item               | Value                                                                 |
+| ------------------ | --------------------------------------------------------------------- |
+| Policy class       | `physicalai.policies.SmolVLA` (`physicalai.policies.smolvla.SmolVLA`) |
+| Config / model     | `SmolVLAConfig` / `SmolVLAModel`                                      |
+| Default checkpoint | `lerobot/smolvla_base`                                                |
+| VLM backbone       | `HuggingFaceTB/SmolVLM2-500M-Video-Instruct`                          |
+| Extra              | `physicalai-train[smolvla]`                                           |
+| Export backends    | Torch, OpenVINO, ExecuTorch                                           |
 
 ## Architecture
 
@@ -62,43 +62,43 @@ SmolVLA uses dual-path initialization: a lazy path where the model is built in
 
 ## Configuration
 
-| Group              | Option                          | Default                                         |
-| ------------------ | ------------------------------- | ----------------------------------------------- |
-| I/O                | `dtype`                         | `"bfloat16"`                                    |
-|                    | `n_obs_steps`                   | `1`                                             |
-|                    | `chunk_size` / `n_action_steps` | `50` / `50`                                     |
-|                    | `max_state_dim` / `max_action_dim` | `32` / `32`                                  |
-| Images             | `resize_imgs_with_padding`      | `(512, 512)`                                    |
-|                    | `image_key_reorder_map`         | `{}`                                            |
-|                    | `num_cameras`                   | `0`                                             |
-|                    | `adapt_to_pi_aloha`             | `False`                                         |
-| Language / VLM     | `tokenizer_max_length`          | `48`                                            |
-|                    | `vlm_model_name`                | `"HuggingFaceTB/SmolVLM2-500M-Video-Instruct"`  |
-|                    | `load_vlm_weights`              | `False`                                         |
-|                    | `add_image_special_tokens`      | `False`                                         |
-|                    | `pad_language_to`               | `"max_length"`                                  |
-| Architecture       | `attention_mode`                | `"cross_attn"`                                  |
-|                    | `prefix_length`                 | `-1`                                            |
-|                    | `num_expert_layers`             | `-1`                                            |
-|                    | `num_vlm_layers`                | `16`                                            |
-|                    | `self_attn_every_n_layers`      | `2`                                             |
-|                    | `expert_width_multiplier`       | `0.75`                                          |
-|                    | `min_period` / `max_period`     | `4e-3` / `4.0`                                  |
-| Decoding           | `num_steps`                     | `10`                                            |
-|                    | `use_cache`                     | `True`                                          |
-|                    | `use_random_input_noise`        | `True`                                          |
-| Fine-tuning        | `freeze_vision_encoder`         | `True`                                          |
-|                    | `train_expert_only`             | `True`                                          |
-|                    | `train_state_proj`              | `True`                                          |
-|                    | `compile_model`                 | `False`                                         |
-| Optimizer          | `optimizer_lr`                  | `1e-4`                                          |
-|                    | `optimizer_betas`               | `(0.9, 0.95)`                                   |
-|                    | `optimizer_eps`                 | `1e-8`                                          |
-|                    | `optimizer_weight_decay`        | `1e-10`                                         |
-|                    | `optimizer_grad_clip_norm`      | `10`                                            |
-| Scheduler          | `scheduler_warmup_steps`        | `1000`                                          |
-|                    | `scheduler_decay_steps`         | `None` (follows trainer step budget)            |
-|                    | `scheduler_decay_lr`            | `2.5e-6`                                        |
+| Group          | Option                             | Default                                        |
+| -------------- | ---------------------------------- | ---------------------------------------------- |
+| I/O            | `dtype`                            | `"bfloat16"`                                   |
+|                | `n_obs_steps`                      | `1`                                            |
+|                | `chunk_size` / `n_action_steps`    | `50` / `50`                                    |
+|                | `max_state_dim` / `max_action_dim` | `32` / `32`                                    |
+| Images         | `resize_imgs_with_padding`         | `(512, 512)`                                   |
+|                | `image_key_reorder_map`            | `{}`                                           |
+|                | `num_cameras`                      | `0`                                            |
+|                | `adapt_to_pi_aloha`                | `False`                                        |
+| Language / VLM | `tokenizer_max_length`             | `48`                                           |
+|                | `vlm_model_name`                   | `"HuggingFaceTB/SmolVLM2-500M-Video-Instruct"` |
+|                | `load_vlm_weights`                 | `False`                                        |
+|                | `add_image_special_tokens`         | `False`                                        |
+|                | `pad_language_to`                  | `"max_length"`                                 |
+| Architecture   | `attention_mode`                   | `"cross_attn"`                                 |
+|                | `prefix_length`                    | `-1`                                           |
+|                | `num_expert_layers`                | `-1`                                           |
+|                | `num_vlm_layers`                   | `16`                                           |
+|                | `self_attn_every_n_layers`         | `2`                                            |
+|                | `expert_width_multiplier`          | `0.75`                                         |
+|                | `min_period` / `max_period`        | `4e-3` / `4.0`                                 |
+| Decoding       | `num_steps`                        | `10`                                           |
+|                | `use_cache`                        | `True`                                         |
+|                | `use_random_input_noise`           | `True`                                         |
+| Fine-tuning    | `freeze_vision_encoder`            | `True`                                         |
+|                | `train_expert_only`                | `True`                                         |
+|                | `train_state_proj`                 | `True`                                         |
+|                | `compile_model`                    | `False`                                        |
+| Optimizer      | `optimizer_lr`                     | `1e-4`                                         |
+|                | `optimizer_betas`                  | `(0.9, 0.95)`                                  |
+|                | `optimizer_eps`                    | `1e-8`                                         |
+|                | `optimizer_weight_decay`           | `1e-10`                                        |
+|                | `optimizer_grad_clip_norm`         | `10`                                           |
+| Scheduler      | `scheduler_warmup_steps`           | `1000`                                         |
+|                | `scheduler_decay_steps`            | `None` (follows trainer step budget)           |
+|                | `scheduler_decay_lr`               | `2.5e-6`                                       |
 
 `n_action_steps` must not exceed `chunk_size`.
 

@@ -19,14 +19,14 @@ closed-loop action-chunk inference.
 
 ## At a Glance
 
-| Item                  | Value                                                                   |
-| --------------------- | ----------------------------------------------------------------------- |
-| Policy class          | `physicalai.policies.Cosmos3` (`physicalai.policies.cosmos3.Cosmos3`)   |
-| Config / model        | `Cosmos3Config` / `Cosmos3Model`                                        |
-| Default checkpoint    | `nvidia/Cosmos3-Edge` (pinned revision by default)                      |
-| Required option       | `embodiment` (`pusht`, `droid_lerobot`, or `aloha`)                     |
-| Extra                 | `physicalai-train[cosmos3]`                                             |
-| Export backends       | Out of scope for the multimodal diffusion backbone; use native PyTorch inference |
+| Item               | Value                                                                            |
+| ------------------ | -------------------------------------------------------------------------------- |
+| Policy class       | `physicalai.policies.Cosmos3` (`physicalai.policies.cosmos3.Cosmos3`)            |
+| Config / model     | `Cosmos3Config` / `Cosmos3Model`                                                 |
+| Default checkpoint | `nvidia/Cosmos3-Edge` (pinned revision by default)                               |
+| Required option    | `embodiment` (`pusht`, `droid_lerobot`, or `aloha`)                              |
+| Extra              | `physicalai-train[cosmos3]`                                                      |
+| Export backends    | Out of scope for the multimodal diffusion backbone; use native PyTorch inference |
 
 ## Architecture
 
@@ -65,32 +65,32 @@ physicalai fit --config configs/physicalai/cosmos3/droid/default.yaml
 
 ## Configuration
 
-| Group              | Option                              | Default                                         |
-| ------------------ | ----------------------------------- | ----------------------------------------------- |
-| Model source       | `embodiment`                        | Required: `pusht`, `droid_lerobot`, or `aloha`  |
-|                    | `pretrained_model_name_or_path`     | `"nvidia/Cosmos3-Edge"`                         |
-|                    | `revision`                          | Pinned commit SHA (`DEFAULT_COSMOS3_REVISION`)  |
-| Training mode      | `mode`                              | `"peft"` (or `"full"`)                          |
-|                    | `lora_enabled`                      | `True` (implied by `mode="peft"`)               |
-|                    | `paradigm`                          | `"policy"` (also `fd`, `id`, `joint`)           |
-| LoRA / DoRA        | `lora_rank`                         | `32`                                            |
-|                    | `lora_alpha`                        | `None` (resolves to `lora_rank`)                |
-|                    | `lora_dropout` / `lora_use_dora`    | `0.05` / `False`                                |
-|                    | `head_lr_mult`                      | `2.0` for peft, `10.0` for full (config default `2.0`) |
-| Loss / horizon     | `action_weight`                     | `10.0`                                          |
-|                    | `chunk_size` / `n_action_steps`     | `32` / defaults to `chunk_size`                 |
-| Video conditioning | `resolution_tier`                   | `256` (must be `256`, `480`, or `720`)          |
-|                    | `fps`                               | `10`                                            |
-|                    | `guidance_scale` / `flow_shift`     | `3.0` / `8.0`                                   |
-|                    | `num_inference_steps`               | `4`                                             |
-|                    | `gradient_checkpointing`            | `True`                                          |
-| Prompting          | `prompt_format`                     | `"task_description"` (also `augmented_text`, `augmented_json`) |
-| Embodiment         | `action_space` / `view_point`       | `None` (resolved from embodiment)               |
-|                    | `normalizer_stats_path`             | `None`                                          |
-| Precision          | `dtype`                             | `"bfloat16"` (also `float32`, `float16`)        |
-| Optimizer          | `optimizer_lr`                      | `1e-4`                                          |
-|                    | `optimizer_betas` / `optimizer_eps` | `(0.9, 0.999)` / `1e-8`                         |
-|                    | `optimizer_weight_decay` / `optimizer_grad_clip_norm` | `0.01` / `1.0`            |
+| Group              | Option                                                | Default                                                        |
+| ------------------ | ----------------------------------------------------- | -------------------------------------------------------------- |
+| Model source       | `embodiment`                                          | Required: `pusht`, `droid_lerobot`, or `aloha`                 |
+|                    | `pretrained_model_name_or_path`                       | `"nvidia/Cosmos3-Edge"`                                        |
+|                    | `revision`                                            | Pinned commit SHA (`DEFAULT_COSMOS3_REVISION`)                 |
+| Training mode      | `mode`                                                | `"peft"` (or `"full"`)                                         |
+|                    | `lora_enabled`                                        | `True` (implied by `mode="peft"`)                              |
+|                    | `paradigm`                                            | `"policy"` (also `fd`, `id`, `joint`)                          |
+| LoRA / DoRA        | `lora_rank`                                           | `32`                                                           |
+|                    | `lora_alpha`                                          | `None` (resolves to `lora_rank`)                               |
+|                    | `lora_dropout` / `lora_use_dora`                      | `0.05` / `False`                                               |
+|                    | `head_lr_mult`                                        | `2.0` for peft, `10.0` for full (config default `2.0`)         |
+| Loss / horizon     | `action_weight`                                       | `10.0`                                                         |
+|                    | `chunk_size` / `n_action_steps`                       | `32` / defaults to `chunk_size`                                |
+| Video conditioning | `resolution_tier`                                     | `256` (must be `256`, `480`, or `720`)                         |
+|                    | `fps`                                                 | `10`                                                           |
+|                    | `guidance_scale` / `flow_shift`                       | `3.0` / `8.0`                                                  |
+|                    | `num_inference_steps`                                 | `4`                                                            |
+|                    | `gradient_checkpointing`                              | `True`                                                         |
+| Prompting          | `prompt_format`                                       | `"task_description"` (also `augmented_text`, `augmented_json`) |
+| Embodiment         | `action_space` / `view_point`                         | `None` (resolved from embodiment)                              |
+|                    | `normalizer_stats_path`                               | `None`                                                         |
+| Precision          | `dtype`                                               | `"bfloat16"` (also `float32`, `float16`)                       |
+| Optimizer          | `optimizer_lr`                                        | `1e-4`                                                         |
+|                    | `optimizer_betas` / `optimizer_eps`                   | `(0.9, 0.999)` / `1e-8`                                        |
+|                    | `optimizer_weight_decay` / `optimizer_grad_clip_norm` | `0.01` / `1.0`                                                 |
 
 `mode="full"` fine-tunes the generation tower and vision projections; `"peft"`
 trains LoRA/DoRA on attention projections and a domain action head. The config

@@ -12,18 +12,19 @@ Write and maintain documentation under `library/docs/` for `physicalai-train` us
 
 `library/docs/` is organized by Diátaxis quadrant with explicit `sidebar_position` frontmatter so it renders both on GitHub and inside the Robotics AI Suite Docusaurus documentation site (`open-edge-platform/robotics-ai-suite`). Keep Docusaurus-compatible frontmatter (`sidebar_position`, `sidebar_label`), math blocks, admonitions (`:::note`, `:::tip`, `:::warning`), relative internal links within `library/docs/`, and canonical GitHub URLs for files outside `library/docs/`.
 
-| Directory | Quadrant / Audience | Purpose |
-| --------- | ------------------- | ------- |
-| `library/docs/index.md` | Home (`1`) | Quick start, workflow overview, supported policies table, and native framework engines |
-| `library/docs/getting-started/` | Tutorials (`2`) | Ordered onboarding path (`installation`, `quickstart`, `first-benchmark`, `first-deployment`, `physical-ai-studio`) |
-| `library/docs/how-to/` | How-to guides (`3`) | Flat, hyphenated task guides (`cli.md`, `benchmark.md`, `export-inference.md`, `snapflow-distillation.md`, `image-augmentations.md`, `distributed-xpu.md`, `recording-a-dataset.md`) |
-| `library/docs/policies/` | Policy catalog (`4`) | One page per first-party policy (`sidebar_position: 1..N`), with `lerobot.md` pinned at `99` |
-| `library/docs/explanation/` | Explanation (`5`) | Architecture and design docs (`benchmark/`, `cli/`, `data/`, `eval/`, `export/`, `gyms/`, `inference/`, `policy/`, `trainer/`) |
-| `library/docs/development/` | Contributor guides (`7`) | Library security rules (`security.md`), model plugins (`add-a-model-plugin.md`), Studio monorepo integration (`physical-ai-studio.md`), Pyrefly baseline |
+| Directory                       | Quadrant / Audience      | Purpose                                                                                                                                                                              |
+| ------------------------------- | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `library/docs/index.md`         | Home (`1`)               | Quick start, workflow overview, supported policies table, and native framework engines                                                                                               |
+| `library/docs/getting-started/` | Tutorials (`2`)          | Ordered onboarding path (`installation`, `quickstart`, `first-benchmark`, `first-deployment`, `physical-ai-studio`)                                                                  |
+| `library/docs/how-to/`          | How-to guides (`3`)      | Flat, hyphenated task guides (`cli.md`, `benchmark.md`, `export-inference.md`, `snapflow-distillation.md`, `image-augmentations.md`, `distributed-xpu.md`, `recording-a-dataset.md`) |
+| `library/docs/policies/`        | Policy catalog (`4`)     | One page per first-party policy (`sidebar_position: 1..N`), with `lerobot.md` pinned at `99`                                                                                         |
+| `library/docs/explanation/`     | Explanation (`5`)        | Architecture and design docs (`benchmark/`, `cli/`, `data/`, `eval/`, `export/`, `gyms/`, `inference/`, `policy/`, `trainer/`)                                                       |
+| `library/docs/development/`     | Contributor guides (`7`) | Library security rules (`security.md`), model plugins (`add-a-model-plugin.md`), Studio monorepo integration (`physical-ai-studio.md`), Pyrefly baseline                             |
 
 ## Workflow
 
 1. **Choose the right section and follow naming conventions.**
+
    - Keep `library/docs/how-to/` flat with kebab-case filenames (no nested subdirectories or `_category_.json` files).
    - For a new first-party policy page under `library/docs/policies/<slug>.md`, assign the next sequential `sidebar_position` before `lerobot.md` (`99`), and follow the standard layout: shields badges (GitHub source, Extra, License, Hugging Face / Paper), `## At a Glance` table, `## Architecture` (`../assets/policies/<slug>-architecture.svg`), `## Installation`, `## Quick Start`, and `## Configuration`.
    - Update `library/docs/index.md` and `library/docs/policies/README.md` when adding or changing a policy.
@@ -33,6 +34,7 @@ Write and maintain documentation under `library/docs/` for `physicalai-train` us
 
 2. **Verify every technical claim against the codebase.**
    Check these canonical sources before writing or reviewing:
+
    - **Policy classes, configs, and export backends:** `library/src/physicalai/policies/<name>/policy.py`, `config.py`, `export.py` (`get_supported_export_backends()` and `ExportablePolicyMixin`).
    - **Optional extras:** `library/pyproject.toml` (`[project.optional-dependencies]`).
    - **Shipped CLI training configs:** `library/configs/physicalai/` and `library/configs/lerobot/`.

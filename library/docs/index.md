@@ -55,16 +55,16 @@ graph LR
 
 ## Supported Policies
 
-| Policy                        | Description                                                     | Reference                                                    |
-| ----------------------------- | --------------------------------------------------------------- | ------------------------------------------------------------ |
-| [**ACT**](policies/act.md)                                     | Action Chunking with Transformers                               | [Zhao et al. 2023](https://arxiv.org/abs/2304.13705)         |
-| [**SmolVLA**](policies/smolvla.md)                             | Lightweight vision-language-action model                        | [Cadene et al. 2025](https://arxiv.org/abs/2506.01844)       |
-| [**Pi0.5**](policies/pi05.md)                                  | Vision-Language-Action model with open-world generalization     | [Black et al. 2025](https://arxiv.org/pdf/2504.16054)        |
-| [**MolmoAct2**](policies/molmoact2.md)                         | Vision-language-action policy from the Allen Institute for AI   | [MolmoAct2 2026](https://arxiv.org/abs/2605.02881)           |
-| [**RLDX-1**](policies/rldx1.md)                                | Flow-matching VLA with a Qwen3-VL backbone and MSAT action head | [RLWRLD RLDX-1](https://huggingface.co/RLWRLD/RLDX-1-PT)     |
-| [**XR0**](policies/xr0.md)                                     | Xiaomi Robotics-0 flow-matching VLA                             | —                                                            |
-| [**Cosmos3**](policies/cosmos3.md)                             | World Action Model policy                                       | [NVIDIA et al. 2026](https://arxiv.org/abs/2606.02800)       |
-| [**PatchPolicy**](policies/patch-policy.md)                    | Vision-encoder patch policy with diffusion or VQ-BeT heads      | [Patch Policy 2026](https://arxiv.org/abs/2607.18236)        |
+| Policy                                      | Description                                                     | Reference                                                |
+| ------------------------------------------- | --------------------------------------------------------------- | -------------------------------------------------------- |
+| [**ACT**](policies/act.md)                  | Action Chunking with Transformers                               | [Zhao et al. 2023](https://arxiv.org/abs/2304.13705)     |
+| [**SmolVLA**](policies/smolvla.md)          | Lightweight vision-language-action model                        | [Cadene et al. 2025](https://arxiv.org/abs/2506.01844)   |
+| [**Pi0.5**](policies/pi05.md)               | Vision-Language-Action model with open-world generalization     | [Black et al. 2025](https://arxiv.org/pdf/2504.16054)    |
+| [**MolmoAct2**](policies/molmoact2.md)      | Vision-language-action policy from the Allen Institute for AI   | [MolmoAct2 2026](https://arxiv.org/abs/2605.02881)       |
+| [**RLDX-1**](policies/rldx1.md)             | Flow-matching VLA with a Qwen3-VL backbone and MSAT action head | [RLWRLD RLDX-1](https://huggingface.co/RLWRLD/RLDX-1-PT) |
+| [**XR0**](policies/xr0.md)                  | Xiaomi Robotics-0 flow-matching VLA                             | —                                                        |
+| [**Cosmos3**](policies/cosmos3.md)          | World Action Model policy                                       | [NVIDIA et al. 2026](https://arxiv.org/abs/2606.02800)   |
+| [**PatchPolicy**](policies/patch-policy.md) | Vision-encoder patch policy with diffusion or VQ-BeT heads      | [Patch Policy 2026](https://arxiv.org/abs/2607.18236)    |
 
 Additional policies (ACT, Diffusion, SmolVLA, Pi0, Pi0.5, Pi0-FAST, GR00T, and
 X-VLA) are also available through the LeRobot wrapper via
