@@ -13,11 +13,11 @@ Install the simulation and IP camera plugins from the **Plugins** page (see [Plu
 - **Mujoco Robot Plugin** (`physicalai-mujoco-plugin`) — provides simulated robot environments.
 - **IP Camera Plugin** (`physicalai-ip-camera-plugin`) — provides the HTTP/RTSP camera integration used by simulation cameras.
 
-For native development setups, you can also install the backend extras directly:
+For native development setups, you can also install the MuJoCo backend extra directly:
 
 ```bash
 cd application/backend
-uv sync --extra xpu --extra mujoco --extra ipcam # or --extra cpu, --extra cuda
+uv sync --extra xpu --extra mujoco # or --extra cpu, --extra cuda
 ```
 
 ## Run a simulated workflow
