@@ -5,7 +5,14 @@ import pytest
 import build_info as build_info_module
 import settings as settings_module
 from build_info import get_build_info
-from settings import RerunSettings, Settings, get_default_storage_dir, load_user_settings_file, merge_user_settings
+from settings import (
+    RerunSettings,
+    Settings,
+    get_default_storage_dir,
+    get_settings_file_path,
+    load_user_settings_file,
+    merge_user_settings,
+)
 
 
 def test_rerun_listener_is_loopback_only_by_default(monkeypatch) -> None:
@@ -46,6 +53,20 @@ def test_storage_dir_override_expands_user(monkeypatch, tmp_path: Path) -> None:
     settings = Settings(STORAGE_DIR="~/custom-storage")
 
     assert settings.storage_dir == tmp_path / "custom-storage"
+
+
+def test_settings_file_defaults_to_storage_dir_env(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.delenv("SETTINGS_FILE", raising=False)
+    monkeypatch.setenv("STORAGE_DIR", str(tmp_path / "custom-storage"))
+
+    assert get_settings_file_path() == tmp_path / "custom-storage" / "settings.json"
+
+
+def test_settings_file_override_takes_precedence_over_storage_dir(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("STORAGE_DIR", str(tmp_path / "custom-storage"))
+    monkeypatch.setenv("SETTINGS_FILE", str(tmp_path / "elsewhere" / "settings.json"))
+
+    assert get_settings_file_path() == tmp_path / "elsewhere" / "settings.json"
 
 
 def test_application_version_comes_from_distribution_metadata(monkeypatch) -> None:

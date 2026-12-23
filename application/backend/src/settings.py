@@ -42,6 +42,9 @@ def get_settings_file_path() -> Path:
     override = os.environ.get("SETTINGS_FILE")
     if override:
         return Path(override).expanduser()
+    storage_dir = os.environ.get("STORAGE_DIR")
+    if storage_dir:
+        return Path(storage_dir).expanduser() / "settings.json"
     return get_default_storage_dir() / "settings.json"
 
 
