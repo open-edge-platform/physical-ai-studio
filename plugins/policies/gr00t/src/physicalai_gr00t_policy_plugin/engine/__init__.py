@@ -200,6 +200,7 @@ class Gr00tEngine(TrainingEngine):
         embodiment_tag: str | None = None,
         n_action_steps: int | None = None,
         gripper: BinaryGripper | None = None,
+        cameras: Mapping[str, str] | None = None,
     ) -> Path:
         """Package the native checkpoint for PyTorch inference through Runtime.
 
@@ -213,6 +214,8 @@ class Gr00tEngine(TrainingEngine):
                 again; by default Runtime runs the whole chunk.
             gripper: Binary gripper command to send in place of the gripper prediction, such as
                 :data:`~physicalai_gr00t_policy_plugin.runtime.descriptor.LIBERO_GRIPPER`.
+            cameras: New names for the dataset's cameras, as the robot or simulator names them,
+                such as ``{"wrist_image": "image2"}``; cameras left out keep their name.
 
         Returns:
             The Runtime package directory.
@@ -222,7 +225,7 @@ class Gr00tEngine(TrainingEngine):
         return write_native_package(
             checkpoint,
             Path(output_path),
-            io=_io_spec(checkpoint, run_info, dataset_path),
+            io=_io_spec(checkpoint, run_info, dataset_path, cameras),
             run_info=run_info,
             environment=envs.provenance(NATIVE),
             n_action_steps=n_action_steps,
@@ -243,6 +246,7 @@ class Gr00tEngine(TrainingEngine):
         project: str | Path | None = None,
         n_action_steps: int | None = None,
         gripper: BinaryGripper | None = None,
+        cameras: Mapping[str, str] | None = None,
     ) -> Path:
         """Export with the Robotics AI Suite single-IR OpenVINO path.
 
@@ -260,13 +264,15 @@ class Gr00tEngine(TrainingEngine):
                 again; by default Runtime runs the whole chunk.
             gripper: Binary gripper command to send in place of the gripper prediction, such as
                 :data:`~physicalai_gr00t_policy_plugin.runtime.descriptor.LIBERO_GRIPPER`.
+            cameras: New names for the dataset's cameras, as the robot or simulator names them,
+                such as ``{"wrist_image": "image2"}``; cameras left out keep their name.
 
         Returns:
             The Runtime package directory.
         """
         checkpoint = _checkpoint(source)
         run_info = _run_info(checkpoint, embodiment_tag)
-        io = _io_spec(checkpoint, run_info, dataset_path)
+        io = _io_spec(checkpoint, run_info, dataset_path, cameras)
         sample = Path(dataset_path or run_info["dataset_path"]).expanduser().resolve()
 
         def export(ov_dir: Path) -> dict[str, Any]:
@@ -347,7 +353,12 @@ def _run_info(checkpoint: Path, embodiment_tag: str | None) -> dict[str, Any]:
     return run_info
 
 
-def _io_spec(checkpoint: Path, run_info: Mapping[str, Any], dataset_path: str | Path | None) -> IoSpec:
+def _io_spec(
+    checkpoint: Path,
+    run_info: Mapping[str, Any],
+    dataset_path: str | Path | None,
+    cameras: Mapping[str, str] | None,
+) -> IoSpec:
     dataset = dataset_path or run_info.get("dataset_path")
     if not dataset:
         msg = "Pass dataset_path so the package can record the dataset's modality mapping."
@@ -366,7 +377,21 @@ def _io_spec(checkpoint: Path, run_info: Mapping[str, Any], dataset_path: str | 
             )
             raise ValueError(msg)
         io = dataclasses.replace(io, cameras=dict(zip(video_keys, io.cameras.values(), strict=True)))
-    return io
+    return _rename_cameras(io, cameras) if cameras else io
+
+
+def _rename_cameras(io: IoSpec, names: Mapping[str, str]) -> IoSpec:
+    known = set(io.cameras.values())
+    if unknown := sorted(set(names) - known):
+        msg = f"Cannot rename cameras {unknown}: the dataset has {sorted(known)}."
+        raise ValueError(msg)
+    if not all(isinstance(name, str) and name for name in names.values()):
+        msg = f"Camera names must be non-empty strings, got {dict(names)}."
+        raise ValueError(msg)
+    if len({names.get(camera, camera) for camera in known}) != len(known):
+        msg = f"Renaming cameras {dict(names)} would give two of {sorted(known)} the same name."
+        raise ValueError(msg)
+    return dataclasses.replace(io, cameras={key: names.get(camera, camera) for key, camera in io.cameras.items()})
 
 
 def _processor_video_keys(checkpoint: Path, embodiment_tag: str) -> list[str] | None:
