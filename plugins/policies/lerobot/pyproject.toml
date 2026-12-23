@@ -25,7 +25,7 @@ native = [
 ]
 train = [
     "physicalai-train>=0.3.0",
-    "lerobot[training]>=0.7,<0.8",
+    "lerobot[training]>=0.7.1,<0.8",
     "diffusers>=0.38.0",
 ]
 vla = ["tokenizers>=0.20"]

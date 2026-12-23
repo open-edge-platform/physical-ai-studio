@@ -39,7 +39,8 @@ TRAIN_ENV = Environment(
     name="train",
     owner="lerobot",
     package="lerobot",
-    version_spec=">=0.7,<0.8",
+    # 0.7.1 added `trackio.push_to_hub`, which every new run sets.
+    version_spec=">=0.7.1,<0.8",
     distribution=PLUGIN_DISTRIBUTION,
 )
 
