@@ -24,16 +24,15 @@ Key files and directories inside `STORAGE_DIR`:
 - `snapshots/` — dataset snapshots captured for training jobs.
 - `models/` — checkpoints, exports, and optimized INT8 variants.
 - `robots/` — persisted robot calibration and hardware assets.
+- `settings.json` — user settings (video recording, hotkeys, Rerun, and optional tokens).
 
-### Settings file (`settings.json`)
-
-User settings (video recording, hotkeys, Rerun, and optional tokens) are resolved **independently of `STORAGE_DIR`**: Studio reads `SETTINGS_FILE` if set, or `<platform-default-storage-dir>/settings.json` (for example, `~/.local/share/physicalai/settings.json` on Linux). Backing up only a custom `STORAGE_DIR` or the Docker storage volume omits `settings.json` unless `SETTINGS_FILE` points inside it. Include the active `settings.json` file alongside `STORAGE_DIR` when backing up.
+Backing up `STORAGE_DIR` is generally the quickest way to capture a complete Studio installation, including `settings.json`. Only if you explicitly override `SETTINGS_FILE` to a path outside `STORAGE_DIR` do you need to back up that file separately.
 
 ## Preparation checklist
 
-1. Record the Studio version, deployment configuration, `SETTINGS_FILE` path, and persistent-volume mapping.
+1. Record the Studio version, deployment configuration, persistent-volume mapping, and any custom `SETTINGS_FILE` override.
 2. Stop active recording, model execution, and other writers, or use a supported consistent snapshot mechanism. Resolve active training jobs before copying their outputs.
-3. Preserve the entire `STORAGE_DIR` together with the active `settings.json` file so database rows, metadata, configuration, and video/data shards stay consistent.
+3. Preserve the entire `STORAGE_DIR` together (plus `SETTINGS_FILE` if overridden outside `STORAGE_DIR`) so database rows, metadata, configuration, and video/data shards stay consistent.
 4. Protect copies containing `settings.json` or other secrets with restrictive file permissions. Keep secrets out of version control.
 5. Test restoration into an isolated, compatible installation before relying on the backup. Verify project and environment identity, dataset readability, model metadata, and calibration without enabling physical motion.
 
