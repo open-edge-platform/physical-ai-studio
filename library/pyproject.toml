@@ -90,7 +90,7 @@ diffusion = ["diffusers>=0.38.0"]
 patch_policy = [
     "timm>=1.0.24,<2.0.0",
     "torchvision",
-    "transformers>=5.22.0,<5.23.0",
+    "transformers>=5.25.0,<5.26.0",
 ]
 
 # VLA policy dependencies - these are heavy models with specific requirements.
@@ -98,7 +98,7 @@ patch_policy = [
 # Physical Intelligence Pi0.5 foundation model
 # Requires the PaliGemma backbone + Gemma action expert.
 pi05 = [
-    "transformers>=5.22.0,<5.23.0",
+    "transformers>=5.25.0,<5.26.0",
     "safetensors>=0.4.3,<1.0.0",
     "Pillow>=13.0.0,<13.1.0",
     "sentencepiece<=0.2.1",
@@ -106,7 +106,7 @@ pi05 = [
 
 # SmolVLA foundation model
 smolvla = [
-    "transformers>=5.22.0,<5.23.0",
+    "transformers>=5.25.0,<5.26.0",
     "num2words>=0.5.14,<0.6.0",
     "safetensors>=0.4.3,<1.0.0",
 ]
@@ -114,14 +114,14 @@ smolvla = [
 # MolmoAct2
 # Supports LoRA fine-tuning for efficient adaptation
 molmoact2 = [
-    "transformers>=5.22.0,<5.23.0",
+    "transformers>=5.25.0,<5.26.0",
     "peft>=0.13.0,<1.0.0",
     "safetensors>=0.4.3,<1.0.0",
 ]
 
 # RLWRLD RLDX-1
 rldx1 = [
-    "transformers>=5.22.0,<5.23.0",
+    "transformers>=5.25.0,<5.26.0",
     "safetensors>=0.4.3,<1.0.0",
     "Pillow>=13.0.0,<13.1.0",
     "scipy>=1.11.0,<2.0.0",
@@ -132,7 +132,7 @@ rldx1 = [
 # NVIDIA Cosmos 3 foundation policy
 cosmos3 = [
     "diffusers>=0.40.0",
-    "transformers>=5.22.0,<5.23.0",
+    "transformers>=5.25.0,<5.26.0",
     "peft>=0.13.0,<1.0.0",
     "safetensors>=0.4.3,<1.0.0",
     "Pillow>=13.0.0,<13.1.0",
@@ -143,7 +143,7 @@ nncf = ["nncf>=3.0.0"]
 # Xiaomi-Robotics-0 (XR0) foundation model
 # Requires a Qwen3-VL backbone (transformers>=5.5.0 ships the qwen3_vl models)
 xr0 = [
-    "transformers>=5.22.0,<5.23.0",
+    "transformers>=5.25.0,<5.26.0",
     "safetensors>=0.4.3,<1.0.0",
     "Pillow>=13.0.0,<13.1.0",
 ]
