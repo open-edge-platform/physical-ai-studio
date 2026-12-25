@@ -3,22 +3,27 @@
 
 """SSH connection targets and AsyncSSH connection establishment."""
 
+from __future__ import annotations
+
 import asyncio
 import socket
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
-from typing import Final, Protocol
+from typing import TYPE_CHECKING, Final, Protocol
 
-import asyncssh
 from loguru import logger
 
 from exceptions import SshAgentRequiredError, SshAuthenticationError, SshConnectionError, SshHostAliasNotFoundError
-from services.ssh.host_keys import AsyncSshHostKeyVerifier
 from services.ssh.http_proxy import open_http_connect_socket, resolve_http_connect_proxy
 from services.ssh_config_reader import resolve_alias
 from settings import Settings
+
+if TYPE_CHECKING:
+    import asyncssh
+
+    from services.ssh.host_keys import AsyncSshHostKeyVerifier
 
 _REASON_TIMEOUT: Final = "timeout"
 _REASON_UNREACHABLE: Final = "unreachable"
@@ -61,6 +66,11 @@ class AliasTarget:
     ) -> asyncssh.SSHClientConnection:
         if not resolve_alias(settings.ssh_config_path, self.alias).found:
             raise SshHostAliasNotFoundError(self.alias)
+
+        import asyncssh
+
+        from services.ssh.host_keys import AsyncSshHostKeyVerifier
+
         host_keys = AsyncSshHostKeyVerifier(
             self.name,
             settings.ssh_known_hosts_path,
@@ -114,6 +124,10 @@ class DirectTarget:
         settings: Settings,
         accepted_host_key_fingerprint: str | None = None,
     ) -> asyncssh.SSHClientConnection:
+        import asyncssh
+
+        from services.ssh.host_keys import AsyncSshHostKeyVerifier
+
         host_keys = AsyncSshHostKeyVerifier(
             self.name,
             settings.ssh_known_hosts_path,
@@ -159,6 +173,8 @@ async def _connect(
     host_keys: AsyncSshHostKeyVerifier,
     socket_factory: Callable[[], Awaitable[socket.socket]] | None = None,
 ) -> asyncssh.SSHClientConnection:
+    import asyncssh
+
     proxy_socket = None
     try:
         if socket_factory is not None:
@@ -184,6 +200,8 @@ def _identity_files(options: asyncssh.SSHClientConnectionOptions) -> list[str]:
 
 
 def _is_passphrase_protected(path: Path) -> bool:
+    import asyncssh
+
     try:
         asyncssh.read_private_key(str(path))
     except asyncssh.KeyImportError as error:
@@ -199,6 +217,8 @@ def _passphrase_protected_identity_files(options: asyncssh.SSHClientConnectionOp
 
 
 async def _agent_has_keys(agent_path: str | None) -> bool:
+    import asyncssh
+
     try:
         agent = await asyncssh.connect_agent(agent_path)
     except (OSError, ValueError, asyncssh.Error):
@@ -220,6 +240,8 @@ async def _needs_agent(options: asyncssh.SSHClientConnectionOptions) -> bool:
 
 
 def _key_error(alias: str, error: BaseException) -> SshAgentRequiredError | SshAuthenticationError:
+    import asyncssh
+
     if str(error).startswith(_PASSPHRASE_ERROR_PREFIX) or isinstance(error, asyncssh.KeyEncryptionError):
         return SshAgentRequiredError(alias)
     return SshAuthenticationError(alias)
@@ -233,6 +255,8 @@ async def _map_connect_error(  # noqa: PLR0911
 ) -> BaseException:
     if isinstance(error, asyncio.CancelledError):
         return error
+
+    import asyncssh
 
     if isinstance(error, asyncssh.HostKeyNotVerifiable):
         logger.warning("SSH host key verification failed for alias '{}'", alias)
