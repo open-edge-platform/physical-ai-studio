@@ -440,6 +440,7 @@ def test_export_worker_returns_verification_record_directly_without_sidecar(
     deployment = tmp_path / "scripts" / "deployment"
     deployment.mkdir(parents=True)
     exporter_mod = ModuleType("export_ov_n1d7_single_ov")
+    verified: list[str] = []
 
     class _ExportConfig:
         output_dir: str
@@ -449,12 +450,15 @@ def test_export_worker_returns_verification_record_directly_without_sidecar(
                 setattr(self, key, value)
             self.output_name = "gr00t_n1d7_fp16"
 
-    def verify_openvino_single_ov() -> dict[str, Any]:
+    def verify_openvino_single_ov(output_path: str) -> dict[str, Any]:
+        verified.append(Path(output_path).read_text(encoding="utf-8"))
         return {"cosine": 0.9999, "mae": 1e-4, "flag": True, "bad": float("nan")}
 
     def exporter_main(config: _ExportConfig) -> None:
-        Path(config.output_dir).mkdir(parents=True, exist_ok=True)
-        exporter_mod.verify_openvino_single_ov()
+        output_path = Path(config.output_dir) / "model.xml"
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_text("fp16", encoding="utf-8")
+        exporter_mod.verify_openvino_single_ov(output_path=str(output_path))
 
     exporter_mod.ExportConfig = _ExportConfig  # type: ignore[attr-defined]
     exporter_mod.verify_openvino_single_ov = verify_openvino_single_ov  # type: ignore[attr-defined]
@@ -496,6 +500,71 @@ def test_export_worker_returns_verification_record_directly_without_sidecar(
     }
     assert not (out_dir / "physicalai_export.json").exists()
     assert exporter_mod.verify_openvino_single_ov is verify_openvino_single_ov
+
+    # Called as `python -I gr00t_int8.py model.xml`, and before the exporter verifies the IR.
+    nncf_python = tmp_path / "python"
+    nncf_python.write_text('#!/bin/sh\n[ -f "$2" ] && printf int8 > "$3"\n', encoding="utf-8")
+    nncf_python.chmod(0o755)
+    record = export_worker.export(
+        _FakeContext(project=tmp_path),
+        model_path=str(tmp_path / "ckpt"),
+        embodiment_tag="LIBERO_PANDA",
+        output_dir=str(out_dir),
+        nncf_python=str(nncf_python),
+    )
+    assert record["precision"] == "int8"
+    assert verified == ["fp16", "int8"]
+
+
+_MODEL_PROBE = """
+import sys
+import numpy as np
+import openvino as ov
+from openvino import opset13 as ops
+
+path, action = sys.argv[1:]
+if action == "write":
+    x = ops.parameter([1, 256], np.float32)
+    weights = np.random.default_rng(0).normal(size=(256, 256)).astype(np.float32)
+    ov.save_model(ov.Model([ops.matmul(x, weights, False, False)], [x]), path)
+model = ov.Core().read_model(path)
+types = sorted({op.get_element_type().get_type_name() for op in model.get_ops() if op.get_type_name() == "Constant"})
+output = ov.Core().compile_model(model, "CPU")(np.ones((1, 256), np.float32))[0]
+print("PROBE", types, *output[0, :8])
+"""
+
+
+@pytest.mark.skipif(
+    not os.environ.get("PHYSICALAI_RUN_GR00T_ENV_TESTS"),
+    reason="Set PHYSICALAI_RUN_GR00T_ENV_TESTS=1: prepares the GR00T OpenVINO and NNCF environments (CPU).",
+)
+def test_int8_weights_load_in_the_openvino_environment(tmp_path: Path) -> None:
+    from physicalai_gr00t_policy_plugin import envs  # ruff: ignore[import-outside-top-level]
+
+    model = tmp_path / "model.xml"
+
+    def run(python: Path, *args: str) -> list[str]:
+        result = subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true]  # Prepared interpreter.
+            [str(python), "-I", *args],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert result.returncode == 0, result.stderr[-4000:]
+        return [line for line in result.stdout.splitlines() if line.startswith("PROBE ")]
+
+    openvino = envs.OPENVINO.prepare().python
+    (before,) = run(openvino, "-c", _MODEL_PROBE, str(model), "write")
+    size = model.with_suffix(".bin").stat().st_size
+    run(envs.NNCF.prepare().python, str(_WORKER_DIR / "gr00t_int8.py"), str(model))
+    (after,) = run(openvino, "-c", _MODEL_PROBE, str(model), "read")
+
+    assert "'i8'" not in before
+    assert "'i8'" in after
+    assert model.with_suffix(".bin").stat().st_size < 0.6 * size
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["model.bin", "model.xml"]
+    values = [np.array(line.split("]")[1].split(), dtype=np.float32) for line in (before, after)]
+    np.testing.assert_allclose(*values, atol=0.5)
 
 
 def _progress_callback(workers: dict[str, ModuleType], ctx: _FakeContext, run: Any) -> Any:  # ruff: ignore[any-type]

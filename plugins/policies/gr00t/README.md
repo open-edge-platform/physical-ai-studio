@@ -14,6 +14,7 @@ The plugin follows the canonical rich plugin layout (`envs/`, `engine/`, `runtim
 | ---------------------------- | -------------------------------------------------------------------------------------- | --------------------------------------- |
 | `default`                    | `GitProject`: Isaac-GR00T at the pinned commit, its own `uv.lock`                      | Training and PyTorch inference (CUDA)   |
 | `robotics-ai-suite-openvino` | Same commit plus the Suite's 8 OpenVINO patches, declared by the OpenVINO `Enablement` | OpenVINO export and inference (CPU/GPU) |
+| `nncf`                       | `BundledProject`: `envs/nncf/`, NNCF with the same OpenVINO version                    | INT8 weights during OpenVINO export     |
 
 GR00T pins `transformers==4.57.3`, `numpy==1.26.4`, `torch==2.7.1`, and Python `<3.13`; Physical AI Runtime requires `transformers>=5.15`. GR00T is therefore never imported in the host: training and export run through Engine's `run_worker`, and Runtime inference runs in a worker of the package's environment.
 
@@ -110,6 +111,12 @@ Gr00tEngine.export_openvino(
 )
 ```
 
+OpenVINO packages take a `precision`: `fp16` (the default), `fp32`, or `int8`. INT8 weights halve the package and make predictions on an Intel GPU a third faster; [Model speed](#model-speed) has the measurements. The first INT8 export prepares the `nncf` environment.
+
+```python
+Gr00tEngine.export_openvino(run, "exports/gr00t-int8", precision="int8")
+```
+
 Three export options fit the package to the robot or simulator; every export method takes them:
 
 - `n_action_steps` runs only the first _n_ actions of each predicted chunk before predicting again (Runtime's `action_chunk_trimmer`). By default Runtime runs the whole chunk.
@@ -201,13 +208,17 @@ For native packages the worker also skips two computations that do not affect th
 
 OpenVINO packages with `device="auto"` run on an Intel GPU if OpenVINO finds one, a discrete one first, and otherwise on the CPU. Time per prediction of the released `libero_spatial` checkpoint on a Core Ultra X9 388H, two cameras, 36 predictions:
 
-| Device                         | Median   | First prediction |
-| ------------------------------ | -------- | ---------------- |
-| CPU                            | 2,580 ms | 3.4 s            |
-| Integrated GPU (the default)   | 144 ms   | 0.5 s            |
-| Integrated GPU, `static_shape` | 126 ms   | 4-11 s           |
+| Device                                       | Median   | First prediction |
+| -------------------------------------------- | -------- | ---------------- |
+| CPU                                          | 2,580 ms | 3.4 s            |
+| Integrated GPU (the default)                 | 144 ms   | 0.5 s            |
+| Integrated GPU, `static_shape`               | 126 ms   | 4-11 s           |
+| Integrated GPU, INT8 weights                 | 93 ms    | 0.5-2 s          |
+| Integrated GPU, INT8 weights, `static_shape` | 78 ms    | 2-9 s            |
 
 The GPU computes in fp16. Its actions differed from the CPU's fp32 actions by 0.0006 on average over 39 observations, and no gripper command changed. `static_shape=True` compiles the model during the first prediction, so make one before the robot moves.
+
+INT8 weights change the actions more, by 0.004 on average with 6 of 624 gripper commands flipped, but not the success rate: over 500 LIBERO-Spatial episodes with the same scenes and noise, INT8 succeeded in 491 and fp16 in 488. The difference is +0.6 percentage points, with a 95% confidence interval of -0.8 to +2.0.
 
 ## Model access
 

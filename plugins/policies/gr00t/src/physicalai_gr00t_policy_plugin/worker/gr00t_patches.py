@@ -18,6 +18,7 @@ Gap upstream leaves -> patch (upstream symbol replaced or relied on):
 - Several GPUs trip Trainer's DataParallel -> `use_one_gpu` (``CUDA_VISIBLE_DEVICES``)
 - Exporter does not return its verification -> `suite_exporter`
   (``export_ov_n1d7_single_ov.verify_openvino_single_ov``)
+- Exporter writes no INT8 weights -> `suite_exporter`, with ``gr00t_int8.py`` in the NNCF environment
 - Suite scripts are not an importable package -> `import_suite` (``scripts/deployment`` on ``sys.path``)
 - No public OpenVINO policy loader -> `suite_openvino_policy`
   (``gr00t.eval.run_gr00t_server._load_policy_config_only``, ``ov_n1d7_forward``)
@@ -48,6 +49,7 @@ import json
 import math
 import os
 import runpy
+import subprocess  # ruff: ignore[suspicious-subprocess-import]  # Fixed interpreter and script.
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -325,8 +327,10 @@ class SuiteExport:
 
 
 @contextlib.contextmanager
-def suite_exporter(ctx: Any) -> Generator[SuiteExport, None, None]:
+def suite_exporter(ctx: Any, *, nncf_python: str | None = None) -> Generator[SuiteExport, None, None]:
     """Adapt the Suite's single-IR exporter: refuse remote code, read LeRobot v3.0, keep its verification.
+
+    With *nncf_python*, compress the IR to INT8 before the exporter verifies it.
 
     Yields:
         The exporter; ``verification`` is set once the exporter verifies its IR.
@@ -338,8 +342,11 @@ def suite_exporter(ctx: Any) -> Generator[SuiteExport, None, None]:
     suite = SuiteExport(import_suite(project_dir(ctx), "export_ov_n1d7_single_ov"))
     native_verify = suite.exporter.verify_openvino_single_ov
 
-    def verify(*args: Any, **kwargs: Any) -> Any:
-        metrics = native_verify(*args, **kwargs)
+    def verify(output_path: str, *args: Any, **kwargs: Any) -> Any:
+        if nncf_python:
+            script = Path(__file__).with_name("gr00t_int8.py")
+            subprocess.run([nncf_python, "-I", str(script), output_path], check=True)  # ruff: ignore[subprocess-without-shell-equals-true]
+        metrics = native_verify(output_path, *args, **kwargs)
         suite.verification = _finite_numbers(metrics)
         return metrics
 

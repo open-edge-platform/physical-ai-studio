@@ -74,7 +74,7 @@ def test_environment_declarations_are_isolate_environments() -> None:
 def test_engine_reuses_runtime_isolate_environments_directly() -> None:
     assert ENGINE_NATIVE is envs.NATIVE
     assert ENGINE_OPENVINO is envs.OPENVINO
-    assert Gr00tEngine.environments() == (envs.NATIVE, envs.OPENVINO)
+    assert Gr00tEngine.environments() == (envs.NATIVE, envs.OPENVINO, envs.NNCF)  # `pai engine prune` keeps these.
     assert Gr00tEngine.environment("robotics-ai-suite-openvino") is envs.OPENVINO
     assert OPENVINO_ENABLEMENT.env is envs.OPENVINO
 

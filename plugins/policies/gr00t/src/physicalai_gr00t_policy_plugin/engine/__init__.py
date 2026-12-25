@@ -23,6 +23,7 @@ from physicalai.engine import (
     Run,
     TrainHooks,
     TrainingEngine,
+    prepare,
     run_cli,
     run_job,
     run_worker,
@@ -30,7 +31,7 @@ from physicalai.engine import (
 )
 
 from physicalai_gr00t_policy_plugin import envs
-from physicalai_gr00t_policy_plugin.envs import NATIVE, OPENVINO, WORKER_DIR
+from physicalai_gr00t_policy_plugin.envs import NATIVE, NNCF, OPENVINO, WORKER_DIR
 from physicalai_gr00t_policy_plugin.runtime.descriptor import (
     BACKEND as FRAMEWORK,
 )
@@ -51,6 +52,7 @@ if TYPE_CHECKING:
     from physicalai_gr00t_policy_plugin.runtime.descriptor import BinaryGripper
 
 BACKBONE_SOURCE_ENV = "PHYSICALAI_GR00T_BACKBONE_SOURCE"
+_PRECISIONS = ("fp16", "fp32", "int8")
 
 OPENVINO_ENABLEMENT = Enablement(
     name=OPENVINO.name or "robotics-ai-suite-openvino",
@@ -253,7 +255,8 @@ class Gr00tEngine(TrainingEngine):
         Args:
             source: Native run or checkpoint directory, including upstream-released checkpoints.
             output_path: New Runtime package directory.
-            precision: ``fp16`` (Suite default) or ``fp32`` IR weights.
+            precision: Weights of the IR: ``fp16`` (Suite default), ``fp32``, or ``int8``, which is
+                half the size of ``fp16`` and predicts faster on an Intel GPU.
             llm_lang_tokens: Language tokens reserved in the static LLM sequence.
             dataset_path: Dataset that supplies representative capture inputs and
                 the I/O mapping; defaults to the training dataset.
@@ -269,13 +272,20 @@ class Gr00tEngine(TrainingEngine):
 
         Returns:
             The Runtime package directory.
+
+        Raises:
+            ValueError: If *precision* is not one of the above.
         """
+        if precision not in _PRECISIONS:
+            msg = f"GR00T exports OpenVINO weights as {', '.join(_PRECISIONS)}, got {precision!r}."
+            raise ValueError(msg)
         checkpoint = _checkpoint(source)
         run_info = _run_info(checkpoint, embodiment_tag)
         io = _io_spec(checkpoint, run_info, dataset_path, cameras)
         sample = Path(dataset_path or run_info["dataset_path"]).expanduser().resolve()
 
         def export(ov_dir: Path) -> dict[str, Any]:
+            int8 = precision == "int8"
             return run_job(
                 OPENVINO,
                 WORKER_DIR,
@@ -286,7 +296,8 @@ class Gr00tEngine(TrainingEngine):
                     "dataset_path": str(sample),
                     "embodiment_tag": run_info["embodiment_tag"],
                     "output_dir": str(ov_dir),
-                    "precision": precision,
+                    "precision": "fp16" if int8 else precision,
+                    "nncf_python": str(prepare(NNCF, "cpu").python) if int8 else None,
                     "llm_lang_tokens": llm_lang_tokens,
                     "device": "cpu",
                 },
@@ -306,6 +317,15 @@ class Gr00tEngine(TrainingEngine):
             n_action_steps=n_action_steps,
             gripper=gripper,
         )
+
+    @classmethod
+    def environments(cls) -> tuple[Environment, ...]:
+        """Return the engine's environments, with the one that compresses weights to INT8.
+
+        Returns:
+            Declared environments.
+        """
+        return (*super().environments(), NNCF)
 
     @classmethod
     def policies(cls) -> list[str]:
