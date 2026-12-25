@@ -49,17 +49,20 @@ class InferenceServer:
             ValueError: If *format* is unknown.
         """
         patches.guard_remote_code()
+        patches.skip_tokenizer_lookup()
         started = time.monotonic()
         if format == "native":
             resolved_device = _torch_device(device)
             from gr00t.policy.gr00t_policy import Gr00tPolicy
 
-            self.policy = Gr00tPolicy(
-                embodiment_tag=embodiment_tag,
-                model_path=path,
-                device=resolved_device,
-                strict=True,
-            )
+            with patches.backbone_without_weights():
+                self.policy = Gr00tPolicy(
+                    embodiment_tag=embodiment_tag,
+                    model_path=path,
+                    device=resolved_device,
+                    strict=True,
+                )
+            patches.skip_repeated_work(self.policy)
         elif format == "openvino":
             resolved_device = _openvino_device(device)
             self.policy = patches.suite_openvino_policy(
@@ -73,6 +76,9 @@ class InferenceServer:
         else:
             msg = f"Unknown GR00T package format {format!r}."
             raise ValueError(msg)
+        patches.DirectInputs.install(self.policy)
+        if format == "openvino" or not resolved_device.startswith("cpu"):
+            patches.use_one_cpu_thread()
         configs = self.policy.modality_configs
         action_head = self.policy.model.action_head.config
         return {
@@ -136,6 +142,14 @@ def _torch_device(requested: str) -> str:
 
 
 def _openvino_device(requested: str) -> str:
-    if requested in {"auto", "", "cpu"}:
-        return "CPU"
-    return requested.upper()
+    if requested not in {"auto", ""}:
+        return requested.upper()
+    import openvino as ov
+
+    core = ov.Core()
+    names = {name: core.get_property(name, "FULL_DEVICE_NAME") for name in core.available_devices}
+    # OpenVINO also lists other vendors' GPUs, which it reaches through OpenCL but is not made for.
+    gpus = [name for name, full in names.items() if name.startswith("GPU") and full.startswith("Intel")]
+    # A discrete GPU before an integrated one; the CPU takes many times longer than either.
+    discrete = [name for name in gpus if "dGPU" in names[name]]
+    return (discrete or gpus or ["CPU"])[0]
