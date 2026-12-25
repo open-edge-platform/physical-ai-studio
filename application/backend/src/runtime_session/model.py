@@ -65,6 +65,8 @@ class ModelInputs:
     feature_names: tuple[str, ...] = ()
     """The names of the manifest's input features, in order."""
     observation_history: ObservationHistorySpec | None = None
+    action_size: int | None = None
+    """Declared action width, when the manifest includes an ACTION output."""
 
 
 def model_inputs(export_dir: Path, spec: FeatureSpec) -> ModelInputs:
@@ -75,8 +77,12 @@ def model_inputs(export_dir: Path, spec: FeatureSpec) -> ModelInputs:
     """
     manifest = json.loads((export_dir / "manifest.json").read_text())
     features = [feature["init_args"] for feature in manifest["model"]["input_features"]]
+    output_features = [feature["init_args"] for feature in manifest["model"].get("output_features", [])]
     reasons: list[str] = []
     state_size = 0
+    action_size = next((int(feature["shape"][-1]) for feature in output_features if feature["ftype"] == "ACTION"), None)
+    if action_size is not None and action_size != len(spec.joint_names):
+        reasons.append(f"it outputs {action_size} actions, the follower has {len(spec.joint_names)} joints")
     images: dict[str, str] = {}
     rtc_chunk, rtc_dtypes = _rtc_spec(features, len(spec.joint_names))
     for feature in features:
@@ -107,6 +113,7 @@ def model_inputs(export_dir: Path, spec: FeatureSpec) -> ModelInputs:
         rtc_dtypes,
         names,
         ObservationHistorySpec.model_validate(history) if history is not None else None,
+        action_size,
     )
 
 
@@ -196,6 +203,7 @@ class ProcessModel:
             feature_names=self.inputs.feature_names,
             observation_history=self.inputs.observation_history,
             history_prefix=self._history_prefix,
+            state_size=self.inputs.state_size,
         )
         self._session_id = session_id
         self._bus: Bus | None = None
@@ -311,14 +319,17 @@ class ProcessModel:
         if history is None:
             raise ValueError("Observation history is not enabled")
         steps = history.n_obs_steps
-        state = observation[model_rpc.STATE]
-        if (
-            not isinstance(state, tuple)
-            or len(state) != steps
-            or any(frame.shape != (1, self.inputs.state_size) for frame in state)
-        ):
-            raise ValueError("Invalid observation history state selection")
-        request = InferRequest(state=[frame[0].tolist() for frame in state], task=task, rtc=rtc)
+        state: list[list[float]] = []
+        if self.inputs.state_size:
+            state_window = observation[model_rpc.STATE]
+            if (
+                not isinstance(state_window, tuple)
+                or len(state_window) != steps
+                or any(frame.shape != (1, self.inputs.state_size) for frame in state_window)
+            ):
+                raise ValueError("Invalid observation history state selection")
+            state = [frame[0].tolist() for frame in state_window]
+        request = InferRequest(state=state, task=task, rtc=rtc)
         layout, size = model_rpc.history_image_layout(self._spec, self.inputs.images, steps)
         block = None
         try:

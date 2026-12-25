@@ -91,6 +91,23 @@ def test_huggingface_access_lists_xr0_requirements(monkeypatch, tmp_path: Path) 
     ]
 
 
+def test_huggingface_access_lists_patch_policy_requirements(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("SETTINGS_FILE", str(tmp_path / "settings.json"))
+
+    with TestClient(app) as client:
+        response = client.get("/api/policies/patch_policy/training-backend/local/huggingface-access")
+
+    assert response.status_code == 200
+    assert response.json()["requirements"] == [
+        {
+            "repository": "timm/vit_small_patch14_dinov2.lvd142m",
+            "status": "missing_token",
+            "access_url": "https://huggingface.co/timm/vit_small_patch14_dinov2.lvd142m",
+            "required": False,
+        }
+    ]
+
+
 def test_huggingface_access_unknown_policy_is_404(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setenv("SETTINGS_FILE", str(tmp_path / "settings.json"))
 
@@ -161,6 +178,7 @@ def test_available_policies_include_display_and_vram_metadata(monkeypatch, tmp_p
         "description": "Action Chunking with Transformers, lightweight and fast to train (BSD 3-Clause license)",
         "min_vram": 2 * 1024**3,
     }
+    assert policies["patch_policy"]["min_vram"] == 4 * 1024**3
 
 
 def test_unsupported_library_policies_are_not_selectable(monkeypatch, tmp_path: Path) -> None:
@@ -195,5 +213,5 @@ def test_backends_cover_every_selectable_policy(monkeypatch, tmp_path: Path) -> 
         response = client.get("/api/policies/backends")
 
     backends = response.json()
-    assert set(backends) == {"act", "molmoact2", "pi05", "rldx1", "smolvla", "xr0"}
+    assert set(backends) == {"act", "molmoact2", "patch_policy", "pi05", "rldx1", "smolvla", "xr0"}
     assert backends["xr0"]

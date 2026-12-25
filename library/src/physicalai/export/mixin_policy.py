@@ -102,6 +102,11 @@ class ExportablePolicyMixin:
     device: torch.device
 
     @property
+    def export_name(self) -> str:
+        """Stable policy name used in export artifacts and manifests."""
+        return self.__class__.__name__.lower()
+
+    @property
     def sample_input(self) -> dict[str, torch.Tensor | str] | None:
         """A sample input dictionary used to trace the model during export.
 
@@ -236,7 +241,7 @@ class ExportablePolicyMixin:
             **extras: Additional keyword arguments to forward to the manifest.
         """
         policy_class = f"{self.__class__.__module__}.{self.__class__.__name__}"
-        policy_name = self.__class__.__name__.lower()
+        policy_name = self.export_name
         artifact_filename = f"{policy_name}{backend.extension}"
 
         if input_names is not None:
@@ -307,9 +312,7 @@ class ExportablePolicyMixin:
 
         # If path is a directory or doesn't have a valid extension, add filename
         if path.is_dir() or (not path.suffix or path.suffix not in valid_extensions):
-            # Use policy name for filename
-            policy_name = self.__class__.__name__.lower()
-            path /= f"{policy_name}{extension}"
+            path /= f"{self.export_name}{extension}"
 
         # Create parent directory
         path.parent.mkdir(parents=True, exist_ok=True)

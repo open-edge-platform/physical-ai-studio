@@ -125,8 +125,8 @@ Load a trained Lightning checkpoint, then export to Torch or OpenVINO:
 from physicalai.policies import PatchPolicy
 
 policy = PatchPolicy.load_from_checkpoint("path/to/model.ckpt", map_location="cpu").eval()
-policy.export("exports/patchpolicy-torch", backend="torch")
-policy.export("exports/patchpolicy-openvino", backend="openvino")
+policy.export("exports/patch_policy-torch", backend="torch")
+policy.export("exports/patch_policy-openvino", backend="openvino")
 ```
 
 For deterministic export checks, pass `use_random_noise=False`.

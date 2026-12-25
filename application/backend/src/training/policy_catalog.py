@@ -58,6 +58,7 @@ def get_policy_training_configuration(policy: str) -> PolicyTrainingConfiguratio
 # from_pretrained/hf_hub_download/Auto* calls when changing its default repositories.
 HUGGINGFACE_REQUIREMENTS = {
     "molmoact2": (("allenai/MolmoAct2", False),),
+    "patch_policy": (("timm/vit_small_patch14_dinov2.lvd142m", False),),
     "pi05": (("lerobot/pi05_base", True), ("google/paligemma-3b-pt-224", True)),
     "smolvla": (("lerobot/smolvla_base", False),),
     "rldx1": (("RLWRLD/RLDX-1-PT", False),),
@@ -104,6 +105,12 @@ _STUDIO_POLICIES = {
         name="MolmoAct2",
         description="Vision-Language-Action model with flow-matching action generation (Apache 2.0 license)",
         min_vram=80 * 1024**3,
+    ),
+    "patch_policy": AvailablePolicy(
+        id="patch_policy",
+        name="Patch Policy",
+        description="Dense visual policy with VQ-BeT or diffusion action generation (Apache 2.0 license)",
+        min_vram=4 * 1024**3,
     ),
     "pi05": AvailablePolicy(
         id="pi05",

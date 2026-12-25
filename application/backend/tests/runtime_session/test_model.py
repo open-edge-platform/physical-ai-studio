@@ -52,8 +52,10 @@ def _export(
     tasks: list[str] | None = None,
     rtc_chunk: int | None = None,
     history: dict | None = None,
+    action_size: int | None = None,
+    state: bool = True,
 ) -> Path:
-    features = [{"init_args": {"ftype": "STATE", "shape": [joints], "name": "state"}}]
+    features = [{"init_args": {"ftype": "STATE", "shape": [joints], "name": "state"}}] if state else []
     features += [{"init_args": {"ftype": "VISUAL", "shape": [3, 120, 160], "name": name}} for name in cameras]
     features.append({"init_args": {"ftype": "LANGUAGE", "shape": [48], "name": "task"}})
     if rtc_chunk is not None:  # as a pi05 export made with rtc_enabled lists them
@@ -73,6 +75,10 @@ def _export(
             "preprocessors": [{"type": "to_float_tensor"}],
         }
     }
+    if action_size is not None:
+        manifest["model"]["output_features"] = [
+            {"init_args": {"ftype": "ACTION", "shape": [1, action_size], "name": "action"}}
+        ]
     if tasks is not None:
         manifest["model"]["preprocessors"].append({"type": "task_index", "tasks": tasks})
     if history is not None:
@@ -124,11 +130,29 @@ def test_a_multi_task_model_only_runs_one_of_its_tasks() -> None:
         store.unlink()
 
 
+def test_a_vision_only_model_can_fit_the_follower() -> None:
+    store = Store.create(SPEC, uuid4().hex)
+    try:
+        model = _FarModel()
+        model.inputs = ModelInputs(state_size=0, images={})
+        ModelControl(store, model, ModelControlConfig())  # type: ignore[arg-type]
+    finally:
+        store.unlink()
+
+
 def test_an_export_for_other_joints_or_cameras_does_not_fit(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="3 joints"):
         model_inputs(_export(tmp_path / "a", joints=3), SPEC)
     with pytest.raises(ValueError, match="camera 'wrist'"):
         model_inputs(_export(tmp_path / "b", cameras=("images.wrist",)), SPEC)
+
+
+def test_a_vision_only_export_validates_action_width(tmp_path: Path) -> None:
+    inputs = model_inputs(_export(tmp_path / "a", action_size=2, state=False), SPEC)
+    assert inputs.state_size == 0
+    assert inputs.action_size == 2
+    with pytest.raises(ValueError, match=r"outputs 3 actions.*2 joints"):
+        model_inputs(_export(tmp_path / "b", action_size=3, state=False), SPEC)
 
 
 def test_an_export_with_rtc_inputs_says_its_chunk(tmp_path: Path) -> None:

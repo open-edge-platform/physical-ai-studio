@@ -7,6 +7,7 @@ import {
     SchemaModalTrainingOptions,
     SchemaRemoteTrainJobRequest,
 } from '../../../api/openapi-spec';
+import { supportsAutoScaleBatch } from '../shared/auto-scale-batch';
 import { TrainingConfigState } from './training-config';
 import { DEFAULT_MODAL_GPU } from './use-training-target';
 
@@ -61,7 +62,9 @@ export const buildTrainJobPayload = ({
         batch_size: config.batchSize,
         num_workers: config.numWorkers === 'auto' ? ('auto' as const) : Number(config.numWorkers),
         auto_scale_batch_size:
-            (isModalTarget || submissionDevice?.type === 'cuda') && config.autoScaleBatchSizeRequested,
+            (isModalTarget || submissionDevice?.type === 'cuda') &&
+            supportsAutoScaleBatch(policy) &&
+            config.autoScaleBatchSizeRequested,
         precision: (config.precision?.toString() ?? 'bf16-mixed') as TrainJobRequest['precision'],
         compile_model: config.compileModel,
         // Empty for policies without a fixed camera order,

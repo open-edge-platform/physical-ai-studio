@@ -173,6 +173,32 @@ def test_proxy_transports_fixed_windows_and_worker_owns_copies(store, images, st
         assert descriptors == [None]
 
 
+def test_proxy_transports_vision_only_history_without_state(store):
+    steps = 2
+    history = ObservationHistorySpec(n_obs_steps=steps)
+    images = {"images.cam": "cam"}
+    proxy = ProcessModel.__new__(ProcessModel)
+    proxy.inputs = ModelInputs(0, images, observation_history=history)
+    proxy._spec = store.spec
+    proxy._history_prefix = f"pai-{os.getpid()}-{uuid4().hex[:8]}-"
+    inference = Inference(
+        Mock(), store, images, observation_history=history, history_prefix=proxy._history_prefix, state_size=0
+    )
+    observation = {
+        "images": ObservationWindow(
+            np.full((1, *store.spec.observations["cam"].shape), tick, np.uint8) for tick in range(steps)
+        )
+    }
+
+    def request(_topic, request, _response, **_kwargs):
+        assert request.state == []
+        assert "state" not in inference._history_input(request)
+        return ActionChunk(actions=[[7]])
+
+    proxy._bus = SimpleNamespace(request_sync=request)
+    np.testing.assert_array_equal(proxy.predict_action_chunk(observation), [[7]])
+
+
 @pytest.mark.parametrize("failure", [RuntimeError("worker error"), TimeoutError("timeout")])
 def test_creator_unlinks_on_request_failure(store, failure):
     proxy = ProcessModel.__new__(ProcessModel)

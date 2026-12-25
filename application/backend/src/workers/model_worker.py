@@ -117,6 +117,7 @@ class Inference:
     """Each RTC input's dtype, as the export declares it."""
     observation_history: ObservationHistorySpec | None = None
     history_prefix: str = ""
+    state_size: int | None = None
 
     def infer(self, request: InferRequest) -> ActionChunk:
         rtc = self._rtc_inputs(request.rtc)
@@ -130,7 +131,9 @@ class Inference:
     def _latest_input(self, request: InferRequest) -> dict[str, Any]:
         if request.history_images is not None or np.asarray(request.state).ndim != 1:
             raise ValueError("Unexpected observation history request")
-        observation: dict[str, Any] = {STATE: np.array([request.state], dtype=np.float32)}
+        observation: dict[str, Any] = {}
+        if self.state_size != 0:
+            observation[STATE] = np.array([request.state], dtype=np.float32)
         for name, camera in self.images.items():
             frame = self.store.read_observation(camera)
             if frame is None:
@@ -140,15 +143,23 @@ class Inference:
             observation[TASK] = [request.task]
         return observation
 
+    def _history_state(self, request: InferRequest, steps: int) -> dict[str, Any]:
+        state = np.asarray(request.state, dtype=np.float32)
+        expected_state_size = len(self.store.spec.joint_names) if self.state_size is None else self.state_size
+        if not expected_state_size:
+            if state.size:
+                raise ValueError("Unexpected observation history state")
+            return {}
+        if state.shape != (steps, expected_state_size):
+            raise ValueError("Invalid observation history state shape")
+        return {STATE: ObservationWindow(row[np.newaxis] for row in state)}
+
     def _history_input(self, request: InferRequest) -> dict[str, Any]:
         history = self.observation_history
         if history is None:
             raise ValueError("Observation history is not enabled")
         steps = history.n_obs_steps
-        state = np.asarray(request.state, dtype=np.float32)
-        if state.shape != (steps, len(self.store.spec.joint_names)):
-            raise ValueError("Invalid observation history state shape")
-        observation: dict[str, Any] = {STATE: ObservationWindow(row[np.newaxis] for row in state)}
+        observation = self._history_state(request, steps)
         layout, size = history_image_layout(self.store.spec, self.images, steps)
         if size:
             name = request.history_images
@@ -244,6 +255,7 @@ class ModelWorker(ProcessWorker[Inference]):
         feature_names: Sequence[str] = (),
         observation_history: ObservationHistorySpec | None = None,
         history_prefix: str = "",
+        state_size: int | None = None,
     ) -> None:
         identity = (
             f"{export_dir.parents[3].name}-{export_dir.name}"
@@ -263,6 +275,7 @@ class ModelWorker(ProcessWorker[Inference]):
         self.feature_names = tuple(feature_names)
         self.observation_history = observation_history
         self.history_prefix = history_prefix
+        self.state_size = state_size
 
     def open_model(self) -> Predictor:
         """Runs in the child. Tests replace this to infer without a real export."""
@@ -287,6 +300,7 @@ class ModelWorker(ProcessWorker[Inference]):
                     rtc_dtypes=self.rtc_dtypes,
                     observation_history=self.observation_history,
                     history_prefix=self.history_prefix,
+                    state_size=self.state_size,
                 )
                 bus.serve(INFER, InferRequest, inference.infer)
                 bus.serve(RESET, Empty, inference.reset)

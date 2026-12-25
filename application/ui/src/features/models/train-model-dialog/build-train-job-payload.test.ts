@@ -46,6 +46,35 @@ describe('buildTrainJobPayload', () => {
         });
     });
 
+    it('disables auto batch scaling for policies without support', () => {
+        const config = trainingConfigReducer(createInitialTrainingConfig('cuda'), {
+            type: 'setAutoScaleBatchSizeRequested',
+            value: true,
+        });
+
+        const payload = buildTrainJobPayload({
+            datasetId: 'ds-1',
+            projectId: 'proj-1',
+            modelName: 'Patch Policy',
+            policy: 'patch_policy',
+            config,
+            activeLimit: 5,
+            distillLimit: 3,
+            isLoraRequested: false,
+            isSnapflowRequested: false,
+            hasFeatureMapping: false,
+            imageKeyReorderMap: {},
+            exportBackends: ['torch'],
+            isRemoteTarget: false,
+            remoteTrainerId: undefined,
+            isModalTarget: false,
+            modalGpu: DEFAULT_MODAL_GPU,
+            submissionDevice: getMockedDeviceInfo({ type: 'cuda', index: 0 }),
+        });
+
+        expect(payload.auto_scale_batch_size).toBe(false);
+    });
+
     it('builds a remote Modal payload with GPU override and camera mapping when present', () => {
         let config = createInitialTrainingConfig('cuda');
         config = trainingConfigReducer(config, { type: 'setLimitUnit', value: 'steps' });

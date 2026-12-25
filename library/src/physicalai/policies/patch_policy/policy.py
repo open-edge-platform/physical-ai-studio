@@ -164,6 +164,11 @@ class PatchPolicy(PatchPolicyExportMixin, Policy):
             self.configure_model()
 
     @property
+    def export_name(self) -> str:
+        """Canonical policy registry name for exported artifacts."""
+        return "patch_policy"
+
+    @property
     def config(self) -> PatchPolicyConfig:
         """The resolved feature and architecture contract.
 

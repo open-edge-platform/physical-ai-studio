@@ -2,10 +2,20 @@
 model:
   class_path: physicalai.policies.PatchPolicy
   init_args:
+    encoder_name: dinov2
+    encoder_pretrained: true
+    action_head: behavior_transformer
     n_obs_steps: 5
+    chunk_size: 5
+    n_action_steps: 1
     hidden_dim: 512
+    num_layers: 8
+    num_heads: 8
+    use_random_noise: true
+    vqvae_iters: 1000
+    vqvae_batch_size: 1024
     optimizer_lr: 5.5e-5
-    optimizer_weight_decay: 2e-4
+    optimizer_weight_decay: 0.0002
     compile_model: false
 
 data:
