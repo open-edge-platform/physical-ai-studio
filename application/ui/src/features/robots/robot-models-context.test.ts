@@ -131,3 +131,48 @@ describe('featureRange', () => {
         expect(featureRange('arm.pos', unlimited, jointMap)).toBeUndefined();
     });
 });
+
+describe('OpenArm', () => {
+    const openArm = { type: 'BimanualOpenArm_Follower' };
+    const finger = () => {
+        const model = createModel('prismatic');
+        model.joints.arm.limit.lower = 0;
+        model.joints.arm.limit.upper = 0.044;
+        return model;
+    };
+
+    it('ranges the grippers in motor degrees, opening to +65 on the left and -65 on the right', () => {
+        expect(featureRange('left_gripper.pos', finger(), { 'left_gripper.pos': ['arm'] }, openArm)).toEqual({
+            min: 0,
+            max: 65,
+        });
+        expect(featureRange('right_gripper.pos', finger(), { 'right_gripper.pos': ['arm'] }, openArm)).toEqual({
+            min: -65,
+            max: 0,
+        });
+    });
+
+    it("ranges the arm joints by the plugin's limits, not the URDF's placeholders", () => {
+        expect(featureRange('left_elbow.pos', createModel(), { 'left_elbow.pos': ['arm'] }, openArm)).toEqual({
+            min: 0,
+            max: 135,
+        });
+        expect(
+            featureRange('right_wrist_pitch.pos', createModel(), { 'right_wrist_pitch.pos': ['arm'] }, openArm)
+        ).toEqual({ min: -40, max: 40 });
+    });
+
+    it('maps a gripper angle onto the finger travel, on both sides', () => {
+        const left = finger();
+        mapJointToURDFJoint({ name: 'left_gripper.pos', value: 32.5 }, left, { 'left_gripper.pos': ['arm'] }, openArm);
+        expect(left.joints.arm.jointValue[0]).toBeCloseTo(0.022);
+        const right = finger();
+        mapJointToURDFJoint(
+            { name: 'right_gripper.pos', value: -65 },
+            right,
+            { 'right_gripper.pos': ['arm'] },
+            openArm
+        );
+        expect(right.joints.arm.jointValue[0]).toBeCloseTo(0.044);
+    });
+});
