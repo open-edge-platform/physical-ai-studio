@@ -239,20 +239,43 @@ const FailedSimulationBar = () => {
 
 /** What the environment is doing, or a way to load one when the session has none. */
 const InitializingStatus = ({ cancelHref }: { cancelHref: string }) => {
-    const { state, error, statuses, loading, retry } = useRuntimeSession();
+    const { state, error, statuses, loading, retry, connection, sessionLost, reconnect } = useRuntimeSession();
     const { pendingParts, act } = usePartControls();
     const failure = failureOf(statuses, 'environment');
     const isIdle = state !== null && state.environment == null && loading === null && pendingParts.size === 0;
+    const isDisconnected = state === null && connection === 'closed';
+    const isReconnecting = state === null && connection === 'reconnecting';
+    const isFailed = state?.environment != null && failure !== null && pendingParts.size === 0;
+    const heading = isDisconnected
+        ? 'Disconnected'
+        : isReconnecting
+          ? 'Reconnecting'
+          : isFailed
+            ? 'Environment failed'
+            : isIdle
+              ? 'No environment loaded'
+              : 'Initializing';
 
     return (
         <Flex width='100%' height={'100%'} alignItems={'center'} justifyContent={'center'} direction={'column'}>
             <Heading level={2}>
-                <Text>{isIdle ? 'No environment loaded' : 'Initializing'}</Text>
-                {!isIdle && error === null && failure === null && (
+                <Text>{heading}</Text>
+                {!isIdle && !isDisconnected && error === null && failure === null && (
                     <ProgressCircle marginStart='size-200' size='S' isIndeterminate alignSelf={'center'} />
                 )}
             </Heading>
             <Flex direction='column' margin='size-200' gap='size-100'>
+                {isIdle && sessionLost && (
+                    <InlineAlert variant='warning'>
+                        Connection lost. The robot&apos;s state is unknown; check it before loading the environment.
+                    </InlineAlert>
+                )}
+                {isDisconnected && error === null && (
+                    <InlineAlert variant='error'>
+                        Lost the connection to the runtime session, and it did not come back. The robot&apos;s state is
+                        unknown: check the robot before you reconnect.
+                    </InlineAlert>
+                )}
                 {failure !== null && <InlineAlert variant='error'>{failure}</InlineAlert>}
                 {error !== null && <InlineAlert variant='error'>{error.message}</InlineAlert>}
             </Flex>
@@ -260,14 +283,24 @@ const InitializingStatus = ({ cancelHref }: { cancelHref: string }) => {
                 <Button variant={'secondary'} href={cancelHref}>
                     Cancel
                 </Button>
+                {isDisconnected && (
+                    <Button variant='accent' onPress={reconnect}>
+                        Reconnect
+                    </Button>
+                )}
+                {isFailed && (
+                    <Button variant='accent' onPress={() => act('environment', 'reload')}>
+                        Reload environment
+                    </Button>
+                )}
                 {isIdle && error !== null && (
                     <Button variant='accent' onPress={retry}>
                         Try again
                     </Button>
                 )}
-                {isIdle && (
+                {(isIdle || isFailed) && (
                     <Button
-                        variant={error !== null ? 'secondary' : 'accent'}
+                        variant={isFailed || error !== null ? 'secondary' : 'accent'}
                         onPress={() => act('environment', 'swap')}
                     >
                         Load environment…
@@ -288,12 +321,18 @@ const InitializingOrStart = ({ cancelHref }: { cancelHref: string }) => {
     );
 };
 
-const Initializing = ({ cancelHref }: { cancelHref: string }) => (
+const Initializing = ({ cancelHref }: { cancelHref: string }) => {
+    const { environmentLoad } = useRuntimeSession();
+    if (environmentLoad?.error?.error_code !== 'simulation_not_running') {
+        return <InitializingStatus cancelHref={cancelHref} />;
+    }
     // The robot catalog may still load: show the status meanwhile.
-    <Suspense fallback={<InitializingStatus cancelHref={cancelHref} />}>
-        <InitializingOrStart cancelHref={cancelHref} />
-    </Suspense>
-);
+    return (
+        <Suspense fallback={<InitializingStatus cancelHref={cancelHref} />}>
+            <InitializingOrStart cancelHref={cancelHref} />
+        </Suspense>
+    );
+};
 
 /**
  * The dock once shown, and before that only for a simulated follower: its cell offers to start the

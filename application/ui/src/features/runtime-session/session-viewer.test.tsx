@@ -19,21 +19,27 @@ const ROBOT_ID = 'robot-1';
 rs.mock('dockview-react', () => ({ DockviewReact: () => <div>Dock</div> }));
 
 const loadEnvironmentDraft = rs.fn();
+const actPart = rs.fn();
 rs.mock('./workspace/part-controls', () => ({
-    usePartControls: () => ({ pendingParts: new Set(), act: rs.fn(), loadEnvironmentDraft }),
+    usePartControls: () => ({ pendingParts: new Set(), act: actPart, loadEnvironmentDraft }),
 }));
 
 const retry = rs.fn();
+const reconnect = rs.fn();
 const send = rs.fn(async () => ({ type: 'ack', request_id: '', ok: true }));
 const PAGE_DRAFT = { name: 'Bench', robots: [{ robot_id: ROBOT_ID, tele_operator: { type: 'none' } }], cameras: [] };
 /** What the mocked session holds: by default an environment that loaded, failed. */
 const session: {
     loaded: boolean;
+    connection: 'connecting' | 'open' | 'reconnecting' | 'closed';
+    sessionLost: boolean;
     error: { message: string; error_code: string } | null;
     /** What the last environment load asked for, the page's draft unless a test says otherwise. */
     lastDraft: object;
 } = {
     loaded: true,
+    connection: 'open',
+    sessionLost: false,
     error: null,
     lastDraft: PAGE_DRAFT,
 };
@@ -44,11 +50,14 @@ rs.mock('./runtime-session-provider', () => ({
     useRuntimeSession: () => ({
         draft: PAGE_DRAFT,
         environmentLoad: session.error ? { draft: session.lastDraft, error: session.error } : null,
-        state: {
-            environment: session.loaded
-                ? { environment_id: null, robot_id: ROBOT_ID, leader_id: null, cameras: [] }
+        state:
+            session.connection === 'open'
+                ? {
+                      environment: session.loaded
+                          ? { environment_id: null, robot_id: ROBOT_ID, leader_id: null, cameras: [] }
+                          : null,
+                  }
                 : null,
-        },
         error: session.error,
         loading: null,
         statuses: session.loaded
@@ -61,7 +70,10 @@ rs.mock('./runtime-session-provider', () => ({
                   },
               }
             : {},
+        connection: session.connection,
+        sessionLost: session.sessionLost,
         retry,
+        reconnect,
         send,
     }),
 }));
@@ -120,10 +132,14 @@ const setRunning = (queryClient: ReturnType<typeof createQueryClient>) =>
 
 beforeEach(() => {
     retry.mockClear();
+    reconnect.mockClear();
     send.mockClear();
+    actPart.mockClear();
     loadEnvironmentDraft.mockClear();
     session.lastDraft = PAGE_DRAFT;
     session.loaded = true;
+    session.connection = 'open';
+    session.sessionLost = false;
     session.error = null;
 });
 
@@ -224,11 +240,39 @@ describe('SessionViewer when the first load fails', () => {
         expect(await screen.findByText('Dock')).toBeInTheDocument();
     });
 
-    it('keeps showing the failure for any other follower', async () => {
+    it('keeps showing the failure for any other follower, with Reload and Load', async () => {
         mockFollower(false);
-        renderViewer();
-
-        expect(await screen.findByText('follower: not running')).toBeInTheDocument();
+        const queryClient = createQueryClient();
+        renderViewer(queryClient);
+        await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+        expect(screen.getByRole('heading', { name: 'Environment failed' })).toBeInTheDocument();
+        expect(screen.getByText('follower: not running')).toBeInTheDocument();
+        expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
         expect(screen.queryByText('Dock')).not.toBeInTheDocument();
+        const user = userEvent.setup();
+        await user.click(screen.getByRole('button', { name: 'Reload environment' }));
+        expect(actPart).toHaveBeenCalledWith('environment', 'reload');
+        await user.click(screen.getByRole('button', { name: 'Load environment…' }));
+        expect(actPart).toHaveBeenCalledWith('environment', 'swap');
+    });
+
+    it('shows Disconnected with Reconnect when the socket gave up', async () => {
+        Object.assign(session, { loaded: false, connection: 'closed' });
+        renderViewer();
+        expect(await screen.findByRole('heading', { name: 'Disconnected' })).toBeInTheDocument();
+        expect(screen.getByText(/Lost the connection to the runtime session/)).toBeInTheDocument();
+        expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
+        await userEvent.setup().click(screen.getByRole('button', { name: 'Reconnect' }));
+        expect(reconnect).toHaveBeenCalled();
+    });
+
+    it('warns that the robot state is unknown after a dropped session', async () => {
+        Object.assign(session, { loaded: false, sessionLost: true });
+        renderViewer();
+        expect(await screen.findByRole('heading', { name: 'No environment loaded' })).toBeInTheDocument();
+        expect(screen.getByText(/robot's state is unknown/i)).toBeInTheDocument();
+        expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
+        await userEvent.setup().click(screen.getByRole('button', { name: 'Load environment…' }));
+        expect(actPart).toHaveBeenCalledWith('environment', 'swap');
     });
 });

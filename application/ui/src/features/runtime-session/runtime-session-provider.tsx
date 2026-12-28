@@ -136,6 +136,9 @@ export interface EnvironmentLoad {
 /** The parts a session loads: the environment, and what records from it or runs on it. */
 export type SessionPartName = 'environment' | 'dataset' | 'model';
 
+/** The session's socket: ``open``, closed and trying again (``reconnecting``), or ``closed`` for good. */
+export type SessionConnection = 'connecting' | 'open' | 'reconnecting' | 'closed';
+
 interface RuntimeSessionContextValue {
     /** What the page asked the session to load, which ``retry`` loads again. */
     draft: SchemaEnvironmentDraft | null;
@@ -152,6 +155,11 @@ interface RuntimeSessionContextValue {
     send: (command: Command) => Promise<SchemaAckMessage>;
     /** Load what the page asked for again, after it was refused (a device a closing session still held, say). */
     retry: () => void;
+    connection: SessionConnection;
+    /** True after a session socket dropped, until the user loads an environment again. */
+    sessionLost: boolean;
+    /** Open a new socket once ``connection`` is ``closed``. */
+    reconnect: () => void;
 }
 
 const RuntimeSessionContext = createContext<RuntimeSessionContextValue | null>(null);
@@ -179,6 +187,13 @@ export const parseObservation = async (
     }
     return { observation, frames };
 };
+
+const closedAck = (request_id: string): SchemaAckMessage => ({
+    type: 'ack',
+    request_id,
+    ok: false,
+    error: { message: 'Connection closed', error_code: 'connection_closed' },
+});
 
 const commandError = (ack: SchemaAckMessage): SchemaErrorMessage => ({
     type: 'error',
@@ -226,7 +241,28 @@ const ProjectRuntimeSession = ({
     const [environmentLoad, setEnvironmentLoad] = useState<EnvironmentLoad | null>(null);
     const latestLoad = useRef<string | null>(null);
     const [attempt, setAttempt] = useState(0);
-    const retry = useCallback(() => setAttempt((previous) => previous + 1), []);
+    const [connection, setConnection] = useState<SessionConnection>('connecting');
+    const [connectAttempt, setConnectAttempt] = useState(0);
+    const [sessionLost, setSessionLost] = useState(false);
+    const environmentKey = JSON.stringify(environment);
+    // Auto-load only on the first session; after a drop, skip auto-load until the environment changes or the user acts.
+    const hadSession = useRef(false);
+    const suppressedEnvironment = useRef<string | null>(null);
+    // Tracks the open socket so commands are never queued for a later one; socketEpoch aborts in-flight loads on close.
+    const socketOpen = useRef(false);
+    const socketEpoch = useRef(0);
+    const retry = useCallback(() => {
+        setSessionLost(false);
+        suppressedEnvironment.current = null;
+        setAttempt((previous) => previous + 1);
+    }, []);
+    const reconnect = useCallback(() => {
+        sessionClosed.current = false;
+        setError(null);
+        setConnection('reconnecting');
+        // Another query string opens a fresh socket in react-use-websocket.
+        setConnectAttempt((previous) => previous + 1);
+    }, []);
     const observations = useRef(new Channel<SchemaObservationMessage>()).current;
     const frames = useRef(new Map<string, Channel<Blob>>()).current;
     const pending = useRef(new Map<string, (ack: SchemaAckMessage) => void>()).current;
@@ -246,24 +282,33 @@ const ProjectRuntimeSession = ({
     );
 
     const { sendJsonMessage } = useWebSocket(sessionSocketUrl(project_id), {
-        queryParams: { hz: SESSION_HZ },
-        // A new socket is a new session; the load effect below loads it again.
+        queryParams: connectAttempt > 0 ? { hz: SESSION_HZ, connect: connectAttempt } : { hz: SESSION_HZ },
         shouldReconnect: () => !sessionClosed.current,
         reconnectAttempts: 5,
         reconnectInterval: 3000,
+        onOpen: () => {
+            socketOpen.current = true;
+            setConnection('open');
+            setError(null);
+        },
+        onReconnectStop: () => {
+            setConnection('closed');
+            setError(null);
+        },
         onClose: () => {
+            socketOpen.current = false;
+            socketEpoch.current += 1;
+            setConnection(sessionClosed.current ? 'closed' : 'reconnecting');
+            if (hadSession.current) {
+                setSessionLost(true);
+                suppressedEnvironment.current ??= environmentKey;
+            }
             latestState.current = null;
             setState(null);
+            setLoading(null);
             setEnvironmentLoad(null);
             setStatuses({});
-            pending.forEach((resolve, request_id) =>
-                resolve({
-                    type: 'ack',
-                    request_id,
-                    ok: false,
-                    error: { message: 'Connection closed', error_code: 'connection_closed' },
-                })
-            );
+            pending.forEach((resolve, request_id) => resolve(closedAck(request_id)));
             pending.clear();
         },
         onMessage: (event: MessageEvent) => {
@@ -277,8 +322,12 @@ const ProjectRuntimeSession = ({
             const message = JSON.parse(event.data) as JsonServerMessage;
             switch (message.type) {
                 case 'state':
+                    hadSession.current = true;
                     latestState.current = message.data;
                     setState(message.data);
+                    if (message.data.environment != null) {
+                        setSessionLost(false);
+                    }
                     break;
                 case 'error':
                     sessionClosed.current = !message.session_alive;
@@ -306,6 +355,10 @@ const ProjectRuntimeSession = ({
         (command: Command) =>
             new Promise<SchemaAckMessage>((resolve) => {
                 const request_id = uuidv4();
+                if (!socketOpen.current) {
+                    resolve(closedAck(request_id));
+                    return;
+                }
                 if (command.command === 'load_environment') {
                     // A newer load replaces what an older one asked for, even before either answers. Loading the
                     // same environment again keeps why it failed until it answers, so what recovers it stays shown.
@@ -325,20 +378,22 @@ const ProjectRuntimeSession = ({
                     }
                     resolve(ack);
                 });
-                sendJsonMessage({ ...command, request_id });
+                sendJsonMessage({ ...command, request_id }, false);
             }),
         [pending, sendJsonMessage]
     );
 
-    // Reload whenever the environment changes, and on every new socket (a new session).
-    const environmentKey = JSON.stringify(environment);
+    // Auto-load on the first session and when the page's environment changes; never by itself after a dropped socket.
     const modelKey = JSON.stringify(model ?? null);
     const hasSession = state !== null;
     useEffect(() => {
-        if (!hasSession) {
+        if (!hasSession || suppressedEnvironment.current === environmentKey) {
             return;
         }
+        suppressedEnvironment.current = null;
         let cancelled = false;
+        const epoch = socketEpoch.current;
+        const stale = () => cancelled || socketEpoch.current !== epoch;
         const draft = JSON.parse(environmentKey) as SchemaEnvironmentDraft | null;
         // A load that replaces the environment keeps a dataset that still fits, and refuses
         // otherwise; loading it again would finish and reopen it.
@@ -355,37 +410,37 @@ const ProjectRuntimeSession = ({
         const reload = async () => {
             setLoading('environment');
             await send({ command: 'unload_environment' });
-            if (draft !== null && draft.robots.length > 0 && !cancelled) {
+            if (draft !== null && draft.robots.length > 0 && !stale()) {
                 const envAck = await send({
                     command: 'load_environment',
                     environment: draft,
                     unload_incompatible: false,
                 });
                 if (!envAck.ok) {
-                    if (!cancelled) {
+                    if (!stale()) {
                         setError(commandError(envAck));
                     }
                 } else {
-                    if (!cancelled) {
+                    if (!stale()) {
                         setError(null);
                     }
-                    if (loadDataset && dataset_id !== undefined && !cancelled) {
+                    if (loadDataset && dataset_id !== undefined && !stale()) {
                         setLoading('dataset');
                         const datasetAck = await send({ command: 'load_dataset', dataset_id });
-                        if (!datasetAck.ok && !cancelled) {
+                        if (!datasetAck.ok && !stale()) {
                             toast.negative(datasetAck.error?.message ?? 'Could not load the dataset.', ERROR_TOAST);
                         }
                     }
-                    if (loadModel && toLoad !== null && !cancelled) {
+                    if (loadModel && toLoad !== null && !stale()) {
                         setLoading('model');
                         const modelAck = await send({ command: 'load_model', ...toLoad });
-                        if (!modelAck.ok && !cancelled) {
+                        if (!modelAck.ok && !stale()) {
                             toast.negative(modelAck.error?.message ?? 'Could not load the model.', ERROR_TOAST);
                         }
                     }
                 }
             }
-            if (!cancelled) {
+            if (!stale()) {
                 setLoading(null);
             }
         };
@@ -409,8 +464,25 @@ const ProjectRuntimeSession = ({
             frame,
             send,
             retry,
+            connection,
+            sessionLost,
+            reconnect,
         }),
-        [draft, environmentLoad, state, error, statuses, loading, observations, frame, send, retry]
+        [
+            draft,
+            environmentLoad,
+            state,
+            error,
+            statuses,
+            loading,
+            observations,
+            frame,
+            send,
+            retry,
+            connection,
+            sessionLost,
+            reconnect,
+        ]
     );
 
     return <RuntimeSessionContext.Provider value={value}>{children}</RuntimeSessionContext.Provider>;
