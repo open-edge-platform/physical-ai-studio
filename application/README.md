@@ -32,7 +32,7 @@ The application provides a graphical interface to:
 
 | Guide                                                                     | Description                                                                       |
 |---------------------------------------------------------------------------|-----------------------------------------------------------------------------------|
-| [Installation](./docs/01-installation.md)                                 | Install with Docker or run backend and UI natively.                               |
+| [Installation](./docs/01-installation.md)                                 | Install locally on Ubuntu 26.04, use Docker, or set up source development.         |
 | [Update Existing Installation](./docs/02-update-existing-installation.md) | Refresh Docker images, dependencies, and services after pulling changes.          |
 | [Getting Started](./docs/03-getting-started.md)                           | Create a project, set up hardware, record data, train a model, and run inference. |
 | [Environment Setup](./docs/04-environment-setup.md)                       | Configure robots, cameras, and environments.                                      |
