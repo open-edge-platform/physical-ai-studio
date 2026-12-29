@@ -32,7 +32,7 @@ from physicalai.policies.base import Model
 from physicalai.policies.utils import in_episode_bound, reduce_losses
 from physicalai.policies.utils.normalization import FeatureNormalizeTransform, NormalizationType
 
-from .config import ACTConfig
+from .model_config import ACTModelConfig as ACTConfig
 
 if TYPE_CHECKING:
     from collections.abc import Callable

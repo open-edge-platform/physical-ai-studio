@@ -19,6 +19,8 @@ if TYPE_CHECKING:
     from collections.abc import Callable
     from pathlib import Path
 
+    from physicalai.config import Config
+
     from physicalai.gyms import Gym
 
     from .model import Model
@@ -35,6 +37,9 @@ class Policy(L.LightningModule, ABC):
 
     # Opt in only when the checkpoint can rebuild the policy without its pretrained base.
     skip_pretrained_on_checkpoint_load: ClassVar[bool] = False
+    # Type of the checkpoint's ``policy_config``. When set, the CLI restores the policy through
+    # ``from_config``, which must accept every constructor argument that is not a config field.
+    policy_config_class: ClassVar[type[Config] | None] = None
 
     def __init__(self, n_action_steps: int = 1) -> None:
         """Initialize the Base Lightning Module for Policies.

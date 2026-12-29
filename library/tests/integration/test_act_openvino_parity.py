@@ -43,6 +43,7 @@ from physicalai.policies.act.policy import ACT
 
 _ENV_ID = "gym_aloha/AlohaTransferCube-v0"
 _CHECKPOINT = "lerobot/act_aloha_sim_transfer_cube_human"
+_CHECKPOINT_REVISION = "27aff44aa5fdde6442ecfbb38cfa41d6a8edbd4f"
 _MAX_ABS_DIFF_TOLERANCE = 0.05
 _SUCCESS_RATE_DIFF_TOLERANCE_PCT = 15.0
 
@@ -78,7 +79,7 @@ def _obs_to_input(obs: dict) -> dict[str, np.ndarray]:
 @pytest.fixture(scope="module")
 def native_policy() -> ACT:
     """Load the native ACT policy from the pretrained checkpoint once per module."""
-    policy = ACT(pretrained_name_or_path=_CHECKPOINT)
+    policy = ACT(pretrained_name_or_path=_CHECKPOINT, pretrained_revision=_CHECKPOINT_REVISION)
     policy.eval()
     return policy
 
