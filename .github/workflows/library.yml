@@ -240,7 +240,10 @@ jobs:
       - name: Install system dependencies for headless rendering
         run: |
           sudo apt-get update
-          sudo apt-get install -y libegl1-mesa-dev libgl1-mesa-dev libgles2-mesa-dev cmake ffmpeg xvfb gcc
+          # RoboCasa/robosuite renders through robosuite's own GL context, which
+          # requires EGL_PLATFORM_DEVICE_EXT on the GPU runners. That currently
+          # fails with EGL_BAD_DISPLAY, so use OSMesa software rendering instead.
+          sudo apt-get install -y libegl1-mesa-dev libgl1-mesa-dev libgles2-mesa-dev libosmesa6 libosmesa6-dev cmake ffmpeg xvfb gcc
 
       - *set-up-uv
 
@@ -277,11 +280,11 @@ jobs:
       - name: Run RoboCasa integration test
         working-directory: library
         env:
-          # Use EGL rendering (the primary GPU renderer)
-          MUJOCO_GL: egl
-          PYOPENGL_PLATFORM: egl
-          # Force GLVND to dispatch EGL to the NVIDIA vendor driver
-          __EGL_VENDOR_LIBRARY_FILENAMES: /usr/share/glvnd/egl_vendor.d/10_nvidia.json
+          # RoboCasa uses robosuite's GL context, which fails to initialize EGL
+          # on the self-hosted GPU runners (EGL_BAD_DISPLAY). Use OSMesa software
+          # rendering so this test does not depend on the runner's GPU/EGL stack.
+          MUJOCO_GL: osmesa
+          PYOPENGL_PLATFORM: osmesa
           # Avoid reusing potentially partial dataset downloads across self-hosted jobs
           HF_LEROBOT_HOME: ${{ runner.temp }}/lerobot_test_robocasa
         run: |
