@@ -12,6 +12,7 @@ import {
 import { $api } from '../../api/client';
 import { SchemaEnvironmentDraft, SchemaSessionEnvironment } from '../../api/openapi-spec';
 import { physicalAiTheme } from '../dockview';
+import { DockPanelSpec, syncDockPanels } from '../dockview/layout';
 import { useProjectId } from '../projects/use-project';
 import { AvailableSchemaRobot, isUnavailableRobot } from '../robots/robot-types';
 import { InlineAlert } from '../robots/setup-wizard/shared/inline-alert';
@@ -28,53 +29,46 @@ import { usePartControls } from './workspace/part-controls';
 const components = {
     // The workspace's side bar has the Teleoperate switch.
     follower: (props: IDockviewPanelProps<{ robot_id: string }>) => (
-        <RobotCell follower_id={props.params.robot_id} showTeleop={false} />
+        <Suspense fallback={<Loading mode='inline' />}>
+            <RobotCell follower_id={props.params.robot_id} showTeleop={false} />
+        </Suspense>
     ),
-    camera: (props: IDockviewPanelProps<{ camera_id: string }>) => <CameraCell camera_id={props.params.camera_id} />,
+    camera: (props: IDockviewPanelProps<{ camera_id: string }>) => (
+        <Suspense fallback={<Loading mode='inline' />}>
+            <CameraCell camera_id={props.params.camera_id} />
+        </Suspense>
+    ),
 } satisfies IDockviewReactProps['components'];
 
 /** One panel per camera and one for the follower, keeping panels that are still part of the environment. */
-const buildPanels = (api: DockviewApi, environment: SchemaSessionEnvironment) => {
-    const panels = new Set<string>();
-
-    environment.cameras.forEach((camera) => {
-        panels.add(camera.camera_id);
-        if (!api.panels.some((panel) => panel.id === camera.camera_id)) {
-            api.addPanel({
-                id: camera.camera_id,
-                title: camera.name,
-                component: 'camera',
-                params: { camera_id: camera.camera_id },
-                position: { direction: 'left', referencePanel: '' },
-            });
-        }
-    });
-
-    panels.add(environment.robot_id);
-    if (!api.panels.some((panel) => panel.id === environment.robot_id)) {
-        api.addPanel({
-            id: environment.robot_id,
-            title: 'Follower',
-            component: 'follower',
-            params: { robot_id: environment.robot_id },
-            position: { direction: 'right', referencePanel: '' },
-        });
-    }
-
-    api.panels.filter((panel) => !panels.has(panel.id)).forEach((panel) => api.removePanel(panel));
-};
+const toPanelSpecs = (environment: SchemaSessionEnvironment): DockPanelSpec[] => [
+    ...environment.cameras.map((camera) => ({
+        id: camera.camera_id,
+        title: camera.name,
+        component: 'camera',
+        params: { camera_id: camera.camera_id },
+        column: 'camera' as const,
+    })),
+    {
+        id: environment.robot_id,
+        title: 'Follower',
+        component: 'follower',
+        params: { robot_id: environment.robot_id },
+        column: 'follower',
+    },
+];
 
 const SessionDock = ({ environment }: { environment: SchemaSessionEnvironment }) => {
     const api = useRef<DockviewApi>(null);
 
     const onReady = (event: DockviewReadyEvent) => {
         api.current = event.api;
-        buildPanels(event.api, environment);
+        syncDockPanels(event.api, toPanelSpecs(environment));
     };
 
     useEffect(() => {
         if (api.current) {
-            buildPanels(api.current, environment);
+            syncDockPanels(api.current, toPanelSpecs(environment));
         }
     }, [environment]);
 
@@ -360,10 +354,8 @@ export const SessionViewer = ({ toolbar, cancelHref }: { toolbar?: ReactNode; ca
                     <Suspense fallback={null}>
                         <FailedSimulationBar />
                     </Suspense>
-                    {/* The cells suspend while they load; this keeps that inside the viewer. */}
-                    <Suspense fallback={<Loading mode='inline' />}>
-                        <SessionDock environment={environment} />
-                    </Suspense>
+                    {/* Cells handle their own loading so it cannot take the dock down with it. */}
+                    <SessionDock environment={environment} />
                 </Flex>
             </UntilSimulatedFollower>
         </Suspense>
