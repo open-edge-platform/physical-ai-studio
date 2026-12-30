@@ -47,6 +47,7 @@
         "react-use-websocket": "^4.13.0",
         "recharts": "^3.10.1",
         "sonner": "^2.0.8",
+        "spin-delay": "^2.0.1",
         "static-path": "^0.0.4",
         "three": "^0.186.1",
         "urdf-loader": "^0.13.1",

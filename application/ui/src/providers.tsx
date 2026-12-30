@@ -7,6 +7,7 @@ import { MemoryRouterProps, MemoryRouter as Router, RouterProvider } from 'react
 
 import { ZoomProvider } from './components/zoom/zoom';
 import { RestartStateProvider } from './features/system/restart-state';
+import { ServerGate } from './features/system/server-gate/server-gate';
 import { queryClient } from './query-client/query-client';
 import { router } from './router';
 
@@ -45,9 +46,11 @@ export const Providers = () => {
             <ThemeProvider router={router}>
                 <CustomThemeProvider>
                     <ZoomProvider>
-                        <RestartStateProvider>
-                            <RouterProvider router={router} />
-                        </RestartStateProvider>
+                        <ServerGate>
+                            <RestartStateProvider>
+                                <RouterProvider router={router} />
+                            </RestartStateProvider>
+                        </ServerGate>
                         <ToastContainer />
                     </ZoomProvider>
                 </CustomThemeProvider>
