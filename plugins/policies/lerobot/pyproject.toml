@@ -10,7 +10,7 @@ readme = "README.md"
 requires-python = ">=3.12, <3.15"
 license = "Apache-2.0"
 dependencies = [
-    "physicalai>=0.4.1.dev57,<0.5",
+    "physicalai>=0.6.0",
     "numpy>=1.26",
     "safetensors>=0.4.5",
 ]
@@ -52,7 +52,8 @@ include = [
 ]
 
 [tool.uv.sources]
-physicalai = { git = "https://github.com/openvinotoolkit/physicalai.git", rev = "9ba3f08c60c15f42c0e5500f14d74687f34f15a5" }
+# Pin Runtime to the openvinotoolkit/physicalai main commit.
+physicalai = { git = "https://github.com/openvinotoolkit/physicalai.git", rev = "dec88b39ea3ea05e06396bfa90a1b4199bf8559a" }
 # Keep the optional train extra on this checkout's Runtime source.
 physicalai-train = { path = "../../../library", editable = true }
 

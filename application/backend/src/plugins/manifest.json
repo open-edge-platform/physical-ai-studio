@@ -166,7 +166,7 @@
     "name": "Mujoco Robot Plugin",
     "description": "MuJoCo simulation integrations.",
     "repo_url": "https://github.com/openvinotoolkit/physicalai",
-    "install_source": "physicalai-mujoco-plugin>=0.6.1",
+    "install_source": "physicalai-mujoco-plugin>=0.7.0",
     "robots": []
   },
   {
