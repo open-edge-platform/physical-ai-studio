@@ -66,6 +66,33 @@ describe('useServerAvailability', () => {
         await waitFor(() => expect(result.current.phase).toBe('ready'));
     });
 
+    it('times out when response headers arrive but the body never finishes', async () => {
+        const fetchSpy = rs.spyOn(globalThis, 'fetch').mockImplementation((_input, init) => {
+            const response = {
+                status: 200,
+                ok: true,
+                text: () =>
+                    new Promise<string>((_resolve, reject) => {
+                        init?.signal?.addEventListener('abort', () =>
+                            reject(new DOMException('Aborted', 'AbortError'))
+                        );
+                    }),
+            } as Response;
+            return Promise.resolve(response);
+        });
+
+        try {
+            const { result } = renderHook(
+                () => useServerAvailability({ probeTimeoutMs: 30, timeoutMs: 100, retryDelaysMs: [20] }),
+                { wrapper: createWrapper() }
+            );
+
+            await waitFor(() => expect(result.current.phase).toBe('unreachable'));
+        } finally {
+            fetchSpy.mockRestore();
+        }
+    });
+
     it('stops automatic probing on an unexpected response', async () => {
         const probe = rs.fn(async (): Promise<ProbeResult> => 'unexpected');
         const { result } = renderHook(() => useServerAvailability({ probe, retryDelaysMs: [20] }), {

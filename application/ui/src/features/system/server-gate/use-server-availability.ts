@@ -16,6 +16,7 @@ class ServerProbeError extends Error {
 
 type ServerAvailabilityOptions = {
     probe?: () => Promise<ProbeResult>;
+    probeTimeoutMs?: number;
     timeoutMs?: number;
     retryDelaysMs?: number[];
 };
@@ -27,45 +28,47 @@ const UNREACHABLE_STATUSES = new Set([502, 503, 504]);
 
 const apiBaseUrl = (typeof process !== 'undefined' ? process.env.PUBLIC_API_BASE_URL : undefined) ?? API_BASE_URL;
 
-const probeServerHealth = async (): Promise<ProbeResult> => {
+const probeServerHealth = async (probeTimeoutMs = PROBE_TIMEOUT_MS): Promise<ProbeResult> => {
     const controller = new AbortController();
-    const timeout = window.setTimeout(() => controller.abort(), PROBE_TIMEOUT_MS);
+    const timeout = window.setTimeout(() => controller.abort(), probeTimeoutMs);
 
-    let response: Response;
     try {
-        response = await fetch(`${apiBaseUrl}/api/health`, {
+        const response = await fetch(`${apiBaseUrl}/api/health`, {
             cache: 'no-store',
             headers: { Accept: 'application/json' },
             signal: controller.signal,
         });
+
+        if (UNREACHABLE_STATUSES.has(response.status)) {
+            return 'unreachable';
+        }
+
+        if (!response.ok) {
+            return 'unexpected';
+        }
+
+        // Keep the abort timer active while reading the body; proxies can send
+        // headers and then stall, which would otherwise leave the gate waiting.
+        const text = await response.text();
+        try {
+            const body: unknown = JSON.parse(text);
+            if (typeof body === 'object' && body !== null && 'status' in body && body.status === 'healthy') {
+                return 'ready';
+            }
+        } catch {
+            // A 200 response that is not Studio's health JSON is unexpected.
+        }
+
+        return 'unexpected';
     } catch {
         return 'unreachable';
     } finally {
         window.clearTimeout(timeout);
     }
-
-    if (UNREACHABLE_STATUSES.has(response.status)) {
-        return 'unreachable';
-    }
-
-    if (!response.ok) {
-        return 'unexpected';
-    }
-
-    try {
-        const body: unknown = await response.json();
-        if (typeof body === 'object' && body !== null && 'status' in body && body.status === 'healthy') {
-            return 'ready';
-        }
-    } catch {
-        // A 200 response that is not Studio's health JSON is unexpected.
-    }
-
-    return 'unexpected';
 };
 
 export const useServerAvailability = (options: ServerAvailabilityOptions = {}) => {
-    const probe = options.probe ?? probeServerHealth;
+    const probe = options.probe ?? (() => probeServerHealth(options.probeTimeoutMs));
     const timeoutMs = options.timeoutMs ?? TIMEOUT_MS;
     const retryDelaysMs = options.retryDelaysMs ?? RETRY_DELAYS_MS;
     const startedAtRef = useRef<number | null>(null);
