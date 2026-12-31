@@ -87,7 +87,7 @@ class RecordingEnvironment(RecordingEnvironmentCreate):
 
 class Snapshot(BaseIDModel):
     path: str
-    dataset_id: Annotated[UUID, Field(description="Dataset Unique Identifier")]
+    dataset_id: Annotated[UUID | None, Field(None, description="Dataset Unique Identifier")]
     model_config = {
         "json_schema_extra": {
             "example": {

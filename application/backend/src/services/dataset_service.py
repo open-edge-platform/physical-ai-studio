@@ -2,8 +2,10 @@ import shutil
 from pathlib import Path
 from uuid import UUID
 
+from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from db.schema import ModelDB, SnapshotDB
 from exceptions import ResourceNotFoundError, ResourceType
 from repositories import DatasetRepository
 from schemas import Dataset
@@ -38,6 +40,13 @@ class DatasetService:
         if dataset is None:
             raise ResourceNotFoundError(ResourceType.DATASET, str(dataset_id))
 
+        # Keep models and their snapshots when their source dataset is removed.
+        await self.session.execute(
+            update(ModelDB).where(ModelDB.dataset_id == str(dataset_id)).values(dataset_id=None)
+        )
+        await self.session.execute(
+            update(SnapshotDB).where(SnapshotDB.dataset_id == str(dataset_id)).values(dataset_id=None)
+        )
         await self.repo.delete_by_id(dataset_id)
 
         if remove_files:
