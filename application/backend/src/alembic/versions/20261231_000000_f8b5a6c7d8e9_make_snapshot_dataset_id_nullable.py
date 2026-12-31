@@ -19,10 +19,24 @@ branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
 
+def _set_foreign_keys(*, enabled: bool) -> None:
+    # SQLite ignores this PRAGMA inside a transaction. The batch rebuild temporarily
+    # drops snapshots, so enforcement would otherwise reject the drop while models
+    # still reference snapshots.
+    connection = op.get_bind()
+    if connection.dialect.name == "sqlite":
+        with op.get_context().autocommit_block():
+            connection.exec_driver_sql("PRAGMA foreign_keys = ON" if enabled else "PRAGMA foreign_keys = OFF")
+
+
 def upgrade() -> None:
     """Allow snapshots to outlive the dataset they were created from."""
-    with op.batch_alter_table("snapshots", schema=None) as batch_op:
-        batch_op.alter_column("dataset_id", existing_type=sa.Text(), nullable=True)
+    _set_foreign_keys(enabled=False)
+    try:
+        with op.batch_alter_table("snapshots", schema=None) as batch_op:
+            batch_op.alter_column("dataset_id", existing_type=sa.Text(), nullable=True)
+    finally:
+        _set_foreign_keys(enabled=True)
 
 
 def downgrade() -> None:
@@ -34,5 +48,9 @@ def downgrade() -> None:
         )
     )
     op.execute(sa.text("DELETE FROM snapshots WHERE dataset_id IS NULL"))
-    with op.batch_alter_table("snapshots", schema=None) as batch_op:
-        batch_op.alter_column("dataset_id", existing_type=sa.Text(), nullable=False)
+    _set_foreign_keys(enabled=False)
+    try:
+        with op.batch_alter_table("snapshots", schema=None) as batch_op:
+            batch_op.alter_column("dataset_id", existing_type=sa.Text(), nullable=False)
+    finally:
+        _set_foreign_keys(enabled=True)

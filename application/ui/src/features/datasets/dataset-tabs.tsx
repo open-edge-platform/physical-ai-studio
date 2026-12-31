@@ -160,6 +160,7 @@ export const DatasetTabs = ({
                     <DeleteDatasetDialog
                         dataset={selectedDataset}
                         onDone={() => onDatasetDeleteDone(selectedDataset)}
+                        onCancel={() => setAction(null)}
                     />
                 )}
             </DialogContainer>

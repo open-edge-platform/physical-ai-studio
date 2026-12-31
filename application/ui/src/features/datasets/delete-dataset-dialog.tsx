@@ -1,6 +1,6 @@
 import { useState } from 'react';
 
-import { AlertDialog, Checkbox, Flex, InlineAlert, Text } from '@geti-ui/ui';
+import { Button, ButtonGroup, Checkbox, Content, Dialog, Divider, Flex, Heading, InlineAlert, Text } from '@geti-ui/ui';
 import { isEmpty } from 'lodash-es';
 
 import { $api } from '../../api/client';
@@ -27,7 +27,15 @@ const useEpisodes = (datasetId: string | undefined) => {
     );
 };
 
-export const DeleteDatasetDialog = ({ dataset, onDone }: { dataset: Dataset; onDone: () => void }) => {
+export const DeleteDatasetDialog = ({
+    dataset,
+    onDone,
+    onCancel,
+}: {
+    dataset: Dataset;
+    onDone: () => void;
+    onCancel: () => void;
+}) => {
     const [removeFiles, setRemoveFiles] = useState(false);
     const { project_id } = useProjectId();
     const { data: episodes } = useEpisodes(dataset.id);
@@ -45,7 +53,7 @@ export const DeleteDatasetDialog = ({ dataset, onDone }: { dataset: Dataset; onD
         : undefined;
 
     const onDelete = async () => {
-        if (dataset.id === undefined) {
+        if (dataset.id === undefined || deleteMutation.isPending) {
             return;
         }
 
@@ -68,23 +76,34 @@ export const DeleteDatasetDialog = ({ dataset, onDone }: { dataset: Dataset; onD
     };
 
     return (
-        <AlertDialog
-            title='Delete dataset'
-            variant='warning'
-            primaryActionLabel='Delete'
-            onPrimaryAction={onDelete}
-            isPrimaryActionDisabled={deleteMutation.isPending}
-        >
-            <Flex direction='column' gap='size-200'>
-                <Text>Are you sure you want to delete this dataset?</Text>
-                <Text>Models trained on this dataset will be kept.</Text>
-                {!isEmpty(episodes) && (
-                    <Checkbox isEmphasized isSelected={removeFiles} onChange={setRemoveFiles}>
-                        Also remove dataset files from disk
-                    </Checkbox>
-                )}
-                {error && <InlineAlert variant='negative'>{error}</InlineAlert>}
-            </Flex>
-        </AlertDialog>
+        <Dialog width='size-6000'>
+            <Heading>Delete dataset</Heading>
+            <Divider />
+            <Content>
+                <Flex direction='column' gap='size-200'>
+                    <Text>Are you sure you want to delete this dataset?</Text>
+                    <Text>Models trained on this dataset will be kept.</Text>
+                    {!isEmpty(episodes) && (
+                        <Checkbox
+                            isEmphasized
+                            isSelected={removeFiles}
+                            onChange={setRemoveFiles}
+                            isDisabled={deleteMutation.isPending}
+                        >
+                            Also remove dataset files from disk
+                        </Checkbox>
+                    )}
+                    {error && <InlineAlert variant='negative'>{error}</InlineAlert>}
+                </Flex>
+            </Content>
+            <ButtonGroup>
+                <Button variant='secondary' isDisabled={deleteMutation.isPending} onPress={onCancel}>
+                    Cancel
+                </Button>
+                <Button variant='negative' isPending={deleteMutation.isPending} onPress={() => void onDelete()}>
+                    Delete
+                </Button>
+            </ButtonGroup>
+        </Dialog>
     );
 };
