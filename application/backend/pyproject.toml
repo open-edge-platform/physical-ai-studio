@@ -6,7 +6,7 @@ readme = "README.md"
 requires-python = ">=3.13,<3.14"
 
 dependencies = [
-  "opencv-python",
+  "opencv-python-headless",
   "cv2-enumerate-cameras",
   "fastapi[standard]<1",
   "physicalai[capture, transport, observer-rerun]>=0.4.1.dev54,<0.5",
@@ -223,6 +223,12 @@ override-dependencies = [
     { package = { name = "lerobot" }, dependencies = [
         "torchcodec>=0.12,<0.18; extra == 'dataset'",
     ] },
+]
+# gym-pusht requires the GUI OpenCV wheel, while LeRobot and physicalai require
+# the headless wheel. Both provide the same cv2 module; use the headless wheel
+# everywhere so only one copy is installed.
+exclude-dependencies = [
+    { package = { name = "gym-pusht" }, dependencies = ["opencv-python"] },
 ]
 conflicts = [
     [
