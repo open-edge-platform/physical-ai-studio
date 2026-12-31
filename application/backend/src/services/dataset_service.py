@@ -41,9 +41,7 @@ class DatasetService:
             raise ResourceNotFoundError(ResourceType.DATASET, str(dataset_id))
 
         # Keep models and their snapshots when their source dataset is removed.
-        await self.session.execute(
-            update(ModelDB).where(ModelDB.dataset_id == str(dataset_id)).values(dataset_id=None)
-        )
+        await self.session.execute(update(ModelDB).where(ModelDB.dataset_id == str(dataset_id)).values(dataset_id=None))
         await self.session.execute(
             update(SnapshotDB).where(SnapshotDB.dataset_id == str(dataset_id)).values(dataset_id=None)
         )

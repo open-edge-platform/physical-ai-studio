@@ -52,7 +52,15 @@ describe('DeleteDatasetDialog', () => {
         server.use(
             http.delete('/api/dataset/{dataset_id}', () =>
                 HttpResponse.json(
-                    { message: 'Dataset is currently in use by an active job.', error_code: 'dataset_in_use' },
+                    {
+                        detail: [
+                            {
+                                loc: [],
+                                msg: 'Dataset is currently in use by an active job.',
+                                type: 'conflict',
+                            },
+                        ],
+                    },
                     { status: 409 }
                 )
             )
