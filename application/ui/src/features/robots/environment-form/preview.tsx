@@ -1,13 +1,13 @@
 import { Suspense, useEffect, useMemo, useRef } from 'react';
 
 import { Content, Flex, Heading, IllustratedMessage, Loading, Text, View } from '@geti-ui/ui';
-import { DockviewApi, IDockviewPanelProps } from 'dockview';
+import { IDockviewPanelProps } from 'dockview';
 import { DockviewReact, DockviewReadyEvent, IDockviewReactProps } from 'dockview-react';
 
 import { $api } from '../../../api/client';
 import { SchemaEnvironmentDraft } from '../../../api/openapi-spec';
 import { physicalAiTheme } from '../../dockview';
-import { DockPanelSpec, syncDockPanels } from '../../dockview/layout';
+import { createDockPanelSync, DockPanelSpec } from '../../dockview/layout';
 import { useProjectId } from '../../projects/use-project';
 import { CameraCell, CameraPaneActions } from '../../runtime-session/cells/camera-cell';
 import { RobotCell } from '../../runtime-session/cells/robot-cell';
@@ -101,7 +101,7 @@ const toPanelSpecs = (
 const ActualPreview = () => {
     const environment = useEnvironmentForm();
     const { project_id } = useProjectId();
-    const api = useRef<DockviewApi>(null);
+    const dock = useRef<ReturnType<typeof createDockPanelSync> | null>(null);
 
     const camerasQuery = $api.useSuspenseQuery('get', '/api/projects/{project_id}/cameras', {
         params: { path: { project_id } },
@@ -121,19 +121,22 @@ const ActualPreview = () => {
     const cameraIds = useMemo(() => environment.cameras.map(({ camera_id }) => camera_id), [environment.cameras]);
 
     const onReady = (event: DockviewReadyEvent): void => {
-        api.current = event.api;
+        dock.current?.dispose();
+        dock.current = createDockPanelSync(event.api);
         const specs = toPanelSpecs(environment, cameraNameMap, cameraIds);
         if (specs) {
-            syncDockPanels(event.api, specs);
+            dock.current.sync(specs);
         }
     };
 
     useEffect(() => {
         const specs = toPanelSpecs(environment, cameraNameMap, cameraIds);
-        if (api.current && specs) {
-            syncDockPanels(api.current, specs);
+        if (dock.current && specs) {
+            dock.current.sync(specs);
         }
     }, [environment, cameraNameMap, cameraIds]);
+
+    useEffect(() => () => dock.current?.dispose(), []);
 
     return (
         <DockviewReact

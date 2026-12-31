@@ -4,7 +4,7 @@
 import { describe, expect, it, rs } from '@rstest/core';
 import type { DockviewApi } from 'dockview-react';
 
-import { DockPanelSpec, syncDockPanels } from './layout';
+import { createDockPanelSync, DockPanelSpec, syncDockPanels } from './layout';
 
 const panel = (id: string, column: DockPanelSpec['column'] = 'camera'): DockPanelSpec => ({
     id,
@@ -17,13 +17,17 @@ const panel = (id: string, column: DockPanelSpec['column'] = 'camera'): DockPane
 /** The parts of Dockview the reconciliation uses: its panels and the way panels are added and removed. */
 const createApi = () => {
     const panels = new Map<string, { id: string }>();
+    const removeListeners = new Set<(panel: { id: string }) => void>();
     const addPanel = rs.fn((options: { id: string }) => {
         const created = { id: options.id };
         panels.set(options.id, created);
         return created;
     });
     const removePanel = rs.fn((removed: { id: string }) => {
-        panels.delete(removed.id);
+        if (!panels.delete(removed.id)) {
+            return;
+        }
+        removeListeners.forEach((listener) => listener(removed));
     });
     return {
         api: {
@@ -32,6 +36,10 @@ const createApi = () => {
             },
             addPanel,
             removePanel,
+            onDidRemovePanel: (listener: (panel: { id: string }) => void) => {
+                removeListeners.add(listener);
+                return { dispose: () => removeListeners.delete(listener) };
+            },
         } as unknown as DockviewApi,
         addPanel,
         removePanel,
@@ -92,5 +100,37 @@ describe('syncDockPanels', () => {
         expect(addPanel).toHaveBeenCalledWith(
             expect.objectContaining({ id: 'camera-3', position: { direction: 'below', referencePanel: 'camera-1' } })
         );
+    });
+});
+
+describe('createDockPanelSync', () => {
+    it('does not bring back a panel the user closed when the environment updates', () => {
+        const { api, addPanel } = createApi();
+        const dock = createDockPanelSync(api);
+        const specs = [panel('camera-1'), panel('camera-2'), panel('follower-1', 'follower')];
+        dock.sync(specs);
+
+        const removed = api.panels.find((candidate) => candidate.id === 'camera-2');
+        if (!removed) {
+            throw new Error('camera-2 was not added');
+        }
+        api.removePanel(removed);
+        addPanel.mockClear();
+        dock.sync(specs.map((spec) => ({ ...spec })));
+
+        expect(addPanel).not.toHaveBeenCalled();
+        expect(api.panels.map((candidate) => candidate.id)).not.toContain('camera-2');
+    });
+
+    it('still shows a panel again after its device left and returned to the environment', () => {
+        const { api, addPanel } = createApi();
+        const dock = createDockPanelSync(api);
+        dock.sync([panel('camera-1'), panel('camera-2')]);
+
+        dock.sync([panel('camera-1')]);
+        addPanel.mockClear();
+        dock.sync([panel('camera-1'), panel('camera-2')]);
+
+        expect(addPanel).toHaveBeenCalledWith(expect.objectContaining({ id: 'camera-2' }));
     });
 });

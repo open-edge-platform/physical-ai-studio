@@ -53,3 +53,33 @@ export const syncDockPanels = (api: DockviewApi, specs: DockPanelSpec[]) => {
     const available = new Set(specs.map((panel) => panel.id));
     api.panels.filter((panel) => !available.has(panel.id)).forEach((panel) => api.removePanel(panel));
 };
+
+/**
+ * Reconciles a dock without bringing back panels the user closed. Only environment changes call
+ * ``sync``; a removal made anywhere else is the user closing the panel.
+ */
+export const createDockPanelSync = (api: DockviewApi) => {
+    const closed = new Set<string>();
+    let syncing = false;
+
+    const subscription = api.onDidRemovePanel((panel) => {
+        if (!syncing) {
+            closed.add(panel.id);
+        }
+    });
+
+    return {
+        sync: (specs: DockPanelSpec[]) => {
+            syncing = true;
+            try {
+                syncDockPanels(
+                    api,
+                    specs.filter((panel) => !closed.has(panel.id))
+                );
+            } finally {
+                syncing = false;
+            }
+        },
+        dispose: () => subscription.dispose(),
+    };
+};

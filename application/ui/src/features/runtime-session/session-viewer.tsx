@@ -1,18 +1,12 @@
 import { ReactNode, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 
 import { Button, Flex, Heading, Loading, ProgressCircle, Text, View } from '@geti-ui/ui';
-import {
-    DockviewApi,
-    DockviewReact,
-    DockviewReadyEvent,
-    IDockviewPanelProps,
-    IDockviewReactProps,
-} from 'dockview-react';
+import { DockviewReact, DockviewReadyEvent, IDockviewPanelProps, IDockviewReactProps } from 'dockview-react';
 
 import { $api } from '../../api/client';
 import { SchemaEnvironmentDraft, SchemaSessionEnvironment } from '../../api/openapi-spec';
 import { physicalAiTheme } from '../dockview';
-import { DockPanelSpec, syncDockPanels } from '../dockview/layout';
+import { createDockPanelSync, DockPanelSpec } from '../dockview/layout';
 import { useProjectId } from '../projects/use-project';
 import { AvailableSchemaRobot, isUnavailableRobot } from '../robots/robot-types';
 import { InlineAlert } from '../robots/setup-wizard/shared/inline-alert';
@@ -59,18 +53,19 @@ const toPanelSpecs = (environment: SchemaSessionEnvironment): DockPanelSpec[] =>
 ];
 
 const SessionDock = ({ environment }: { environment: SchemaSessionEnvironment }) => {
-    const api = useRef<DockviewApi>(null);
+    const dock = useRef<ReturnType<typeof createDockPanelSync> | null>(null);
 
     const onReady = (event: DockviewReadyEvent) => {
-        api.current = event.api;
-        syncDockPanels(event.api, toPanelSpecs(environment));
+        dock.current?.dispose();
+        dock.current = createDockPanelSync(event.api);
+        dock.current.sync(toPanelSpecs(environment));
     };
 
     useEffect(() => {
-        if (api.current) {
-            syncDockPanels(api.current, toPanelSpecs(environment));
-        }
+        dock.current?.sync(toPanelSpecs(environment));
     }, [environment]);
+
+    useEffect(() => () => dock.current?.dispose(), []);
 
     return (
         <View flex backgroundColor={'gray-200'} height={'100%'} minHeight={0} position={'relative'}>
