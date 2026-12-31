@@ -3,8 +3,8 @@
 
 import { useState } from 'react';
 
-import { rs } from '@rstest/core';
 import { DialogContainer } from '@geti-ui/ui';
+import { rs } from '@rstest/core';
 import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { HttpResponse } from 'msw';
