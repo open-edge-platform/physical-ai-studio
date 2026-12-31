@@ -220,7 +220,7 @@ async def _agent_has_keys(agent_path: str | None) -> bool:
     import asyncssh
 
     try:
-        agent = await asyncssh.connect_agent(agent_path)
+        agent = await asyncssh.connect_agent(agent_path or "")
     except (OSError, ValueError, asyncssh.Error):
         return False
     try:
