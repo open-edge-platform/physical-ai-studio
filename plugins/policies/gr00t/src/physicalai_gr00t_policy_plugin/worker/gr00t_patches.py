@@ -18,10 +18,21 @@ Gap upstream leaves -> patch (upstream symbol replaced or relied on):
 - Several GPUs trip Trainer's DataParallel -> `use_one_gpu` (``CUDA_VISIBLE_DEVICES``)
 - Exporter does not return its verification -> `suite_exporter`
   (``export_ov_n1d7_single_ov.verify_openvino_single_ov``)
+- Exporter writes no INT8 weights -> `suite_exporter`, with ``gr00t_int8.py`` in the NNCF environment
 - Suite scripts are not an importable package -> `import_suite` (``scripts/deployment`` on ``sys.path``)
 - No public OpenVINO policy loader -> `suite_openvino_policy`
   (``gr00t.eval.run_gr00t_server._load_policy_config_only``, ``ov_n1d7_forward``)
+- Loads the backbone's published weights, which the package's replace -> `backbone_without_weights`
+  (``transformers.Qwen3VLForConditionalGeneration.from_pretrained``)
+- Loading a tokenizer needs the network -> `skip_tokenizer_lookup`
+  (``PreTrainedTokenizerBase._patch_mistral_regex``)
 - OpenVINO cache written beside the package -> `openvino_cache_view` (``<model>/../.ov_cache``)
+- Every core wakes for tiny CPU operations -> `use_one_cpu_thread` (``torch.set_num_threads``)
+- Images pass through PIL and the same prompt is tokenized on every call -> `DirectInputs`
+  (``Gr00tN1d7Processor._get_vlm_inputs``, ``Gr00tPolicy.collate_fn``, ``Qwen2VLImageProcessorFast``)
+- The model computes vocabulary scores it discards, and projects the same context in every
+  denoising step -> `skip_repeated_work` (``Qwen3Backbone.model.lm_head``,
+  ``BasicTransformerBlock.attn1``)
 - Noise drawn on device differs per backend -> `seeded_noise` (``torch.randn``)
 
 Runs inside GR00T's pinned Python 3.10/3.12 worker environments with only
@@ -38,6 +49,7 @@ import json
 import math
 import os
 import runpy
+import subprocess  # ruff: ignore[suspicious-subprocess-import]  # Fixed interpreter and script.
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -45,7 +57,7 @@ from typing import TYPE_CHECKING, Any
 from unittest.mock import patch
 
 if TYPE_CHECKING:
-    from collections.abc import Generator, MutableMapping, Sequence
+    from collections.abc import Callable, Generator, MutableMapping, Sequence
 
 RUN_INFO_NAME = "physicalai_run.json"
 
@@ -315,8 +327,10 @@ class SuiteExport:
 
 
 @contextlib.contextmanager
-def suite_exporter(ctx: Any) -> Generator[SuiteExport, None, None]:
+def suite_exporter(ctx: Any, *, nncf_python: str | None = None) -> Generator[SuiteExport, None, None]:
     """Adapt the Suite's single-IR exporter: refuse remote code, read LeRobot v3.0, keep its verification.
+
+    With *nncf_python*, compress the IR to INT8 before the exporter verifies it.
 
     Yields:
         The exporter; ``verification`` is set once the exporter verifies its IR.
@@ -328,8 +342,11 @@ def suite_exporter(ctx: Any) -> Generator[SuiteExport, None, None]:
     suite = SuiteExport(import_suite(project_dir(ctx), "export_ov_n1d7_single_ov"))
     native_verify = suite.exporter.verify_openvino_single_ov
 
-    def verify(*args: Any, **kwargs: Any) -> Any:
-        metrics = native_verify(*args, **kwargs)
+    def verify(output_path: str, *args: Any, **kwargs: Any) -> Any:
+        if nncf_python:
+            script = Path(__file__).with_name("gr00t_int8.py")
+            subprocess.run([nncf_python, "-I", str(script), output_path], check=True)  # ruff: ignore[subprocess-without-shell-equals-true]
+        metrics = native_verify(output_path, *args, **kwargs)
         suite.verification = _finite_numbers(metrics)
         return metrics
 
@@ -353,11 +370,13 @@ def suite_openvino_policy(
     """
     from gr00t.data.embodiment_tags import EmbodimentTag
     from gr00t.eval.run_gr00t_server import _load_policy_config_only  # ruff: ignore[import-private-name]
+    from transformers.modeling_utils import no_init_weights
 
     setup = import_suite(project, "ov_n1d7_forward").setup_openvino_models_n1d7_single
     if cache_dir:
         model_dir = openvino_cache_view(model_dir, Path(cache_dir))
-    policy = _load_policy_config_only(str(model_dir), EmbodimentTag.resolve(embodiment_tag))
+    with backbone_without_weights(), no_init_weights():  # The IR holds every weight; `setup` deletes these modules.
+        policy = _load_policy_config_only(str(model_dir), EmbodimentTag.resolve(embodiment_tag))
     setup(policy, ov_model_path=str(model_dir), device=device, static_shape=static_shape)
     return policy
 
@@ -401,6 +420,218 @@ def _finite_numbers(metrics: Any) -> dict[str, float] | None:
 
 
 # Inference ----------------------------------------------------------------------------------------
+
+
+def skip_tokenizer_lookup() -> None:
+    """Load tokenizers without the network.
+
+    Transformers 4.57.3 asks the Hugging Face Hub whether each tokenizer derives from Mistral's, whose
+    pattern it then repairs, even in offline mode and for cached files. GR00T's is Qwen's.
+
+    Raises:
+        AttributeError: If Transformers no longer has this lookup.
+    """
+    from transformers import PreTrainedTokenizerBase
+
+    if not hasattr(PreTrainedTokenizerBase, "_patch_mistral_regex"):
+        msg = "Transformers no longer has the tokenizer lookup that this patch skips; recheck it."
+        raise AttributeError(msg)
+    PreTrainedTokenizerBase._patch_mistral_regex = classmethod(lambda _cls, tokenizer, *_args, **_kwargs: tokenizer)
+
+
+@contextlib.contextmanager
+def backbone_without_weights() -> Generator[None, None, None]:
+    """Build the backbone from its configuration, without the 4.9 GB of weights in its repository.
+
+    A package has its own backbone weights: a native checkpoint overwrites the repository's, and the
+    OpenVINO IR contains them. If a native checkpoint lacked one, PyTorch would refuse to move the
+    empty parameter to the device.
+
+    Yields:
+        Nothing.
+    """
+    import torch
+    from transformers import AutoConfig, Qwen3VLForConditionalGeneration
+
+    def from_config(name: str, *, torch_dtype: Any = None, trust_remote_code: bool = False, **kwargs: Any) -> Any:
+        dtype = torch_dtype or torch.get_default_dtype()
+        config = AutoConfig.from_pretrained(name, trust_remote_code=trust_remote_code)
+        for part in (config, config.text_config, config.vision_config):
+            part.dtype = dtype
+        return Qwen3VLForConditionalGeneration._from_config(config, dtype=dtype, **kwargs)
+
+    with patch.object(Qwen3VLForConditionalGeneration, "from_pretrained", from_config):
+        yield
+
+
+def use_one_cpu_thread() -> None:
+    """Prepare inputs on one CPU thread, unless the user set ``OMP_NUM_THREADS``.
+
+    PyTorch otherwise splits each small operation over every core. The cores went idle while the
+    model ran, so waking them takes longer than the work, and one busy core stalls the whole call.
+    Call this after loading, and only if PyTorch does not run the model on the CPU.
+    """
+    if "OMP_NUM_THREADS" in os.environ:
+        return
+    import torch
+
+    torch.set_num_threads(1)
+
+
+class DirectInputs:
+    """Build the inputs upstream's processor and collator build, without their detours.
+
+    Upstream crops and resizes each frame, then converts it to channels-first, back, to PIL, and to a
+    tensor again before cutting it into patches, and it formats and tokenizes the prompt on every
+    call. This keeps upstream's crop, resize, and normalization, cuts the patches directly from the
+    frames, and reuses the tokens while the prompt stays the same.
+
+    The first call with a prompt runs upstream's code and compares the pixel values. If they are not
+    identical, upstream's code handles every later call.
+    """
+
+    def __init__(self, policy: Any) -> None:
+        """Wrap *policy*'s processor and collator; `install` puts the wrappers in place."""
+        import torch
+
+        self._policy = policy
+        # What `_get_action` casts the inputs to: only the Suite's policy names it, upstream's hard-codes bf16.
+        self._dtype = getattr(policy, "model_dtype", torch.bfloat16)
+        self._vlm_inputs = policy.processor._get_vlm_inputs
+        self._collate = policy.collate_fn
+        self._images = policy.collate_fn.processor.image_processor
+        self._prompt: tuple[str, tuple[int, ...]] | None = None
+        self._tokens: dict[str, Any] = {}
+
+    @classmethod
+    def install(cls, policy: Any) -> None:
+        """Speed up *policy*'s input preparation, if its checkpoint uses the albumentations transforms."""
+        if policy.processor.use_albumentations:
+            direct = cls(policy)
+            policy.processor._get_vlm_inputs = direct.vlm_inputs
+            policy.collate_fn = direct.collate
+
+    def vlm_inputs(self, *, image_keys: Any, images: Any, masks: Any, image_transform: Any, language: str) -> Any:
+        """Replace ``Gr00tN1d7Processor._get_vlm_inputs``.
+
+        Returns:
+            The transformed frames for a known prompt, otherwise upstream's own result.
+        """
+        if self._prompt is not None and self._prompt[0] == language and masks is None:
+            import torch
+            from gr00t.model.gr00t_n1d7.image_augmentations import apply_with_replay
+
+            views = [apply_with_replay(image_transform, images[key])[0] for key in image_keys]
+            # Upstream orders frames by time, then by camera.
+            frames = torch.stack([frame.permute(1, 2, 0) for step in zip(*views, strict=True) for frame in step])
+            if self._prompt[1] == tuple(frames.shape):
+                return {"vlm_content": {"frames": frames}}
+        return self._vlm_inputs(
+            image_keys=image_keys,
+            images=images,
+            masks=masks,
+            image_transform=image_transform,
+            language=language,
+        ) | {"language": language}
+
+    def collate(self, features: list[dict[str, Any]]) -> Any:
+        """Replace ``Gr00tPolicy.collate_fn`` for the one observation a worker call holds.
+
+        Returns:
+            Upstream's batch.
+        """
+        (feature,) = features
+        feature = dict(feature)
+        content = feature.pop("vlm_content")
+        language = feature.pop("language", None)
+        if "frames" in content:
+            batch = self._collate([feature])
+            batch["inputs"].update({key: value.clone() for key, value in self._tokens.items()})
+            batch["inputs"]["pixel_values"] = self.pixel_values(content["frames"])
+            return batch
+        batch = self._collate([{**feature, "vlm_content": content}])
+        self._learn(language, content["images"], {k: v for k, v in batch["inputs"].items() if k not in feature})
+        return batch
+
+    def pixel_values(self, frames: Any) -> Any:
+        """Normalize ``(N, H, W, C)`` uint8 frames and cut them into the patches ``Qwen2VLImageProcessorFast`` returns.
+
+        Returns:
+            One row per patch, in the model's dtype.
+        """
+        import torch
+
+        images = self._images
+        count, height, width, channels = frames.shape
+        size, merge = images.patch_size, images.merge_size
+        rows, columns = height // (size * merge), width // (size * merge)
+        patches = (
+            frames
+            .reshape(count, rows, merge, size, columns, merge, size, channels)
+            .permute(0, 1, 4, 2, 5, 7, 3, 6)
+            .reshape(-1, channels, size, size)
+        )
+        patches = images.rescale_and_normalize(
+            patches,
+            images.do_rescale,
+            images.rescale_factor,
+            images.do_normalize,
+            tuple(images.image_mean),
+            tuple(images.image_std),
+        ).to(self._dtype)
+        # The model reads a still image as a video that repeats one frame.
+        return torch.stack([patches] * images.temporal_patch_size, dim=2).flatten(1)
+
+    def _learn(self, language: str, images: Any, inputs: dict[str, Any]) -> None:
+        """Reuse the tokens for *language* if `pixel_values` reproduces upstream's, else restore upstream's code."""
+        import numpy as np
+        import torch
+
+        expected = inputs.pop("pixel_values").to(self._dtype)
+        try:
+            frames = torch.from_numpy(np.stack([np.asarray(image) for image in images]))
+            identical = torch.equal(self.pixel_values(frames), expected)
+        except (RuntimeError, ValueError):  # Frames that differ in size or that upstream resizes to whole patches.
+            identical = False
+        if identical:
+            self._prompt, self._tokens = (language, tuple(frames.shape)), inputs
+            return
+        print("GR00T prepares inputs with upstream's slower code: the faster code gave other pixels.", file=sys.stderr)
+        self._policy.processor._get_vlm_inputs = self._vlm_inputs
+        self._policy.collate_fn = self._collate
+
+
+def skip_repeated_work(policy: Any) -> None:
+    """Drop work from a native policy that cannot change its actions.
+
+    The backbone scores every token against the whole vocabulary, but GR00T reads only the hidden
+    states. The action head's cross-attention projects the image and text features to keys and values
+    in every denoising step, though these features change only between predictions.
+    """
+    import torch
+
+    policy.model.backbone.model.lm_head = torch.nn.Identity()
+    for block in policy.model.action_head.model.transformer_blocks:
+        if block.cross_attention_dim is not None:
+            for projection in (block.attn1.to_k, block.attn1.to_v):
+                projection.forward = _reuse_last(projection.forward)
+
+
+def _reuse_last(function: Callable[[Any], Any]) -> Callable[[Any], Any]:
+    """Keep *function*'s last result for as long as it is called with the same object.
+
+    Returns:
+        The wrapped function.
+    """
+    argument = result = None
+
+    def call(value: Any) -> Any:
+        nonlocal argument, result
+        if value is not argument:
+            argument, result = value, function(value)
+        return result
+
+    return call
 
 
 @contextlib.contextmanager

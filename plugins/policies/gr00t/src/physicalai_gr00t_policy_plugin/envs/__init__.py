@@ -14,6 +14,7 @@ from importlib import resources  # nosemgrep  # Python 3.10+ only.
 from typing import TYPE_CHECKING, Any
 
 from physicalai.isolate import (
+    BundledProject,
     Environment,
     GitProject,
     PatchFile,
@@ -94,6 +95,16 @@ OPENVINO = Environment(
     name="robotics-ai-suite-openvino",
     owner=FRAMEWORK,
     package="gr00t",
+    distribution=DISTRIBUTION,
+)
+
+# Apart from OPENVINO, whose key packages record: adding NNCF there would lock out existing packages.
+NNCF = Environment(
+    source=BundledProject(resources.files(__package__) / "nncf"),
+    profiles={"cpu": SyncProfile(python="3.12")},
+    name="nncf",
+    owner=FRAMEWORK,
+    package="nncf",
     distribution=DISTRIBUTION,
 )
 

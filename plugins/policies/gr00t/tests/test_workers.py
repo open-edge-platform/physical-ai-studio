@@ -5,7 +5,10 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib
+import json
+import os
 import subprocess  # ruff: ignore[suspicious-subprocess-import]  # Fixed interpreter import-isolation check.
 import sys
 import threading
@@ -127,9 +130,15 @@ def test_inference_server_loads_predicts_and_resets_directly(
 ) -> None:
     infer = workers["gr00t_infer_worker"]
     monkeypatch.setattr(workers["gr00t_patches"], "guard_remote_code", lambda: None)
+    monkeypatch.setattr(workers["gr00t_patches"], "use_one_cpu_thread", lambda: single_threaded.append(True))
     monkeypatch.setattr(infer, "_torch_device", lambda requested: "cpu" if requested == "auto" else requested)
 
     resets: list[bool] = []
+    single_threaded: list[bool] = []
+    skipped: list[Any] = []
+    monkeypatch.setattr(workers["gr00t_patches"], "skip_repeated_work", skipped.append)
+    monkeypatch.setattr(workers["gr00t_patches"], "skip_tokenizer_lookup", lambda: None)
+    monkeypatch.setattr(workers["gr00t_patches"], "backbone_without_weights", contextlib.nullcontext)
     seen_observations: list[dict[str, Any]] = []
 
     class _FakePolicy:
@@ -141,6 +150,7 @@ def test_inference_server_loads_predicts_and_resets_directly(
                 "state": SimpleNamespace(modality_keys=["x"], delta_indices=[0]),
                 "action": SimpleNamespace(modality_keys=["x"], delta_indices=[0, 1]),
             }
+            self.processor = SimpleNamespace(use_albumentations=False)
             self.model = SimpleNamespace(
                 action_head=SimpleNamespace(config=SimpleNamespace(action_horizon=16, max_action_dim=32)),
             )
@@ -189,6 +199,205 @@ def test_inference_server_loads_predicts_and_resets_directly(
     server.reset()
     assert resets == [True]
 
+    assert not single_threaded  # PyTorch runs the model on the CPU, so it keeps every core.
+    server.load(ctx, "native", model_path, "LIBERO_PANDA", device="cuda:0")
+    assert single_threaded == [True]
+    assert skipped[-1] is server.policy
+
+
+def test_native_policy_skips_repeated_work_with_the_same_result(workers: dict[str, ModuleType]) -> None:
+    torch = pytest.importorskip("torch")
+    computed: list[Any] = []
+
+    class _Projection(torch.nn.Linear):
+        def forward(self, context: Any) -> Any:  # ruff: ignore[any-type]  # torch is an optional import here.
+            computed.append(self)
+            return super().forward(context)
+
+    cross, own = (SimpleNamespace(to_k=_Projection(4, 4), to_v=_Projection(4, 4)) for _ in range(2))
+    blocks = [
+        SimpleNamespace(cross_attention_dim=4, attn1=cross),
+        SimpleNamespace(cross_attention_dim=None, attn1=own),
+    ]
+    backbone = SimpleNamespace(model=SimpleNamespace(lm_head=torch.nn.Linear(4, 100)))
+    head = SimpleNamespace(model=SimpleNamespace(transformer_blocks=blocks))
+    contexts = [torch.randn(1, 3, 4)] * 2 + [torch.randn(1, 3, 4)]  # Two steps of one prediction, then the next.
+    expected = [cross.to_k(context) for context in contexts]
+    computed.clear()
+
+    workers["gr00t_patches"].skip_repeated_work(
+        SimpleNamespace(model=SimpleNamespace(backbone=backbone, action_head=head)),
+    )
+    assert torch.equal(torch.cat([cross.to_k(context) for context in contexts]), torch.cat(expected))
+    assert computed == [cross.to_k] * 2
+    own.to_k(contexts[0])
+    own.to_k(contexts[0])
+    assert computed[2:] == [own.to_k] * 2
+    assert backbone.model.lm_head(contexts[0]) is contexts[0]
+
+
+def test_input_preparation_uses_one_thread_unless_the_user_chose(
+    workers: dict[str, ModuleType],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    torch = pytest.importorskip("torch")
+    chosen: list[int] = []
+    monkeypatch.setattr(torch, "set_num_threads", chosen.append)
+    monkeypatch.setenv("OMP_NUM_THREADS", "4")
+    workers["gr00t_patches"].use_one_cpu_thread()
+    assert not chosen
+    monkeypatch.delenv("OMP_NUM_THREADS")
+    workers["gr00t_patches"].use_one_cpu_thread()
+    assert chosen == [1]
+
+
+@pytest.mark.parametrize(
+    ("devices", "requested", "expected"),
+    [
+        ({"CPU": "Intel(R) Xeon(R)"}, "auto", "CPU"),
+        ({"CPU": "Intel(R) Core(TM)", "GPU": "Intel(R) Graphics (iGPU)", "NPU": "Intel(R) AI Boost"}, "auto", "GPU"),
+        ({"CPU": "", "GPU.0": "Intel(R) Graphics (iGPU)", "GPU.1": "Intel(R) Arc(TM) (dGPU)"}, "auto", "GPU.1"),
+        ({"CPU": "Intel(R) Xeon(R)", "GPU.0": "NVIDIA A100 80GB PCIe (dGPU)"}, "auto", "CPU"),
+        ({"CPU": "", "GPU": "Intel(R) Graphics (iGPU)"}, "cpu", "CPU"),
+        ({"CPU": ""}, "gpu.1", "GPU.1"),
+    ],
+)
+def test_openvino_auto_device_prefers_a_gpu(
+    workers: dict[str, ModuleType],
+    monkeypatch: pytest.MonkeyPatch,
+    devices: dict[str, str],
+    requested: str,
+    expected: str,
+) -> None:
+    core = SimpleNamespace(available_devices=list(devices), get_property=lambda name, _property: devices[name])
+    monkeypatch.setitem(sys.modules, "openvino", SimpleNamespace(Core=lambda: core))
+    assert workers["gr00t_infer_worker"]._openvino_device(requested) == expected
+
+
+_INPUTS_PROBE = """
+import json, sys
+sys.path.insert(0, sys.argv[1])
+import numpy as np, torch
+from types import SimpleNamespace
+import gr00t_patches as patches
+from gr00t.configs.data.embodiment_configs import MODALITY_CONFIGS
+from gr00t.model.gr00t_n1d7.processing_gr00t_n1d7 import Gr00tN1d7Processor
+
+processor = Gr00tN1d7Processor(
+    {"libero_sim": MODALITY_CONFIGS["libero_sim"]},
+    image_crop_size=[230, 230], image_target_size=[256, 256], shortest_image_edge=int(sys.argv[2]),
+    use_albumentations=True, model_name="Qwen/Qwen3-VL-2B-Instruct", transformers_loading_kwargs={},
+)
+processor.eval()
+report = {"fast": [], "identical": []}
+random = np.random.default_rng(0)
+# Upstream's policy casts to bf16 without naming the type; the Suite's names it.
+for dtype, attributes in ((torch.bfloat16, {}), (None, {"model_dtype": None})):
+    policy = SimpleNamespace(processor=processor, collate_fn=processor.collator, **attributes)
+    upstream = processor._get_vlm_inputs, processor.collator
+
+    def prepare(vlm_inputs, collate, size, prompt):
+        images = {k: [random_images[k]] for k in ("image", "wrist_image")}
+        content = vlm_inputs(image_keys=["image", "wrist_image"], images=images, masks=None,
+                             image_transform=processor.eval_image_transform, language=prompt)
+        fast = "frames" in content["vlm_content"]
+        return fast, dict(collate([{"state": np.ones((1, 4), np.float32), "embodiment_id": 2, **content}])["inputs"])
+
+    patches.DirectInputs.install(policy)
+    for size, prompt in [((256, 256), "a"), ((256, 256), "a"), ((480, 640), "a"), ((720, 1280), "a"),
+                         ((480, 640), "put it down"), ((480, 640), "put it down"), ((37, 91), "put it down")]:
+        random_images = {k: random.integers(0, 256, (*size, 3), dtype=np.uint8) for k in ("image", "wrist_image")}
+        _, expected = prepare(*upstream, size, prompt)
+        fast, actual = prepare(processor._get_vlm_inputs, policy.collate_fn, size, prompt)
+        for inputs in (expected, actual):  # Gr00tPolicy casts what the collator returns.
+            inputs["pixel_values"] = inputs["pixel_values"].to(dtype)
+        report["fast"].append(fast)
+        report["identical"].append(actual.keys() == expected.keys() and all(
+            actual[k].dtype == expected[k].dtype and torch.equal(actual[k], expected[k]) for k in expected))
+    del processor._get_vlm_inputs
+print("PROBE " + json.dumps(report))
+"""
+
+
+@pytest.mark.skipif(
+    not os.environ.get("PHYSICALAI_RUN_GR00T_ENV_TESTS"),
+    reason="Set PHYSICALAI_RUN_GR00T_ENV_TESTS=1: prepares the GR00T OpenVINO environment (about 2 GB, CPU).",
+)
+@pytest.mark.parametrize(
+    ("edge", "fast"),
+    [
+        (256, [False, True, True, True, False, True, True]),  # Upstream's code runs once per prompt.
+        (224, [False] * 7),  # Qwen's processor enlarges these frames, which the faster code leaves to upstream.
+    ],
+)
+def test_direct_inputs_are_identical_to_upstream(edge: int, fast: list[bool]) -> None:
+    from physicalai_gr00t_policy_plugin import envs  # ruff: ignore[import-outside-top-level]
+
+    prepared = envs.OPENVINO.prepare()
+    result = subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true]  # Prepared interpreter, fixed probe.
+        [str(prepared.python), "-I", "-c", _INPUTS_PROBE, str(_WORKER_DIR), str(edge)],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=900,
+        env={"PATH": os.environ["PATH"], "HOME": os.environ.get("HOME", "")},
+    )
+    lines = [line for line in result.stdout.splitlines() if line.startswith("PROBE ")]
+    assert lines, result.stderr[-4000:]
+    report = json.loads(lines[-1].removeprefix("PROBE "))
+    assert report["identical"] == [True] * 14
+    assert report["fast"] == fast * 2
+    assert ("upstream's slower code" in result.stderr) == (edge != 256)
+
+
+_OFFLINE_PROBE = """
+import json, sys
+sys.path.insert(0, sys.argv[1])
+import torch
+import gr00t_patches as patches
+from transformers import AutoProcessor, Qwen3VLForConditionalGeneration
+
+name = "Qwen/Qwen3-VL-2B-Instruct"
+patches.skip_tokenizer_lookup()
+AutoProcessor.from_pretrained(name)
+original = Qwen3VLForConditionalGeneration.from_pretrained
+with patches.backbone_without_weights(), torch.device("meta"):  # Enough to see what it builds.
+    models = [
+        Qwen3VLForConditionalGeneration.from_pretrained(name, attn_implementation="sdpa", **options)
+        for options in ({}, {"torch_dtype": torch.bfloat16})
+    ]
+print("PROBE " + json.dumps({
+    "dtypes": [sorted({str(p.dtype) for p in model.parameters()}) for model in models],
+    "restored": Qwen3VLForConditionalGeneration.from_pretrained == original,
+}))
+"""
+
+
+@pytest.mark.skipif(
+    not os.environ.get("PHYSICALAI_RUN_GR00T_ENV_TESTS"),
+    reason="Set PHYSICALAI_RUN_GR00T_ENV_TESTS=1: prepares the GR00T OpenVINO environment (about 2 GB, CPU).",
+)
+def test_backbone_loads_offline_without_its_weights(tmp_path: Path) -> None:
+    from physicalai_gr00t_policy_plugin import envs  # ruff: ignore[import-outside-top-level]
+
+    prepared = envs.OPENVINO.prepare()
+    env = {"PATH": os.environ["PATH"], "HOME": os.environ.get("HOME", ""), "HF_HUB_CACHE": str(tmp_path)}
+    offline = {"HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"}  # What the adapter's `offline` option sets.
+    for extra in ({}, offline):  # The first run fills the empty cache.
+        result = subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true]  # Prepared interpreter, fixed probe.
+            [str(prepared.python), "-I", "-c", _OFFLINE_PROBE, str(_WORKER_DIR)],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=900,
+            env=env | extra,
+        )
+        lines = [line for line in result.stdout.splitlines() if line.startswith("PROBE ")]
+        assert lines, result.stderr[-4000:]
+        report = json.loads(lines[-1].removeprefix("PROBE "))
+        assert report == {"dtypes": [["torch.float32"], ["torch.bfloat16"]], "restored": True}
+    assert not list(tmp_path.rglob("*.safetensors"))
+
 
 def test_openvino_cache_view_keeps_the_package_unchanged(workers: dict[str, ModuleType], tmp_path: Path) -> None:
     package_a = tmp_path / "package_a" / "openvino"
@@ -231,6 +440,7 @@ def test_export_worker_returns_verification_record_directly_without_sidecar(
     deployment = tmp_path / "scripts" / "deployment"
     deployment.mkdir(parents=True)
     exporter_mod = ModuleType("export_ov_n1d7_single_ov")
+    verified: list[str] = []
 
     class _ExportConfig:
         output_dir: str
@@ -240,12 +450,15 @@ def test_export_worker_returns_verification_record_directly_without_sidecar(
                 setattr(self, key, value)
             self.output_name = "gr00t_n1d7_fp16"
 
-    def verify_openvino_single_ov() -> dict[str, Any]:
+    def verify_openvino_single_ov(output_path: str) -> dict[str, Any]:
+        verified.append(Path(output_path).read_text(encoding="utf-8"))
         return {"cosine": 0.9999, "mae": 1e-4, "flag": True, "bad": float("nan")}
 
     def exporter_main(config: _ExportConfig) -> None:
-        Path(config.output_dir).mkdir(parents=True, exist_ok=True)
-        exporter_mod.verify_openvino_single_ov()
+        output_path = Path(config.output_dir) / "model.xml"
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_text("fp16", encoding="utf-8")
+        exporter_mod.verify_openvino_single_ov(output_path=str(output_path))
 
     exporter_mod.ExportConfig = _ExportConfig  # type: ignore[attr-defined]
     exporter_mod.verify_openvino_single_ov = verify_openvino_single_ov  # type: ignore[attr-defined]
@@ -287,6 +500,71 @@ def test_export_worker_returns_verification_record_directly_without_sidecar(
     }
     assert not (out_dir / "physicalai_export.json").exists()
     assert exporter_mod.verify_openvino_single_ov is verify_openvino_single_ov
+
+    # Called as `python -I gr00t_int8.py model.xml`, and before the exporter verifies the IR.
+    nncf_python = tmp_path / "python"
+    nncf_python.write_text('#!/bin/sh\n[ -f "$2" ] && printf int8 > "$3"\n', encoding="utf-8")
+    nncf_python.chmod(0o755)
+    record = export_worker.export(
+        _FakeContext(project=tmp_path),
+        model_path=str(tmp_path / "ckpt"),
+        embodiment_tag="LIBERO_PANDA",
+        output_dir=str(out_dir),
+        nncf_python=str(nncf_python),
+    )
+    assert record["precision"] == "int8"
+    assert verified == ["fp16", "int8"]
+
+
+_MODEL_PROBE = """
+import sys
+import numpy as np
+import openvino as ov
+from openvino import opset13 as ops
+
+path, action = sys.argv[1:]
+if action == "write":
+    x = ops.parameter([1, 256], np.float32)
+    weights = np.random.default_rng(0).normal(size=(256, 256)).astype(np.float32)
+    ov.save_model(ov.Model([ops.matmul(x, weights, False, False)], [x]), path)
+model = ov.Core().read_model(path)
+types = sorted({op.get_element_type().get_type_name() for op in model.get_ops() if op.get_type_name() == "Constant"})
+output = ov.Core().compile_model(model, "CPU")(np.ones((1, 256), np.float32))[0]
+print("PROBE", types, *output[0, :8])
+"""
+
+
+@pytest.mark.skipif(
+    not os.environ.get("PHYSICALAI_RUN_GR00T_ENV_TESTS"),
+    reason="Set PHYSICALAI_RUN_GR00T_ENV_TESTS=1: prepares the GR00T OpenVINO and NNCF environments (CPU).",
+)
+def test_int8_weights_load_in_the_openvino_environment(tmp_path: Path) -> None:
+    from physicalai_gr00t_policy_plugin import envs  # ruff: ignore[import-outside-top-level]
+
+    model = tmp_path / "model.xml"
+
+    def run(python: Path, *args: str) -> list[str]:
+        result = subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true]  # Prepared interpreter.
+            [str(python), "-I", *args],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert result.returncode == 0, result.stderr[-4000:]
+        return [line for line in result.stdout.splitlines() if line.startswith("PROBE ")]
+
+    openvino = envs.OPENVINO.prepare().python
+    (before,) = run(openvino, "-c", _MODEL_PROBE, str(model), "write")
+    size = model.with_suffix(".bin").stat().st_size
+    run(envs.NNCF.prepare().python, str(_WORKER_DIR / "gr00t_int8.py"), str(model))
+    (after,) = run(openvino, "-c", _MODEL_PROBE, str(model), "read")
+
+    assert "'i8'" not in before
+    assert "'i8'" in after
+    assert model.with_suffix(".bin").stat().st_size < 0.6 * size
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["model.bin", "model.xml"]
+    values = [np.array(line.split("]")[1].split(), dtype=np.float32) for line in (before, after)]
+    np.testing.assert_allclose(*values, atol=0.5)
 
 
 def _progress_callback(workers: dict[str, ModuleType], ctx: _FakeContext, run: Any) -> Any:  # ruff: ignore[any-type]

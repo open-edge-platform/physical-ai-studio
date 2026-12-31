@@ -12,6 +12,7 @@ import json
 import os
 import subprocess  # ruff: ignore[suspicious-subprocess-import]  # Fixed interpreter and probe script.
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -335,6 +336,41 @@ def test_openvino_export_runs_job_directly_and_packages_its_record(
     assert descriptor["export"]["verification"] == {"cosine": 1.0}
     assert descriptor["backbone_source"] == "nvidia/Cosmos-Reason2-2B"
     assert not (artifact / "openvino" / "physicalai_export.json").exists()
+
+
+def test_openvino_export_compresses_weights_in_the_nncf_environment(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    dataset = tmp_path / "dataset"
+    (dataset / "meta").mkdir(parents=True)
+    (dataset / "meta" / "modality.json").write_text(json.dumps(LIBERO_MODALITY), encoding="utf-8")
+    checkpoint = tmp_path / "checkpoint"
+    checkpoint.mkdir()
+    (checkpoint / "config.json").write_text('{"model_name": "nvidia/Cosmos-Reason2-2B"}', encoding="utf-8")
+    requests: list[tuple[str, str | None]] = []
+
+    def fake_run_job(*_args: object, **kwargs: Any) -> dict[str, Any]:  # ruff: ignore[any-type]
+        request = kwargs["kwargs"]
+        requests.append((request["precision"], request["nncf_python"]))
+        (Path(request["output_dir"]) / "config").mkdir(parents=True)
+        return {"precision": "int8" if request["nncf_python"] else request["precision"]}
+
+    def fake_prepare(env: object, accelerator: str) -> SimpleNamespace:
+        assert (env, accelerator) == (envs.NNCF, "cpu")
+        return SimpleNamespace(python=Path("/nncf/python"))
+
+    monkeypatch.setattr(engine, "run_job", fake_run_job)
+    monkeypatch.setattr(engine, "prepare", fake_prepare)
+    options = {"dataset_path": dataset, "embodiment_tag": "LIBERO_PANDA"}
+    for precision in ("int8", "fp32"):
+        output = Gr00tEngine.export_openvino(checkpoint, tmp_path / precision, precision=precision, **options)
+        descriptor = json.loads((output / "gr00t_n1d7.gr00t" / "package.json").read_text(encoding="utf-8"))
+        assert descriptor["export"]["precision"] == precision
+    assert requests == [("fp16", "/nncf/python"), ("fp32", None)]
+
+    with pytest.raises(ValueError, match="fp16, fp32, int8, got 'int4'"):
+        Gr00tEngine.export_openvino(checkpoint, tmp_path / "int4", precision="int4", **options)
 
 
 def test_openvino_export_expands_user_dataset_path_for_worker(

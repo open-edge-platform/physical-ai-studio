@@ -62,14 +62,15 @@ class Gr00tRuntimeAdapter(RuntimeAdapter):
         """Configure the adapter.
 
         Args:
-            device: ``auto``, a PyTorch device for native packages, or an
-                OpenVINO device for OpenVINO packages.
+            device: A PyTorch device for native packages or an OpenVINO device for
+                OpenVINO packages. ``auto`` picks a GPU if there is one, else the CPU.
             interpreter: User-managed worker interpreter instead of a managed environment.
             project: Isaac-GR00T checkout used by *interpreter*.
             seed: Draw flow-matching noise from a seeded CPU generator. Calls use
                 ``seed + n`` for the n-th prediction since the last reset, so two
                 adapters with the same seed see identical noise.
-            static_shape: Compile OpenVINO models with static input shapes.
+            static_shape: Compile OpenVINO models with static input shapes. Predictions
+                are faster, but the first one compiles the model and takes seconds.
             cache_dir: Writable directory for OpenVINO's compiled-model cache.
                 Defaults to a per-package directory in the GR00T cache; the
                 package itself is never written.
