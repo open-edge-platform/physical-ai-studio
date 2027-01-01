@@ -9,10 +9,11 @@ and the store is sampled at ``hz`` into one binary observation per tick. See
 ``schemas/runtime_session.py`` for the messages.
 """
 
+from __future__ import annotations
+
 import asyncio
-from collections.abc import Callable
-from typing import Annotated, Any
-from uuid import UUID
+from typing import TYPE_CHECKING, Annotated, Any
+from uuid import UUID  # noqa: TC003 - FastAPI resolves route annotations at runtime
 
 import anyio
 from fastapi import APIRouter, Query, WebSocket
@@ -34,10 +35,7 @@ from api.dependencies import (
     SimulationManagerDep,
 )
 from exceptions import RuntimeSessionCommandError
-from runtime_session import session as runtime_session
 from runtime_session.bus import STATUSES, Bus, BusRequestError, NoResponderError, Subscription, command_key
-from runtime_session.resolve import project_resolvers
-from runtime_session.session import RuntimeSession
 from runtime_session.store import ACTION, STATE, Sample
 from schemas.runtime_session import (
     AckMessage,
@@ -53,6 +51,11 @@ from schemas.runtime_session import (
 from schemas.simulation import SimulationStatus, simulation_run
 from services.simulation_manager import SimulationManager
 from workers.rate import Rate
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from runtime_session.session import RuntimeSession
 
 router = APIRouter(prefix="/api/projects/{project_id}/runtime", tags=["Runtime Sessions"])
 
@@ -105,6 +108,9 @@ async def runtime_session_websocket(  # noqa: PLR0913, D103 - FastAPI dependenci
     robot_simulations: RobotSimulationServiceDep,
     hz: Annotated[float, Query(gt=0, le=60)] = 20,
 ) -> None:
+    from runtime_session.resolve import project_resolvers
+    from runtime_session.session import EVENTS, RuntimeSession
+
     await websocket.accept()
     project = await project_service.get_project_by_id(project_id)
     session = RuntimeSession(
@@ -120,7 +126,7 @@ async def runtime_session_websocket(  # noqa: PLR0913, D103 - FastAPI dependenci
     async with session:
         try:
             with (
-                session.bus.subscribe(runtime_session.EVENTS, SessionEvent) as events,
+                session.bus.subscribe(EVENTS, SessionEvent) as events,
                 session.bus.subscribe(STATUSES, StatusMessage) as statuses,
             ):
                 await websocket.send_json(StateMessage(data=session.state()).model_dump(mode="json"))

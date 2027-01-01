@@ -28,8 +28,8 @@ def test_get_inference_devices_returns_torch_cpu_when_openvino_missing() -> None
     with (
         patch("services.system_service.import_module", side_effect=ImportError),
         patch("services.system_service.SystemService._get_system_memory", return_value=64_000),
-        patch("services.system_service.torch.xpu.is_available", return_value=False),
-        patch("services.system_service.torch.cuda.is_available", return_value=False),
+        patch("torch.xpu.is_available", return_value=False),
+        patch("torch.cuda.is_available", return_value=False),
     ):
         devices = SystemService.get_inference_devices()
 
@@ -46,16 +46,16 @@ def test_get_inference_devices_returns_torch_accelerators() -> None:
     with (
         patch("services.system_service.import_module", side_effect=ImportError),
         patch("services.system_service.SystemService._get_system_memory", return_value=64_000),
-        patch("services.system_service.torch.xpu.is_available", return_value=True),
-        patch("services.system_service.torch.xpu.device_count", return_value=1),
+        patch("torch.xpu.is_available", return_value=True),
+        patch("torch.xpu.device_count", return_value=1),
         patch(
-            "services.system_service.torch.xpu.get_device_properties",
+            "torch.xpu.get_device_properties",
             return_value=_device_props("Intel Arc", 8_000),
         ),
-        patch("services.system_service.torch.cuda.is_available", return_value=True),
-        patch("services.system_service.torch.cuda.device_count", return_value=1),
+        patch("torch.cuda.is_available", return_value=True),
+        patch("torch.cuda.device_count", return_value=1),
         patch(
-            "services.system_service.torch.cuda.get_device_properties",
+            "torch.cuda.get_device_properties",
             return_value=_device_props("NVIDIA GPU", 16_000),
         ),
     ):
@@ -83,8 +83,8 @@ def test_get_inference_devices_returns_openvino_devices() -> None:
     with (
         patch("services.system_service.import_module", return_value=openvino),
         patch("services.system_service.SystemService._get_system_memory", return_value=64_000),
-        patch("services.system_service.torch.xpu.is_available", return_value=False),
-        patch("services.system_service.torch.cuda.is_available", return_value=False),
+        patch("torch.xpu.is_available", return_value=False),
+        patch("torch.cuda.is_available", return_value=False),
     ):
         devices = SystemService.get_inference_devices()
 
@@ -105,8 +105,8 @@ def test_get_inference_devices_uses_openvino_fallback_values() -> None:
     with (
         patch("services.system_service.import_module", return_value=openvino),
         patch("services.system_service.SystemService._get_system_memory", return_value=64_000),
-        patch("services.system_service.torch.xpu.is_available", return_value=False),
-        patch("services.system_service.torch.cuda.is_available", return_value=False),
+        patch("torch.xpu.is_available", return_value=False),
+        patch("torch.cuda.is_available", return_value=False),
     ):
         devices = SystemService.get_inference_devices()
 
@@ -140,7 +140,9 @@ def test_get_video_recording_presets_returns_discovered_presets() -> None:
         SimpleNamespace(id="intel-qsv-h264", name="Intel GPU QSV", description="Hardware encoding"),
         SimpleNamespace(id="cpu-h264", name="CPU H.264", description="Software encoding"),
     ]
-    with patch("services.system_service.available_video_encoding_presets", return_value=presets):
+    with patch(
+        "internal_datasets.lerobot.video_encoding_settings.available_video_encoding_presets", return_value=presets
+    ):
         result = SystemService.get_video_recording_presets()
 
     assert result.presets == [

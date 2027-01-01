@@ -30,7 +30,6 @@ from exceptions import (
     TrainerImageVerificationError,
 )
 from schemas.hardware import DeviceType
-from services.ssh import sigstore_verify
 from services.ssh.trainer_image import (
     PROTOCOL_LABEL,
     image_present_locally,
@@ -268,6 +267,8 @@ async def resolve_protocol_image(
 
 async def verify_image_signature(image: ResolvedImage, settings: Settings) -> None:
     """Authenticate the exact digest before any pull or launch; fail closed."""
+    from services.ssh import sigstore_verify
+
     try:
         await sigstore_verify.verify_signature(
             image.digest_reference,

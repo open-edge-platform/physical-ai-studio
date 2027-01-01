@@ -4,6 +4,7 @@ from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
 from internal_datasets.access_mode import DatasetAccessMode
+from internal_datasets.lerobot import lerobot_dataset, video_encoding_settings
 from internal_datasets.utils import _load_read_dataset, get_internal_read_dataset, get_internal_recording_dataset
 from schemas.dataset import Dataset
 
@@ -22,7 +23,7 @@ def _make_dataset() -> Dataset:
 
 def test_get_internal_read_dataset_uses_read_only_mode() -> None:
     dataset = _make_dataset()
-    with patch("internal_datasets.utils.InternalLeRobotDataset") as mocked_cls:
+    with patch.object(lerobot_dataset, "InternalLeRobotDataset") as mocked_cls:
         get_internal_read_dataset(dataset)
 
     mocked_cls.assert_called_once()
@@ -38,7 +39,7 @@ def test_read_dataset_cache_refreshes_when_metadata_changes(tmp_path: Path) -> N
     _load_read_dataset.cache_clear()
     with (
         patch.object(Dataset, "path", property(lambda _: str(tmp_path))),
-        patch("internal_datasets.utils.InternalLeRobotDataset") as mocked_cls,
+        patch.object(lerobot_dataset, "InternalLeRobotDataset") as mocked_cls,
     ):
         first = get_internal_read_dataset(dataset)
         assert get_internal_read_dataset(dataset) is first
@@ -61,7 +62,7 @@ def test_read_dataset_cache_handles_five_datasets(tmp_path: Path) -> None:
     _load_read_dataset.cache_clear()
     with (
         patch.object(Dataset, "path", property(lambda dataset: str(paths[dataset.id]))),
-        patch("internal_datasets.utils.InternalLeRobotDataset") as mocked_cls,
+        patch.object(lerobot_dataset, "InternalLeRobotDataset") as mocked_cls,
     ):
         for dataset in [*datasets, *datasets]:
             get_internal_read_dataset(dataset)
@@ -71,7 +72,7 @@ def test_read_dataset_cache_handles_five_datasets(tmp_path: Path) -> None:
 
 def test_get_internal_recording_dataset_uses_recording_mode() -> None:
     dataset = _make_dataset()
-    with patch("internal_datasets.utils.InternalLeRobotDataset") as mocked_cls:
+    with patch.object(lerobot_dataset, "InternalLeRobotDataset") as mocked_cls:
         get_internal_recording_dataset(dataset)
 
     mocked_cls.assert_called_once()
@@ -84,8 +85,8 @@ def test_get_internal_recording_dataset_uses_configured_video_recording_settings
     settings.video_recording.preset = "cpu-h264"
     with (
         patch("internal_datasets.utils.get_settings", return_value=settings),
-        patch("internal_datasets.utils.resolve_video_encoding_settings") as resolve_preset,
-        patch("internal_datasets.utils.InternalLeRobotDataset") as mocked_cls,
+        patch.object(video_encoding_settings, "resolve_video_encoding_settings") as resolve_preset,
+        patch.object(lerobot_dataset, "InternalLeRobotDataset") as mocked_cls,
     ):
         get_internal_recording_dataset(_make_dataset())
 

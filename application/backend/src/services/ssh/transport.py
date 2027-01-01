@@ -35,23 +35,27 @@ persists and accepts the first key presented. If an entry exists, verification
 still fails closed as a mismatch. An ambiguous case also fails closed.
 """
 
+from __future__ import annotations
+
 import asyncio
 import shlex
-from collections.abc import Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field
 from enum import StrEnum
-from pathlib import Path
 from time import perf_counter
-from types import TracebackType
-from typing import Final, Self
-
-import asyncssh
+from typing import TYPE_CHECKING, Final, Self
 
 from exceptions import SshConnectionError
 from services.ssh.connection import AliasTarget, SshConnectionTarget
 from services.ssh.sanitize import sanitize_output
 from settings import Settings, get_settings
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+    from pathlib import Path
+    from types import TracebackType
+
+    import asyncssh
 
 # Exit status reported for a command that never produced one. 124 is the
 # conventional timeout status; -1 marks a channel that never ran.
@@ -245,6 +249,9 @@ class SshTransport:
         """Transfer a bundled file over the verified SSH connection using SFTP."""
         if self._connection is None:
             raise RuntimeError("SshTransport.upload_file requires an open connection")
+
+        import asyncssh
+
         try:
             async with await self._connection.start_sftp_client() as sftp:
                 await sftp.put(source, destination)
@@ -282,6 +289,8 @@ class SshTransport:
             raise RuntimeError("SshTransport.run_command requires an open connection")
         if not argv:
             raise ValueError("argv must not be empty")
+
+        import asyncssh
 
         settings = self._settings
         # shlex.join shell-quotes each argument, so metacharacters in any element

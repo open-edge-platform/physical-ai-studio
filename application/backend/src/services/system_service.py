@@ -3,15 +3,14 @@
 
 """Service for querying system hardware information."""
 
+import asyncio
 import os
 from functools import lru_cache
 from importlib import import_module
 from typing import Any
 
-import torch
 from loguru import logger
 
-from internal_datasets.lerobot.video_encoding_settings import available_video_encoding_presets
 from schemas.hardware import DeviceInfo, DeviceType, InferenceBackend, InferenceDeviceInfo, TrainingDevices
 from schemas.video_recording import VideoRecordingPreset, VideoRecordingPresets
 
@@ -34,6 +33,8 @@ class SystemService:
     @staticmethod
     def get_video_recording_presets() -> VideoRecordingPresets:
         """Return recording presets that can encode a real frame on this backend."""
+        from internal_datasets.lerobot.video_encoding_settings import available_video_encoding_presets
+
         return VideoRecordingPresets(
             presets=[
                 VideoRecordingPreset(id=preset.id, name=preset.name, description=preset.description)
@@ -44,6 +45,8 @@ class SystemService:
     @classmethod
     def _get_torch_inference_devices(cls) -> list[InferenceDeviceInfo]:
         """Get compute devices available to the Torch backend for inference."""
+        import torch
+
         system_memory = cls._get_system_memory()
         devices: list[InferenceDeviceInfo] = [
             InferenceDeviceInfo(
@@ -211,6 +214,8 @@ class SystemService:
             list[DeviceInfo]: Available training devices with name, type,
                 memory (where available), and device index.
         """
+        import torch
+
         devices: list[DeviceInfo] = [
             DeviceInfo(type=DeviceType.CPU, name="CPU", memory=None, index=None),
         ]
@@ -258,7 +263,8 @@ class SystemService:
     @classmethod
     async def get_available_training_devices(cls) -> TrainingDevices:
         """Return this Studio host's local training capabilities."""
-        return TrainingDevices(mode="local", remote_available=True, devices=cls.get_training_devices())
+        devices = await asyncio.to_thread(cls.get_training_devices)
+        return TrainingDevices(mode="local", remote_available=True, devices=devices)
 
     @classmethod
     def is_device_supported_for_training(cls, device_type: str) -> bool:

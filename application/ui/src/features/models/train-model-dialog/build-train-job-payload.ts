@@ -2,7 +2,7 @@ import { Key } from '@geti-ui/ui';
 
 import {
     SchemaDeviceInfo,
-    SchemaExportBackendOutput,
+    SchemaExportBackend,
     SchemaLocalTrainJobRequest,
     SchemaModalTrainingOptions,
     SchemaRemoteTrainJobRequest,
@@ -24,7 +24,7 @@ export interface BuildTrainJobPayloadInput {
     isSnapflowRequested: boolean;
     hasFeatureMapping: boolean;
     imageKeyReorderMap: Record<string, number>;
-    exportBackends: SchemaExportBackendOutput[] | null;
+    exportBackends: SchemaExportBackend[] | null;
     isRemoteTarget: boolean;
     remoteTrainerId: string | undefined;
     isModalTarget: boolean;

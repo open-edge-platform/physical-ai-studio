@@ -57,6 +57,7 @@ def test_help_is_available_without_side_effects(command, help_flag, tmp_path, mo
     ("command", "expected"),
     [
         ((), "STORAGE_DIR"),
+        ((), "hf Inspect and transfer Studio assets"),
         ((), "format conversion belong to the separate physicalai CLI"),
         (("serve",), "Startup can modify"),
         (("db", "check"), "2 = migrations needed"),

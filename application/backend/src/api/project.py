@@ -3,7 +3,6 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Response, status
-from lerobot.datasets.io_utils import load_tasks
 
 from api.dependencies import get_model_service, get_project_service, get_project_thumbnail_service
 from schemas import Model, Project
@@ -63,11 +62,17 @@ async def get_tasks_for_dataset(
 ) -> dict[str, list[str]]:
     """Get all dataset tasks of a project."""
     project = await project_service.get_project_by_id(project_id)
-    res = {}
+    res: dict[str, list[str]] = {}
 
     for dataset in project.datasets:
         path = Path(dataset.path)
-        res[dataset.name] = list(load_tasks(path).index) if (path / "meta/info.json").is_file() else []
+        if not (path / "meta/info.json").is_file():
+            res[dataset.name] = []
+            continue
+
+        from pandas import read_parquet
+
+        res[dataset.name] = list(read_parquet(path / "meta/tasks.parquet").index)
 
     return res
 

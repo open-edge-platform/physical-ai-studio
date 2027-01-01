@@ -36,7 +36,7 @@ dependencies = [
   "physicalai-studio-plugin>=0.6.1.dev0,<0.7",
   "physicalai-so101-plugin~=0.3.0",
   'physicalai-trossen-plugin~=0.3.0; sys_platform == "darwin" or sys_platform == "linux"',
-  "asyncssh~=2.24",
+  "asyncssh~=2.25",
   "sigstore>=4.0,<5",
   "boto3[crt]>=1.42",
   "modal[api-proxy-support]>=1.6.3,<2",

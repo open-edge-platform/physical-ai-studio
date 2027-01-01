@@ -41,7 +41,7 @@ class RobotConnectionManager:
     available_ports: list[ListPortInfo]
 
     def __init__(self):
-        self.available_ports = list(list_ports.comports())
+        self.available_ports = []
         self._all_robots = []
 
     @property

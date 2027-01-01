@@ -6,12 +6,25 @@ import click
 
 from cli.database import database
 from cli.datasets import datasets
-from cli.hf import hf
 from cli.models import models
 from cli.serve import serve
 
 
-@click.group(context_settings={"help_option_names": ["-h", "--help"]})
+class _StudioGroup(click.Group):
+    """Resolve the Hub transfer commands only when Click requests them."""
+
+    def list_commands(self, ctx: click.Context) -> list[str]:
+        return sorted([*super().list_commands(ctx), "hf"])
+
+    def get_command(self, ctx: click.Context, cmd_name: str) -> click.Command | None:
+        if cmd_name == "hf":
+            from cli.hf import hf
+
+            return hf
+        return super().get_command(ctx, cmd_name)
+
+
+@click.group(cls=_StudioGroup, context_settings={"help_option_names": ["-h", "--help"]})
 def cli() -> None:
     """Manage the local Physical AI Studio application and its stored assets.
 
@@ -51,6 +64,5 @@ def gen_api(target_path: str) -> None:
 
 cli.add_command(database)
 cli.add_command(datasets)
-cli.add_command(hf)
 cli.add_command(models)
 cli.add_command(serve)
