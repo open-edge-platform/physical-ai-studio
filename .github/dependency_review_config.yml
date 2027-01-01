@@ -32,5 +32,9 @@ allow-dependencies-licenses:
   # see https://pypi.org/pypi/python-xlib/json
   # The GPL-3.0-or-later entry in the SBOM is a scanner false positive
   - pkg:pypi/python-xlib
+  # asyncssh is dual-licensed EPL-2.0 OR GPL-2.0-or-later, as declared on PyPI,
+  # see https://pypi.org/pypi/asyncssh/json
+  # We use it under EPL-2.0; the SBOM reports the full OR expression.
+  - pkg:pypi/asyncssh
 license-check: true
 vulnerability-check: true
