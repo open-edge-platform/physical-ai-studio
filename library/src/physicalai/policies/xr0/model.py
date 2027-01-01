@@ -676,8 +676,11 @@ class XR0Model(Model):
             # only. Padded channels have target ``-noise`` (fresh Gaussian), which
             # is unpredictable and would add an irreducible floor while diluting
             # the real-channel gradient. The time-axis FFT is per-channel, so
-            # dropping padded channels afterwards is exact.
-            freq = (torch.fft.rfft(pred, dim=1) - torch.fft.rfft(target, dim=1)).abs()
+            # dropping padded channels afterwards is exact. Padded steps
+            # (end-of-episode padding) are zeroed before the transform instead:
+            # a step left in would reach every frequency bin.
+            step_mask = action_mask.any(dim=2, keepdim=True).to(pred.dtype)  # (B, T, 1)
+            freq = (torch.fft.rfft(pred * step_mask, dim=1) - torch.fft.rfft(target * step_mask, dim=1)).abs()
             weight_dct = weight.mean(dim=[1, 2])
             freq *= weight_dct.unsqueeze(1).unsqueeze(2)
             chan_mask = action_mask.any(dim=1, keepdim=True).to(freq.dtype)  # (B, 1, D)

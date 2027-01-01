@@ -463,6 +463,43 @@ class TestMockedCosmos3Model:
         assert "loss_vision" in loss_dict
         assert "loss_action" in loss_dict
 
+    def test_compute_loss_passes_each_samples_episode_mask(self) -> None:
+        """compute_loss hands ``extra.action_is_pad`` to the flow step as an in-episode mask."""
+        config = Cosmos3Config(embodiment="pusht", chunk_size=4)
+        pipe = self._create_mock_pipeline()
+
+        pipe._prepare_action_video_conditioning.return_value = (
+            torch.zeros(1, 3, 5, 224, 224),
+            torch.tensor([1, 3, 224, 224]),
+            224,
+            224,
+        )
+        pipe._remove_action_video_padding_from_latent.return_value = torch.zeros(1, 16, 2, 14, 14)
+        pipe._encode_video.return_value = torch.zeros(1, 16, 2, 14, 14)
+
+        model = Cosmos3Model(config, pipeline=pipe)
+        model._get_or_build_pack = MagicMock(return_value={})
+
+        batch = {
+            IMAGES: torch.zeros(2, 3, 224, 224),
+            ACTION: torch.zeros(2, 4, 2),
+            STATE: torch.zeros(2, 2),
+            "extra.action_is_pad": torch.tensor([[False, False, False, False], [False, False, True, True]]),
+        }
+        with patch("physicalai.policies.cosmos3.model.flow_matching_step") as mock_step:
+            mock_step.return_value = (torch.tensor(1.0), torch.tensor(0.5), torch.tensor(0.05))
+            model.compute_loss(batch)
+
+        masks = [call.kwargs["action_in_episode"].tolist() for call in mock_step.call_args_list]
+        assert masks == [[True, True, True, True], [True, True, False, False]]
+
+        del batch["extra.action_is_pad"]
+        with patch("physicalai.policies.cosmos3.model.flow_matching_step") as mock_step:
+            mock_step.return_value = (torch.tensor(1.0), torch.tensor(0.5), torch.tensor(0.05))
+            model.compute_loss(batch)
+
+        assert [call.kwargs["action_in_episode"] for call in mock_step.call_args_list] == [None, None]
+
     def test_compute_loss_uses_per_task_prompt(self) -> None:
         """compute_loss conditions the pack on each sample's task text and syncs prompt_format."""
         config = Cosmos3Config(embodiment="pusht", chunk_size=4, prompt_format="augmented_json")
@@ -1033,6 +1070,56 @@ class TestFlowMatchingOutputUnpacking:
         assert isinstance(loss, torch.Tensor)
         assert isinstance(loss_v, torch.Tensor)
         assert isinstance(loss_a, torch.Tensor)
+
+    def test_flow_matching_step_skips_action_steps_outside_the_episode(self) -> None:
+        """Padded chunk steps leave the action loss; the policy paradigm's state token stays in."""
+        chunk, raw_dim = 4, 2
+        pack = {
+            "text": {"input_ids": None, "text_indexes": None, "und_len": 0},
+            "vis": {
+                "vision_token_shapes": None,
+                "vision_sequence_indexes": None,
+                "vision_mse_loss_indexes": None,
+                "num_noisy_vision_tokens": 1,
+                "vision_noisy_frame_indexes": None,
+            },
+            "act": {
+                "action_token_shapes": None,
+                "action_sequence_indexes": None,
+                "action_mse_loss_indexes": None,
+                "num_noisy_action_tokens": chunk,
+                "action_noisy_frame_indexes": None,
+            },
+            "position_ids": None,
+            "seq_len": 0,
+            "vision_keep": torch.zeros(1, 1, 1),
+            # Token 0 is the clean state token; tokens 1..chunk are the action chunk.
+            "action_keep": torch.tensor([[1.0], [0.0], [0.0], [0.0], [0.0]]),
+            "train_video": False,
+            "train_action": True,
+        }
+        # Squared error per token: 9 on the state token, then 1, 4, 16, 25 on the chunk steps.
+        pred_a = torch.tensor([3.0, 1.0, 2.0, 4.0, 5.0]).view(chunk + 1, 1).expand(chunk + 1, 64).clone()
+
+        def loss_action(action_in_episode: torch.Tensor | None) -> float:
+            with patch.object(torch, "randn_like", torch.zeros_like):
+                _, _, loss_a = flow_matching_step(
+                    lambda **_kwargs: (None, [pred_a]),
+                    pack,
+                    x0_vision=torch.zeros(1, 1, 1),
+                    x0_action=torch.zeros(chunk + 1, 64),
+                    domain_id=torch.tensor([0], dtype=torch.long),
+                    dtype=torch.float32,
+                    raw_dim=raw_dim,
+                    action_weight=10.0,
+                    device="cpu",
+                    action_in_episode=action_in_episode,
+                )
+            return float(loss_a)
+
+        assert loss_action(None) == pytest.approx((9 + 1 + 4 + 16 + 25) / 5)
+        assert loss_action(torch.tensor([True, True, True, True])) == pytest.approx((9 + 1 + 4 + 16 + 25) / 5)
+        assert loss_action(torch.tensor([True, True, False, False])) == pytest.approx((9 + 1 + 4) / 3)
 
 
 # ============================================================================ #

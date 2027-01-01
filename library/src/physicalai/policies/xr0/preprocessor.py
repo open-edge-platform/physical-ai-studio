@@ -34,6 +34,7 @@ from torchvision.transforms import functional as vision_f
 
 from physicalai.data import Feature, FeatureType
 from physicalai.data.observation import ACTION, IMAGES, STATE, TASK, Observation
+from physicalai.policies.utils import in_episode_bound
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -585,6 +586,7 @@ class XR0Preprocessor(torch.nn.Module):
         action: torch.Tensor,
         device: torch.device,
         state: torch.Tensor | None = None,
+        in_episode: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Normalize (source convention) + pad the action, and build its validity mask.
 
@@ -592,6 +594,11 @@ class XR0Preprocessor(torch.nn.Module):
         subtracted from the action target (on the overlapping leading channels)
         before padding/normalization, so the flow head predicts
         ``action[t] - state`` against the per-timestep delta stats.
+
+        ``in_episode`` is the ``(batch, chunk)`` mask from
+        :func:`physicalai.policies.utils.in_episode_bound`. Steps outside it are
+        end-of-episode padding (the terminal action repeated) and are marked
+        invalid, like the padded channels.
 
         Returns:
             A ``(action, mask)`` tuple of padded action and its validity mask.
@@ -628,6 +635,8 @@ class XR0Preprocessor(torch.nn.Module):
 
         mask = torch.zeros_like(action, dtype=torch.int32)
         mask[..., :real_dim] = 1
+        if in_episode is not None:
+            mask *= in_episode.to(device=mask.device, dtype=mask.dtype).unsqueeze(-1)
         return action.to(device), mask.to(device)
 
     def forward(self, batch: dict[str, Any], *, augment_images: bool = False) -> dict[str, torch.Tensor]:
@@ -672,7 +681,12 @@ class XR0Preprocessor(torch.nn.Module):
         }
 
         if ACTION in batch and batch[ACTION] is not None:
-            action, action_mask = self._prepare_action(batch[ACTION], device, state=batch[STATE])
+            action, action_mask = self._prepare_action(
+                batch[ACTION],
+                device,
+                state=batch[STATE],
+                in_episode=in_episode_bound(batch),
+            )
             out[ACTION] = action
             out[ACTION_MASK] = action_mask
 

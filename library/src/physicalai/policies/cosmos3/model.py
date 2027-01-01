@@ -16,6 +16,7 @@ from PIL import Image
 
 from physicalai.data.observation import ACTION, IMAGES, STATE, TASK
 from physicalai.policies.base import Model
+from physicalai.policies.utils import in_episode_bound
 
 from .flow_matching import build_action_tokens, build_pack, flow_matching_step
 from .normalization import load_stats_file, resolve_affine
@@ -204,6 +205,22 @@ def _format_images_sequence(images_tensor: torch.Tensor, target_len: int) -> tor
 
     msg = f"Unexpected images tensor shape: {images_tensor.shape}"
     raise ValueError(msg)
+
+
+def _action_in_episode(batch: dict[str, Any], index: int) -> torch.Tensor | None:
+    """Pick one sample's in-episode mask from the unprocessed batch.
+
+    Args:
+        batch: The batch as handed to ``compute_loss``; the preprocessor drops its
+            ``extra.action_is_pad`` flags.
+        index: Sample index within the batch.
+
+    Returns:
+        A ``(chunk,)`` bool mask, ``True`` where the action step is not end-of-episode
+        padding, or ``None`` when the batch carries no padding information.
+    """
+    in_episode = in_episode_bound(batch)
+    return None if in_episode is None else in_episode[index].reshape(-1)
 
 
 def _resolve_task_text(task_field: object, index: int) -> str:
@@ -670,6 +687,7 @@ class Cosmos3Model(Model):
                 self.raw_dim,
                 self.config.action_weight,
                 device,
+                action_in_episode=_action_in_episode(batch, b),
             )
 
             batch_losses.append(loss_b)
