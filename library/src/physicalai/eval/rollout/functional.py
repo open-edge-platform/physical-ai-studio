@@ -578,7 +578,7 @@ def _extract_episode_records(
             "max_reward": float(rollout_result["max_reward"][env_i]),
             "episode_length": rollout_result["episode_length"],
             "fps": rollout_result.get("fps", 0.0),
-            "seed": seed,
+            "seed": None if seed is None else seed + env_i,
         }
         if success_tensor is not None:
             record["success"] = bool(success_tensor[env_i].item())
@@ -631,7 +631,9 @@ def evaluate_policy(
     episodes_collected, rollout_idx = 0, 0
 
     while episodes_collected < n_episodes:
-        seed = None if start_seed is None else start_seed + rollout_idx
+        # A vectorized gym seeds environment i with seed + i, so advance by the episodes already
+        # collected: episode k then starts from start_seed + k whatever the number of environments.
+        seed = None if start_seed is None else start_seed + episodes_collected
 
         # Start video recording for this episode
         if video_recorder is not None:
