@@ -16,6 +16,10 @@ Gap upstream leaves -> patch (upstream symbol replaced or relied on):
 - Final training config is not exposed -> `finetune` (``gr00t.experiment.experiment.run``)
 - Gated backbone cannot be swapped -> `finetune` (``transformers.AutoModel.from_pretrained``)
 - Several GPUs trip Trainer's DataParallel -> `use_one_gpu` (``CUDA_VISIBLE_DEVICES``)
+- Multi-GPU recipe trains a less accurate model than one GPU -> `finetune`: DDP instead of
+  DeepSpeed (``config.training.use_ddp``), and other noise on each rank (``torch.manual_seed``)
+- A checkpoint cut off while saving blocks resuming -> `last_complete_checkpoint`
+  (``gr00t.experiment.trainer.get_last_checkpoint``)
 - Exporter does not return its verification -> `suite_exporter`
   (``export_ov_n1d7_single_ov.verify_openvino_single_ov``)
 - Suite scripts are not an importable package -> `import_suite` (``scripts/deployment`` on ``sys.path``)
@@ -160,6 +164,8 @@ class TrainRun:
 
     def record(self) -> None:
         """Write ``physicalai_run.json`` so a later export knows the dataset, embodiment, and backbone."""
+        if os.environ.get("RANK", "0") != "0":
+            return
         training = self.config.training
         dataset_path, embodiment_tag = _first_dataset(self.config)
         info = {
@@ -185,8 +191,7 @@ def finetune(ctx: Any, *, backbone: str | None = None) -> Generator[TrainRun, No
     """Adapt upstream fine-tuning for one run of ``launch_finetune.py``.
 
     Refuses remote code, reads LeRobot v3.0, optionally swaps the backbone, and
-    reports progress and cancellation through *ctx*. A config asking for several
-    GPUs without a distributed launcher raises ``ValueError``.
+    reports progress and cancellation through *ctx*.
 
     Yields:
         The run, filled in as upstream builds its config and trains.
@@ -199,6 +204,7 @@ def finetune(ctx: Any, *, backbone: str | None = None) -> Generator[TrainRun, No
     guard_remote_code()
     lerobot_v3.install()
     from gr00t.experiment import experiment
+    from gr00t.experiment import trainer as native_trainer
     from transformers import AutoModel, TrainerCallback
 
     run = TrainRun(backbone=backbone)
@@ -206,12 +212,7 @@ def finetune(ctx: Any, *, backbone: str | None = None) -> Generator[TrainRun, No
     native_from_pretrained = AutoModel.from_pretrained
 
     def run_experiment(config: Any) -> Any:
-        if config.training.num_gpus > 1 and int(os.environ.get("WORLD_SIZE", "1")) <= 1:
-            msg = (
-                f"num_gpus={config.training.num_gpus}: the GR00T plugin fine-tunes on one GPU. "
-                "Multi-GPU training (upstream's torchrun recipe) is not supported yet."
-            )
-            raise ValueError(msg)
+        config.training.use_ddp = True  # DeepSpeed keeps the trained weights in bf16.
         config.training.transformers_trust_remote_code = False
         if backbone:
             config.model.model_name = backbone
@@ -227,6 +228,7 @@ def finetune(ctx: Any, *, backbone: str | None = None) -> Generator[TrainRun, No
     with contextlib.ExitStack() as stack:
         stack.enter_context(patch.object(experiment, "run", run_experiment))
         stack.enter_context(patch.object(experiment, "Gr00tTrainer", trainer))
+        stack.enter_context(patch.object(native_trainer, "get_last_checkpoint", last_complete_checkpoint))
         if backbone:
             stack.enter_context(patch.object(AutoModel, "from_pretrained", from_pretrained))
         yield run
@@ -236,12 +238,30 @@ def finetune(ctx: Any, *, backbone: str | None = None) -> Generator[TrainRun, No
     run.record()
 
 
+def last_complete_checkpoint(output_dir: str) -> str | None:
+    """Return the checkpoint to resume from, skipping any that a killed run left half-written.
+
+    Returns:
+        The latest checkpoint with a readable ``trainer_state.json``, which Transformers writes last.
+    """
+    states = {
+        int(path.parent.name.removeprefix("checkpoint-")): path
+        for path in Path(output_dir).glob("checkpoint-*/trainer_state.json")
+    }
+    for _, state in sorted(states.items(), reverse=True):
+        # Transformers does not write this file atomically, so it may be cut off too.
+        with contextlib.suppress(ValueError):
+            json.loads(state.read_text(encoding="utf-8"))
+            return str(state.parent)
+    return None
+
+
 def progress_trainer(trainer_cls: type, ctx: Any, run: TrainRun, *, callback_base: type) -> type:
     """Wrap a Hugging Face ``Trainer`` class to emit ``ctx.progress`` and honor cancellation.
 
     Each step is reported once. On a logging step Transformers calls ``on_log``
     right after ``on_step_end``, so that step is reported from ``on_log`` with
-    its metrics.
+    its metrics. Cancellation is checked once per step, as ranks must do it together.
 
     Returns:
         A ``trainer_cls`` subclass that installs the progress callback in ``__init__``.
@@ -252,25 +272,36 @@ def progress_trainer(trainer_cls: type, ctx: Any, run: TrainRun, *, callback_bas
             self.metrics: dict[str, Any] = {}
             self.last = 0
 
-        def _report(self, train_state: Any, control: Any, *, emit: bool = True) -> Any:
+        def _report(self, train_state: Any) -> None:
             step = int(train_state.global_step)
-            run.global_step = step
-            if emit and step > self.last:
+            if step > self.last:
                 ctx.progress(step, train_state.max_steps or None, dict(self.metrics))
                 self.last = step
-            if ctx.cancelled.is_set():
-                run.cancelled_step = step
-                control.should_training_stop = True
+
+        @staticmethod
+        def on_train_begin(args: Any, train_state: Any, control: Any, **kwargs: Any) -> Any:
+            del train_state, kwargs
+            if args.process_index:  # Upstream seeds every rank alike, so all would draw the same noise.
+                import torch
+
+                torch.manual_seed(args.seed + args.process_index)
             return control
 
         def on_step_end(self, args: Any, train_state: Any, control: Any, **kwargs: Any) -> Any:
             del args, kwargs
-            return self._report(train_state, control, emit=not control.should_log)
+            run.global_step = int(train_state.global_step)
+            if not control.should_log:
+                self._report(train_state)
+            if ctx.cancelled.is_set():
+                run.cancelled_step = run.global_step
+                control.should_training_stop = True
+            return control
 
         def on_log(self, args: Any, train_state: Any, control: Any, logs: Any = None, **kwargs: Any) -> Any:
             del args, kwargs
             self.metrics.update(logs or {})  # ctx.progress drops values that are not finite numbers.
-            return self._report(train_state, control)
+            self._report(train_state)
+            return control
 
     class _ProgressTrainer(trainer_cls):  # type: ignore[misc,valid-type]
         def __init__(self, *args: Any, **kwargs: Any) -> None:

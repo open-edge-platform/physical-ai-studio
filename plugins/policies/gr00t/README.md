@@ -91,7 +91,39 @@ physicalai engine prepare gr00t --enablement robotics-ai-suite-openvino
 
 `FinetuneConfig` is NVIDIA's own `gr00t.configs.finetune_config.FinetuneConfig`, the dataclass upstream's launcher parses with `tyro`. It imports only `dataclasses`, so the plugin vendors it verbatim from the pinned Isaac-GR00T commit (`engine/finetune_config.py`, guarded by a revision and SHA-256 pin) instead of importing GR00T, whose Python/Torch/Transformers dependencies conflict with Runtime. `engine.train()` renders every field as the native flags the worker passes to `launch_finetune.py`, so the Python and CLI interfaces are the same. Studio's settings schema is `FinetuneConfig` without `dataset_path` and `output_dir`, which Studio owns, and with `base_model_path` defaulting to `nvidia/GR00T-N1.7-3B`.
 
-Training runs on one GPU. `device="cuda:N"` picks it; otherwise the worker keeps the first GPU that `CUDA_VISIBLE_DEVICES` lists, because GR00T cannot run under the `DataParallel` wrapper that Transformers' `Trainer` uses when it sees several. Each checkpoint holds the fp32 weights (about 12.6 GB) and, by default, the optimizer state (about 9 GB more with the diffusion head tuned), and upstream keeps five. `save_only_model=True` (`--save-only-model`) drops the optimizer state, so that checkpoint cannot resume training; `save_total_limit` (`--save-total-limit`) caps how many are kept.
+By default training runs on one GPU. `device="cuda:N"` picks it; otherwise the worker keeps the first GPU that `CUDA_VISIBLE_DEVICES` lists, because GR00T cannot run under the `DataParallel` wrapper that Transformers' `Trainer` uses when it sees several. Each checkpoint holds the fp32 weights (about 12.6 GB) and, by default, the optimizer state (about 9 GB more with the diffusion head tuned), and upstream keeps five. `save_only_model=True` (`--save-only-model`) drops the optimizer state, so that checkpoint cannot resume training; `save_total_limit` (`--save-total-limit`) caps how many are kept. Starting the same command again resumes from the last complete checkpoint in the output directory.
+
+### Several GPUs
+
+`num_gpus=N` (`--num-gpus N`) trains on the first `N` visible GPUs of this machine, with one process per GPU under `torchrun`. Each GPU gets `global_batch_size / N` samples per step.
+
+```bash
+CUDA_VISIBLE_DEVICES=1,2,3,4 physicalai train gr00t --num-gpus 4 --global-batch-size 64 \
+  --base-model-path nvidia/GR00T-N1.7-3B --dataset-path /data/libero_demo --embodiment-tag LIBERO_PANDA \
+  --output-dir runs/gr00t-libero
+```
+
+```python
+Gr00tEngine(device="cuda:2,3").train(dataclasses.replace(config, num_gpus=2, global_batch_size=64))
+```
+
+- **Accuracy.** Upstream's own recipe uses DeepSpeed, which keeps the trained weights in bf16, and draws the same random noise on every GPU. The plugin uses plain DDP with fp32 weights, as on one GPU, and other noise on each GPU, because that trains a better model (see the table).
+- **Memory.** Every GPU holds the whole model and optimizer: about 45 GB with 32 samples per GPU.
+- **Resuming.** A checkpoint from several GPUs also resumes on one.
+- **Stopping.** Ctrl+C, or `hooks.should_stop()`, stops every GPU after the same step. After Ctrl+C upstream still saves the model; the engine API ends the worker 5 s after it cancels, usually before that save finishes. A second Ctrl+C stops at once.
+- **Logs.** The console shows the first GPU's output. Every GPU's log is in `<output_dir>/logs/torchrun-<time>-*/`, and an error shows the end of the log of the GPU that failed first.
+- **Hangs before the first step.** If every GPU sits at 100 % with under 1 GB allocated, the machine cannot copy between GPUs directly. Set `NCCL_P2P_DISABLE=1`.
+
+Prediction error on 300 recorded frames of a bimanual WidowX dataset, after 1,000 steps with `global_batch_size=128`, trained once each. The two one-GPU runs differ only in their random noise.
+
+| Training                         | Error | Against one GPU |
+| -------------------------------- | ----- | --------------- |
+| 1 GPU                            | 1.80  |                 |
+| 1 GPU, other noise               | 1.76  | -2.3 %          |
+| 4 GPUs, upstream's recipe        | 1.96  | +8.5 %          |
+| 4 GPUs, DeepSpeed, own noise     | 1.88  | +4.1 %          |
+| 4 GPUs, DDP, same noise          | 1.85  | +2.4 %          |
+| **4 GPUs, as the plugin trains** | 1.80  | -0.2 %          |
 
 For a robot that GR00T has no embodiment for, train with `NEW_EMBODIMENT` and an upstream modality config, which names the state and action groups, the action horizon, and which actions are relative. Upstream's SO-100 config is `examples/SO100/so100_config.py` in the Isaac-GR00T checkout:
 
@@ -227,7 +259,7 @@ Provisioning from an empty uv cache takes about 4 minutes for `native` (15 GB, i
 ## Limitations
 
 - Training requires CUDA (upstream flash-attn and DeepSpeed build). XPU training is not enabled.
-- Training runs on one GPU. Upstream's multi-GPU recipe (`torchrun` with `num_gpus` above 1) is not supported yet.
+- Multi-GPU training uses the GPUs of one machine.
 - Studio's application does not train GR00T or run GR00T packages yet: it imports only its own policies and loads only `openvino` and `torch` exports. Use the engine API, the CLI, and Runtime directly.
 - Datasets need GR00T's `meta/modality.json`, which Studio does not write yet.
 - Observations must have a single frame per modality (`delta_indices == [0]`).
