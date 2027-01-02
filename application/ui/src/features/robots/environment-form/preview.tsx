@@ -1,12 +1,13 @@
 import { Suspense, useEffect, useMemo, useRef } from 'react';
 
 import { Content, Flex, Heading, IllustratedMessage, Loading, Text, View } from '@geti-ui/ui';
-import { DockviewApi, IDockviewPanelProps } from 'dockview';
+import { IDockviewPanelProps } from 'dockview';
 import { DockviewReact, DockviewReadyEvent, IDockviewReactProps } from 'dockview-react';
 
 import { $api } from '../../../api/client';
 import { SchemaEnvironmentDraft } from '../../../api/openapi-spec';
 import { physicalAiTheme } from '../../dockview';
+import { createDockPanelSync, DockPanelSpec } from '../../dockview/layout';
 import { useProjectId } from '../../projects/use-project';
 import { CameraCell, CameraPaneActions } from '../../runtime-session/cells/camera-cell';
 import { RobotCell } from '../../runtime-session/cells/robot-cell';
@@ -41,56 +42,47 @@ const components = {
             camera_ids: string[];
         }>
     ) => {
-        return <RobotCell follower_id={props.params.follower_id} />;
+        return (
+            <Suspense fallback={<Loading mode='inline' />}>
+                <RobotCell follower_id={props.params.follower_id} />
+            </Suspense>
+        );
     },
     camera: (props: IDockviewPanelProps<{ camera_id: string }>) => {
-        return <CameraCell camera_id={props.params.camera_id} />;
+        return (
+            <Suspense fallback={<Loading mode='inline' />}>
+                <CameraCell camera_id={props.params.camera_id} />
+            </Suspense>
+        );
     },
     default: (props: IDockviewPanelProps<{ title: string }>) => {
         return <div style={{ padding: '20px', color: 'white' }}>{props.params.title}</div>;
     },
 } satisfies IDockviewReactProps['components'];
 
-const buildDockviewPanels = (
-    api: DockviewReadyEvent['api'],
+const toPanelSpecs = (
     environment: EnvironmentFormState,
     cameraNameMap: Record<string, string>,
     cameraIds: string[]
-) => {
+): DockPanelSpec[] | null => {
     if (environment === null) {
-        return api;
+        return null;
     }
 
-    const panels = new Set<string>();
-
-    environment.cameras.forEach(({ camera_id }) => {
-        panels.add(camera_id);
-        if (!api.panels.some((panel) => panel.id === camera_id)) {
-            api.addPanel({
-                id: camera_id,
+    return [
+        ...environment.cameras.map(({ camera_id }) => ({
+            id: camera_id,
+            title: cameraNameMap[camera_id] ?? camera_id,
+            component: 'camera',
+            params: {
                 title: cameraNameMap[camera_id] ?? camera_id,
-                component: 'camera',
-                params: {
-                    title: cameraNameMap[camera_id] ?? camera_id,
-                    camera_id,
-                },
-                position: {
-                    direction: 'right',
-                    referencePanel: '',
-                },
-            });
-        }
-    });
-
-    environment.robots.forEach((robot) => {
-        const teleoperator_id = robot.teleoperator.type === 'robot' ? robot.teleoperator.robot_id : undefined;
-        panels.add(robot.robot_id);
-        // Existing follower panels keep the camera_ids they were created with.
-        // Adding a camera here must not restart the live preview; session cameras
-        // are not what this preview displays. A later client that needs the new
-        // cameras (record) restarts from the owner.
-        if (!api.panels.some((panel) => panel.id === robot.robot_id)) {
-            api.addPanel({
+                camera_id,
+            },
+            column: 'camera' as const,
+        })),
+        ...environment.robots.map((robot) => {
+            const teleoperator_id = robot.teleoperator.type === 'robot' ? robot.teleoperator.robot_id : undefined;
+            return {
                 id: robot.robot_id,
                 params: {
                     title: 'Follower',
@@ -100,29 +92,16 @@ const buildDockviewPanels = (
                 },
                 title: 'Follower',
                 component: 'follower',
-
-                position: {
-                    direction: 'below',
-                    referencePanel: '',
-                },
-            });
-        }
-    });
-
-    // Remove any panels that are no longer part of the environment
-    api.panels
-        .filter((panel) => panels.has(panel.id) === false)
-        .forEach((panel) => {
-            api.removePanel(panel);
-        });
-
-    return api;
+                column: 'follower' as const,
+            };
+        }),
+    ];
 };
 
 const ActualPreview = () => {
     const environment = useEnvironmentForm();
     const { project_id } = useProjectId();
-    const api = useRef<DockviewApi>(null);
+    const dock = useRef<ReturnType<typeof createDockPanelSync> | null>(null);
 
     const camerasQuery = $api.useSuspenseQuery('get', '/api/projects/{project_id}/cameras', {
         params: { path: { project_id } },
@@ -142,16 +121,22 @@ const ActualPreview = () => {
     const cameraIds = useMemo(() => environment.cameras.map(({ camera_id }) => camera_id), [environment.cameras]);
 
     const onReady = (event: DockviewReadyEvent): void => {
-        api.current = buildDockviewPanels(event.api, environment, cameraNameMap, cameraIds);
+        dock.current?.dispose();
+        dock.current = createDockPanelSync(event.api);
+        const specs = toPanelSpecs(environment, cameraNameMap, cameraIds);
+        if (specs) {
+            dock.current.sync(specs);
+        }
     };
 
     useEffect(() => {
-        if (!api.current) {
-            return;
+        const specs = toPanelSpecs(environment, cameraNameMap, cameraIds);
+        if (dock.current && specs) {
+            dock.current.sync(specs);
         }
-
-        buildDockviewPanels(api.current, environment, cameraNameMap, cameraIds);
     }, [environment, cameraNameMap, cameraIds]);
+
+    useEffect(() => () => dock.current?.dispose(), []);
 
     return (
         <DockviewReact
