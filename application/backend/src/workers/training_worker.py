@@ -249,12 +249,14 @@ class TrainingWorker(ProcessWorker[None]):
                 )
         else:
             async with get_async_db_session_ctx() as session:
+                # Persist the model before completing the job so dataset deletion
+                # cannot detach it between completion and model creation.
+                model = await ModelService(session).create_model(model)
                 job = await JobService(session, RemoteTrainerService(session)).update_job_status(
                     job_id=job.id,
                     status=JobStatus.COMPLETED,
                     message="Training finished; checkpoints kept" if keep_checkpoints.is_set() else "Training finished",
                 )
-                model = await ModelService(session).create_model(model)
             self.queue.put((EventType.MODEL_UPDATE, model))
 
         self.queue.put((EventType.JOB_UPDATE, job))

@@ -12,7 +12,7 @@ class SnapshotMapper(IBaseMapper):
         return SnapshotDB(
             id=str(db_schema.id),
             path=db_schema.path,
-            dataset_id=str(db_schema.dataset_id),
+            dataset_id=str(db_schema.dataset_id) if db_schema.dataset_id is not None else None,
         )
 
     @staticmethod
