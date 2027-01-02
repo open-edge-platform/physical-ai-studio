@@ -309,3 +309,43 @@ class TestEpisodeIndexForwarding:
 
         episode_indices = [call["episode_index"] for call in env.reset_calls]
         assert episode_indices == [0]
+
+
+class TestEvaluatePolicySeeds:
+    """Tests that evaluate_policy gives every episode its own seed."""
+
+    def test_vectorized_rollouts_do_not_reuse_environment_seeds(self, dummy_policy) -> None:
+        """A vectorized gym seeds environment i with seed + i, so rollouts advance by the batch size."""
+        from physicalai.eval.rollout.functional import evaluate_policy
+
+        env = _SpyGym(batch_size=3)
+        result = evaluate_policy(env, dummy_policy, n_episodes=7, start_seed=100, max_steps=1)
+
+        environment_seeds = [call["seed"] + env_i for call in env.reset_calls for env_i in range(3)]
+        assert environment_seeds == list(range(100, 109))
+        assert [episode["seed"] for episode in result["per_episode"]] == list(range(100, 107))
+
+    def test_vectorized_episodes_start_like_single_environment_episodes(
+        self,
+        env_cartpole,
+        env_cartpole_vec,
+        dummy_policy,
+    ) -> None:
+        """Episode k starts from start_seed + k whatever the number of environments."""
+        from physicalai.eval.rollout.functional import evaluate_policy
+
+        def initial_states(env) -> torch.Tensor:
+            result = evaluate_policy(
+                env,
+                _policy_from_env(env, dummy_policy),
+                n_episodes=6,
+                start_seed=10,
+                max_steps=1,
+                return_episode_data=True,
+            )
+            return torch.cat([rollout_data["observation"]["state"][0] for rollout_data in result["episodes"]])
+
+        single, vectorized = initial_states(env_cartpole), initial_states(env_cartpole_vec)
+
+        assert len(torch.unique(vectorized, dim=0)) == 6
+        torch.testing.assert_close(vectorized, single)
