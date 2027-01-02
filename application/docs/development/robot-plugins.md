@@ -1,3 +1,7 @@
+---
+sidebar_position: 2
+---
+
 # Robot Plugins
 
 Robot plugins add robots to Physical AI Studio without requiring changes to
@@ -5,7 +9,7 @@ Studio itself. A plugin provides a Python entry point, one or more catalog
 definitions, and the code needed to build and connect each robot.
 
 This page covers installing and using plugins, then developing a plugin. For the
-internal design and lifecycle, see [Robot Plugin Architecture](./explanation/robot-plugin-architecture.md).
+internal design and lifecycle, see [Robot Plugin Architecture](../explanation/robot-plugin-architecture.md).
 
 ## Install a Curated Plugin
 
@@ -18,9 +22,6 @@ Curated plugins are listed on Studio's **Plugins** page.
 
 The restart is required because Python entry points and the robot catalog are
 loaded when the backend starts.
-
-[//]: # "Screenshot suggestion: Plugins page showing available and installed plugin rows with an Install button."
-[//]: # "Screenshot suggestion: Plugin installation progress followed by the restart-required prompt."
 
 ## Use A Plugin Robot
 
@@ -38,9 +39,6 @@ fields and connection controls.
 
 A **follower** executes actions during teleoperation or inference. A **leader**
 provides input for teleoperation.
-
-[//]: # "Screenshot suggestion: Robot type picker showing a newly available plugin robot after restart."
-[//]: # "Screenshot suggestion: Plugin-provided robot configuration form with a connection selector and advanced options."
 
 ## Install An Unofficial Plugin
 
@@ -105,11 +103,11 @@ physicalai-my-robot-plugin/
 └── tests/
 ```
 
-The packages in [`openvinotoolkit/physicalai/packages`][physicalai-packages]
+The packages in [`openvinotoolkit/physicalai/plugins/robots`][physicalai-packages]
 contain complete examples. They demonstrate multiple robot types, serial
 discovery, payload validation, URDF assets, and driver builders.
 
-[physicalai-packages]: https://github.com/openvinotoolkit/physicalai/tree/main/packages
+[physicalai-packages]: https://github.com/openvinotoolkit/physicalai/tree/main/plugins/robots
 
 Install the SDK used by a plugin with:
 
@@ -326,8 +324,6 @@ dotted path such as `left_arm.connection_string`.
 
 Explicit UI items customize only the fields they place or own. Fields that are
 not mentioned continue to render automatically from JSON Schema.
-
-[//]: # "Screenshot suggestion: Plugin form showing a connection item, a section, an advanced-options switch, and inline information text."
 
 ## Add A Plugin To The Plugins Page
 

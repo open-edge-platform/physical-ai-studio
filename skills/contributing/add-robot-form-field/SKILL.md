@@ -10,7 +10,7 @@ Add new robot-form controls as explicit `robot_payload_ui(...)` item kinds so pl
 
 Read these first:
 
-- `application/docs/robot-plugins.md`
+- `application/docs/development/robot-plugins.md`
 - `application/docs/explanation/robot-plugin-architecture.md`
 - `physicalai/plugins/physicalai-studio-plugin/src/physicalai_studio_plugin/ui_schema.py`
 - `application/ui/src/features/robots/robot-form/robot-schema/schema-form.tsx`
@@ -75,7 +75,7 @@ Read these first:
 7. **Update docs and communicate to plugin authors.**
 
    - Update public docs:
-     - `application/docs/robot-plugins.md` (supported item kinds + usage snippet)
+     - `application/docs/development/robot-plugins.md` (supported item kinds + usage snippet)
      - `application/docs/explanation/robot-plugin-architecture.md` (architecture list of supported kinds)
    - Add a handoff note for plugin maintainers when behavior changes materially:
      - `application/docs/handoff-<feature>.md` (expected JSON format, migration guidance, limitations)

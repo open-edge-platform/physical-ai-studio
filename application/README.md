@@ -22,25 +22,28 @@ The application provides a graphical interface to:
 
 ## Start Here
 
-| Task                        | Documentation                                                             |
-|-----------------------------|---------------------------------------------------------------------------|
-| Install the application     | [Installation](./docs/01-installation.md)                                 |
-| Update an existing setup    | [Update Existing Installation](./docs/02-update-existing-installation.md) |
-| Complete the first workflow | [Getting Started](./docs/03-getting-started.md)                           |
+Documentation follows the [Diátaxis framework](https://diataxis.fr/). Start at the [documentation home](./docs/index.md).
+
+| Task                        | Documentation                                                       |
+| --------------------------- | ------------------------------------------------------------------- |
+| Install the application     | [Installation](./docs/getting-started/installation.md)              |
+| Update an existing setup    | [Updating Studio](./docs/how-to/updating.md)                        |
+| Complete the first workflow | [Quickstart](./docs/getting-started/quickstart.md)                  |
 
 ## Application Guides
 
 | Guide                                                                     | Description                                                                       |
-|---------------------------------------------------------------------------|-----------------------------------------------------------------------------------|
-| [Installation](./docs/01-installation.md)                                 | Install with Docker or run backend and UI natively.                               |
-| [Update Existing Installation](./docs/02-update-existing-installation.md) | Refresh Docker images, dependencies, and services after pulling changes.          |
-| [Getting Started](./docs/03-getting-started.md)                           | Create a project, set up hardware, record data, train a model, and run inference. |
-| [Environment Setup](./docs/04-environment-setup.md)                       | Configure robots, cameras, and environments.                                      |
-| [Virtual USB Ports](./docs/09-virtual-usb-ports.md) (optional)            | Connect to robot serial devices over TCP using `socat` virtual ports.             |
-| [Recording Datasets](./docs/05-recording-datasets.md)                     | Record, review, import, and export demonstration datasets.                        |
-| [Training Policies](./docs/06-training-policies.md)                       | Train model policies from recorded datasets.                                      |
-| [Remote Training](./docs/07-remote-training.md) (optional)                | Configure and use trainers on self-managed infrastructure or AWS.                 |
-| [Deploying Model Policies](./docs/08-deploying-model-policies.md)         | Run trained policies in Studio or deploy them externally.                         |
+| ------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| [Installation](./docs/getting-started/installation.md)                    | Install with Docker or run backend and UI natively.                               |
+| [Quickstart](./docs/getting-started/quickstart.md)                        | Create a project, set up hardware, record data, train a model, and run inference. |
+| [Studio workflow](./docs/getting-started/studio-workflow.md)              | Record, train, and deploy end to end.                                             |
+| [Updating Studio](./docs/how-to/updating.md)                              | Refresh Docker images, dependencies, and services after pulling changes.          |
+| [Environments](./docs/how-to/environments.md)                             | Configure robots, cameras, and environments.                                      |
+| [Virtual USB Ports](./docs/how-to/virtual-usb-ports.md) (optional)        | Connect to robot serial devices over TCP using `socat` virtual ports.             |
+| [Datasets](./docs/how-to/datasets.md)                                     | Record, review, import, and export demonstration datasets.                        |
+| [Training](./docs/how-to/training.md)                                     | Train model policies from recorded datasets.                                      |
+| [Remote Training](./docs/how-to/remote-training/README.md) (optional)            | Configure and use trainers on self-managed infrastructure, Modal, or AWS.         |
+| [Deployment](./docs/how-to/deployment.md)                                 | Run trained policies in Studio or deploy them externally.                         |
 
 ## Components
 

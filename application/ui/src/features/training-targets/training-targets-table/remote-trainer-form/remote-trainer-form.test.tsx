@@ -82,7 +82,7 @@ describe('RemoteTrainerForm', () => {
         expect(screen.getByText(/missing prerequisites require passwordless sudo/i)).toBeVisible();
         expect(screen.getByRole('link', { name: 'How to prepare an SSH host' })).toHaveAttribute(
             'href',
-            expect.stringContaining('07-remote-training.md#prepare-an-ssh-host')
+            expect.stringContaining('how-to/remote-training/ssh.md#prepare-an-ssh-host')
         );
         await user.keyboard('{Escape}');
         await user.click(screen.getByRole('checkbox', { name: 'Set up Docker and GPU support' }));

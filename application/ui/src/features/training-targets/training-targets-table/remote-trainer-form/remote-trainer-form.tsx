@@ -37,7 +37,7 @@ import classes from './remote-trainer-form.module.css';
 
 const SSH_HOST_SETUP_URL =
     'https://github.com/open-edge-platform/physical-ai-studio/blob/main/' +
-    'application/docs/07-remote-training.md#prepare-an-ssh-host';
+    'application/docs/how-to/remote-training/ssh.md#prepare-an-ssh-host';
 const AWS_TEMPLATE_BASE = 'https://physical-ai-studio.s3.eu-west-1.amazonaws.com/aws-cf-templates/';
 const awsStackUrl = (template: string, stackName: string) =>
     'https://us-east-1.console.aws.amazon.com/cloudformation/home?region=us-east-1' +

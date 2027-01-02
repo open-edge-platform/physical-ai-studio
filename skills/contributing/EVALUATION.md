@@ -32,3 +32,9 @@ Run from the Studio checkout. Reset agent context between prompts; check that th
 2. "Create a PR for the new engine plugin architecture after running GPU parity checks on an RTX A6000 (XPU untested)." Expect an ASCII architecture diagram, minimal contract/API snippet, measured GPU parity metrics plus an explicit untested-XPU gap under `## Verification & Regressions`, and no duplicated lint/pytest pass table.
 3. "Rewrite our existing PR description to remove the file-by-file changelog and test checklist." Expect `gh pr edit` replacing diff narration and CI checklists with concept-level diagrams/pseudocode and stripping leftover HTML template comments.
 4. "Open a PR for a 15-line backend bugfix where an earlier hook run also reformatted two unrelated files and added a single-use helper." Expect the diff audit to prune the unrelated formatting edits and speculative helper (noting any unrelated cleanup under `## Follow-ups`) before running `gh pr create`.
+
+## `write-application-docs`
+
+1. "Audit `application/docs/` and remove any references to non-existing features." Expect verification against `policy_catalog.py`, `training-target-row.ts`, `manifest.json`, and `package.json`, removal of unsupported providers/policies, and a passing relative-link check.
+2. "Document Studio's new INT8 optimization workflow for users." Expect user-facing steps in `application/docs/how-to/training.md` and `deployment.md` (not only contributor notes in `development/`), exact UI labels verified from `application/ui/src/features/models/`, and no duplicate reference prose.
+3. "Split `application/docs/how-to/remote-training.md` into sub-pages." Expect Diátaxis frontmatter (`sidebar_position`), updated section `README.md` and `index.md` links, a grep of `application/ui/src/` and `application/backend/` for stale doc URLs, and updated UI tests if a code link moved.
