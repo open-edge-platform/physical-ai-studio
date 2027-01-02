@@ -1,11 +1,11 @@
-"""Discovery, installation, and uninstallation of robot catalog plugins."""
+"""Discovery, installation, and uninstallation of catalog plugins."""
 
 from __future__ import annotations
 
 import asyncio
 import subprocess  # nosec B404 - only used below via list-form, shell=False, validated args
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from importlib import metadata
 from typing import TYPE_CHECKING, Literal
 
@@ -29,6 +29,15 @@ class PluginRobot:
 
 
 @dataclass
+class PluginCamera:
+    """A camera contribution and whether its catalog registration is available."""
+
+    type: str
+    display_name: str
+    installed: bool
+
+
+@dataclass
 class PluginInfo:
     """Full plugin status combining the manifest with runtime discovery."""
 
@@ -39,10 +48,11 @@ class PluginInfo:
     installed: bool
     installed_version: str | None
     robots: list[PluginRobot]
+    cameras: list[PluginCamera] = field(default_factory=list)
 
 
 class PluginManager:
-    """Manage robot catalog plugins backed by the shipped manifest."""
+    """Manage robot and camera catalog plugins backed by the shipped manifest."""
 
     def __init__(
         self,
@@ -162,6 +172,18 @@ class PluginManager:
                 )
                 known_robot_types.add(robot_type)
 
+        camera_types = self.catalog_registry.camera_types_for_distribution(entry.id) if installed else []
+        cameras = [
+            PluginCamera(type=camera.type, display_name=camera.display_name, installed=camera.type in camera_types)
+            for camera in entry.cameras
+        ]
+        known_camera_types = {camera.type for camera in cameras}
+        for camera_type in camera_types:
+            definition = self.catalog_registry.cameras.get_definition(camera_type)
+            if definition is not None and camera_type not in known_camera_types:
+                cameras.append(PluginCamera(definition.type, definition.display_name, True))
+                known_camera_types.add(camera_type)
+
         return PluginInfo(
             id=entry.id,
             name=entry.name,
@@ -170,6 +192,7 @@ class PluginManager:
             installed=installed,
             installed_version=dist.version if dist is not None else None,
             robots=robots,
+            cameras=cameras,
         )
 
     @staticmethod

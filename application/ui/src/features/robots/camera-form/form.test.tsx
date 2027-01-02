@@ -5,7 +5,6 @@ import { HttpResponse } from 'msw';
 import { $api } from '../../../api/client';
 import { SchemaProjectCamera } from '../../../api/types';
 import { http } from '../../../api/utils';
-import { setFeatureFlag } from '../../../config/feature-flags';
 import { server } from '../../../msw-node-setup';
 import { createQueryClient } from '../../../query-client/query-client';
 import { render } from '../../../test-utils/render';
@@ -53,7 +52,6 @@ describe('Catalog camera form', () => {
             }),
             http.get('/api/cameras/catalog/{camera_type}/schema', () => HttpResponse.json({ properties: {} }))
         );
-        setFeatureFlag('ipcam', true);
         try {
             renderNewCamera(queryClient);
             expect(screen.getByRole('progressbar', { name: 'Looking for cameras' })).toBeInTheDocument();
@@ -65,7 +63,6 @@ describe('Catalog camera form', () => {
             expect(screen.queryByRole('progressbar', { name: 'Looking for cameras' })).not.toBeInTheDocument();
         } finally {
             discovery.resolve();
-            setFeatureFlag('ipcam');
         }
     });
 
@@ -258,28 +255,23 @@ describe('Catalog camera form', () => {
                 });
             })
         );
-        setFeatureFlag('ipcam', true);
-        try {
-            const user = userEvent.setup();
-            renderNewCamera();
-            const group = within(await screen.findByRole('group', { name: 'IP Camera' }));
-            expect(screen.queryByRole('radio', { name: 'Realsense' })).not.toBeInTheDocument();
-            expect(screen.queryByRole('radio', { name: 'Basler' })).not.toBeInTheDocument();
-            const url = await group.findByRole('textbox', { name: /Stream URL/ });
-            expect(group.getAllByRole('textbox')).toHaveLength(2);
-            expect(group.queryByRole('spinbutton')).not.toBeInTheDocument();
-            await user.type(group.getByRole('textbox', { name: /Name/ }), 'Stream');
-            await user.type(url, 'http://example.test/stream');
-            await user.click(screen.getByRole('button', { name: 'Add camera' }));
-            await waitFor(() =>
-                expect(saved).toMatchObject({
-                    fingerprint: { url: 'http://example.test/stream' },
-                    payload: { url: 'http://example.test/stream', width: 640, height: 480, fps: 30 },
-                })
-            );
-        } finally {
-            setFeatureFlag('ipcam');
-        }
+        const user = userEvent.setup();
+        renderNewCamera();
+        const group = within(await screen.findByRole('group', { name: 'IP Camera' }));
+        expect(screen.queryByRole('radio', { name: 'Realsense' })).not.toBeInTheDocument();
+        expect(screen.queryByRole('radio', { name: 'Basler' })).not.toBeInTheDocument();
+        const url = await group.findByRole('textbox', { name: /Stream URL/ });
+        expect(group.getAllByRole('textbox')).toHaveLength(2);
+        expect(group.queryByRole('spinbutton')).not.toBeInTheDocument();
+        await user.type(group.getByRole('textbox', { name: /Name/ }), 'Stream');
+        await user.type(url, 'http://example.test/stream');
+        await user.click(screen.getByRole('button', { name: 'Add camera' }));
+        await waitFor(() =>
+            expect(saved).toMatchObject({
+                fingerprint: { url: 'http://example.test/stream' },
+                payload: { url: 'http://example.test/stream', width: 640, height: 480, fps: 30 },
+            })
+        );
     });
 
     it('edits a new registered type without a driver-specific form and preserves its payload', async () => {

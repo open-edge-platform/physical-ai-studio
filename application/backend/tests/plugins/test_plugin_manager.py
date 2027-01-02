@@ -165,6 +165,21 @@ def test_install_runs_uv_pip_install(monkeypatch: pytest.MonkeyPatch) -> None:
     assert command[-1] == "demo-plugin"
 
 
+def test_camera_availability_comes_from_successful_registration(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(metadata, "distribution", _fake_distribution({"demo-plugin"}))
+    catalog_registry = _FakeCatalogRegistry(
+        [],
+        {},
+        camera_definitions=[SimpleNamespace(type="custom", display_name="Custom")],
+        dist_cameras={"demo-plugin": []},
+    )
+    entry = _manifest_entry().model_copy(update={"cameras": [SimpleNamespace(type="custom", display_name="Custom")]})
+    manager = PluginManager(manifest=[entry], catalog_registry=catalog_registry)
+    assert manager.get("demo-plugin").cameras[0].installed is False
+    catalog_registry._dist_cameras["demo-plugin"] = ["custom"]
+    assert manager.get("demo-plugin").cameras[0].installed is True
+
+
 def test_install_already_installed_raises(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(metadata, "distribution", _fake_distribution({"demo-plugin"}))
     manager = _manager()
