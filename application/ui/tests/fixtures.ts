@@ -1,5 +1,6 @@
 import { defineNetworkFixture, type NetworkFixture } from '@msw/playwright';
 import { expect, test as testBase } from '@playwright/test';
+import { HttpResponse } from 'msw';
 
 import { handlers, http } from '../src/api/utils';
 import { JobsDialogPage } from './pages/jobs-dialog-page';
@@ -14,7 +15,12 @@ const test = testBase.extend<Fixtures>({
         async ({ context }, use) => {
             const network = defineNetworkFixture({
                 context,
-                handlers: [...handlers],
+                handlers: [
+                    http.get('/api/health', () =>
+                        HttpResponse.json({ status: 'healthy', instance_id: 'test-server', restart_required: false })
+                    ),
+                    ...handlers,
+                ],
             });
 
             await network.enable();
