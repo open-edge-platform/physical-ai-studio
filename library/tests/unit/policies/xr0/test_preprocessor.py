@@ -11,6 +11,7 @@ and are skipped otherwise; the normalization round-trip test does not.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import numpy as np
@@ -493,6 +494,37 @@ class TestPrepareAction:
         out, mask = pre._prepare_action(action, torch.device("cpu"))  # noqa: SLF001
         assert out.shape == (2, HORIZON, 4)
         assert mask.all()
+
+    def test_end_of_episode_padding_is_masked(self) -> None:
+        # Steps outside the episode are invalid on every channel; channel padding still applies.
+        pre = self._pre(max_action_dim=10)
+        in_episode = torch.tensor([[True, True, True], [True, False, False]])
+        _, mask = pre._prepare_action(torch.randn(2, HORIZON, 4), torch.device("cpu"), in_episode=in_episode)  # noqa: SLF001
+        assert mask[0, :, :4].all()
+        assert mask[1, 0, :4].all()
+        assert not mask[1, 1:].any()
+        assert not mask[..., 4:].any()
+
+    def test_forward_reads_end_of_episode_padding_from_the_batch(self) -> None:
+        # forward() builds the mask from ``extra.action_is_pad``; the Qwen processor is stubbed out.
+        pre = self._pre(max_action_dim=10)
+        encoded = {key: torch.zeros(2, 1) for key in ("input_ids", "attention_mask", "pixel_values", "image_grid_thw")}
+        pre._processor = SimpleNamespace(apply_chat_template=lambda *_args, **_kwargs: encoded)  # noqa: SLF001
+        batch = {
+            STATE: torch.zeros(2, 4),
+            ACTION: torch.randn(2, HORIZON, 4),
+            "extra.action_is_pad": torch.tensor([[False, False, False], [False, True, True]]),
+        }
+        with (
+            patch.object(XR0Preprocessor, "_extract_view_images", return_value=(["base"], [[], []])),
+            patch.object(XR0Preprocessor, "_build_message", return_value={}),
+        ):
+            out = pre(batch)
+
+        expected = torch.zeros(2, HORIZON, 10, dtype=torch.int32)
+        expected[0, :, :4] = 1
+        expected[1, 0, :4] = 1
+        assert torch.equal(out[ACTION_MASK], expected)
 
     def test_delta_requires_state(self) -> None:
         pre = self._pre(max_action_dim=10, action_mode="delta")

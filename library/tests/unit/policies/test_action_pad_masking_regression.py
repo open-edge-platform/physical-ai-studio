@@ -35,9 +35,13 @@ from transformers import BatchFeature
 from physicalai.data.constants import IMAGE_MASKS, TOKENIZED_PROMPT, TOKENIZED_PROMPT_MASK
 from physicalai.data.observation import ACTION, EXTRA, IMAGES
 from physicalai.policies.act.model import ACT
+from physicalai.policies.cosmos3.flow_matching import flow_matching_step
 from physicalai.policies.pi05.model import Pi05Model
 from physicalai.policies.rldx1.model import RLDXActionModel, Rldx1Model
 from physicalai.policies.smolvla.model import SmolVLAModel
+from physicalai.policies.utils import in_episode_bound
+from physicalai.policies.xr0.model import XR0Model
+from physicalai.policies.xr0.preprocessor import XR0Preprocessor
 
 BATCH, CHUNK, ACTION_DIM = 2, 6, 4
 
@@ -196,13 +200,92 @@ def _rldx1_val_loss(action_is_pad: torch.Tensor) -> float:
     return float(loss)
 
 
+def _xr0_loss(action_is_pad: torch.Tensor) -> float:
+    """Compute XR0's flow loss with the action mask its preprocessor builds."""
+    actions = torch.zeros(BATCH, CHUNK, ACTION_DIM)
+    batch: dict[str, Any] = {
+        ACTION: actions,
+        EXTRA + ".action_is_pad": action_is_pad,
+    }
+    preprocessor = XR0Preprocessor(
+        max_action_dim=ACTION_DIM,
+        chunk_size=CHUNK,
+        action_mean=torch.zeros(CHUNK, ACTION_DIM),
+        action_std=torch.ones(CHUNK, ACTION_DIM),
+    )
+    _, action_mask = preprocessor._prepare_action(  # noqa: SLF001
+        actions,
+        torch.device("cpu"),
+        in_episode=in_episode_bound(batch),
+    )
+    # The flow loss halves its MSE term; the frequency term is switched off.
+    predicted_velocity = (2 * _per_step_error()).sqrt()
+    stub = SimpleNamespace(freq_coefficient=0.0)
+
+    losses = XR0Model._flow_loss(stub, predicted_velocity, actions, action_mask)  # noqa: SLF001
+    return float(losses["loss"])
+
+
+def _cosmos3_loss(action_is_pad: torch.Tensor) -> float:
+    """Compute Cosmos3's action loss sample by sample, as ``compute_loss`` does."""
+    batch: dict[str, Any] = {EXTRA + ".action_is_pad": action_is_pad}
+    in_episode = in_episode_bound(batch)
+    assert in_episode is not None
+    predicted_velocity = _per_step_error().sqrt()
+    # An inverse-dynamics pack: one action token per chunk step, video not trained.
+    pack: dict[str, Any] = {
+        "text": {"input_ids": None, "text_indexes": None, "und_len": 0},
+        "vis": {
+            "vision_token_shapes": None,
+            "vision_sequence_indexes": None,
+            "vision_mse_loss_indexes": None,
+            "num_noisy_vision_tokens": 1,
+            "vision_noisy_frame_indexes": None,
+        },
+        "act": {
+            "action_token_shapes": None,
+            "action_sequence_indexes": None,
+            "action_mse_loss_indexes": None,
+            "num_noisy_action_tokens": CHUNK,
+            "action_noisy_frame_indexes": None,
+        },
+        "position_ids": None,
+        "seq_len": 0,
+        "vision_keep": torch.zeros(1, 1, 1),
+        "action_keep": torch.zeros(CHUNK, 1),
+        "train_video": False,
+        "train_action": True,
+    }
+
+    losses = []
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        monkeypatch.setattr(torch, "randn_like", torch.zeros_like)
+        for sample in range(BATCH):
+            _, _, loss_action = flow_matching_step(
+                lambda sample=sample, **_kwargs: (None, [predicted_velocity[sample]]),
+                pack,
+                x0_vision=torch.zeros(1, 1, 1),
+                x0_action=torch.zeros(CHUNK, ACTION_DIM),
+                domain_id=torch.zeros(1, dtype=torch.long),
+                dtype=torch.float32,
+                raw_dim=ACTION_DIM,
+                action_weight=1.0,
+                device="cpu",
+                action_in_episode=in_episode[sample],
+            )
+            losses.append(loss_action)
+    return float(torch.stack(losses).mean())
+
+
 # Maps a policy name to a callable that computes its training loss for a
 # given ``action_is_pad`` mask, holding the underlying prediction error fixed.
 MASKING_POLICIES: dict[str, Callable[[torch.Tensor], float]] = {
     "act": _act_loss,
+    "cosmos3": _cosmos3_loss,
     "pi05": _pi05_loss,
     "rldx1": _rldx1_train_loss,
     "smolvla": _smolvla_loss,
+    "xr0": _xr0_loss,
 }
 
 
@@ -260,6 +343,17 @@ def test_rldx1_padding_does_not_dilute_loss(stage: str) -> None:
     no_pad = _pad_mask(all_padded_from=None)
     tail_pad = _pad_mask(all_padded_from=CHUNK // 2)
     compute_loss = _rldx1_train_loss if stage == "train" else _rldx1_val_loss
+
+    assert compute_loss(no_pad) == pytest.approx(3.5)
+    assert compute_loss(tail_pad) == pytest.approx(2.0)
+
+
+@pytest.mark.parametrize("policy_name", ["cosmos3", "xr0"])
+def test_flow_policy_padding_does_not_dilute_loss(policy_name: str) -> None:
+    """XR0 and Cosmos3 should average valid action steps only."""
+    no_pad = _pad_mask(all_padded_from=None)
+    tail_pad = _pad_mask(all_padded_from=CHUNK // 2)
+    compute_loss = MASKING_POLICIES[policy_name]
 
     assert compute_loss(no_pad) == pytest.approx(3.5)
     assert compute_loss(tail_pad) == pytest.approx(2.0)

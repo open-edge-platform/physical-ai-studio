@@ -11,6 +11,8 @@ from typing import TYPE_CHECKING, Any
 import torch
 from torch.nn import functional
 
+from physicalai.policies.utils import reduce_losses
+
 if TYPE_CHECKING:
     from torch import nn
 
@@ -204,6 +206,7 @@ def flow_matching_step(  # ruff: ignore[too-many-locals]
     raw_dim: int,
     action_weight: float,
     device: torch.device | str,
+    action_in_episode: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Execute one rectified flow matching step on vision and action sequences.
 
@@ -217,6 +220,10 @@ def flow_matching_step(  # ruff: ignore[too-many-locals]
         raw_dim: Physical embodiment action dimension.
         action_weight: Loss weight multiplier for action denoising.
         device: Target execution device.
+        action_in_episode: Optional ``(chunk,)`` bool mask of this sample, from
+            :func:`physicalai.policies.utils.in_episode_bound`. Action steps
+            outside it are end-of-episode padding and are left out of the
+            action loss.
 
     Returns:
         Tuple of (total_loss, loss_vision, loss_action).
@@ -264,7 +271,15 @@ def flow_matching_step(  # ruff: ignore[too-many-locals]
     if pack["train_action"] and preds_action is not None:
         target_action = ((noise_a - x0_action) * (1.0 - action_keep))[:, :raw_dim]
         pred_a: torch.Tensor = preds_action[0] if isinstance(preds_action, (list, tuple)) else preds_action  # type: ignore[assignment]
-        loss_action = functional.mse_loss(pred_a[:, :raw_dim].float(), target_action)
+        if action_in_episode is None:
+            loss_action = functional.mse_loss(pred_a[:, :raw_dim].float(), target_action)
+        else:
+            # The chunk's steps are the last action tokens; the policy paradigm's
+            # leading state token is not an action step and stays in the loss.
+            in_episode = torch.ones(target_action.shape[0], dtype=torch.bool, device=target_action.device)
+            in_episode[-action_in_episode.shape[0] :] = action_in_episode
+            squared_error = functional.mse_loss(pred_a[:, :raw_dim].float(), target_action, reduction="none")
+            loss_action = reduce_losses(squared_error.unsqueeze(0), in_episode.unsqueeze(0))
 
     loss = loss_vision + action_weight * loss_action
     return loss, loss_vision, loss_action

@@ -11,6 +11,7 @@ paths, pinned against small reference values.
 from __future__ import annotations
 
 import random
+from types import SimpleNamespace
 
 import pytest
 import torch
@@ -469,6 +470,25 @@ class TestRun:
             assert torch.allclose(out["loss"], torch.tensor(expected_loss), atol=1e-4)
         finally:
             model.freq_coefficient = 0.0
+
+
+class TestFlowLoss:
+    """Masked rectified-flow loss."""
+
+    @pytest.mark.parametrize("freq_coefficient", [0.0, 1.0])
+    def test_masked_steps_receive_no_gradient(self, freq_coefficient: float) -> None:
+        # End-of-episode padding masks whole steps. The frequency term transforms
+        # along the chunk axis, so a step it kept would reach every frequency bin.
+        pred = torch.randn(2, 6, 4, requires_grad=True)
+        action_mask = torch.ones(2, 6, 4, dtype=torch.int32)
+        action_mask[:, 3:] = 0
+
+        stub = SimpleNamespace(freq_coefficient=freq_coefficient)
+        XR0Model._flow_loss(stub, pred, torch.randn(2, 6, 4), action_mask)["loss"].backward()  # noqa: SLF001
+
+        assert pred.grad is not None
+        assert pred.grad[:, :3].abs().sum() > 0
+        assert pred.grad[:, 3:].abs().sum() == 0
 
 
 class TestRunInjectedNoise:
