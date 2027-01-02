@@ -309,3 +309,77 @@ class TestEpisodeIndexForwarding:
 
         episode_indices = [call["episode_index"] for call in env.reset_calls]
         assert episode_indices == [0]
+
+
+# ============================================================================ #
+# Vectorized episode accounting Tests                                          #
+# ============================================================================ #
+
+
+def _fixed_length_vector_gym(lengths: list[int], first_episode_succeeds: list[bool]) -> GymnasiumGym:
+    """Vectorized gym whose environment i ends every episode after ``lengths[i]`` steps.
+
+    The first episode pays 1 per step and succeeds as configured. Gymnasium resets a finished
+    environment automatically; the episodes it starts afterwards pay 5 per step and succeed.
+    """
+    import gymnasium as gym
+    import numpy as np
+    from gymnasium.vector import SyncVectorEnv
+
+    class FixedLengthEnv(gym.Env):
+        def __init__(self, length: int, first_episode_succeeds: bool) -> None:
+            self.observation_space = gym.spaces.Box(-1, 1, (2,), np.float32)
+            self.action_space = gym.spaces.Box(-1, 1, (1,), np.float32)
+            self.length, self.first_episode_succeeds = length, first_episode_succeeds
+            self.t, self.episode = 0, -1
+
+        def reset(self, *, seed=None, options=None):
+            super().reset(seed=seed)
+            self.t, self.episode = 0, self.episode + 1
+            return np.zeros(2, np.float32), {}
+
+        def step(self, action):
+            self.t += 1
+            terminated = self.t >= self.length
+            first_episode = self.episode == 0
+            success = terminated and (self.first_episode_succeeds or not first_episode)
+            return np.zeros(2, np.float32), 1.0 if first_episode else 5.0, terminated, False, {"is_success": success}
+
+    return GymnasiumGym(
+        vector_env=SyncVectorEnv(
+            [
+                lambda length=length, succeeds=succeeds: FixedLengthEnv(length, succeeds)
+                for length, succeeds in zip(lengths, first_episode_succeeds, strict=True)
+            ],
+        ),
+    )
+
+
+class TestVectorizedEpisodeAccounting:
+    """Tests that a rollout counts each environment only until its own episode ends."""
+
+    def test_rewards_after_an_environments_first_done_are_not_counted(self, dummy_policy) -> None:
+        """An environment that finishes early keeps stepping; those steps are another episode."""
+        env = _fixed_length_vector_gym(lengths=[3, 10], first_episode_succeeds=[True, True])
+
+        result = rollout(env=env, policy=_policy_from_env(env, dummy_policy), seed=0, max_steps=50)
+
+        assert result["episode_length"] == 10
+        assert result["sum_reward"].tolist() == [3.0, 10.0]
+        assert result["max_reward"].tolist() == [1.0, 1.0]
+
+    def test_success_after_an_environments_first_done_is_not_counted(self, dummy_policy) -> None:
+        """A failed episode stays failed when the auto-reset environment succeeds later."""
+        env = _fixed_length_vector_gym(lengths=[3, 10], first_episode_succeeds=[False, False])
+
+        result = rollout(env=env, policy=_policy_from_env(env, dummy_policy), seed=0, max_steps=50)
+
+        assert result["success"].tolist() == [False, False]
+
+    def test_success_at_an_environments_first_done_is_counted(self, dummy_policy) -> None:
+        """The step that ends the episode still belongs to it."""
+        env = _fixed_length_vector_gym(lengths=[3, 10], first_episode_succeeds=[True, False])
+
+        result = rollout(env=env, policy=_policy_from_env(env, dummy_policy), seed=0, max_steps=50)
+
+        assert result["success"].tolist() == [True, False]

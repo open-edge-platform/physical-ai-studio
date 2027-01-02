@@ -362,7 +362,9 @@ def run_rollout_loop(  # noqa: PLR0914
         # Process step outputs
         step_result = _process_step_outputs(reward, terminated, truncated, info, batch_size)
         if step_result.success is not None:
-            success_mask = torch.logical_or(success_mask, step_result.success)
+            # A vectorized gym resets a finished environment and keeps stepping it until every
+            # environment is done; what it reports after its own episode ended is not this episode's.
+            success_mask = torch.logical_or(success_mask, step_result.success & ~done_mask)
         done_mask = torch.logical_or(done_mask, step_result.done)
 
         # Store step data
@@ -415,13 +417,18 @@ def finalize_rollout(
     rewards = torch.stack(episode_data.rewards, dim=0)
     dones = torch.stack(episode_data.dones, dim=0)
 
+    # Each environment's episode runs up to and including its first done. A vectorized gym keeps
+    # stepping (and auto-resets) the ones that finished early, and those steps are not part of it.
+    dones_before = torch.cumsum(dones.int(), dim=0) - dones.int()
+    in_episode = dones_before == 0
+
     result: dict[str, Any] = {
         "action": actions,
         "reward": rewards,
         "done": dones,
         "episode_length": step,
-        "sum_reward": rewards.sum(dim=0),
-        "max_reward": rewards.max(dim=0).values,
+        "sum_reward": (rewards * in_episode).sum(dim=0),
+        "max_reward": rewards.masked_fill(~in_episode, float("-inf")).max(dim=0).values,
         "fps": step / elapsed_time if elapsed_time > 0 else 0.0,
     }
 
