@@ -242,11 +242,18 @@ def last_complete_checkpoint(output_dir: str) -> str | None:
     """Return the checkpoint to resume from, skipping any that a killed run left half-written.
 
     Returns:
-        The latest checkpoint with a ``trainer_state.json``, which Transformers writes last.
+        The latest checkpoint with a readable ``trainer_state.json``, which Transformers writes last.
     """
-    complete = Path(output_dir).glob("checkpoint-*/trainer_state.json")
-    steps = {int(path.parent.name.removeprefix("checkpoint-")): str(path.parent) for path in complete}
-    return steps[max(steps)] if steps else None
+    states = {
+        int(path.parent.name.removeprefix("checkpoint-")): path
+        for path in Path(output_dir).glob("checkpoint-*/trainer_state.json")
+    }
+    for _, state in sorted(states.items(), reverse=True):
+        # Transformers does not write this file atomically, so it may be cut off too.
+        with contextlib.suppress(ValueError):
+            json.loads(state.read_text(encoding="utf-8"))
+            return str(state.parent)
+    return None
 
 
 def progress_trainer(trainer_cls: type, ctx: Any, run: TrainRun, *, callback_base: type) -> type:

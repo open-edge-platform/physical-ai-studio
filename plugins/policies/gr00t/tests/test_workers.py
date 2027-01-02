@@ -516,12 +516,12 @@ def test_training_keeps_only_the_first_visible_gpu(
 def test_resuming_skips_a_checkpoint_cut_off_while_saving(workers: dict[str, ModuleType], tmp_path: Path) -> None:
     last_checkpoint = workers["gr00t_patches"].last_complete_checkpoint
     assert last_checkpoint(str(tmp_path)) is None
-    for step, complete in ((500, True), (1000, True), (1500, False)):
+    for step, state in ((500, "{}"), (1000, '{"global_step": 1000}'), (1500, '{"global_st'), (2000, ""), (2500, None)):
         checkpoint = tmp_path / f"checkpoint-{step}"
         checkpoint.mkdir()
         (checkpoint / "model.safetensors").touch()
-        if complete:
-            (checkpoint / "trainer_state.json").touch()
+        if state is not None:
+            (checkpoint / "trainer_state.json").write_text(state, encoding="utf-8")
     assert last_checkpoint(str(tmp_path)) == str(tmp_path / "checkpoint-1000")
 
 
